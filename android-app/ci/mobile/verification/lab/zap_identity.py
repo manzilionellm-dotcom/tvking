@@ -46,7 +46,13 @@ def network_observation(events,first,last,end,expected,released=None):
             if min(len({e.get('sequence') for e in x}) for x in (sa,sb))<2:continue
             length=min(max(e['end'] for e in sa),max(e['end'] for e in sb))-max(min(e['t'] for e in sa),min(e['t'] for e in sb))
             if length>=.5:overlap.append({'entry':a,'sessions':[ta,tb],'overlap_s':round(length,3)})
-    return dict(post_last_manifest_entries=[e['lab_entry'] for e in after if e.get('resource') in ('master','variant')],
+    def first_header(resource):
+        values=[e['headers_sent'] for e in exact if e.get('resource')==resource and e.get('headers_sent') is not None]
+        return round((min(values)-last)*1000) if values else None
+    earliest_header=min((e for e in exact if e.get('headers_sent') is not None),key=lambda e:e['headers_sent'],default=None)
+    return dict(first_target_master_headers_ms=first_header('master'),first_target_variant_headers_ms=first_header('variant'),
+        first_target_segment_headers_ms=first_header('segment'),first_source_response_kind=earliest_header.get('resource') if earliest_header else None,
+        post_last_manifest_entries=[e['lab_entry'] for e in after if e.get('resource') in ('master','variant')],
         post_last_segment_entries=[e['lab_entry'] for e in body],latest_segment_entry=body[-1]['lab_entry'] if body else None,
         exact_entry_confirmed_after_last=any(e['lab_entry']==expected for e in after),
         distinct_master_requests=len({e.get('session') for e in media if e.get('resource')=='master'}),

@@ -44,8 +44,10 @@ from emulator_display import EmulatorDisplay
 display=EmulatorDisplay(emit)
 ready_pid=None
 
+from orientation import Viewport
+viewport=Viewport()
 def screenshot():
-    return display.sample()
+    return viewport.sample() if viewport.active else display.sample()
 
 def size():
     try:return screenshot().size
@@ -122,16 +124,29 @@ def import_list(count):
     return first
 
 
-def optical(expected, t, timeout=7):
+def optical(expected, t, timeout=7, prior_marker=None):
     previous=None; previous_at=None; first=None; samples=0; wrong=0; unclassified=0; black=0; last_wrong_ms=None; seen=[]
-    capture_missing=0
+    capture_missing=0;last_mark=None;last_capture_at=None;whole_black=0;old_start=None;longest_old=0
+    def detail():
+        return dict(observed_until_ms=round((now()-t)*1000),
+                    last_composed_sample=list(last_mark) if last_mark else None,
+                    last_composed_sample_ms=round((last_capture_at-t)*1000) if last_capture_at else None,
+                    near_black_whole_screen_samples=whole_black,
+                    longest_consecutive_pre_input_identical_counter_ms=round(longest_old*1000))
     while now()-t<timeout:
         try:
             image=screenshot();marker=witness(image)
         except MissingCapture:
             capture_missing+=1;previous=None;continue
         taken=now(); samples+=1
+        last_mark=marker;last_capture_at=taken
+        if prior_marker and marker==prior_marker:
+            if old_start is None:old_start=taken
+            longest_old=max(longest_old,taken-old_start)
+        else:old_start=None
         if not marker:
+            small=image.resize((32,32)).convert('RGB')
+            if sum(max(rgb)<16 for rgb in small.getdata())>=.95*32*32:whole_black+=1
             unclassified+=1; previous=None
             w,h=image.size
             centre=image.crop((w*3//8,h*3//8,w*5//8,h*5//8)).resize((24,24))
@@ -142,23 +157,28 @@ def optical(expected, t, timeout=7):
             wrong+=1;last_wrong_ms=round(1000*(taken-t)); previous=None; continue
         if first is None: first=taken
         if previous is not None and previous_at is not None and forward(previous,marker,taken-previous_at):
-            return dict(ok=True, capture_missing=capture_missing,near_black_centre_samples=black,last_wrong_observation_ms=last_wrong_ms, first_correct_ms=round(1000*(first-t)), advancing_ms=round(1000*(taken-t)),
+            return dict(ok=True, **detail(),capture_missing=capture_missing,near_black_centre_samples=black,last_wrong_observation_ms=last_wrong_ms, first_correct_ms=round(1000*(first-t)), advancing_ms=round(1000*(taken-t)),
                         first_frame=previous[1],second_frame=marker[1],forward_frames=(marker[1]-previous[1])%256,frame_pair_observation_ms=round(1000*(taken-previous_at)),samples=samples,
                         wrong_samples=wrong,unclassified_samples=unclassified)
         previous=marker;previous_at=taken
-    return dict(ok=False, capture_missing=capture_missing,near_black_centre_samples=black,last_wrong_observation_ms=last_wrong_ms, first_correct_ms=round(1000*(first-t)) if first else None, advancing_ms=None,
+    return dict(ok=False, **detail(),capture_missing=capture_missing,near_black_centre_samples=black,last_wrong_observation_ms=last_wrong_ms, first_correct_ms=round(1000*(first-t)) if first else None, advancing_ms=None,
                 samples=samples,wrong_samples=wrong,unclassified_samples=unclassified,last_channel=seen[-1] if seen else None)
 
 
 def open_first():
+    from opening_dialogs import OpeningDialogs
+    with OpeningDialogs(PACKAGE,emit) as dialogs:
+        return _open_first(dialogs)
+
+def _open_first(dialogs):
     global start_index,ready_pid
-    target=import_list(2 if sys.argv[3] in ("zap","input-comparison") else 8)
+    target=import_list(2 if sys.argv[3] in ("zap","input-comparison","decoder-gap") else 8)
     ready_pid=safe_observation(lambda:adb("shell","pidof",PACKAGE,timeout=4))
     match=re.search(r'\bLAB(\d{5})A\b',caption(target),re.I)
     if not match:raise RuntimeError("controlled channel identity absent from selected row")
     start_index=int(match[1])
     start=now(); hit_visible(target,dock=True)
-    allowed=clear_playback_intros(3.0)
+    allowed=dialogs.wait(3.0)
     # An exposed point may still be intercepted by overlapping Flutter widgets.
     # Only retry when the exact source received no media request and the same row is still visible.
     if not any(not e['independent'] and e['source']=='A' and e['t']>=start for e in fixture.events):
@@ -166,7 +186,7 @@ def open_first():
                    re.search(r"\bLAB%05dA\b"%start_index,caption(n),re.I)),None)
         if same is not None and accessibility(same,"click"):
             emit("opening-input-retry",method="same-channel-accessibility-click",first_touch_without_source_ms=round((now()-start)*1000))
-            start=now();clear_playback_intros(1)
+            start=now();dialogs.wait(1)
     emit("cellular-dialog",shown=allowed)
     obs=optical("A",start,42); emit("first-live",**obs,engine=safe_observation(engine),tone_at_output=safe_observation(lambda:sound.first("A",start)))
     if obs["ok"]:display.cross_check(witness)
@@ -175,7 +195,7 @@ def open_first():
         candidates=[n for n in safe_observation(tree,ET.Element("hierarchy")).iter("node") if n.get("package")==PACKAGE and n.get("clickable")=="true" and
                     re.search(r"\bLAB%05dA\b"%start_index,caption(n),re.I)]
         if candidates and accessibility(candidates[0],"click"):
-            start=now(); clear_playback_intros(3)
+            start=now(); dialogs.wait(3)
             obs=optical("A",start,20);emit("first-live-retry",method="same-channel-accessibility-click",**obs)
         if not obs["ok"]:
             result=display.recorder(witness)
@@ -191,7 +211,7 @@ def open_first():
                 # the fixture confirms that the process actually requested the selected A.
                 observed_engine=safe_observation(engine)
                 emit("initial-display-unverified",consumed_A=len(consumed),engine=observed_engine,process=state(),windows=safe_observation(forensic_state,{}))
-                if sys.argv[3] not in ("zap","input-comparison") or not consumed or not observed_engine:
+                if sys.argv[3] != "decoder-gap" or not consumed or not observed_engine:
                     raise RuntimeError("first channel has no verified moving picture")
 
 
@@ -219,41 +239,57 @@ def settle(expected,duration=2.5):
                 and any(forward(a['mark'],b['mark'],(b['t_ms']-a['t_ms'])/1000) for a,b in zip(samples,samples[1:])))
     return dict(ok=passed,window_ms=round((now()-start)*1000),samples=samples,capture_missing=missing)
 
+from gesture_clock import align as align_android_clock,inject as inject_touch
+
 def zap_trials():
     index=start_index
-    for orientation in ("portrait","landscape"):
-        adb("shell","settings","put","system","accelerometer_rotation","0")
-        adb("shell","settings","put","system","user_rotation","0" if orientation=="portrait" else "1")
-        time.sleep(1)
-        dims=size()
-        for batch,n in (("spaced",50),("burst",5)):
+    for orientation in (os.environ["SEVEN_ZAP_ORIENTATION"],):
+        dims=viewport.setup(orientation,adb,display,witness,emit)
+        prepared=optical("A",now(),20)
+        emit("orientation-ready",orientation=orientation,logical=dims,verified=prepared.get("ok"),observation=prepared)
+        if not prepared.get("ok"):
+            raise RuntimeError("Orientation has no verified advancing initial programme; no gesture was injected")
+        clock=align_android_clock(adb);emit("gesture-clock",orientation=orientation,alignment=clock)
+        for batch,n in (("spaced",100),("burst",10)):
             rows=[]
             for i in range(n):
                 # The only two rows are A=0 and B=1. All five intentional gestures alternate between them.
                 pre=safe_observation(screenshot)
                 premark=witness(pre) if pre is not None else None
-                if pre is not None:dims=pre.size
+                if pre is not None and pre.size!=dims:raise RuntimeError('Unexpected input-display geometry')
                 if premark:index="AB".index(premark[0])
+                tone_before=sound.since(now()-.65)
                 moves=plans(batch,index);events=[]
                 first=now();start_id=len(fixture.events)
                 for step,(direction,next_index) in enumerate(moves):
-                    w,h=dims;high,low=.86,.13
+                    w,h=dims;high,low=(.76,.28) if i%2==0 else (.86,.13)
                     a,b=(high,low) if direction==1 else (low,high)
                     coords=[round(w*.42),round(h*a),round(w*.42),round(h*b)]
-                    stamp=now();adb("shell","input","touchscreen","swipe",*map(str,coords),"165" if batch=="burst" else "240");released=now()
-                    events.append(dict(request=next_index,coordinates=coords,start_ms=round((stamp-first)*1000),release_ms=round((released-first)*1000)))
+                    try:
+                        stamp,released,timing=inject_touch(adb,coords,165 if batch=="burst" else 240,clock)
+                    except (OSError,subprocess.SubprocessError,ValueError) as exc:
+                        event=dict(request=next_index,coordinates=coords,accepted=False,error=type(exc).__name__)
+                        events.append(event);emit("gesture-injection-error",orientation=orientation,mode=batch,number=i+1,ordinal=step+1,**event)
+                        break
+                    event=dict(request=next_index,coordinates=coords,start_ms=round((stamp-first)*1000),release_ms=round((released-first)*1000),accepted=True,**timing)
+                    events.append(event);emit("gesture-injected",orientation=orientation,mode=batch,number=i+1,ordinal=step+1,**event)
                     index=next_index
                     if batch=="burst" and step+1<len(moves):time.sleep(.10)
+                if not events or not all(e.get("accepted") for e in events):
+                    failure=dict(ok=False,orientation=orientation,screen=dims,gesture_fraction=round(high-low,2),mode=batch,number=i+1,
+                        target="AB"[moves[-1][1]],target_entry=moves[-1][1],pre_gesture_letter=premark[0] if premark else None,
+                        requests=events,error="android-input-injection",first_motion_verified=False,advancing_ms=None)
+                    emit("zap",**failure);rows.append(failure);continue
                 target="AB"[index]
-                obs=optical(target,stamp,20)
+                obs=optical(target,stamp,20,premark)
                 optical_ok=obs['ok']
                 stable=settle(target) if batch=="burst" else None
                 overlay=safe_observation(final_player_entry) if batch=="burst" else None
                 net=network_observation(fixture.events[start_id:],first,stamp,now(),index,released)
-                obs.update(capture=display.status(),orientation=orientation,screen=dims,mode=batch,number=i+1,target=target,target_entry=index,
+                obs.update(gesture_fraction=round(high-low,2),capture=viewport.status(),orientation=orientation,screen=dims,mode=batch,number=i+1,target=target,target_entry=index,
                            requests=events,unique_optical_programmes=2,first_motion_verified=optical_ok,settling=stable,pre_gesture_letter=premark[0] if premark else None,pre_gesture_counter=premark[1] if premark else None,
                            final_overlay_entry=overlay,**net,
-                           first_sound_ms=sound.first(target,stamp),audio_method="two successive 20 ms windows at the emulator output")
+                           pre_gesture_tone_windows_650ms=tone_before,post_last_tone_windows=sound.since(stamp),first_sound_ms=sound.first(target,stamp),audio_method="two successive 20 ms windows at the emulator output")
                 exact_after_release=(overlay==index or net['latest_segment_entry']==index and net['exact_entry_confirmed_after_last'])
                 obs['ok']=bool(premark and premark[0]!=target and optical_ok and (stable is None or stable['ok'] and exact_after_release) and (overlay is None or overlay==index))
                 emit("zap",**obs); rows.append(obs)
@@ -262,6 +298,9 @@ def zap_trials():
             emit("zap-summary",orientation=orientation,screen=dims,mode=batch,success=len(vals),total=n,
                  p50_ms=statistics.median(vals) if vals else None,p95_ms=vals[math.ceil(.95*len(vals))-1] if vals else None,
                  worst_ms=max(vals,default=None))
+    viewport.clear()
+    adb('shell','wm','user-rotation','lock','0')
+    adb('emu','sensor','set','acceleration','0:9.78:0.81')
     adb("shell","settings","put","system","user_rotation","0")
 
 def rec_control(pattern):
@@ -499,8 +538,12 @@ with tempfile.TemporaryDirectory() as tmp:
     from android_sound import AndroidSound
     with fixture_factory(source_dir) as fixture, AndroidSound() as sound:
         emit("digital-audio-witness",**sound.status())
-        fixture.tag_playback=(sys.argv[3] in ("zap","input-comparison"))
+        fixture.tag_playback=(sys.argv[3] in ("zap","input-comparison","decoder-gap"))
         emit("fixture-reference",programmes=fixture_reference(source_dir),hls_segment_seconds=1)
+        if sys.argv[3]=="decoder-gap":
+            from decoder_gap import run
+            if not run_task("decoder-gap",lambda:run(open_for_input,screenshot,optical,emit,fixture,sound)):sys.exit(1)
+            sys.exit(0)
         if sys.argv[3]=="input-comparison":
             from input_compare import run
             if not run_task("input-comparison",lambda:run(open_for_input,screenshot,optical,emit,fixture,sound)):sys.exit(1)

@@ -120,6 +120,10 @@ elif [[ "$suite" == pair-* ]]; then
   kind=${suite#pair-}
   sequence=${kind##*-}
   kind=${kind%-*}
+  if [[ "$kind" =~ ^zap-(portrait|landscape)$ ]]; then
+    export SEVEN_ZAP_ORIENTATION="${BASH_REMATCH[1]}"
+    kind=zap
+  fi
   editions=(public lab)
   [[ "$sequence" == ba ]] && editions=(lab public)
   if [[ "$kind" == scroll ]]; then
