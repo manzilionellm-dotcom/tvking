@@ -11,6 +11,7 @@ from xml.etree import ElementTree as ET
 from cinema_source import BASE, PORT, CinemaSource
 from audio_probe import AudioProbe
 from extended_ui import *
+from ui_state import click,button,candidate,curated_state
 from labui import PACKAGE,adb,tap,press,launch,tree,locate,label
 
 apk,out=map(Path,sys.argv[1:]);out.mkdir(parents=True,exist_ok=True);log=Log(out/"cinema.jsonl")
@@ -26,8 +27,25 @@ def import_xtream():
 
 
 def movie_detail():
-    home();tap(find(r"^(Movies|Films|Cin.ma)$"));tap(find(r"LABMOVIE"))
-    return find(r"^Watch$|^Resume$|^Regarder$|^Reprendre$")
+    home();button(r"^(Movies|Films|Cin.ma)$",35)
+    deadline=now()+35;tile=None
+    while now()<deadline:
+        ns=list(tree().iter("node"))
+        hits=[n for n in ns if "labmovie" in label(n).lower()]
+        if hits:tile=next((n for n in hits if n.get("clickable")=="true"),hits[0]);break
+        # Sole synthetic film present in the API's response. Use its real poster tile.
+        if resource_seen("get_vod_streams",deadline-35):
+            for n in ns:
+                if n.get("package")!=PACKAGE or n.get("clickable")!="true":continue
+                box=list(map(int,re.findall(r'-?\d+',n.get("bounds",""))))
+                if len(box)==4 and box[3]-box[1]>320 and box[2]-box[0]>160 and box[1]>525 and box[3]<1690:
+                    tile=n;break
+        if tile is not None:break
+        time.sleep(.25)
+    log.emit("movie-navigation",ui=curated_state(),poster=tile is not None)
+    if tile is None:raise TimeoutError("No actual synthetic poster on Movies")
+    click(tile)
+    return candidate(r"^(Watch( now)?|Play( now)?|Resume|Regarder|Lire|Reprendre)$",18)
 
 
 def resource_seen(name,since):
@@ -35,7 +53,7 @@ def resource_seen(name,since):
 
 
 def first_movie():
-    button=movie_detail();anchor=engine_anchor();t=now();tap(button)
+    play=movie_detail();anchor=engine_anchor();t=now();click(play)
     try:frame=observe("A",30)
     finally:log.emit("film-runtime",engine=player_at(anchor),movie_http=resource_seen("movie",t))
     if not resource_seen("movie",t):raise RuntimeError("movie HTTP was not observed")
@@ -99,7 +117,7 @@ def rotate_resume():
 
 
 def episodes():
-    home();tap(find(r"^Series$|^Séries$"))
+    home();button(r"^(Movies|Films|Cin.ma)$",25);button(r"^(TV Series|Series|Séries TV|Séries)$",20)
     tap(find(r"LABSERIES"))
     first=find(r"LABEP1");t=now();tap(first);first_frame=observe("A",18)
     log.emit("episode1",duration_ms=round((first_frame['observed_at']-t)*1000),server_match=resource_seen("episode1",t))
@@ -119,22 +137,14 @@ def episodes():
 
 
 def replay():
-    home();tap(find(r"^Search$|^Recherche$|^Rechercher$"));edit=cells()[0]
-    write_field(edit,"LABLIVE")
-    result=None;deadline=now()+12
-    while now()<deadline and result is None:
-        matches=[n for n in tree().iter("node") if re.search(r"\bLABLIVE\b",label(n),re.I)
-                 and n.get("class")!="android.widget.EditText" and n.get("enabled")=="true"]
-        # Long-press the channel result, never the search field holding the same query.
-        target=next((n for n in matches if n.get("long-clickable")=="true"),None)
-        clickable=next((n for n in matches if n.get("clickable")=="true"),None)
-        result=target if target is not None else clickable
-        if result is None and matches:result=matches[-1]
+    home();result=candidate(r"(?im)^LABLIVE$",35)
+    log.emit("channel-home",ui=curated_state(),method="actual synthetic Home tile")
     if result is None:raise TimeoutError("Need a channel search result, excluding the edit field")
     x1,y1,x2,y2=map(int,re.findall(r'\d+',result.attrib['bounds']));x=(x1+x2)//2;y=(y1+y2)//2
     adb("shell","input","swipe",str(x),str(y),str(x),str(y),"850")
-    tap(find(r"programmes.*Replay|programmes.*replay|programs.*Replay"))
-    anchor=engine_anchor();t=now();tap(find(r"LABREPLAY"))
+    button(r"programm(?:es|es.*|s)?.*Replay|programs.*Replay",25)
+    log.emit("replay-list",ui=curated_state())
+    anchor=engine_anchor();t=now();button(r"LABREPLAY",25)
     try:frame=observe("B",12)
     except TimeoutError:
         tap(find(r"^Replay$|^Revoir$"));frame=observe("B",18)
@@ -160,7 +170,7 @@ with tempfile.TemporaryDirectory() as tmp,CinemaSource(tmp) as source,AudioProbe
             time.sleep(.3)
         time.sleep(1)
         adb("shell","am","force-stop",PACKAGE)
-        adb("shell","/data/local/tmp/seven-seed-cinema",db)
+        adb("shell","/data/local/tmp/seven-seed-cinema",db,str(source.programs[0][0]),str(source.programs[0][1]))
         uid=adb("shell","stat","-c","%u",db)
         if not uid.isdigit() or int(uid)<10000:raise RuntimeError("wrong app database owner")
         adb("shell",f"chown {uid}:{uid} {db}*");launch()

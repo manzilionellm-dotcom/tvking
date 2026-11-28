@@ -103,7 +103,10 @@ def source_form(pattern, values):
         if result is None:raise TimeoutError("An expected source edit field remained clipped")
         hit_visible(result)
         time.sleep(.35)
-        adb("shell","input","keycombination","113","29")
+        # Each controlled source form is fresh and its placeholder is not stored text.
+        # CLEAR is only necessary if the actual edit field contains another real value.
+        if result.get("text") and not result.get("hint")==result.get("text"):
+            accessibility(result,"set","")
         adb("shell","input","text",value)
         time.sleep(.3)
         if index == 0 and "127.0.0.1" not in label(fields(1)[0]):

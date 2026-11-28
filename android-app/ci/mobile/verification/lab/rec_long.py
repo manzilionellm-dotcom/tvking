@@ -33,18 +33,48 @@ def run(env):
         data=adb('logcat','-d','-v','brief','*:W',timeout=30)
         terms=['ENOSPC','No space left','FATAL EXCEPTION','OutOfMemory','Permission Denial','FFmpegKit','MediaMuxer','remux','MediaProvider','GalleryExporter','RecForeground']
         return {word:sum(word.lower() in l.lower() for l in data.splitlines()) for word in terms}
-    env['open_first']()
+    from ui_state import click,focus_channel,curated_state
+    from labui import launch,clear_playback_intros
+    # REC has a separate native download and is itself the action under test; standalone optical
+    # capture is allowed to fail without concealing the observed REC state or the public MP4.
+    dbpath='/data/user/0/'+pkg+'/app_flutter/tv_king.db'
+    env['reset']()
+    deadline=now()+65
+    while now()<deadline and not cmd('sh','-c',"'test -s "+dbpath+" && echo yes'"):time.sleep(.2)
+    time.sleep(1);adb('shell','am','force-stop',pkg);adb('shell','/data/local/tmp/seven-seed-video',dbpath,'8')
+    uid=adb('shell','stat','-c','%u',dbpath);assert uid.isdigit() and int(uid)>=10000
+    adb('shell',f'chown {uid}:{uid} {dbpath}*');launch()
+    try:focus_channel()
+    except TimeoutError:
+        from labui import open_fixture_group
+        click(open_fixture_group('LABGROUP000',r'LAB00000A'))
+    clear_playback_intros(4)
+    try:first=env['optical']('A',now(),12)
+    except Exception as ex:first={'observed':False,'error':type(ex).__name__}
+    emit('rec-independent-phone',optical=first)
+    def target(pattern):
+        for _ in range(5):
+            try:return control(pattern)
+            except (TimeoutError,subprocess.TimeoutExpired):
+                clear_playback_intros(1)
+                try:
+                    from ui_state import candidate
+                    x=candidate(r'(?im)^Lab00000A$',1);click(x)
+                except TimeoutError:pass
+        emit('rec-controls-missing',ui=curated_state())
+        raise TimeoutError('REC control unavailable after user route')
+
     before=public();created={}
     for requested in ((8,12,600) if os.getenv('SEVEN_REC_SERIES')=='1' else (600,)):
         state('before-'+str(requested),now())
-        tap(control(r"(?im)^\s*REC\s*$"));start=now();control(stop)
+        click(target(r"(?im)^\s*REC\s*$"));start=now();target(stop)
         emit('rec-action',action='start-confirmed',requested_s=requested,confirmation_ms=round(1000*(now()-start)))
         next_sample=start
         while now()<start+requested:
             if now()>=next_sample:
                 state('recording-'+str(requested),start);next_sample+=30
             time.sleep(max(0,min(.25,start+requested-now())))
-        button=control(stop);tap(button);end=now()
+        button=target(stop);click(button);end=now()
         emit('rec-action',action='stop-touched',requested_s=requested,wall_s=round(end-start,3))
         added=set();deadline=end+(330 if requested==600 else 120);next_sample=end
         while now()<deadline:
