@@ -1,7 +1,7 @@
 name: 7 MOTION LAB · navigation, Direct 90 min et REC du fichier signé 0.4.9
 'on':
   push:
-    branches: [qa/7motion-mobile-navigation-049-20261128]
+    branches: [qa/7motion-mobile-audio049-20261128]
 permissions:
   actions: read
   contents: read
@@ -14,26 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {api: 35, suite: smoke}
-          - {api: 25, suite: smoke}
-          - {api: 35, suite: startup-fresh}
-          - {api: 35, suite: startup-upgrade}
-          - {api: 35, suite: startup-adverse}
-          - {api: 35, suite: pair-soak-ab}
-          - {api: 35, suite: soak}
-          - {api: 35, suite: pair-zap-ab}
-          - {api: 35, suite: pair-zap-ba}
-          - {api: 35, suite: pair-scroll-ab}
-          - {api: 35, suite: pair-scroll-ba}
-          - {api: 35, suite: pair-catalog-ab}
-          - {api: 35, suite: pair-cinema-ba}
-          - {api: 35, suite: rec-failures}
-          - {api: 35, suite: rec}
-          - {api: 35, suite: cycles}
-          - {api: 35, suite: lifecycle}
-          - {api: 35, suite: keyboard}
-          - {api: 35, suite: cast}
-          - {api: 35, suite: vpn}
+          - {api: 35, suite: input-comparison}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -82,8 +63,14 @@ jobs:
             before="$RUNNER_TEMP/pair/baseline.apk"
           fi
           case "$SUITE" in
-            smoke|lifecycle|cycles|rec|soak|pair-soak-*|pair-zap-*|pair-scroll-*) export SEVEN_SEED_VIDEO=1;;
+            input-comparison|smoke|lifecycle|cycles|rec|soak|pair-soak-*|pair-zap-*|pair-scroll-*) export SEVEN_SEED_VIDEO=1;;
           esac
+          driver="$RUNNER_TEMP/scrcpy-v3.3.4"
+          mkdir -p "$driver"
+          curl -fsSL --retry 4 --retry-all-errors https://github.com/Genymobile/scrcpy/releases/download/v3.3.4/scrcpy-linux-x86_64-v3.3.4.tar.gz -o "$driver/archive.tgz"
+          echo "0305d98c06178c67e12427bbf340c436d0d58c9e2a39bf9ffbbf8f54d7ef95a5  $driver/archive.tgz" | sha256sum --check
+          tar -xzf "$driver/archive.tgz" --strip-components=1 -C "$driver"
+          export SEVEN_SCRCPY="$driver/scrcpy"
           export PYTHONUNBUFFERED=1 SEVEN_FIXTURE_CACHE="$RUNNER_TEMP/7motion-shared-clips"
           case "$SUITE" in
             *soak*|*zap*|*scroll*|rec|smoke|cycles) ;;

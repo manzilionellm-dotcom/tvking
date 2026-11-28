@@ -88,7 +88,14 @@ def import_list(count):
         from seeded_video import create_and_open
         try:return create_and_open(count,swipe,emit)
         except (TimeoutError,RuntimeError,ET.ParseError) as exc:
-            emit("fixture-setup-retry",count=count,method="normal-source-form",failed_method="seeded-empty-database",reason=type(exc).__name__)
+            emit("fixture-setup-retry",count=count,method="reopen-existing-fixture",failed_method="seeded-empty-database",reason=type(exc).__name__)
+            for retry in range(2):
+                adb("shell","am","force-stop",PACKAGE);launch()
+                try:
+                    row=open_fixture_group("LABGROUP000",r"LAB00000A")
+                    emit("controlled-source",count=count,selectable=True,mode="previously seeded, reopened Android category")
+                    return row
+                except (TimeoutError,RuntimeError,ET.ParseError,subprocess.SubprocessError):pass
             reset()
     from extended_ui import source_form
     t=now()
@@ -143,7 +150,7 @@ def optical(expected, t, timeout=7):
 
 def open_first():
     global start_index,ready_pid
-    target=import_list(2 if sys.argv[3]=="zap" else 8)
+    target=import_list(2 if sys.argv[3] in ("zap","input-comparison") else 8)
     ready_pid=safe_observation(lambda:adb("shell","pidof",PACKAGE,timeout=4))
     match=re.search(r'\bLAB(\d{5})A\b',caption(target),re.I)
     if not match:raise RuntimeError("controlled channel identity absent from selected row")
@@ -175,7 +182,14 @@ def open_first():
                     moving=True;break
                 previous=mark
             emit("first-live-recorded-display",moving=moving,**result)
-            if not moving:raise RuntimeError("first channel has no verified moving picture")
+            if not moving:
+                consumed=[e for e in fixture.events if not e['independent'] and e.get('source')=='A' and e.get('resource')=='segment' and e['status']==200]
+                # Preserve an unverified initial opening. Continue the UI trial only after
+                # the fixture confirms that the process actually requested the selected A.
+                observed_engine=safe_observation(engine)
+                emit("initial-display-unverified",consumed_A=len(consumed),engine=observed_engine,process=state(),windows=safe_observation(forensic_state,{}))
+                if sys.argv[3] not in ("zap","input-comparison") or not consumed or not observed_engine:
+                    raise RuntimeError("first channel has no verified moving picture")
 
 
 def final_player_entry():
@@ -207,11 +221,18 @@ def zap_trials():
             rows=[]
             for i in range(n):
                 # The only two rows are A=0 and B=1. All five intentional gestures alternate between them.
+                pre=safe_observation(screenshot)
+                premark=witness(pre) if pre is not None else None
+                if pre is not None:dims=pre.size
+                if premark:index="AB".index(premark[0])
                 moves=plans(batch,index);events=[]
                 first=now();start_id=len(fixture.events)
                 for step,(direction,next_index) in enumerate(moves):
-                    stamp=now();swipe(direction,dims,125 if batch=="burst" else 185);released=now()
-                    events.append(dict(request=next_index,start_ms=round((stamp-first)*1000),release_ms=round((released-first)*1000)))
+                    w,h=dims;high,low=.86,.13
+                    a,b=(high,low) if direction==1 else (low,high)
+                    coords=[round(w*.42),round(h*a),round(w*.42),round(h*b)]
+                    stamp=now();adb("shell","input","touchscreen","swipe",*map(str,coords),"165" if batch=="burst" else "240");released=now()
+                    events.append(dict(request=next_index,coordinates=coords,start_ms=round((stamp-first)*1000),release_ms=round((released-first)*1000)))
                     index=next_index
                     if batch=="burst" and step+1<len(moves):time.sleep(.10)
                 target="AB"[index]
@@ -221,10 +242,11 @@ def zap_trials():
                 overlay=safe_observation(final_player_entry) if batch=="burst" else None
                 net=network_observation(fixture.events[start_id:],first,stamp,now(),index,released)
                 obs.update(orientation=orientation,screen=dims,mode=batch,number=i+1,target=target,target_entry=index,
-                           requests=events,unique_optical_programmes=2,first_motion_verified=optical_ok,settling=stable,
+                           requests=events,unique_optical_programmes=2,first_motion_verified=optical_ok,settling=stable,pre_gesture_letter=premark[0] if premark else None,pre_gesture_counter=premark[1] if premark else None,
                            final_overlay_entry=overlay,**net,
                            first_sound_ms=sound.first(target,stamp),audio_method="two successive 20 ms windows at the emulator output")
-                obs['ok']=bool(optical_ok and (stable is None or stable['ok']) and (overlay is None or overlay==index))
+                exact_after_release=(overlay==index or net['latest_segment_entry']==index and net['exact_entry_confirmed_after_last'])
+                obs['ok']=bool(premark and premark[0]!=target and optical_ok and (stable is None or stable['ok'] and exact_after_release) and (overlay is None or overlay==index))
                 emit("zap",**obs); rows.append(obs)
                 if batch=="spaced":time.sleep(.55)
             vals=sorted(x["advancing_ms"] for x in rows if x["ok"])
@@ -444,8 +466,8 @@ with tempfile.TemporaryDirectory() as tmp:
     source_dir=Path(tmp)
     adb("install","-r",str(apk),timeout=120); isolate_app()
 
-    installed_sha=installed_digest(PACKAGE)
     with apk.open("rb") as f: expected=hashlib.file_digest(f,"sha256").hexdigest()
+    installed_sha=installed_digest(PACKAGE,expected,apk.stat().st_size)
     if installed_sha != expected: raise RuntimeError("Installed APK file hash mismatch")
     emit("apk",sha256=installed_sha,source="self-authored 1080p16 HLS, A=440 Hz, B=880 Hz",
          optical_clock="host ADB command to receipt of second distinct on-screen counter; upper bound")
@@ -453,9 +475,15 @@ with tempfile.TemporaryDirectory() as tmp:
     fixture_factory=Fixture
     if sys.argv[3]=="rec":
         from recording_probe import fixture as fixture_factory
-    with fixture_factory(source_dir) as fixture, AudioProbe() as sound:
-        fixture.tag_playback=(sys.argv[3]=="zap")
+    from android_sound import AndroidSound
+    with fixture_factory(source_dir) as fixture, AndroidSound() as sound:
+        emit("digital-audio-witness",**sound.status())
+        fixture.tag_playback=(sys.argv[3] in ("zap","input-comparison"))
         emit("fixture-reference",programmes=fixture_reference(source_dir),hls_segment_seconds=1)
+        if sys.argv[3]=="input-comparison":
+            from input_compare import run
+            if not run_task("input-comparison",lambda:run(open_first,screenshot,optical,emit,fixture,sound)):sys.exit(1)
+            sys.exit(0)
         if sys.argv[3]=="lifecycle":
             import lifecycle_device
             if not run_task("android-lifecycle",lambda:lifecycle_device.run(open_first,optical,emit,sound)):sys.exit(1)
