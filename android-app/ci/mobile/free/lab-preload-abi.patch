@@ -1,0 +1,108 @@
+--- a/packages/novatube_video/android/build.gradle
++++ b/packages/novatube_video/android/build.gradle
+@@ -46,11 +46,11 @@
+     // (matériel) et rend directement sur la Surface de la SurfaceView.
+     // Version récente (1.5.x) : meilleure latence de démarrage + corrections
+     // de robustesse réseau.
+-    implementation "androidx.media3:media3-exoplayer:1.5.1"
+-    implementation "androidx.media3:media3-exoplayer-hls:1.5.1"
++    implementation "androidx.media3:media3-exoplayer:1.8.0"
++    implementation "androidx.media3:media3-exoplayer-hls:1.8.0"
+     // Traitement de VRAIES trames : Contrast passe par le processeur OpenGL
+     // Media3, puis rend dans la même SurfaceView. Version identique au lecteur.
+-    implementation "androidx.media3:media3-effect:1.5.1"
++    implementation "androidx.media3:media3-effect:1.8.0"
+ 
+     // Le test instrumenté capture la SurfaceView : une préférence booléenne
+     // seule ne prouverait pas que les pixels de la vidéo sont modifiés.
+@@ -68,7 +68,7 @@
+     // du HE-AAC, très utilisé par les chaînes IPTV → son étouffé, mono, « vieille
+     // radio ». FFmpeg décode le HE-AAC complet. Il décode aussi AC-3 / DTS / MP2
+     // quand la box n'a pas ces décodeurs (sinon piste muette ou piste de repli).
+-    // Version 1.5.0 = même branche que Media3 1.5.1 (Gradle aligne sur 1.5.1).
++    // Jellyfin garde la version audio déjà embarquée par le téléphone.
+     // SÉCURITÉ : si FFmpeg bloque une chaîne, NativeVideoView.kt revient au
+     // décodeur de la box pour le reste de la session (le son « radio » vaut
+     // mieux qu'une roue de chargement infinie, comme en v99–v101).
+--- a/packages/novatube_video/android/src/main/kotlin/com/manzilionellm/novatube_video/NativeVideoView.kt
++++ b/packages/novatube_video/android/src/main/kotlin/com/manzilionellm/novatube_video/NativeVideoView.kt
+@@ -1438,10 +1438,8 @@
+         if (manager == null && targets.isNotEmpty()) {
+             // Playback and preloading share the allocator, selection-capable
+             // media source factory and the ExoPlayer internal playback looper.
+-            manager = DefaultPreloadManager.Builder(appContext) { rank ->
+-                DefaultPreloadManager.Status(DefaultPreloadManager.Status.STAGE_LOADED_FOR_DURATION_MS,
+-                    if (rank == 0) 1600L else 650L)
+-            }.setPreloadLooper(player.playbackLooper)
++            manager = DefaultPreloadManager.Builder(appContext, FeedPreloadPolicy)
++                .setPreloadLooper(player.playbackLooper)
+                 .setMediaSourceFactory(feedSourceFactory)
+                 .setLoadControl(feedLoadControl)
+                 .build()
+@@ -4260,10 +4258,6 @@
+     private var fed = false
+     private var afterSeek = false
+ 
+-    // Vrai seulement PENDANT le traitement d'un saut : le décodeur est
+-    // recréé au lieu d'être vidé (voir HybridHdr.freshDecoderAfterSeek).
+-    private var freshDecoderForSeek = false
+-
+     override fun onCodecInitialized(
+         name: String,
+         configuration: MediaCodecAdapter.Configuration,
+@@ -4298,30 +4292,19 @@
+         // [fed] : des images sont déjà parties au décodeur, c'est donc un
+         // saut dans la lecture et pas son démarrage.
+         val seek = fed
+-        freshDecoderForSeek = seek && HybridHdr.freshDecoderAfterSeek(filter?.mode, ultraHd)
+-        try {
+-            super.onPositionReset(positionUs, joining)
+-        } finally {
+-            // Jamais au-delà de ce saut : un rattrapage de retard, plus
+-            // tard, vide le décodeur comme Media3 l'a toujours fait.
+-            freshDecoderForSeek = false
+-        }
+-        // Après super : un décodeur recréé vient de remettre ce drapeau à zéro.
++        val previous = codec
++        val fresh = previous != null && seek && HybridHdr.freshDecoderAfterSeek(filter?.mode, ultraHd)
++        // Let Media3 reset the sink and finish its own mandatory codec/DRM work first.
++        super.onPositionReset(positionUs, joining)
++        if (fresh) {
++            // Media3 may already have replaced this decoder during its reset.
++            if (codec === previous) {
++                releaseCodec()
++                maybeInitCodecOrBypass()
++            }
++            report(HybridHdrReport.FRESH_DECODER)
++        }
+         if (seek) afterSeek = true
+-    }
+-
+-    /**
+-     * Media3 appelle ceci pour vider le décodeur. Rendre « vrai » après
+-     * [releaseCodec] est son propre chemin pour les décodeurs qui ne
+-     * supportent pas d'être vidés : il en crée un neuf aussitôt.
+-     */
+-    override fun flushOrReleaseCodec(): Boolean {
+-        if (freshDecoderForSeek && codec != null) {
+-            releaseCodec()
+-            report(HybridHdrReport.FRESH_DECODER)
+-            return true
+-        }
+-        return super.flushOrReleaseCodec()
+     }
+ 
+     @Throws(ExoPlaybackException::class)
+--- /dev/null
++++ b/packages/novatube_video/android/src/main/kotlin/com/manzilionellm/novatube_video/FeedPreloadPolicy.kt
+@@ -0,0 +1,10 @@
++package com.manzilionellm.novatube_video
++
++import androidx.media3.exoplayer.source.preload.DefaultPreloadManager.PreloadStatus
++import androidx.media3.exoplayer.source.preload.TargetPreloadStatusControl
++
++/** The rank and return type must match the Media3 version packaged in the APK. */
++internal object FeedPreloadPolicy : TargetPreloadStatusControl<Int, PreloadStatus> {
++    override fun getTargetPreloadStatus(rankingData: Int): PreloadStatus =
++        PreloadStatus.specifiedRangeLoaded(if (rankingData == 0) 1600L else 650L)
++}

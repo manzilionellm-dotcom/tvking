@@ -7,8 +7,8 @@ recipe="$recipe_root/android-app/ci/mobile"
 runner_scripts="$GITHUB_WORKSPACE/candidate-recipe/android-app/ci/mobile/lab"
 delivered="$GITHUB_WORKSPACE/delivered"
 case "$variant" in
-    baseline) expected_sha=$BASE_RECIPE; version=0.4.4-lab-base; version_code=1795900010 ;;
-    candidate) expected_sha=$GITHUB_SHA; version=0.4.8-lab; version_code=1795900011 ;;
+    baseline) expected_sha=$BASE_RECIPE; version=0.4.4-lab-base; version_code=1795900012 ;;
+    candidate) expected_sha=$GITHUB_SHA; version=0.4.9-lab; version_code=1795900013 ;;
     *) exit 2 ;;
 esac
 test "$(git -C "$recipe_root" rev-parse HEAD)" = "$expected_sha"
@@ -48,6 +48,9 @@ if grep -Fxq 'application-debuggable' "$delivered/$variant-badging.txt"; then ex
 keytool -exportcert -alias androiddebugkey -keystore "$RUNNER_TEMP/7motion-qa.jks" \
     -storepass android -file "$RUNNER_TEMP/current-lab-cert.der"
 cmp "$RUNNER_TEMP/current-lab-cert.der" "$delivered/$variant-cert.der"
+if [[ "$variant" == candidate ]]; then
+    python3 "$runner_scripts/verify-preload.py" "$apk" > "$delivered/$variant-preload-abi.json"
+fi
 bash "$recipe/verify_work_database.sh" "$apk" --if-present
 python3 "$recipe/free/verify_qa_ads.py" "$apk" "$tools/aapt2"
 python3 "$runner_scripts/verify-native.py" "$apk" "$recipe/novatube_video/production-native-sha256.json" \
