@@ -16,7 +16,7 @@ from pathlib import Path
 from PIL import Image
 
 from audio_probe import AudioProbe
-from labui import fields, enter, postpone_optimizer, permit_cellular
+from labui import clear_playback_intros,choose,set_field,fields, enter, postpone_optimizer, permit_cellular
 from screen_audit import snapshot,forensic_state
 from labui import safe_screen, PACKAGE, adb, isolate_app, launch, locate, press, tap, tree
 from media_fixture import BASE, PORT, Fixture, witness
@@ -60,6 +60,7 @@ def reset():
     isolate_app()
     subprocess.run(["adb","shell","pm","set-permission-flags",PACKAGE,
                     "android.permission.POST_NOTIFICATIONS","user-set","user-fixed"],capture_output=True)
+    subprocess.run(["adb","shell","pm","grant",PACKAGE,"android.permission.POST_NOTIFICATIONS"],capture_output=True)
     launch()
 
 
@@ -68,10 +69,10 @@ def import_list(count):
     if os.environ.get("SEVEN_SEED_VIDEO")=="1":
         from seeded_video import create_and_open
         return create_and_open(count,swipe,emit)
-    press(r"Add an M3U list|Ajouter une liste M3U",35)
-    enter(fields()[0],f"{BASE}/catalog/{count}.m3u")
+    choose(r"Add an M3U list|Ajouter une liste M3U",50)
+    set_field(fields()[0],f"{BASE}/catalog/{count}.m3u")
     button = scroll_find(r"Load my channels|Charger mes cha", 3)
-    t = now(); tap(button)
+    t = now(); choose(r"Load my channels|Charger mes cha",5)
     # Wait for the download before scrolling the home view, or a swipe can dismiss the dialog.
     deadline = t+180
     while not any(e['source']==f'catalog-{count}' and e['t']>=t for e in fixture.events):
@@ -114,7 +115,7 @@ def optical(expected, t, timeout=7):
 def open_first():
     target=import_list(8)
     start=now(); tap(target)
-    allowed=permit_cellular(1.0)
+    allowed=clear_playback_intros(3.0)
     emit("cellular-dialog",shown=allowed)
     obs=optical("A",start,25); emit("first-live",**obs,engine=engine(),tone_at_output=sound.first("A",start))
     if not obs["ok"]: raise RuntimeError("first channel has no verified moving picture")

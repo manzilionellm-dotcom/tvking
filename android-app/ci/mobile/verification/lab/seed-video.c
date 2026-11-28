@@ -16,7 +16,7 @@ int main(int argc,char **argv) {
        sqlite3_step(guard)!=SQLITE_ROW || sqlite3_column_int(guard,0)!=0) return 6;
     sqlite3_finalize(guard);
     char *sql=sqlite3_mprintf(
-      "BEGIN IMMEDIATE;INSERT INTO playlists(id,name,type,m3u_url,epg_url,channel_count,created_at,is_active) VALUES(7123,'7 MOTION LAB','m3u','http://127.0.0.1:18749/catalog/%d.m3u','http://127.0.0.1:18749/guide.xml',%d,1795600000000,1);"
+      "BEGIN IMMEDIATE;INSERT INTO playlists(id,name,type,m3u_url,epg_url,channel_count,created_at,last_synced_at,is_active) VALUES(7123,'7 MOTION LAB','m3u','http://127.0.0.1:18749/catalog/%d.m3u','http://127.0.0.1:18749/guide.xml',%d,1795600000000,CAST(strftime('%%s','now') AS INTEGER)*1000,1);"
       "WITH RECURSIVE nums(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM nums WHERE i+1<%d) "
       "INSERT INTO channels(playlist_id,external_id,name,category,stream_url,logo_url,is_live,epg_channel_id) "
       "SELECT 7123,printf('LAB%%05d@p7123',i),"

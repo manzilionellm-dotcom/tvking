@@ -2,7 +2,7 @@
 import concurrent.futures,hashlib,http.server,json,math,re,statistics,subprocess,sys,threading,time
 from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
-from labui import fields, enter, postpone_optimizer, PACKAGE,adb,isolate_app,launch,locate,press,tap,tree
+from labui import choose,set_field,fields, enter, postpone_optimizer, PACKAGE,adb,isolate_app,launch,locate,press,tap,tree
 from screen_audit import snapshot
 clock=time.monotonic
 port=18773
@@ -53,12 +53,12 @@ def find_group():
 def sample(mode,n,k,server):
     entries(server,n);adb('shell','pm','clear',PACKAGE);isolate_app()
     adb('shell','pm','set-permission-flags',PACKAGE,'android.permission.POST_NOTIFICATIONS','user-set','user-fixed')
-    launch();press(r'Add an M3U list|Ajouter une liste M3U',35)
-    if mode=='xtream':press('^Xtream$',6)
+    launch();choose(r'Add an M3U list|Ajouter une liste M3U',50)
+    if mode=='xtream':choose('^Xtream$',12)
     for i,value in enumerate(([host+'/list.m3u'] if mode=='m3u' else [host,'fixture','fixture'])):
-        enter(fields(i+1)[i],value)
+        set_field(fields(i+1)[i],value)
     button=locate(r"Load my channels|Charger mes cha",8)
-    start=clock();tap(button)
+    start=clock();choose(r"Load my channels|Charger mes cha",8)
     done=threading.Event();obs={}
     def observe():
         while not done.is_set():

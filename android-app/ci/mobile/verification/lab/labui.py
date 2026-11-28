@@ -2,6 +2,7 @@
 import re
 import os
 import socket
+import json
 import subprocess
 import time
 from xml.etree import ElementTree as ET
@@ -19,6 +20,7 @@ def tree():
         for _ in range(3):
             try:
                 with socket.create_connection(("127.0.0.1",18431),2) as sock:
+                    sock.sendall(b"SNAPSHOT\n")
                     with sock.makefile("rb") as raw:
                         return ET.parse(raw).getroot()
             except (OSError,ET.ParseError):
@@ -148,3 +150,42 @@ def postpone_optimizer():
                 return True
     except (ET.ParseError,subprocess.SubprocessError): pass
     return False
+
+def accessibility(node,op,content=""):
+    if os.environ.get("SEVEN_ACCESSIBILITY")!="1":return False
+    l,t,r,b=map(int,re.findall(r"-?[0-9]+",node.get("bounds")))
+    msg=dict(op=op,content=content,pkg=node.get("package"),widget=node.get("class"),x=(l+r)//2,y=(t+b)//2,
+             label="" if op=="set" else (node.get("text") or node.get("content-desc") or ""))
+    try:
+        with socket.create_connection(("127.0.0.1",18431),3) as sock:
+            sock.sendall((json.dumps(msg)+"\n").encode());return sock.recv(4)==b"OK"
+    except OSError:return False
+
+def choose(pattern,timeout=12):
+    node=locate(pattern,timeout)
+    if not accessibility(node,"click"):tap(node)
+
+def set_field(node,content):
+    if not accessibility(node,"set",content):
+        enter(node,content)
+    deadline=time.monotonic()+2
+    while time.monotonic()<deadline:
+        if any(content in label(n) for n in tree().iter("node") if n.get("class")=="android.widget.EditText"):
+            return
+        time.sleep(.1)
+    if not node.get("password")=="true":
+        raise RuntimeError("Source entry was not confirmed in the Android field")
+
+def clear_playback_intros(timeout=4):
+    stop=time.monotonic()+timeout; handled=[]
+    while time.monotonic()<stop:
+        try:
+            nodes=list(tree().iter("node"))
+            if any("Viewing full screen" in label(n) for n in nodes):
+                n=next((n for n in nodes if label(n).strip().lower()=="got it"),None)
+                if n is not None:tap(n);handled.append("android-fullscreen-education");time.sleep(.22)
+            if any(re.search(r"Cellular data|Donn.es mobiles",label(n),re.I) for n in nodes):
+                permit_cellular(.85);handled.append("mobile-data-consent")
+        except (ET.ParseError,TimeoutError):pass
+        time.sleep(.12)
+    return handled

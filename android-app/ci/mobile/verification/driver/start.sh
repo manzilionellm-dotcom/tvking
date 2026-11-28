@@ -23,6 +23,7 @@ from xml.etree.ElementTree import parse
 for _ in range(100):
     try:
         with socket.create_connection(("127.0.0.1",18431),2) as s:
+            s.sendall(b"SNAPSHOT\n")
             if parse(s.makefile("rb")).getroot().tag=="hierarchy": break
     except Exception: pass
     time.sleep(.1)

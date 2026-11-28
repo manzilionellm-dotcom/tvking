@@ -11,6 +11,9 @@ import android.os.Bundle;
 import android.util.Xml;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.OutputStream;
+import java.io.InputStreamReader;
+import java.io.BufferedReader;
+import org.json.JSONObject;
 import java.nio.charset.StandardCharsets;
 import org.xmlpull.v1.XmlSerializer;
 
@@ -27,6 +30,23 @@ public final class UiSnapshot extends Instrumentation {
         try (LocalServerSocket server = new LocalServerSocket("seven_motion_qa_tree")) {
             for (;;) {
                 try (LocalSocket client = server.accept()) {
+                    String request=new BufferedReader(new InputStreamReader(client.getInputStream(),StandardCharsets.UTF_8)).readLine();
+                    if (request!=null && request.startsWith("{")) {
+                        JSONObject action=new JSONObject(request);
+                        boolean ok=false;
+                        for(AccessibilityWindowInfo window: automation.getWindows()) {
+                            AccessibilityNodeInfo node=window.getRoot();
+                            if(node!=null) {
+                                ok=act(node,action);
+                                node.recycle();
+                                if(ok)break;
+                            }
+                        }
+                        OutputStream reply=client.getOutputStream();
+                        reply.write((ok?"OK":"NO").getBytes(StandardCharsets.UTF_8));
+                        reply.flush();
+                        continue;
+                    }
                     AccessibilityNodeInfo root = automation.getRootInActiveWindow();
                     try (OutputStream stream = client.getOutputStream()) {
                         XmlSerializer xml = Xml.newSerializer();
@@ -52,6 +72,31 @@ public final class UiSnapshot extends Instrumentation {
                 }
             }
         } catch (Exception stop) { finish(1,new Bundle()); }
+    }
+
+    private static boolean act(AccessibilityNodeInfo n, JSONObject request) throws Exception {
+        Rect b=new Rect(); n.getBoundsInScreen(b);
+        String op=request.getString("op");
+        boolean same=n.isVisibleToUser() && n.isEnabled() && value(n.getPackageName()).equals(request.getString("pkg"))
+            && value(n.getClassName()).equals(request.getString("widget"));
+        if(same && request.optString("label").length()>0)
+            same=value(n.getText()).equals(request.getString("label")) || value(n.getContentDescription()).equals(request.getString("label"));
+        if(same && request.optString("label").length()==0)
+            same=b.contains(request.getInt("x"),request.getInt("y"));
+        if(same) {
+            if (op.equals("set")) {
+                Bundle args=new Bundle();
+                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,request.getString("content"));
+                if(n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args))return true;
+            } else if(n.performAction(AccessibilityNodeInfo.ACTION_CLICK))return true;
+        }
+        for(int i=0;i<n.getChildCount();i++) {
+            AccessibilityNodeInfo child=n.getChild(i);if(child==null)continue;
+            boolean handled=act(child,request);
+            child.recycle();
+            if(handled)return true;
+        }
+        return false;
     }
 
     private static String value(CharSequence text) {
