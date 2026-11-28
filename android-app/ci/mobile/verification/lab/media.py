@@ -322,7 +322,8 @@ def independent(stop, records):
 
 def engine():
     # Read only the explicitly emitted engine label; logs can also hold private data.
-    log=adb("logcat","-d","-t","2000","-s","flutter:I","ExoPlayerImpl:I",timeout=6)
+    if not ready_pid or not ready_pid.isdecimal():return None
+    log=adb("logcat","-d","-t","2000","--pid="+ready_pid,"-s","flutter:I","ExoPlayerImpl:I",timeout=6)
     candidates=re.findall(r'Moteur créé : (Media3|mpv)',log)
     return candidates[-1] if candidates else ("Media3 initialization in process logs" if "ExoPlayerImpl: Init" in log else None)
 
