@@ -12,26 +12,26 @@ jobs:
     timeout-minutes: 12
     env:
       GH_TOKEN: ${{ github.token }}
-      LAB_BUILD: '46095717223'
-      LAB_SOURCE: daba06b196754e4fff9dbfd8a454bd804b752be6
-      LAB_CHECK: '46095766247'
-      LAB_RIGHTS: '46095717245'
-      LAB_TAG: zuno-lab-119-daba06b19675-46095717223
-      LAB_DIGEST: ef566b3405666f6692feae771652537f6f1ee7bca760244f92bf2594a5ba51ab
+      LAB_BUILD: '46166695527'
+      LAB_SOURCE: f7b26a034296448b45d3c07b1a4b651058563610
+      LAB_TAG: zuno-lab-119-f7b26a034296-46166695527
+      LAB_DIGEST: ccd4190cac7576bcf8098fc3710670f6e47fa7d5b7372f21d1cb81683f773c92
     steps:
       - name: Attester les constructeurs, droits, appareils et SHA indépendamment
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = manzilionellm-dotcom/tvking
           test "$GITHUB_REF" = refs/heads/lab/zuno-119-qualification-20261128
-          for run in "$LAB_BUILD" "$LAB_RIGHTS"; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e --arg s "$LAB_SOURCE" '.head_sha==$s and .conclusion=="success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LAB_BUILD" |
+            jq -e --arg sha "$LAB_SOURCE" '.head_sha==$sha and .path==".github/workflows/zuno-lab-build.yml" and .head_branch=="lab/zuno-119-qualification-20261128"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LAB_BUILD/jobs?per_page=100" > jobs.json
+          for job in 'build' 'regressions' 'guide-rights / guide' 'internal-apk / exact' 'internal-apk / journal' \
+            'internal-apk / launch (phone, system-images;android-30;google_apis;x86_64)' \
+            'internal-apk / launch (tv, system-images;android-36;android-tv;x86_64)'; do
+            jq -e --arg job "$job" '[.jobs[]|select(.name==$job)] | length==1 and .[0].conclusion=="success"' jobs.json
           done
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LAB_CHECK" | jq -e '.path==".github/workflows/zuno-lab-delivery.yml" and .head_branch=="lab/zuno-119-qualification-20261128"'
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LAB_CHECK/jobs" > jobs.json
-          jq -e '[.jobs[]|select(.name=="exact" or .name=="journal" or (.name|startswith("launch (")))] | (length==4 and all(.conclusion=="success"))' jobs.json
           for kind in tv phone; do
-            gh run download "$LAB_CHECK" -R "$GITHUB_REPOSITORY" -n "zuno-lab-$kind-preuves" -D "$kind"
+            gh run download "$LAB_BUILD" -R "$GITHUB_REPOSITORY" -n "zuno-lab-$kind-preuves" -D "$kind"
             test "$(cat "$kind/installed.before")" = "$LAB_DIGEST"
             cmp "$kind/installed.before" "$kind/installed.after"
           done
@@ -52,7 +52,7 @@ jobs:
           gh api "repos/$repo/compare/$LAB_SOURCE...$tag_sha" | jq -e '.status=="ahead" or .status=="identical"'
           if ! gh release view "$LAB_TAG" -R "$repo" >/dev/null 2>&1; then
             echo "Création de la préversion sur le tag contrôlé"
-            gh release create "$LAB_TAG" --verify-tag --prerelease --latest=false -R "$repo" --title "ZUNO LAB 119 — essai téléphone et TV" --notes "Préversion d’essai uniquement. Source de l’APK $LAB_SOURCE, constructeur $LAB_BUILD, paquet com.sevenmotion.tv.seven_tv.lab. Clé LAB propre à cette compilation. Le panel intégré utilise la boucle locale du banc. Installation personnelle des listes disponible."
+            gh release create "$LAB_TAG" --verify-tag --prerelease --latest=false -R "$repo" --title "ZUNO LAB 119 — zapping et import progressif" --notes "Essai interne sur TV et téléphone. Un ANR a été consigné sur la TV émulée lors des retours HOME. La rapidité du zapping reste à qualifier. Source de l’APK $LAB_SOURCE, constructeur $LAB_BUILD, paquet com.sevenmotion.tv.seven_tv.lab. Clé LAB propre à cette compilation. Le panel intégré utilise la boucle locale du banc. Installation personnelle des listes disponible."
           fi
           gh api "repos/$repo/releases/tags/$LAB_TAG" > release.json
           jq -e --arg tag "$LAB_TAG" '.tag_name==$tag and .prerelease and (.draft|not)' release.json
