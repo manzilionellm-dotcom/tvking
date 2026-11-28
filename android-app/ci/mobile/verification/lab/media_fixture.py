@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from PIL import Image
 
@@ -115,7 +115,7 @@ class Fixture:
                             if count==6000 and index>=5000:
                                 group=f"Movies LAB{(index-5000)//30:03}"
                                 title=f"Lab Film {index-5000:04}"
-                                address=f"{BASE}/movie/{channel}.mp4"
+                                address=f"{BASE}/movie/{channel}.mp4?entry={index}"
                             else:
                                 group=f"LABGROUP{index//(35 if count==6000 else 100):03}"
                                 title=f"LAB{index:05}{channel}"
@@ -155,7 +155,15 @@ class Fixture:
                         if send_body: self.wfile.write(data)
                     except (BrokenPipeError, ConnectionResetError):
                         return
-                    owner.events.append({"t":started,"end":time.monotonic(),"source":name,"status":status,
+                    # Catalogue fixture identifiers only. Never retain raw query strings.
+                    query=parse_qs(urlsplit(self.path).query)
+                    index=query.get("entry",[""])[0]
+                    event_meta={}
+                    if index.isdigit() and 0<=int(index)<6000:
+                        event_meta["lab_entry"]=int(index)
+                    if name=="logo":
+                        event_meta["lab_logo_index"]=int(path.rsplit("/",1)[-1].split(".")[0])
+                    owner.events.append({**event_meta,"t":started,"end":time.monotonic(),"source":name,"status":status,
                                          "kind":"playlist" if kind.endswith("mpegurl") else "segment",
                                          "independent":self.headers.get("User-Agent","").startswith("Independent7Motion")})
             self.server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT),Handler)

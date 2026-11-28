@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 from PIL import Image
-from labui import fields, PACKAGE, adb, isolate_app, label, launch, locate, press, tap, tree
+from labui import open_fixture_group, clear_playback_intros, PACKAGE, adb, isolate_app, label, launch, locate, press, tap, tree
 from media_fixture import witness
 
 now=time.monotonic
@@ -123,8 +123,8 @@ class Log:
     def try_stage(self,stage,fn):
         try:fn();return True
         except Exception as exc:
-            from screen_audit import snapshot as safe_tree
-            self.emit(stage,ok=False,error=type(exc).__name__,ui=safe_tree(),
+            from screen_audit import snapshot as safe_tree,forensic_state
+            self.emit(stage,ok=False,error=type(exc).__name__,ui=safe_tree(),windows=forensic_state(),
                       detail=str(exc) if isinstance(exc,TimeoutError) else None)
             return False
 

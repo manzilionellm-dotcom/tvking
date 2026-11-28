@@ -16,7 +16,7 @@ from pathlib import Path
 from PIL import Image
 
 from audio_probe import AudioProbe
-from labui import clear_playback_intros,choose,set_field,fields, enter, postpone_optimizer, permit_cellular
+from labui import open_fixture_group,hit_visible,clear_playback_intros,choose,set_field,fields, enter, postpone_optimizer, permit_cellular
 from screen_audit import snapshot,forensic_state
 from labui import safe_screen, PACKAGE, adb, isolate_app, launch, locate, press, tap, tree
 from media_fixture import BASE, PORT, Fixture, witness
@@ -84,8 +84,7 @@ def import_list(count):
             group=scroll_find(r"LABGROUP000",1); break
         except TimeoutError: pass
     else: raise TimeoutError("imported group unavailable")
-    tgroup=now(); tap(group)
-    first=locate(r"LAB00000A",18); selectable=now()
+    tgroup=now(); first=open_fixture_group("LABGROUP000",r"LAB00000A"); selectable=now()
     req=next(e for e in fixture.events if e['source']==f'catalog-{count}' and e['t']>=t)
     emit("M3U", count=count, request_ms=round(1000*(req['t']-t)), server_write_ms=round(1000*(req['end']-req['t'])),
          group_observed_ms=round(1000*(tgroup-t)), first_selectable_ms=round(1000*(selectable-t)),
@@ -114,7 +113,7 @@ def optical(expected, t, timeout=7):
 
 def open_first():
     target=import_list(8)
-    start=now(); tap(target)
+    start=now(); hit_visible(target,dock=True)
     allowed=clear_playback_intros(3.0)
     emit("cellular-dialog",shown=allowed)
     obs=optical("A",start,25); emit("first-live",**obs,engine=engine(),tone_at_output=sound.first("A",start))
@@ -198,7 +197,7 @@ def recordings():
             rec_control(r"^STOP$|^Arrêter$")  # Confirmation that the UI entered the recording state.
             started=now()
             while now()-started<duration: time.sleep(min(1.,duration-(now()-started)) if now()-started<duration else 0)
-            tap(rec_control(r"^STOP$|^Arrêter$"))
+            tap(rec_control(r"(?im)^\s*(?:STOP|Arrêter|REC\s*·\s*(?:tap to stop|appuie pour arrêter))\s*$"))
             deadline=now()+35; added=set()
             while now()<deadline and not added:
                 added=public_mp4()-existing
@@ -332,15 +331,15 @@ with tempfile.TemporaryDirectory() as tmp:
             if not result["ok"]: raise SystemExit(1)
             sys.exit(0)
         if len(sys.argv)>3 and sys.argv[3]=="scroll":
-            import scroll
+            import scroll_perfetto as scroll
             def shelves():
                 import_list(6000)
-                scroll.measure("chains",emit)
+                scroll.measure("chains",emit,fixture,out)
                 if witness(screenshot()):
                     emit("scroll-unexpected-playback",shelf="chains")
                 adb("shell","input","keyevent","KEYCODE_BACK")
                 locate("LABGROUP",12)
-                scroll.measure("categories",emit)
+                scroll.measure("categories",emit,fixture,out)
                 # Retourner au haut du catalogue pour ouvrir le rayon Cinéma.
                 for _ in range(12):
                     try:
@@ -349,7 +348,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 else: raise TimeoutError("Movies shelf unavailable")
                 tap(movies)
                 locate(r"Lab Film",20)
-                scroll.measure("movie-posters",emit)
+                scroll.measure("movie-posters",emit,fixture,out)
                 node=scroll_find("Lab Film",4)
                 before=now();tap(node)
                 try:

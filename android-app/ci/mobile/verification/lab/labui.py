@@ -71,7 +71,9 @@ def launch():
 
 def isolate_app():
     lines = adb("shell", "cmd", "package", "list", "packages", "-U", PACKAGE)
-    uid = re.search(r"^package:"+re.escape(PACKAGE)+r" uid:([0-9]+)$", lines, re.M)[1]
+    known = re.search(r"^package:"+re.escape(PACKAGE)+r" uid:([0-9]+)$", lines, re.M)
+    uid = known[1] if known else adb("shell","stat","-c","%u","/data/user/0/"+PACKAGE)
+    if not uid.isdigit() or int(uid)<10000: raise ValueError("application UID not found")
     for tool in ("iptables", "ip6tables"):
         rule = ["OUTPUT", "!", "-o", "lo", "-m", "owner", "--uid-owner", uid,
                 "-j", "REJECT"]
@@ -189,3 +191,32 @@ def clear_playback_intros(timeout=4):
         except (ET.ParseError,TimeoutError):pass
         time.sleep(.12)
     return handled
+
+def hit_visible(node, dock=False):
+    left,top,right,bottom=map(int,re.findall(r"-?\d+",node.get("bounds")))
+    if dock:
+        try:
+            bars=[n for n in tree().iter("node") if n.get('package')==PACKAGE and
+                  re.fullmatch(r"(?:Sport|Search|Favorites|Favoris|Rechercher)",label(n).strip(),re.I)]
+            for bar in bars:
+                l,y,r,b=map(int,re.findall(r"-?\d+",bar.get("bounds")))
+                if b>y and b-y<350 and y>0 and bottom>y: bottom=min(bottom,y-12)
+        except ET.ParseError:pass
+    if bottom<=top+8:raise ValueError("tile fully occluded by navigation")
+    # Use an exposed part of the tile; the translucent bottom dock can cover its midpoint.
+    adb("shell","input","tap",str(left+max(8,(right-left)//3)),str(top+max(5,(bottom-top)//3)))
+
+def open_fixture_group(group,channel):
+    last=None
+    for attempt in range(7):
+        try:return locate(channel,.5)
+        except TimeoutError:pass
+        try:
+            node=locate(group,2)
+            hit_visible(node,dock=True)
+            return locate(channel,2.8)
+        except (TimeoutError,ValueError,ET.ParseError) as e:last=e
+        # Swipe within the catalogue, above both the dock and the keyboard.
+        adb("shell","input","swipe","350","1390","350","710","370")
+        time.sleep(.55)
+    raise TimeoutError("fixture category opened without a selectable first channel") from last

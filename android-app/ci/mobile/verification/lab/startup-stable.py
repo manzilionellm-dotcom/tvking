@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""Measure cold and warm home-to-touch responses of the installed Android binary."""
+import argparse
+import collections
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import statistics
+import subprocess
+import time
+from xml.etree import ElementTree as ET
+
+import labui
+
+PLAY='com.manzilionellm.tvking'
+LAB=PLAY+'.lab'
+REFERENCE={
+ '15731725b48b871519611924cff5697af0b89392d954a0fab3c63af3327a930b':'ci-0.4.0-upload-key',
+ 'a7b123ea9f8dc962c5040f929305027b2e5196cc32a678e5ef9bf8331a550376':'google-signed-0.4.0',
+}
+HOME=45
+ACK=16
+TRANSIENT=(ET.ParseError,subprocess.SubprocessError,OSError)
+M3U=re.compile(r'^(?:Add an M3U list|Ajouter une liste M3U)$',re.I|re.M)
+PERSONAL=re.compile(r'^(?:My own source|Ma source perso(?:nnelle)?)$',re.I|re.M)
+SUPPORT=re.compile(r'^(Support|Assistance)$',re.I|re.M)
+FORM=re.compile(r'M3U URL|URL M3U|load my channels|charger mes cha|Xtream server|serveur Xtream|My own source|Ma source perso',re.I)
+MESSAGE=re.compile(r'Instant message|Message instantané',re.I)
+PHONE=re.compile(r'Phone call|Appel téléphonique',re.I)
+CANCEL=re.compile(r'^(Cancel|Annuler)$',re.I|re.M)
+GROUP=re.compile(r'^Fixture Group$',re.I|re.M)
+CHANNEL=re.compile(r'^Fixture Seven A$',re.I|re.M)
+BACK_KEY='KEYCODE_BACK'
+
+
+def adb(*args,timeout=18):
+    return labui.adb(*args,timeout=timeout)
+
+
+def key(name):
+    adb('shell','input','keyevent',name)
+
+
+def pid(package):
+    p=subprocess.run(['adb','shell','pidof',package],capture_output=True,text=True,timeout=6)
+    return next(iter(re.findall(r'\b\d+\b',p.stdout)),None)
+
+
+def log_anchor():
+    value=adb('shell','date','+%s.%3N')
+    if not re.fullmatch(r'\d+\.\d{3,}',value):
+        raise RuntimeError('Android clock unavailable for scoped crash evidence')
+    return value
+
+
+def diagnostic(package,epoch,known_pid):
+    out={'pid_observed':known_pid,'pid_after_failure':pid(package)}
+    def read(*args):
+        try:return adb(*args,timeout=10)
+        except TRANSIENT:return ''
+    crash=read('logcat','-b','crash','-d','-v','epoch','-T',epoch)
+    chunks=re.split(r'(?=^[^\n]*AndroidRuntime\s*:\s*FATAL EXCEPTION:)',crash,flags=re.M)
+    for part in chunks:
+        if re.search(r'Process:\s*'+re.escape(package)+r'(?:,|\s|$)',part):
+            # No exception messages, account names, source URLs or device codes are exported.
+            out['exceptions']=re.findall(r'(?:AndroidRuntime\s*:\s*(?:Caused by:\s*)?)([\w.$]+(?:Exception|Error))\b',part)[:8]
+            out['first_stack']=re.findall(r'\bat ([\w.$<>]+\([\w.$<>:-]+\))',part)[:24]
+            break
+    events=read('logcat','-b','events','-d','-v','epoch','-T',epoch,'am_anr:I','am_crash:I','*:S')
+    package_line=re.compile(r'(?<![\w.])'+re.escape(package)+r'(?![\w.])')
+    out['anr_event']=any('am_anr' in l and package_line.search(l) for l in events.splitlines())
+    out['crash_event']=any('am_crash' in l and package_line.search(l) for l in events.splitlines())
+    native=[l for l in crash.splitlines() if package_line.search(l) and 'Fatal signal' in l]
+    if native:
+        m=re.search(r'Fatal signal (\d+) \((SIG\w+)\)',native[0])
+        if m:out['native_signal']=m[2]
+    if known_pid:
+        main=read('logcat','--pid',known_pid,'-b','main','-d','-v','epoch','-T',epoch)
+        dart=[l for l in main.splitlines() if 'Unhandled Exception' in l]
+        if dart:
+            m=re.search(r'Unhandled Exception:\s*([A-Za-z_$][\w.$]*)',dart[0])
+            if m:out['dart_first_error_class']=m[1]
+            out['dart_first_stack']=re.findall(r'#\d+\s+([A-Za-z_$][\w.$<>]+)',main)[:20]
+    history=read('shell','dumpsys','activity','exit-info',package)
+    # Supply the latest OS exit entry only if it concerns the observed PID.
+    pattern=r'timestamp=([^\n]*?)\s+pid=(\d+)[^\n]*?reason=(\d+)\s*\(([^()]*(?:\([^()]*\)[^()]*)?)\)'
+    for stamp,p,code,cause in re.findall(pattern,history):
+        if known_pid and p==known_pid:
+            out['exit_info']={'os_timestamp':stamp,'pid':p,'reason_code':int(code),'reason':cause}
+            break
+    return out
+
+
+class TrialFailure(Exception):
+    pass
+
+
+def app_nodes(root,package):
+    return [n for n in root.iter('node') if n.get('package')==package and n.get('enabled')=='true']
+
+
+def find(nodes,pattern):
+    for node in nodes:
+        if any(pattern.search(s.strip()) for s in (node.get('text',''),node.get('content-desc',''))):
+            return node
+    return None
+
+
+def state(root,package,action):
+    nodes=app_nodes(root,package)
+    edit=any(n.get('class')=='android.widget.EditText' for n in nodes)
+    form=edit and find(nodes,FORM) is not None
+    support=find(nodes,MESSAGE) is not None and find(nodes,PHONE) is not None
+    group=find(nodes,CHANNEL) is not None and find(nodes,GROUP) is None
+    target=find(nodes,{'m3u':M3U,'support':SUPPORT,'group':GROUP}[action])
+    if action=='m3u' and target is None:target=find(nodes,PERSONAL)
+    modal=form or support or group or find(nodes,CANCEL) is not None
+    if modal:target=None
+    return target,{'m3u':form,'support':support,'group':group}[action],modal,find(nodes,CANCEL)
+
+
+def poll(package,deadline,check,observation,*,monitor=False):
+    missing=0
+    while time.monotonic()<deadline:
+        if monitor:
+            p=pid(package)
+            if p:observation['last_pid']=p;missing=0
+            else:missing+=1
+            if not p and (observation.get('last_pid') or missing>=2) and time.monotonic()-observation['start']>2:
+                raise TrialFailure('process_disappeared')
+        try:
+            root=labui.tree()
+        except TRANSIENT:
+            observation['hierarchy_errors']+=1
+            time.sleep(.12)
+            continue
+        result=check(root)
+        if result is not None:return result
+        time.sleep(.07)
+    raise TrialFailure('deadline')
+
+
+def activity(package):
+    component=adb('shell','cmd','package','resolve-activity','--brief','-a','android.intent.action.MAIN',
+                  '-c','android.intent.category.LAUNCHER',package).splitlines()[-1]
+    if not component.startswith(package+'/'):raise RuntimeError('No launcher for expected package')
+    return component
+
+
+def launch(component):
+    adb('shell','am','start','-a','android.intent.action.MAIN','-c',
+        'android.intent.category.LAUNCHER','-n',component,timeout=20)
+
+
+def home_clean(package,component,action,observation,*,bring=False,seconds=17):
+    if bring:launch(component)
+    deadline=time.monotonic()+seconds
+    for step in range(5):
+        try:
+            root=labui.tree()
+        except TRANSIENT:
+            if time.monotonic()>=deadline:break
+            continue
+        target,reply,modal,cancel=state(root,package,action)
+        if target is not None:return
+        if modal:
+            if cancel is not None:labui.tap(cancel)
+            else:key(BACK_KEY)
+        elif step>=2 and app_nodes(root,package):
+            # A residual nested route can have neither a Cancel button nor a visible target.
+            key(BACK_KEY)
+        else:
+            try:
+                poll(package,min(deadline,time.monotonic()+4),
+                     lambda r:next((True for v in [state(r,package,action)] if v[0] is not None or v[2]),None),
+                     observation)
+            except TrialFailure:pass
+        if time.monotonic()>=deadline:break
+    raise TrialFailure('home_not_clean')
+
+
+def install(path,package,*,fresh):
+    labui.PACKAGE=package
+    if fresh:
+        subprocess.run(['adb','uninstall',package],capture_output=True,timeout=35)
+    result=adb('install','-r',str(path),timeout=150)
+    if 'Success' not in result: raise RuntimeError('ADB installation failed')
+    labui.isolate_app()
+    for command in (['revoke',package,'android.permission.POST_NOTIFICATIONS'],
+                    ['set-permission-flags',package,'android.permission.POST_NOTIFICATIONS','user-set','user-fixed']):
+        subprocess.run(['adb','shell','pm',*command],capture_output=True,timeout=12)
+    paths=adb('shell','pm','path',package).splitlines()
+    if len(paths)!=1:raise RuntimeError('Expected a single installed APK')
+    digest=adb('shell','sha256sum',paths[0].removeprefix('package:')).split()[0]
+    with path.open('rb') as f:source=hashlib.file_digest(f,'sha256').hexdigest()
+    if digest!=source:raise RuntimeError('Installed and supplied APK SHA-256 differ')
+    d=adb('shell','dumpsys','package',package)
+    return {'package':package,'sha256':digest,'versionName':re.search(r'\bversionName=(\S+)',d)[1],
+            'versionCode':int(re.search(r'\bversionCode=(\d+)',d)[1]),'component':activity(package)}
+
+
+def one(edition,identity,action,mode,round_index,phase):
+    package,component=identity['package'],identity['component']
+    labui.PACKAGE=package
+    obs={'hierarchy_errors':0,'start':time.monotonic()}
+    row={'edition':edition,'phase':phase,'mode':mode,'round':round_index,'action':action,
+         'package':package,'sha256':identity['sha256'],'network':'application external IPv4/IPv6 blocked'}
+    epoch=log_anchor();prepid=None
+    try:
+        if mode=='cold':
+            adb('shell','am','force-stop',package)
+            if pid(package): raise TrialFailure('cold_precondition_process_present')
+        else:
+            prepid=pid(package)
+            if prepid is None:row['untimed_warm_recovery']=True
+            home_clean(package,component,action,obs,bring=True)
+            prepid=pid(package)
+            if not prepid:raise TrialFailure('warm_precondition_no_process')
+            key('KEYCODE_HOME')
+            time.sleep(.3)
+            if pid(package)!=prepid:raise TrialFailure('warm_precondition_process_changed')
+            # HOME must actually have moved the measured activity out of the foreground.
+            focused=adb('shell','dumpsys','window','windows')
+            current=re.search(r'mCurrentFocus=([^\n]+)',focused)
+            if not current or package in current[1]:raise TrialFailure('warm_precondition_foreground_unknown')
+        epoch=log_anchor()
+        obs['start']=time.monotonic()
+        launch(component)
+        target=poll(package,obs['start']+HOME,lambda r:state(r,package,action)[0],obs,monitor=True)
+        touch=time.monotonic()
+        labui.tap(target)
+        poll(package,min(obs['start']+HOME+ACK,touch+ACK),
+             lambda r:True if state(r,package,action)[1] else None,obs,monitor=True)
+        response=time.monotonic()
+        observed=pid(package)
+        if not observed:raise TrialFailure('process_disappeared_after_response')
+        if mode=='warm' and observed!=prepid:raise TrialFailure('warm_process_restarted')
+        row.update(status='pass',home_response_ms=round((response-obs['start'])*1000),
+                   first_touch_ms=round((touch-obs['start'])*1000),
+                   touch_confirmation_ms=round((response-touch)*1000))
+    except (TrialFailure,*TRANSIENT) as e:
+        row.update(status='failed',reason=str(e) if isinstance(e,TrialFailure) else type(e).__name__)
+        try:row['diagnostic']=diagnostic(package,epoch,obs.get('last_pid') or prepid)
+        except TRANSIENT as diag_error:row['diagnostic_error']=type(diag_error).__name__
+    finally:
+        row['hierarchy_errors']=obs['hierarchy_errors']
+        # Closing the known destination and verifying that it vanished is outside the timed interval.
+        try:
+            if pid(package):home_clean(package,component,action,obs)
+        except (TrialFailure,*TRANSIENT):row['cleanup']='home_not_confirmed'
+    return row
+
+
+def stats(values):
+    if not values:return None
+    values=sorted(values)
+    return {'median':statistics.median(values),'p95':values[math.ceil(.95*len(values))-1],'worst':values[-1]}
+
+
+def save(dest,rows,identities):
+    groups=collections.defaultdict(list)
+    for row in rows:groups[(row['phase'],row['edition'],row['mode'],row['action'])].append(row)
+    summary=[]
+    for group,entries in groups.items():
+        kept=[r['home_response_ms'] for r in entries if r.get('status')=='pass']
+        summary.append({'phase':group[0],'edition':group[1],'mode':group[2],'action':group[3],'attempted':len(entries),
+                        'successful':len(kept),'failures':len(entries)-len(kept),'successful_ms':stats(kept),
+                        'failure_causes':dict(collections.Counter(r.get('reason') for r in entries if r.get('status')!='pass'))})
+    tmp=dest/'startup-summary.tmp'
+    tmp.write_text(json.dumps({'identities':identities,'series':summary},indent=2)+'\n');tmp.replace(dest/'startup-summary.json')
+
+
+def fixture_db(mode,identity):
+    # Fixture only on the isolated LAB emulator. This helper emits counts, never stored credentials.
+    if identity['package']!=LAB:raise ValueError('upgrade fixture requires LAB package')
+    tool='/data/local/tmp/seven-lab-compat';root='/data/user/0/'+LAB
+    if mode=='seed':
+        launch(identity['component'])
+        until=time.monotonic()+HOME
+        poll(LAB,until,lambda r:state(r,LAB,'m3u')[0],{'hierarchy_errors':0,'start':time.monotonic()})
+    adb('shell','am','force-stop',LAB)
+    counts=adb('shell',tool,mode,root+'/app_flutter/tv_king.db')
+    if counts!='1,1,1':raise RuntimeError('unexpected persisted lab rows')
+    from upgrade_data import PREFIX,PREF_KEY
+    path=root+'/shared_prefs/FlutterSharedPreferences.xml'
+    xml=ET.fromstring(adb('shell','cat',path))
+    item=xml.find(f"string[@name='{PREF_KEY}']")
+    if mode=='seed':
+        if item is not None:xml.remove(item)
+        progress={'key':'lab.film','positionMs':73000,'durationMs':155000,'updatedAt':1795600000000,
+                  'name':'Fixture Film','streamUrl':'http://127.0.0.1:9/controlled.mp4','isEpisode':False}
+        ET.SubElement(xml,'string',{'name':PREF_KEY}).text=PREFIX+json.dumps([json.dumps(progress)])
+        subprocess.run(['adb','shell','tee',path],input=ET.tostring(xml),stdout=subprocess.DEVNULL,check=True)
+    else:
+        if item is None:raise RuntimeError('persisted playback position missing')
+        stored=json.loads(item.text.removeprefix(PREFIX))
+        if not any(json.loads(s).get('key')=='lab.film' and json.loads(s).get('positionMs')==73000 for s in stored):
+            raise RuntimeError('persisted playback position changed')
+    return {'playlist_channel_favorite_counts':counts,'position_ms':73000}
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('phase',choices=['fresh','upgrade'])
+    parser.add_argument('reference',type=Path,help='CI Play 0.4.0 for fresh; older same-signed LAB for upgrade')
+    parser.add_argument('candidate',type=Path)
+    parser.add_argument('dest',type=Path)
+    parser.add_argument('--rounds',type=int,default=30)
+    parser.add_argument('--populated-action',choices=['support','group'],default='support')
+    args=parser.parse_args()
+    if not 1<=args.rounds<=100:raise ValueError('round count outside 1..100')
+    if adb('shell','getprop','ro.kernel.qemu')!='1':
+        raise RuntimeError('fresh and update series require a disposable emulator')
+    dest=args.dest;dest.mkdir(parents=True,exist_ok=True)
+    journal=dest/'startup-trials.jsonl'
+    if journal.exists():
+        dest=dest/time.strftime('run-%Y%m%d-%H%M%S');dest.mkdir()
+        journal=dest/'startup-trials.jsonl'
+    rows=[];identities={}
+    def record(edition,mode,i,action):
+        ident=identities[edition]
+        try:row=one(edition,ident,action,mode,i,args.phase)
+        except Exception as e:
+            # An infrastructure failure is an attempted, unmeasured trial; continue with the next.
+            row={'edition':edition,'mode':mode,'phase':args.phase,'round':i,'action':action,
+                 'sha256':ident['sha256'],'status':'failed','reason':'harness_'+type(e).__name__}
+        rows.append(row)
+        with journal.open('a') as f:f.write(json.dumps(row)+'\n')
+        save(dest,rows,identities)
+    if args.phase=='fresh':
+        ref=install(args.reference,PLAY,fresh=True)
+        label=REFERENCE.get(ref['sha256'])
+        if not label or ref['versionName']!='0.4.0' or ref['versionCode']!=1795606268:
+            raise RuntimeError('reference does not match the verified CI or Google-signed 0.4.0 artifact')
+        identities[label]=ref
+        identities['lab-candidate']=install(args.candidate,LAB,fresh=True)
+        editions=list(identities)
+        for index in range(args.rounds):
+            for edition in editions if index%2==0 else reversed(editions):
+                for mode in ('cold','warm'):record(edition,mode,index+1,'m3u')
+    else:
+        identities['lab-before-update']=install(args.reference,LAB,fresh=True)
+        initial=fixture_db('seed',identities['lab-before-update'])
+        for edition in ('lab-before-update','lab-after-update'):
+            if edition=='lab-after-update':
+                prior=fixture_db('verify',identities['lab-before-update'])
+                identities[edition]=install(args.candidate,LAB,fresh=False)
+                if identities[edition]['versionCode']<=identities['lab-before-update']['versionCode']:
+                    raise RuntimeError('candidate does not increment versionCode')
+            for index in range(args.rounds):
+                for mode in ('cold','warm'):record(edition,mode,index+1,args.populated_action)
+        after=fixture_db('verify',identities['lab-after-update'])
+        (dest/'upgrade-data.json').write_text(json.dumps({'initial':initial,'before_install_r':prior,'after_install_r':after},indent=2)+'\n')
+    return int(any(r['status']!='pass' for r in rows))
+
+
+if __name__=='__main__':raise SystemExit(main())

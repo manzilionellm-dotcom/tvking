@@ -1,0 +1,96 @@
+name: 7 MOTION LAB · essais du fichier signé 0.4.7
+'on':
+  push:
+    branches: [qa/7motion-mobile-verdict-20261128]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  android:
+    name: API ${{ matrix.api }} · ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 255
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {api: 35, suite: smoke}
+          - {api: 25, suite: smoke}
+          - {api: 35, suite: startup-fresh}
+          - {api: 35, suite: startup-upgrade}
+          - {api: 35, suite: startup-adverse}
+          - {api: 35, suite: pair-soak-ab}
+          - {api: 35, suite: soak}
+          - {api: 35, suite: pair-zap-ab}
+          - {api: 35, suite: pair-zap-ba}
+          - {api: 35, suite: pair-scroll-ab}
+          - {api: 35, suite: pair-scroll-ba}
+          - {api: 35, suite: pair-catalog-ab}
+          - {api: 35, suite: pair-cinema-ba}
+          - {api: 35, suite: rec-failures}
+          - {api: 35, suite: rec}
+          - {api: 35, suite: cycles}
+          - {api: 35, suite: keyboard}
+          - {api: 35, suite: cast}
+          - {api: 35, suite: vpn}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: startsWith(matrix.suite,'pair-') || matrix.suite == 'startup-fresh'
+        with:
+          artifact-ids: '15016270576'
+          path: ${{ runner.temp }}/public
+          github-token: ${{ github.token }}
+          run-id: '45597012864'
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Télécharger, comparer, installer et mesurer
+        env:
+          SUITE: ${{ matrix.suite }}
+          SEVEN_API: ${{ matrix.api }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          usb=android-app/ci/mobile/verification
+          cp -n android-app/ci/mobile/lab/*.* "$usb/lab/"
+          mkdir -p results
+          tag=7motion-mobile-lab-46188783866-1
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/7MOTION-LAB.apk"
+          apk="$RUNNER_TEMP/exact.apk"
+          for attempt in {1..131}; do
+            if digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name=="7MOTION-LAB.apk") | .digest' 2>/dev/null) && [[ "$digest" == sha256:* ]]; then break; fi
+            sleep 12
+          done
+          [[ "$digest" == sha256:* ]]
+          curl --fail --location --silent --show-error --retry 5 --retry-all-errors "$url" -o "$apk"
+          echo "${digest#sha256:}  $apk" | sha256sum --check
+          echo "${digest#sha256:}  7MOTION-LAB.apk" > results/download.sha256
+          echo "$url" > results/release-url.txt
+          export LAB_PACKAGE=com.manzilionellm.tvking.lab
+          before="$apk"
+          if [[ "$SUITE" == pair-* || "$SUITE" == startup-fresh ]]; then
+            before=$(python3 "$usb/lab/play-reference.py" "$RUNNER_TEMP/public" public results)
+            export LAB_PACKAGE=com.manzilionellm.tvking
+          elif [[ "$SUITE" == startup-upgrade || "$SUITE" == startup-adverse ]]; then
+            gh run download 46188783866 --repo "$GITHUB_REPOSITORY" -n 7motion-mobile-lab-apks -D "$RUNNER_TEMP/pair"
+            (cd "$RUNNER_TEMP/pair" && sha256sum --check SHA256SUMS)
+            cmp "$RUNNER_TEMP/pair/candidate.apk" "$apk"
+            before="$RUNNER_TEMP/pair/baseline.apk"
+          fi
+          case "$SUITE" in
+            smoke|cycles|rec|soak|pair-soak-*|pair-zap-*|pair-scroll-*) export SEVEN_SEED_VIDEO=1;;
+          esac
+          bash "$usb/lab/device.sh" "$before" "$apk" "$SUITE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-047-api${{ matrix.api }}-${{ matrix.suite }}
+          path: results/
+          if-no-files-found: warn
+          retention-days: 21

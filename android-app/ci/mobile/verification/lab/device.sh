@@ -12,7 +12,8 @@ export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin
 export ANDROID_AVD_HOME="$RUNNER_TEMP/7motion-lab-avd"
 mkdir -p "$ANDROID_AVD_HOME"
 sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-image='system-images;android-35;google_apis;x86_64'
+image="system-images;android-35;google_apis;x86_64"
+if [[ "${SEVEN_API:-35}" == 25 ]]; then image='system-images;android-25;google_apis;x86_64'; fi
 sdkmanager emulator "$image" >/dev/null
 avdmanager create avd -f -n sevenlab -k "$image" -d pixel_2 <<< no
 audio=(-noaudio)
@@ -38,7 +39,7 @@ done
 adb shell svc power stayon true
 adb shell settings put secure immersive_mode_confirmations confirmed
 adb shell input keyevent 224
-adb shell wm dismiss-keyguard
+adb shell wm dismiss-keyguard || true
 adb shell wm size 1080x1920
 adb shell wm density 420
 {
@@ -59,26 +60,59 @@ if [[ "${SEVEN_SEED_VIDEO:-0}" == 1 ]]; then
   adb shell chmod 755 /data/local/tmp/seven-seed-video
 fi
 adb shell settings put secure show_ime_with_hard_keyboard 0
+adb shell settings put secure immersive_mode_confirmations confirmed
 bash "$lab/../driver/start.sh"
 export SEVEN_ACCESSIBILITY=1
-if [[ "$suite" == "startup-fast" ]]; then
+if [[ "$suite" == startup-* ]]; then
   cc -Os -static "$lab/seed_upgrade.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/seven-lab-compat"
   adb push "$RUNNER_TEMP/seven-lab-compat" /data/local/tmp/seven-lab-compat
   adb shell chmod 0755 /data/local/tmp/seven-lab-compat
-  python3 "$lab/startup.py" "$base" "$candidate" "$out"
-elif [[ "$suite" == "cast" ]]; then
-  /usr/bin/python3 "$lab/cast-device.py" "$candidate" "$out"
-elif [[ "$suite" == "catalog" ]]; then
-  cc -O2 -static "$lab/catalog-read.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/seven-catalog-read"
-  adb push "$RUNNER_TEMP/seven-catalog-read" /data/local/tmp/seven-catalog-read
-  adb shell chmod 755 /data/local/tmp/seven-catalog-read
-  /usr/bin/python3 "$lab/catalog-device.py" "$candidate" "$out"
-elif [[ "$suite" == "cinema" || "$suite" == "rec-failures" || "$suite" == "vpn" ]]; then
-  /usr/bin/python3 "$lab/$suite-device.py" "$candidate" "$out"
-elif [[ "$suite" == "keyboard" ]]; then
-  /usr/bin/python3 "$lab/keyboard-device.py" "$candidate" "$out"
-elif [[ "$suite" == "inspection" ]]; then
-  /usr/bin/python3 "$lab/inspection.py" "$candidate" "$out"
+  mode=${suite#startup-}
+  if [[ "$mode" == adverse ]]; then
+    python3 "$lab/adverse-start.py" "$base" "$candidate" "$out"
+  else
+    python3 "$lab/startup-stable.py" "$mode" "$base" "$candidate" "$out"
+  fi
+elif [[ "$suite" == pair-* ]]; then
+  kind=${suite#pair-}
+  sequence=${kind##*-}
+  kind=${kind%-*}
+  editions=(public lab)
+  [[ "$sequence" == ba ]] && editions=(lab public)
+  if [[ "$kind" == scroll ]]; then
+    curl -fsSL --retry 3 https://get.perfetto.dev/trace_processor -o "$RUNNER_TEMP/trace_processor"
+    chmod +x "$RUNNER_TEMP/trace_processor"
+    export TRACE_PROCESSOR_BIN="$RUNNER_TEMP/trace_processor"
+    "$TRACE_PROCESSOR_BIN" --version
+  fi
+  if [[ "$kind" == catalog ]]; then
+    cc -Os -static "$lab/catalog-read.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/catalog-read"
+    adb push "$RUNNER_TEMP/catalog-read" /data/local/tmp/seven-catalog-read
+    adb shell chmod 0755 /data/local/tmp/seven-catalog-read
+  fi
+  for edition in "${editions[@]}"; do
+    export LAB_PACKAGE=com.manzilionellm.tvking.lab
+    apk="$candidate"
+    if [[ "$edition" == public ]]; then
+      export LAB_PACKAGE=com.manzilionellm.tvking
+      apk="$base"
+    fi
+    mkdir -p "$out/$edition"
+    adb install -r "$apk"
+    python3 -c 'from labui import isolate_app;isolate_app()'
+    if [[ "$kind" == catalog || "$kind" == cinema ]]; then
+      /usr/bin/python3 "$lab/$kind-device.py" "$apk" "$out/$edition" || touch "$out/$edition/incomplete"
+    else
+      /usr/bin/python3 "$lab/media.py" "$apk" "$out/$edition" "$kind" || touch "$out/$edition/incomplete"
+    fi
+  done
+  ! find "$out" -name incomplete | grep -q .
+elif [[ "$suite" == cast || "$suite" == keyboard || "$suite" == rec-failures || "$suite" == vpn ]]; then
+  adb install -r "$candidate"
+  case "$suite" in
+    keyboard) /usr/bin/python3 "$lab/keyboard-device.py" "$candidate" "$out";;
+    *) /usr/bin/python3 "$lab/$suite-device.py" "$candidate" "$out";;
+  esac
 else
   /usr/bin/python3 "$lab/media.py" "$candidate" "$out" "$suite"
 fi

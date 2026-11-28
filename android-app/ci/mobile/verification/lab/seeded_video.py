@@ -1,6 +1,6 @@
 """Prepare a known source on a blank emulator, then exercise the actual home and player."""
 import re,subprocess,time
-from labui import PACKAGE,adb,launch,locate,tap,accessibility
+from labui import open_fixture_group,PACKAGE,adb,launch,locate,tap,accessibility
 
 def create_and_open(count,scroll,emit):
     db=f"/data/user/0/{PACKAGE}/app_flutter/tv_king.db"
@@ -18,13 +18,6 @@ def create_and_open(count,scroll,emit):
     adb("shell",f"chown {uid}:{uid} {db}*")
     launch()
     time.sleep(1)
-    for tries in range(10):
-        try:node=locate('LABGROUP000',2);break
-        except TimeoutError:
-            if tries>=2:scroll(1)
-    else:raise TimeoutError("preloaded category invisible")
-    if not accessibility(node,"click"):
-        scroll(1);time.sleep(.45);tap(locate('LABGROUP000',4))
-    node=locate(r'LAB00000A',12)
+    node=open_fixture_group('LABGROUP000',r'LAB00000A')
     emit("controlled-source",mode="seeded empty fixture database before normal UI playback",count=count,selectable=True)
     return node

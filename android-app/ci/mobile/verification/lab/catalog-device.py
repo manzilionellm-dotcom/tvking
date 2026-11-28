@@ -2,7 +2,7 @@
 import concurrent.futures,hashlib,http.server,json,math,re,statistics,subprocess,sys,threading,time
 from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
-from labui import choose,set_field,fields, enter, postpone_optimizer, PACKAGE,adb,isolate_app,launch,locate,press,tap,tree
+from labui import open_fixture_group,choose,set_field,fields, enter, postpone_optimizer, PACKAGE,adb,isolate_app,launch,locate,press,tap,tree
 from screen_audit import snapshot
 clock=time.monotonic
 port=18773
@@ -79,12 +79,12 @@ def sample(mode,n,k,server):
                 try:group=find_group();break
                 except TimeoutError:pass
             else:raise TimeoutError("imported category invisible")
-            tap(group);locate(r'LAB00000A',12);select=clock()
+            open_fixture_group('LABGROUP000',r'LAB00000A');select=clock()
             try:watcher.result(timeout=8)
             except concurrent.futures.TimeoutError:pass
         finally:done.set()
     adb('shell','am','force-stop',PACKAGE)
-    restart=clock();launch();group=find_group();tap(group);locate('LAB00000A',12);reopened=clock()
+    restart=clock();launch();open_fixture_group('LABGROUP000',r'LAB00000A');reopened=clock()
     primary=next(e for e in server.events if e[0] in ('m3u','get_live_streams'))
     emit('import',mode=mode,count=n,repeat=k,outcome='ok',source_start_ms=duration(start,primary[1]),
         provider_response_ms=duration(primary[1],primary[2]),provider_bytes=primary[3],

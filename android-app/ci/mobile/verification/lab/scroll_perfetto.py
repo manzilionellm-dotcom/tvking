@@ -1,0 +1,346 @@
+"""7 MOTION Android retest, called on an already opened synthetic catalogue shelf."""
+import bisect
+import csv
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import statistics
+import subprocess
+import tempfile
+import threading
+import time
+
+from labui import PACKAGE, adb, label, tree
+from media_fixture import witness
+from scroll import latency
+
+SHELVES = {'chains': re.compile(r'\bLAB\d{5}[AB]\b'),
+           'categories': re.compile(r'\bLABGROUP\d{3}\b'),
+           'movie-posters': re.compile(r'\bLab Film \d{4}\b', re.I)}
+CONFIG = '''buffers { size_kb: 8192 fill_policy: RING_BUFFER }
+data_sources { config { name: "android.surfaceflinger.frametimeline" } }
+data_sources { config { name: "linux.ftrace" ftrace_config { ftrace_events: "ftrace/print" } } }
+duration_ms: 68000
+'''
+MEASURE = 60
+NS = 1_000_000_000
+
+
+def box(n):
+    numbers = re.findall(r'-?\d+', n.get('bounds', ''))
+    return tuple(map(int, numbers)) if len(numbers) == 4 else (0,0,0,0)
+
+
+def viewport(shelf):
+    root = tree()
+    pattern = SHELVES[shelf]
+    rows = []
+    for n in root.iter('node'):
+        hits = pattern.findall(label(n))
+        if n.get('package') == PACKAGE and hits and box(n)[2] > box(n)[0]:
+            rows.append((set(hits),box(n)))
+    if len(set().union(*(values for values,_ in rows))) < 2:
+        raise RuntimeError('expected catalogue rows unavailable')
+    def contained(inner, outer):
+        l,t,r,b = inner
+        return outer[0] <= (l+r)//2 < outer[2] and outer[1] <= (t+b)//2 < outer[3]
+    candidates=[]
+    for n in root.iter('node'):
+        if n.get('package') != PACKAGE or n.get('scrollable') != 'true': continue
+        bounds=box(n)
+        ids=set().union(*(v for v,b in rows if contained(b,bounds)))
+        if len(ids)>=2: candidates.append((len(ids),-(bounds[2]-bounds[0])*(bounds[3]-bounds[1]),bounds,ids))
+    if candidates:
+        _,_,bounds,ids=max(candidates,key=lambda c:c[:2])
+    else:
+        bounds=(min(b[0] for _,b in rows),min(b[1] for _,b in rows),
+                max(b[2] for _,b in rows),max(b[3] for _,b in rows))
+        ids=set().union(*(v for v,_ in rows))
+    if bounds[2]-bounds[0]<40 or bounds[3]-bounds[1]<110:
+        raise RuntimeError('visible catalogue rows do not define a usable swipe area')
+    return bounds, tuple(sorted(ids))
+
+
+def swipe(bounds, direction):
+    l,t,r,b=bounds
+    x=str((l+r)//2)
+    a,c=(.81,.24) if direction>0 else (.24,.81)
+    adb('shell','input','swipe',x,str(round(t+(b-t)*a)),x,str(round(t+(b-t)*c)),'450')
+
+
+def rewind(shelf):
+    bounds,ids=viewport(shelf)
+    previous=None
+    for _ in range(20):
+        if ids==previous: return bounds,ids
+        previous=ids
+        swipe(bounds,-1)
+        bounds,ids=viewport(shelf)
+    raise RuntimeError('same catalogue start not established')
+
+
+def anchor():
+    # /proc/uptime is Android BOOTTIME at 10 ms precision. Store the best of
+    # three host round trips, including quantization, to bound network alignment.
+    observations=[]
+    for _ in range(3):
+        a=time.monotonic_ns()
+        value=int(round(float(adb('shell','cat','/proc/uptime').split()[0])*NS))+5_000_000
+        b=time.monotonic_ns()
+        observations.append(((a+b)//2,value,(b-a)//2+5_000_000))
+    return min(observations,key=lambda row:row[2])
+
+
+class ClockMap:
+    def __init__(self, anchors):
+        (h1,d1,e1),(h2,d2,e2)=anchors[0],anchors[-1]
+        self.origin_host,self.origin_device=h1,d1
+        self.slope=(d2-d1)/(h2-h1)
+        self.error=max(e1,e2,*(int(abs(self.device(h)-d)+err) for h,d,err in anchors))
+    def device(self,host):
+        return int(self.origin_device+(host-self.origin_host)*self.slope)
+
+
+def summary(values):
+    if not values: return None
+    v=sorted(values)
+    return {'n':len(v),'median':statistics.median(v),'p95':v[math.ceil(.95*len(v))-1],'worst':v[-1]}
+
+
+def sf_layer():
+    layers=adb('shell','dumpsys','SurfaceFlinger','--list').splitlines()
+    candidates=[]
+    for name in layers:
+        if PACKAGE not in name or 'SurfaceView' not in name: continue
+        lines=latency(name)
+        if lines and lines[0].isdigit() and int(lines[0])>0 and len(lines)>1:
+            candidates.append((sum(1 for line in lines[1:] if re.match(r'\d+\s+[1-9]',line)),name))
+    return max(candidates)[1] if candidates else None
+
+
+def sf_sample(layer,stop,records,errors):
+    while not stop.is_set():
+        try:
+            content=latency(layer)
+            period=int(content[0])
+            for line in content[1:]:
+                fields=line.split()
+                if len(fields)==3:
+                    t=int(fields[1])
+                    if 0<t<2**63-1 and period>0: records.setdefault(t,period)
+        except (IndexError,ValueError,subprocess.SubprocessError):
+            errors.append(time.monotonic_ns())
+        stop.wait(.42)
+
+
+def trace_query(binary,path,sql):
+    # Current and classic official Trace Processor CLIs both emit quoted CSV.
+    for args in ([binary,'query','--format','csv',str(path),sql],[binary,'-Q',sql,str(path)]):
+        result=subprocess.run(args,capture_output=True,text=True,timeout=70)
+        if result.returncode==0:
+            lines=[line for line in result.stdout.splitlines() if line.strip()]
+            return list(csv.DictReader(lines))
+    raise RuntimeError('Trace Processor SQL failed')
+
+
+def frame_counts(rows):
+    total=len(rows)
+    counts={}
+    for row in rows:
+        cause=row.get('jank_type') or ''
+        counts[cause]=counts.get(cause,0)+1
+    unknown=sum(v for k,v in counts.items() if k.lower() in ('','[null]','unknown','unspecified','null'))
+    clean=sum(v for k,v in counts.items() if k.lower()=='none')
+    unique={r.get('surface_frame_token') for r in rows if str(r.get('surface_frame_token','')).isdigit() and int(r['surface_frame_token'])>0}
+    janky={r.get('surface_frame_token') for r in rows if r.get('surface_frame_token') in unique and
+           r['jank_type'].lower() not in ('','none','[null]','unknown','unspecified','null')}
+    return {'slices':total,'distinct_surface_frame_tokens':len(unique) if unique else None,
+            'janky_surface_frame_tokens':len(janky) if unique else None,'classified_janky':total-clean-unknown if total>unknown else None,
+            'classification_missing':unknown,'by_android_jank_type':counts,
+            'dropped':sum('drop' in r['present_type'].lower() for r in rows) if total else None}
+
+
+def phase(value):
+    # The shell writes only a synthetic test counter. Perfetto reads its exact
+    # device timestamp from the ftrace clock rather than relying on host adb time.
+    cmd=('for p in /sys/kernel/tracing/trace_marker /sys/kernel/debug/tracing/trace_marker; do '
+         f'if test -w "$p"; then echo "C|$$|seven_scroll_phase|{value}" > "$p" && exit 0; fi; '
+         'done; exit 1')
+    result=subprocess.run(['adb','shell',cmd],capture_output=True,timeout=5)
+    return result.returncode==0
+
+
+def marker():
+    data=subprocess.check_output(['adb','exec-out','screencap','-p'],timeout=12)
+    return witness(data)
+
+
+def visible_playback():
+    first=marker()
+    if not first: return None
+    time.sleep(.15)
+    second=marker()
+    return {'channel':first[0],'counter_1':first[1],
+            'counter_2':second[1] if second and second[0]==first[0] else None,
+            'advancing':bool(second and second[0]==first[0] and second[1]!=first[1])}
+
+
+def network(events, clock):
+    downloads={'channel_logo':[],'movie_poster':[],'logo_unclassified':[],'guide':[]}
+    media=[]
+    for e in events:
+        if e.get('independent'): continue
+        src=e['source']
+        if src in ('guide','logo'):
+            index=e.get('lab_logo_index')
+            kind='guide' if src=='guide' else ('logo_unclassified' if index is None else
+                    'channel_logo' if index<5000 else 'movie_poster')
+            downloads[kind].append(clock.device(int(e['end']*NS)))
+        if (src in ('A','B') and e['kind']=='playlist') or src in ('movie-A','movie-B'):
+            media.append({'letter':src[-1], 'entry':e.get('lab_entry'), 'status':e['status']})
+    return {k:sorted(v) for k,v in downloads.items()},media
+
+
+def resource_near(t,arrivals,err):
+    # A server write is a lower bound for arrival and decode on the handset.
+    return bisect.bisect_left(arrivals,t-150_000_000-err) < bisect.bisect_right(arrivals,t+err)
+
+
+def analyse(trace,binary,a,b,records,errors,windows,assets,clock):
+    unavailable=None
+    bounds=[]; loss=[]; frames=[]; phase_found=False
+    if binary:
+        try:
+            phases=trace_query(binary,trace,"SELECT c.ts,c.value FROM counter c JOIN counter_track t ON c.track_id=t.id WHERE t.name='seven_scroll_phase' ORDER BY c.ts")
+            times={int(float(p['value'])):int(p['ts']) for p in phases}
+            if times.get(2,0)>times.get(1,0)>0:
+                a,b=times[1],times[2];phase_found=True
+        except RuntimeError:
+            pass
+    frame_sql=f"""SELECT a.id,a.ts,a.dur,a.surface_frame_token,a.display_frame_token,
+        coalesce(a.layer_name,'') AS layer_name,coalesce(a.jank_type,'') AS jank_type,
+        coalesce(a.present_type,'') AS present_type FROM actual_frame_timeline_slice a
+        JOIN process p USING(upid) WHERE p.name='{PACKAGE}' AND a.ts BETWEEN {a} AND {b}
+        ORDER BY a.ts,a.id"""
+    if binary:
+        try:
+            frames=trace_query(binary,trace,frame_sql)
+            bounds=trace_query(binary,trace,'SELECT start_ts,end_ts FROM trace_bounds')
+            loss=trace_query(binary,trace,"SELECT name,value FROM stats WHERE value>0 AND severity IN ('error','data_loss')")
+        except (RuntimeError,subprocess.SubprocessError,OSError) as e:
+            unavailable=type(e).__name__
+    else:
+        unavailable='official Trace Processor missing on host'
+    groups={k:[] for k in ('surface_view','app_non_surface','unidentified_layer')}
+    for row in frames:
+        name=row['layer_name']
+        kind='surface_view' if 'SurfaceView' in name else ('app_non_surface' if name and name!='[NULL]' else 'unidentified_layer')
+        groups[kind].append(row)
+    sf=sorted((t,p) for t,p in records.items() if a<=t<=b)
+    touches=[(clock.device(x),clock.device(y)) for x,y in windows]
+    gaps=[(start,end,(end-start)/1e6,period) for (start,_),(end,period) in zip(sf,sf[1:])]
+    active=[g for g in gaps if any(g[0]<right and g[1]>left for left,right in touches)]
+    during=[g for g in gaps if any(left<=g[0] and g[1]<=right for left,right in touches)]
+    surface={'presented_buffers':len(sf),'collector_errors':len(errors),
+             'interval_ms':summary([g[2] for g in gaps]),'touch_intersecting_interval_ms':summary([g[2] for g in active]),
+             'fully_during_touch_interval_ms':summary([g[2] for g in during]),
+             'gaps_over_1_5_refresh':sum(g[2]*1e6>1.5*g[3] for g in gaps) if gaps else None,
+             'refresh_hz':summary([round(NS/p,3) for _,p in sf])}
+    related={}
+    for kind,arrivals in assets.items():
+        match=[g for g in gaps if resource_near(g[1],arrivals,clock.error)]
+        related[kind]={'server_writes':len(arrivals),
+                       'surface_interval_after_write_ms':summary([g[2] for g in match]),
+                       'android_completion_near_write':{k:frame_counts([r for r in rr if int(r['dur'])>=0 and
+                         resource_near(int(r['ts'])+int(r['dur']),arrivals,clock.error)]) for k,rr in groups.items()}}
+    return {'android_frame_timeline':{k:frame_counts(v) for k,v in groups.items()},
+            'surfaceflinger':surface,'time_association':related,'trace_loss_or_error_stats':loss,'frametimeline_query_error':unavailable,
+            'boundary_clock':'Android trace marker' if phase_found else 'host/guest clock mapping',
+            'interval_start_device_ns':a,'interval_end_device_ns':b,
+            'trace_covers_interval':bool(bounds and int(bounds[0]['start_ts'])<=a and int(bounds[0]['end_ts'])>=b)}
+
+
+def measure(shelf,emit,fixture,out):
+    if shelf not in SHELVES: raise ValueError('unknown catalogue shelf')
+    out=Path(out)/'frametimeline'; out.mkdir(parents=True,exist_ok=True)
+    binary=os.environ.get('TRACE_PROCESSOR_BIN') or shutil.which('trace_processor_shell') or shutil.which('trace_processor')
+    first_signature=None
+    for trial in range(1,6):
+        viewport_bounds,sig=rewind(shelf)
+        if first_signature is None: first_signature=sig
+        if sig!=first_signature: raise RuntimeError('catalogue starting rows differ between trials')
+        layer=sf_layer()
+        prefix=f'{shelf}-{trial}'
+        local=out/(prefix+'.pftrace')
+        remote='/data/misc/perfetto-traces/seven-'+prefix+'.pftrace'
+        cfg='/data/local/tmp/7motion-frames.pbtxt'
+        with tempfile.NamedTemporaryFile('w',suffix='.pbtxt') as f:
+            f.write(CONFIG);f.flush();adb('push',f.name,cfg)
+        adb('shell','rm','-f',remote)
+        tracer=subprocess.Popen(['adb','shell','perfetto','--txt','-c',cfg,'-o',remote],
+                                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        wait=lambda t:time.sleep(max(0,t-time.monotonic()))
+        records,errors,windows,slips={},[],[],[]
+        stop=threading.Event()
+        worker=threading.Thread(target=sf_sample,args=(layer,stop,records,errors),daemon=True) if layer else None
+        points=[sig]; seen=[]; identity_events=[]; trial_error=None
+        try:
+            time.sleep(1.4)
+            if tracer.poll() is not None: raise RuntimeError('device did not start FrameTimeline capture')
+            anchors=[anchor()]
+            if worker: worker.start()
+            phase(1); start=time.monotonic()
+            for block in range(5):
+                direction=1 if block%2==0 else -1
+                for i in range(10):
+                    scheduled=start+12*block+.83*i
+                    wait(scheduled)
+                    before=time.monotonic_ns()
+                    swipe(viewport_bounds,direction*(1 if (i//2)%2==0 else -1))
+                    windows.append((before,time.monotonic_ns()));slips.append(round(before/1e6-scheduled*1000,1))
+                wait(start+12*block+8.6)
+                playback=visible_playback()
+                if playback: seen.append(playback)
+                try:
+                    _,ids=viewport(shelf)
+                    points.append(ids)
+                except RuntimeError:
+                    # Recover the exact visible fixture label where possible.
+                    t=tree()
+                    ids=set().union(*(set(re.findall(r'\b(?:LAB\d{5}[AB]|Lab Film \d{4})\b',label(n),re.I))
+                                    for n in t.iter('node') if n.get('package')==PACKAGE))
+                    identity_events.append(sorted(ids))
+                    points.append(())
+                    trial_error='catalogue left during swipes';break
+                if block==2: anchors.append(anchor())
+            wait(start+MEASURE)
+            end=time.monotonic(); phase(2); anchors.append(anchor())
+            end_events=[e for e in fixture.events if e['t']<=end and e['end']>=start]
+        finally:
+            stop.set()
+            if worker and worker.ident: worker.join(timeout=8)
+            try: tracer.wait(timeout=14)
+            except subprocess.TimeoutExpired:
+                tracer.terminate();tracer.wait(timeout=5)
+        if tracer.returncode: raise RuntimeError('device tracer did not finalize a trace')
+        adb('pull',remote,str(local),timeout=45); adb('shell','rm','-f',remote)
+        clock=ClockMap(anchors)
+        a,b=clock.device(int(start*NS)),clock.device(int(end*NS))
+        assets,requests=network(end_events,clock)
+        data=analyse(local,binary,a,b,records,errors,windows,assets,clock)
+        changes=sum(bool(x and y) and x!=y for x,y in zip(points,points[1:]))
+        rec={'shelf':shelf,'trial':trial,'surfaceflinger_sampled_layer':layer,'gesture_bounds':viewport_bounds,'gesture_count':len(windows),
+             'seconds':round(end-start,3),'schedule_lag_ms':summary(slips),
+             'clock_mapping_uncertainty_ms':round(clock.error/1e6,3),'clock_rate_guest_to_host':clock.slope,
+             'distinct_viewports':len(set(points)),'viewport_changes':changes,'fixture_rows_at_checkpoints':points,
+             'optical_player':seen,'media_requests':requests,'visible_fixture_selection_after_exit':identity_events,
+             'trial_error':trial_error,**data}
+        rec['valid_60s_swipe_trial']=bool(not trial_error and len(windows)==50 and changes==5 and
+            59.9<=end-start<=61 and max(slips)<500 and not any(p['advancing'] for p in seen))
+        (out/(prefix+'.json')).write_text(json.dumps(rec,indent=2)+'\n')
+        emit('scroll-frametimeline',**rec)
+        if trial_error or seen:
+            raise RuntimeError('catalogue playback or navigation changed during the gesture sequence')
