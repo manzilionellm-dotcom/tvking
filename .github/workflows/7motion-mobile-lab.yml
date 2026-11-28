@@ -5,7 +5,7 @@ name: 7 MOTION mobile LAB
 permissions:
   contents: read
 concurrency:
-  group: 7motion-mobile-lab-${{ github.ref }}
+  group: 7motion-mobile-lab-${{ github.sha }}
   cancel-in-progress: false
 env:
   BASE_RECIPE: 4bf1cc56e184820010c64f1a38cc3d33fbe484da
@@ -57,7 +57,6 @@ jobs:
           "$RUNNER_TEMP/mobile-lab-python/bin/pip" install --disable-pip-version-check PyYAML==6.0.2 numpy==2.2.6
           mkdir -p "$HOME/.gradle/init.d" delivered
           cp candidate-recipe/android-app/ci/mobile/lab/central.gradle "$HOME/.gradle/init.d/mobile-lab-central.gradle"
-          git -C phone worktree add --detach "$GITHUB_WORKSPACE/phone-candidate" "$PHONE_BASE"
           echo "$RUNNER_TEMP/mobile-lab-python/bin" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
       - name: Compiler et contrôler le témoin
@@ -65,7 +64,13 @@ jobs:
         run: bash candidate-recipe/android-app/ci/mobile/lab/build-release.sh baseline phone baseline-recipe
       - name: Compiler et contrôler le candidat
         shell: bash
-        run: bash candidate-recipe/android-app/ci/mobile/lab/build-release.sh candidate phone-candidate candidate-recipe
+        run: |
+          set -euo pipefail
+          mv phone "$RUNNER_TEMP/seven-baseline-checkout"
+          git init --quiet phone
+          git -C phone fetch --quiet --depth=1 "$RUNNER_TEMP/seven-baseline-checkout" "$PHONE_BASE"
+          git -C phone checkout --quiet --detach FETCH_HEAD
+          bash candidate-recipe/android-app/ci/mobile/lab/build-release.sh candidate phone candidate-recipe
       - name: Vérifier la paire destinée au test de mise à jour
         working-directory: delivered
         shell: bash
@@ -83,12 +88,15 @@ jobs:
   device:
     name: 7 MOTION LAB · Android API 35 · ${{ matrix.suite }}
     needs: [build, lab-download]
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 245
     strategy:
       fail-fast: false
       matrix:
-        suite: [startup, media-before, media-after]
+        suite: [startup, zap-ab, zap-ba, scroll-ab, scroll-ba, soak-ab, features-ab, cast]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -97,6 +105,13 @@ jobs:
         with:
           name: 7motion-mobile-lab-apks
           path: ${{ runner.temp }}/7motion-apks
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: matrix.suite != 'startup' && matrix.suite != 'cast'
+        with:
+          artifact-ids: '15016270576'
+          path: ${{ runner.temp }}/public-reference
+          github-token: ${{ github.token }}
+          run-id: '45597012864'
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
       - name: Tester les deux fichiers vérifiés sur un émulateur neuf
         shell: bash
@@ -110,7 +125,12 @@ jobs:
           curl -fsSL --retry 5 --retry-all-errors "$LAB_DOWNLOAD" -o "$pair/download.apk"
           cmp "$pair/candidate.apk" "$pair/download.apk"
           mkdir -p results
-          bash android-app/ci/mobile/lab/test-device.sh "$pair/baseline.apk" "$pair/download.apk" "$SUITE"
+          baseline="$pair/baseline.apk"
+          if [[ "$SUITE" != startup && "$SUITE" != cast ]]; then
+            baseline=$(python3 android-app/ci/mobile/lab/play-reference.py "$RUNNER_TEMP/public-reference" public results)
+            export LAB_PACKAGE=com.manzilionellm.tvking
+          fi
+          bash android-app/ci/mobile/lab/test-device.sh "$baseline" "$pair/download.apk" "$SUITE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

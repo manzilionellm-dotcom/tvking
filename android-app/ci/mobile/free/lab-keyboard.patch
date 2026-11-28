@@ -1,0 +1,150 @@
+diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/features/playlists/presentation/m3u_login_sheet.dart
+index 5fc0bc0..ffa390c 100644
+--- a/lib/features/playlists/presentation/m3u_login_sheet.dart
++++ b/lib/features/playlists/presentation/m3u_login_sheet.dart
+@@ -67,6 +67,7 @@ class _M3uLoginSheetState extends State<_M3uLoginSheet> {
+   }
+ 
+   Future<void> _submit() async {
++    if (_busy) return;
+     final String name =
+         _nameCtrl.text.trim().isEmpty ? context.l10n.mySource : _nameCtrl.text.trim();
+     setState(() => _error = null);
+@@ -218,6 +219,7 @@ class _M3uLoginSheetState extends State<_M3uLoginSheet> {
+                   _label(context.l10n.loginUrlM3u),
+                   TextField(
+                     controller: _urlCtrl,
++                    textInputAction: TextInputAction.next,
+                     keyboardType: TextInputType.url,
+                     autocorrect: false,
+                     decoration: const InputDecoration(
+@@ -228,6 +230,7 @@ class _M3uLoginSheetState extends State<_M3uLoginSheet> {
+                   _label(context.l10n.loginServerXtream),
+                   TextField(
+                     controller: _serverCtrl,
++                    textInputAction: TextInputAction.next,
+                     keyboardType: TextInputType.url,
+                     autocorrect: false,
+                     decoration: const InputDecoration(
+@@ -236,11 +239,16 @@ class _M3uLoginSheetState extends State<_M3uLoginSheet> {
+                   ),
+                   const SizedBox(height: 12),
+                   _label(context.l10n.loginUsername),
+-                  TextField(controller: _userCtrl, autocorrect: false),
++                  TextField(
++                    controller: _userCtrl,
++                    textInputAction: TextInputAction.next,
++                    autocorrect: false,
++                  ),
+                   const SizedBox(height: 12),
+                   _label(context.l10n.loginPassword),
+                   TextField(
+                     controller: _passCtrl,
++                    textInputAction: TextInputAction.next,
+                     obscureText: true,
+                     autocorrect: false,
+                   ),
+@@ -249,6 +257,8 @@ class _M3uLoginSheetState extends State<_M3uLoginSheet> {
+                 _label(context.l10n.loginNameOptional),
+                 TextField(
+                   controller: _nameCtrl,
++                  textInputAction: TextInputAction.done,
++                  onSubmitted: (_) => _submit(),
+                   decoration: InputDecoration(
+                     hintText: context.l10n.loginNameHint,
+                   ),
+diff --git a/test/free_play/personal_source_keyboard_test.dart b/test/free_play/personal_source_keyboard_test.dart
+new file mode 100644
+index 0000000..a67300a
+--- /dev/null
++++ b/test/free_play/personal_source_keyboard_test.dart
+@@ -0,0 +1,89 @@
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:tv_king/features/playlists/presentation/m3u_login_sheet.dart';
++import 'package:tv_king/l10n/generated/app_localizations.dart';
++
++void main() {
++  for (final xtream in [false, true]) {
++    testWidgets(
++        'coller, suivant, rotation et validation de la source personnelle Xtream=$xtream',
++        (tester) async {
++      final view = tester.view;
++      view.devicePixelRatio = 1;
++      view.physicalSize = const Size(390, 850);
++      addTearDown(view.reset);
++      final messenger = tester.binding.defaultBinaryMessenger;
++      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
++        if (call.method == 'Clipboard.getData')
++          return {'text': 'http://127.0.0.1:8000'};
++        return null;
++      });
++      addTearDown(() =>
++          messenger.setMockMethodCallHandler(SystemChannels.platform, null));
++      await tester.pumpWidget(MaterialApp(
++        locale: const Locale('en'),
++        supportedLocales: AppLocalizations.supportedLocales,
++        localizationsDelegates: AppLocalizations.localizationsDelegates,
++        home: Scaffold(
++            body: Builder(
++                builder: (context) => TextButton(
++                    onPressed: () => showM3uLoginSheet(context, xtream: xtream),
++                    child: const Text('Ouvrir')))),
++      ));
++      await tester.tap(find.text('Ouvrir'));
++      await tester.pumpAndSettle();
++      final fields = find.byType(EditableText);
++      final count = xtream ? 4 : 2;
++      expect(fields, findsNWidgets(count));
++      await tester.showKeyboard(fields.first);
++      view.viewInsets = const FakeViewPadding(bottom: 300);
++      await tester.pumpAndSettle();
++      final first = tester.state<EditableTextState>(fields.first);
++      first.pasteText(SelectionChangedCause.toolbar);
++      await tester.pumpAndSettle();
++      expect(tester.widget<EditableText>(fields.first).controller.text,
++          'http://127.0.0.1:8000');
++
++      // En paysage, puis sans inset de bas : la feuille conserve les textes
++      // même lorsque l'IME change de taille ou flotte au-dessus de l'écran.
++      view.physicalSize = const Size(850, 390);
++      view.viewInsets = const FakeViewPadding(bottom: 150);
++      await tester.pumpAndSettle();
++      expect(tester.widget<EditableText>(fields.first).controller.text,
++          'http://127.0.0.1:8000');
++      view.viewInsets = const FakeViewPadding();
++      await tester.pumpAndSettle();
++
++      for (var i = 0; i < count - 1; ++i) {
++        final current = tester.widget<EditableText>(fields.at(i));
++        expect(current.textInputAction, TextInputAction.next,
++            reason: 'Le clavier doit proposer de passer au champ suivant.');
++        expect(current.focusNode.hasFocus, isTrue);
++        await tester.testTextInput.receiveAction(TextInputAction.next);
++        await tester.pumpAndSettle();
++        expect(tester.widget<EditableText>(fields.at(i + 1)).focusNode.hasFocus,
++            isTrue);
++      }
++      // Entrée invalide : le standard IME « Terminé » doit appeler la même
++      // validation que le bouton de chargement, sans aucune requête réseau.
++      tester.widget<EditableText>(fields.first).controller.clear();
++      await tester.testTextInput.receiveAction(TextInputAction.done);
++      await tester.pumpAndSettle();
++      final context = tester.element(fields.last);
++      final translations = AppLocalizations.of(context);
++      expect(
++          find.text(xtream
++              ? translations.loginInvalidServer
++              : translations.loginInvalidUrl),
++          findsOneWidget);
++      final submit = find.text(translations.loginLoadChannels);
++      await tester.ensureVisible(submit);
++      await tester.pumpAndSettle();
++      expect(submit.hitTestable(), findsOneWidget);
++      await tester.binding.handlePopRoute();
++      await tester.pumpAndSettle();
++      expect(find.text('Ouvrir'), findsOneWidget);
++    });
++  }
++}

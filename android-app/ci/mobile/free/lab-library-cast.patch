@@ -327,10 +327,10 @@ index eb35c66..5a89995 100644
    "castSessionStopped": "Kipindi cha utangazaji kimesimamishwa",
 diff --git a/test/features/player/remembered_cast_route_test.dart b/test/features/player/remembered_cast_route_test.dart
 new file mode 100644
-index 0000000..7987113
+index 0000000..f69c8fa
 --- /dev/null
 +++ b/test/features/player/remembered_cast_route_test.dart
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,98 @@
 +import 'dart:async';
 +
 +import 'package:flutter/material.dart';
@@ -338,6 +338,7 @@ index 0000000..7987113
 +import 'package:flutter_test/flutter_test.dart';
 +import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 +import 'package:tv_king/core/flavor/flavor.dart';
++import 'package:tv_king/l10n/generated/app_localizations.dart';
 +import 'package:tv_king/features/cast/data/cast_manager.dart';
 +import 'package:tv_king/features/cast/domain/cast_device.dart';
 +import 'package:tv_king/features/channels/data/recently_watched_repository.dart';
@@ -382,6 +383,11 @@ index 0000000..7987113
 +      addTearDown(() => tester.binding.defaultBinaryMessenger
 +          .setMockMethodCallHandler(connectivity, null));
 +      final manager = CastManager.instance;
++      await manager.disconnect();
++      final transitions = <CastState>[];
++      void recordState() => transitions.add(manager.state);
++      manager.addListener(recordState);
++      addTearDown(() => manager.removeListener(recordState));
 +      manager.selectDevice(CastDevice(
 +        id: 'lab',
 +        name: 'TV LAB',
@@ -394,11 +400,13 @@ index 0000000..7987113
 +      final observer = _PushObserver();
 +      late BuildContext pageContext;
 +      await tester.pumpWidget(MaterialApp(
++          supportedLocales: AppLocalizations.supportedLocales,
++          localizationsDelegates: AppLocalizations.localizationsDelegates,
 +          navigatorObservers: [observer],
 +          home: Builder(
 +            builder: (context) {
 +              pageContext = context;
-+              return const SizedBox();
++              return const Scaffold();
 +            },
 +          )));
 +      const channel = Channel(
@@ -410,6 +418,8 @@ index 0000000..7987113
 +      unawaited(playChannel(pageContext, channel));
 +      // Laisse la garde réseau aboutir sans instancier le décodeur Flutter.
 +      await tester.idle();
++      expect(transitions, isNot(contains(CastState.connecting)),
++          reason: 'Le catalogue a commencé une diffusion sans toucher Cast.');
 +      expect(observer.routes, hasLength(2));
 +      final route = observer.routes.last as MaterialPageRoute<void>;
 +      final screen = route.builder(pageContext) as VideoPlayerScreen;

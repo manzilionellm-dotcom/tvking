@@ -1,0 +1,524 @@
+diff --git a/android_overlay/google_cast/GalleryExporter.kt b/android_overlay/google_cast/GalleryExporter.kt
+index 0170030..1433715 100644
+--- a/android_overlay/google_cast/GalleryExporter.kt
++++ b/android_overlay/google_cast/GalleryExporter.kt
+@@ -44,6 +44,8 @@ package com.manzilionellm.tvking
+ 
+ import android.content.ContentValues
+ import android.content.Context
++import android.media.MediaScannerConnection
++import android.net.Uri
+ import android.media.MediaCodec
+ import android.media.MediaCodecInfo
+ import android.media.MediaExtractor
+@@ -70,6 +72,7 @@ class GalleryExporter(
+ ) : MethodChannel.MethodCallHandler {
+ 
+     companion object {
++        private val publicationLock = Any()
+         private const val TAG = "GalleryExporter"
+         private const val CHANNEL = "com.manzilionellm.tvking/gallery"
+         // Taille plancher du tampon de copie d'échantillon (remux). Une
+@@ -200,7 +203,9 @@ class GalleryExporter(
+         // On NE MENT PLUS sur le format : on n'insère un video/mp4 QUE si on a
+         // produit un VRAI MP4. Sinon on renvoie une erreur claire (l'appelant
+         // affiche un message) — l'enregistrement reste lisible dans l'app.
+-        val produced = produceMp4(srcFile, context.cacheDir)
++        // A completed private MP4 only needs one copy. The repository retains it if export fails.
++        val ready = srcFile.extension.equals("mp4", ignoreCase = true) && isReadableMp4(srcFile)
++        val produced = if (ready) srcFile else produceMp4(srcFile, context.cacheDir)
+         if (produced == null) {
+             Log.w(TAG, "Conversion MP4 impossible sur cet appareil (codec non muxable/décodable)")
+             return ExportOutcome.error(
+@@ -210,7 +215,7 @@ class GalleryExporter(
+             )
+         }
+         val dataFile: File = produced
+-        val tempToCleanup: File? = produced
++        val tempToCleanup: File? = if (ready) null else produced
+ 
+         return try {
+             // On garantit une extension .mp4 sur le nom affiché (le .ts a pu
+@@ -220,7 +225,9 @@ class GalleryExporter(
+             } else {
+                 displayName.substringBeforeLast('.') + ".mp4"
+             }
+-            insertIntoGallery(dataFile, mp4Name)
++            synchronized(publicationLock) {
++                insertIntoGallery(dataFile, mp4Name, File(srcFile.parentFile, mp4Name).absolutePath)
++            }
+             ExportOutcome.success()
+         } catch (e: SecurityException) {
+             Log.e(TAG, "SecurityException: $e")
+@@ -242,54 +249,102 @@ class GalleryExporter(
+         }
+     }
+ 
+-    /** Insère [dataFile] dans la galerie (Movies/) via MediaStore. */
+-    private fun insertIntoGallery(dataFile: File, displayName: String) {
+-        // RELATIVE_PATH = Movies. On préfixe le nom par "7MOTION_" pour
+-        // qu'il soit reconnaissable dans la liste de la galerie.
+-        val finalDisplayName = if (displayName.startsWith("7MOTION_")) {
+-            displayName
+-        } else {
+-            "7MOTION_$displayName"
++    private fun isReadableMp4(file: File): Boolean {
++        val header = ByteArray(8)
++        val ftyp = file.inputStream().use { it.read(header) == 8 &&
++            String(header, 4, 4, Charsets.US_ASCII) == "ftyp" }
++        if (!ftyp) return false
++        val probe = MediaExtractor()
++        return try {
++            probe.setDataSource(file.absolutePath)
++            (0 until probe.trackCount).any { index ->
++                val mime = probe.getTrackFormat(index).getString(MediaFormat.KEY_MIME).orEmpty()
++                mime.startsWith("video/") || mime.startsWith("audio/")
++            }
++        } catch (_: Exception) { false } finally { probe.release() }
++    }
++
++    private fun copyComplete(source: File, output: java.io.OutputStream) {
++        val written = source.inputStream().use { it.copyTo(output, 64 * 1024) }
++        output.flush()
++        check(written > 0L && written == source.length()) { "Copie MP4 incomplète" }
++    }
++
++    private fun insertIntoGallery(dataFile: File, displayName: String, key: String) {
++        val name = if (displayName.startsWith("7MOTION_")) displayName else "7MOTION_$displayName"
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
++            publishLegacy(dataFile, name)
++            return
+         }
+-        val values = ContentValues().apply {
+-            put(MediaStore.Video.Media.DISPLAY_NAME, finalDisplayName)
+-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+-                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES)
+-                put(MediaStore.Video.Media.IS_PENDING, 1)
++        val resolver = context.contentResolver
++        val prefs = context.getSharedPreferences("seven.recordings.gallery", Context.MODE_PRIVATE)
++        val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
++        val pending = MediaStore.MediaColumns.IS_PENDING
++        var uri = prefs.getString(key, null)?.let { Uri.parse(it) }
++        if (uri != null) {
++            val state = resolver.query(uri, arrayOf(pending), null, null, null)?.use { cursor ->
++                if (cursor.moveToFirst()) cursor.getInt(0) else null
+             }
++            if (state == 0) return
++            if (state == null) uri = null
+         }
+-
+-        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+-            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+-        } else {
+-            @Suppress("DEPRECATION")
+-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
++        val dest = uri ?: resolver.insert(collection, ContentValues().apply {
++            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
++            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
++            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/7 MOTION")
++            put(pending, 1)
++        }) ?: throw java.io.IOException("Insertion MediaStore refusée")
++        try {
++            // Persist identity BEFORE writing; an interrupted copy can reuse this pending row.
++            check(prefs.edit().putString(key, dest.toString()).commit())
++            val output = resolver.openOutputStream(dest, "rwt") ?: throw java.io.IOException("Sortie indisponible")
++            output.use { copyComplete(dataFile, it) }
++            val bytes = resolver.openFileDescriptor(dest, "r")?.use { it.statSize }
++            check(bytes == dataFile.length()) { "Taille MediaStore incorrecte" }
++            check(resolver.update(dest, ContentValues().apply { put(pending, 0) }, null, null) == 1)
++        } catch (error: Exception) {
++            // Pending entries remain private. If cleanup fails, keep the journal for the retry.
++            try {
++                if (resolver.delete(dest, null, null) == 1) prefs.edit().remove(key).commit()
++            } catch (_: Exception) { }
++            throw error
+         }
++    }
+ 
+-        Log.i(TAG, "Inserting MediaStore entry: $finalDisplayName (${dataFile.length()} bytes)")
+-        val uri = context.contentResolver.insert(collection, values)
+-            ?: throw java.io.IOException("MediaStore a refusé l'insertion (collection=$collection)")
+-
+-        context.contentResolver.openOutputStream(uri)?.use { out ->
+-            FileInputStream(dataFile).use { input ->
+-                val buffer = ByteArray(64 * 1024)
+-                var bytes = input.read(buffer)
+-                while (bytes >= 0) {
+-                    out.write(buffer, 0, bytes)
+-                    bytes = input.read(buffer)
+-                }
+-                out.flush()
++    @Suppress("DEPRECATION")
++    private fun publishLegacy(source: File, name: String) {
++        // API 24–28 has no IS_PENDING. Publish a completed file by same-directory rename.
++        if (context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
++            android.content.pm.PackageManager.PERMISSION_GRANTED) throw SecurityException("Stockage non autorisé")
++        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "7 MOTION")
++        check(dir.isDirectory || dir.mkdirs())
++        val dest = File(dir, name)
++        if (dest.exists()) {
++            // Never replace a pre-existing user file. Only reuse a byte-identical publication.
++            check(dest.length() == source.length() && digest(dest).contentEquals(digest(source))) {
++                "Un fichier différent porte déjà ce nom"
+             }
+-        } ?: throw java.io.IOException("openOutputStream returned null")
++        } else {
++            val part = File(dir, ".$name.partial")
++            try {
++                part.outputStream().use { out -> copyComplete(source, out); out.fd.sync() }
++                check(part.renameTo(dest)) { "Publication du MP4 impossible" }
++            } finally { part.delete() }
++        }
++        MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf("video/mp4"), null)
++    }
+ 
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+-            val finalize = ContentValues().apply {
+-                put(MediaStore.Video.Media.IS_PENDING, 0)
++    private fun digest(file: File): ByteArray {
++        val sha = java.security.MessageDigest.getInstance("SHA-256")
++        file.inputStream().use { input ->
++            val bytes = ByteArray(64 * 1024)
++            while (true) {
++                val count = input.read(bytes)
++                if (count < 0) break
++                sha.update(bytes, 0, count)
+             }
+-            context.contentResolver.update(uri, finalize, null, null)
+         }
+-        Log.i(TAG, "Exported → $uri")
++        return sha.digest()
+     }
+ 
+     // ============================================================
+diff --git a/android_overlay/google_cast/apply_cast_patch.sh b/android_overlay/google_cast/apply_cast_patch.sh
+index e77f855..15a067b 100755
+--- a/android_overlay/google_cast/apply_cast_patch.sh
++++ b/android_overlay/google_cast/apply_cast_patch.sh
+@@ -184,7 +184,7 @@ else
+   # quand l'écran s'éteint. Sans ce lock, en ~30 s d'inactivité,
+   # le WiFi peut se mettre en mode économie et tuer la socket HTTP
+   # du downloader → enregistrement arrêté après ~30 s en background.
+-  PERMS='    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />\n    <uses-permission android:name="android.permission.USE_BIOMETRIC" />'
++  PERMS='    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />\n    <uses-permission android:name="android.permission.USE_BIOMETRIC" />'
+   sed -i "s|<application|${PERMS}\n\n    <application|" "$MANIFEST"
+ 
+   # Déclaration du service avant </application>.
+diff --git a/lib/features/recordings/data/ffmpeg_converter.dart b/lib/features/recordings/data/ffmpeg_converter.dart
+index 135e8d4..605b8b8 100644
+--- a/lib/features/recordings/data/ffmpeg_converter.dart
++++ b/lib/features/recordings/data/ffmpeg_converter.dart
+@@ -39,12 +39,14 @@ abstract final class FfmpegConverter {
+     final File src = File(srcPath);
+     if (!await src.exists() || await src.length() == 0) return null;
+ 
+-    final String outPath = '${srcPath.substring(0, srcPath.length - 3)}.mp4';
++    final String stem = srcPath.substring(0, srcPath.length - 3);
++    String outPath = '$stem.mp4';
++    for (var index = 2; await File(outPath).exists(); index++) {
++      outPath = '$stem-$index.mp4';
++    }
++    final File staging = File('$outPath.partial');
+     // On n'écrase jamais un .mp4 déjà présent (nom horodaté → collision rare).
+-    final File out = File(outPath);
+-    try {
+-      if (await out.exists()) return outPath; // déjà converti
+-    } catch (_) {}
++
+ 
+     // -y            : écrase la sortie temporaire au besoin
+     // -fflags +genpts : régénère des timestamps propres (flux live tronqué)
+@@ -54,14 +56,15 @@ abstract final class FfmpegConverter {
+     // -movflags +faststart : moov en tête → lecture immédiate
+     final String cmd =
+         '-y -fflags +genpts -i ${_q(srcPath)} -map 0:v:0? -map 0:a:0? '
+-        '-c:v copy -c:a aac -b:a 160k -movflags +faststart ${_q(outPath)}';
++        '-c:v copy -c:a aac -b:a 160k -movflags +faststart -f mp4 ${_q(staging.path)}';
+ 
+     try {
+       final session = await FFmpegKit.execute(cmd);
+       final returnCode = await session.getReturnCode();
+       if (ReturnCode.isSuccess(returnCode) &&
+-          await out.exists() &&
+-          await out.length() > 0) {
++          await staging.exists() &&
++          await staging.length() > 0) {
++        await staging.rename(outPath);
+         return outPath;
+       }
+       // Échec : on nettoie un éventuel .mp4 partiel.
+@@ -70,7 +73,7 @@ abstract final class FfmpegConverter {
+         debugPrint('[FFmpeg] conversion échouée : $logs');
+       }
+       try {
+-        if (await out.exists()) await out.delete();
++        if (await staging.exists()) await staging.delete();
+       } catch (_) {}
+       return null;
+     } catch (e) {
+diff --git a/lib/features/recordings/data/recording_repository.dart b/lib/features/recordings/data/recording_repository.dart
+index 7541d82..1d93aaf 100644
+--- a/lib/features/recordings/data/recording_repository.dart
++++ b/lib/features/recordings/data/recording_repository.dart
+@@ -13,6 +13,7 @@
+ 
+ import 'dart:async';
+ import 'dart:io';
++import 'dart:math';
+ 
+ import 'package:flutter/foundation.dart';
+ import 'package:path/path.dart' as p;
+@@ -44,6 +45,8 @@ class RecordingRepository {
+   static final RecordingRepository instance = RecordingRepository._();
+ 
+   bool _initialized = false;
++  final Set<String> _finalizing = <String>{};
++  final Random _fileRandom = Random.secure();
+   final StreamController<List<Recording>> _controller =
+       StreamController<List<Recording>>.broadcast();
+   List<Recording> _cache = const <Recording>[];
+@@ -101,6 +104,13 @@ class RecordingRepository {
+       // deja presente
+     }
+ 
++    // Only newly started recordings are queued. Upgrading must not export old private files.
++    await db.transaction((txn) async {
++      final columns = await txn.rawQuery('PRAGMA table_info(recordings)');
++      if (!columns.any((column) => column['name'] == 'gallery_pending')) {
++        await txn.execute('ALTER TABLE recordings ADD COLUMN gallery_pending INTEGER NOT NULL DEFAULT 0');
++      }
++    });
+     _initialized = true;
+     await _refresh();
+   }
+@@ -144,7 +154,13 @@ class RecordingRepository {
+     final String slug = programTitle == null || programTitle.isEmpty
+         ? safe(channelName)
+         : '${safe(channelName)}-${safe(programTitle)}';
+-    return p.join(dir.path, '$slug-$stamp.ts');
++    // Schedules may have identical timestamps. A fresh token also distinguishes
++    // files after finalization removes the original .ts.
++    final token = List.generate(16, (_) => _fileRandom.nextInt(256)
++        .toRadixString(16).padLeft(2, '0')).join();
++    final file = File(p.join(dir.path, '$slug-$stamp-$token.ts'));
++    if (at == null) await file.create(exclusive: true);
++    return file.path;
+   }
+ 
+   // ----- CRUD -----
+@@ -172,7 +188,10 @@ class RecordingRepository {
+       channelLogoUrl: channelLogoUrl,
+       streamUrl: streamUrl,
+     );
+-    final int id = await db.insert('recordings', rec.toMap());
++    final int id = await db.insert('recordings', {
++      ...rec.toMap(),
++      'gallery_pending': defaultTargetPlatform == TargetPlatform.android ? 1 : 0,
++    });
+     await _refresh();
+     return rec.copyWith(id: id);
+   }
+@@ -188,17 +207,18 @@ class RecordingRepository {
+         size = await f.length();
+       }
+     } catch (_) {}
+-    await db.update(
++    final int changed = await db.update(
+       'recordings',
+       <String, Object?>{
+         'ended_at': DateTime.now().millisecondsSinceEpoch,
+         'file_size_bytes': size,
+       },
+-      where: 'id = ?',
++      where: 'id = ? AND ended_at IS NULL',
+       whereArgs: <Object>[rec.id!],
+     );
++    if (changed == 0) return;
+     await _refresh();
+-    unawaited(_finalizeToMp4(rec.filePath));
++    unawaited(_finishFile(rec.filePath));
+     // Limite d'espace choisie par le client : purge des plus anciens.
+     unawaited(RecordingStoragePolicy.instance.enforce());
+   }
+@@ -227,7 +247,7 @@ class RecordingRepository {
+         size = await f.length();
+       }
+     } catch (_) {}
+-    await db.update(
++    final int changed = await db.update(
+       'recordings',
+       <String, Object?>{
+         'ended_at': DateTime.now().millisecondsSinceEpoch,
+@@ -237,8 +257,9 @@ class RecordingRepository {
+       where: 'file_path = ? AND ended_at IS NULL',
+       whereArgs: <Object>[filePath],
+     );
++    if (changed == 0) return;
+     await _refresh();
+-    unawaited(_finalizeToMp4(filePath));
++    unawaited(_finishFile(filePath));
+     unawaited(RecordingStoragePolicy.instance.enforce());
+   }
+ 
+@@ -253,6 +274,32 @@ class RecordingRepository {
+   /// disque plein), on garde le .ts tel quel — rien n'est perdu, la
+   /// lecture in-app via libmpv et le bouton "Ouvrir avec" marchent
+   /// toujours.
++  Future<void> _finishFile(String filePath) async {
++    if (!_finalizing.add(filePath)) return;
++    try {
++      if (filePath.toLowerCase().endsWith('.mp4')) {
++        await _publishIfPending(filePath);
++      } else {
++        await _finalizeToMp4(filePath);
++      }
++    } catch (error) {
++      if (kDebugMode) debugPrint('Recording finalization deferred: ${error.runtimeType}');
++    } finally {
++      _finalizing.remove(filePath);
++    }
++  }
++
++  Future<void> _publishIfPending(String filePath) async {
++    final db = await PlaylistDatabase.instance.database;
++    const pending = 'file_path = ? AND gallery_pending = 1 AND ended_at IS NOT NULL';
++    final rows = await db.query('recordings', columns: ['id'], where: pending, whereArgs: [filePath], limit: 1);
++    if (rows.isEmpty) return;
++    final result = await GalleryExporter.exportVideo(srcPath: filePath, displayName: p.basename(filePath));
++    if (result.success) {
++      await db.update('recordings', {'gallery_pending': 0}, where: pending, whereArgs: [filePath]);
++    }
++  }
++
+   Future<void> _finalizeToMp4(String filePath) async {
+     // Uniquement les .ts — un enregistrement déjà en .mp4 (ou déjà
+     // converti) n'a rien à faire ici.
+@@ -299,6 +346,7 @@ class RecordingRepository {
+         mp4Size = await File(mp4Path).length();
+       } catch (_) {}
+ 
++      if (mp4Size <= 0) return;
+       final Database db = await PlaylistDatabase.instance.database;
+       final int updated = await db.update(
+         'recordings',
+@@ -334,6 +382,7 @@ class RecordingRepository {
+         },
+       );
+       await _refresh();
++      await _publishIfPending(mp4Path);
+     } catch (e) {
+       if (kDebugMode) {
+         debugPrint('[Recordings] finalisation MP4 échouée ($filePath): $e');
+@@ -377,6 +426,15 @@ class RecordingRepository {
+       'recordings',
+       where: 'ended_at IS NULL',
+     );
++    final delayed = await db.query('recordings', columns: ['file_path'],
++        where: 'gallery_pending = 1 AND ended_at IS NOT NULL',
++        orderBy: 'id');
++    // Keep recovery off the home-screen critical path and convert queued files sequentially.
++    unawaited(() async {
++      for (final row in delayed) {
++        await _finishFile(row['file_path']! as String);
++      }
++    }());
+     if (rows.isEmpty) return const <Recording>[];
+ 
+     final List<Recording> recovered = <Recording>[];
+diff --git a/test/features/recordings/data/recording_safety_test.dart b/test/features/recordings/data/recording_safety_test.dart
+new file mode 100644
+index 0000000..c8bb21a
+--- /dev/null
++++ b/test/features/recordings/data/recording_safety_test.dart
+@@ -0,0 +1,90 @@
++import 'dart:async';
++import 'dart:io';
++
++import 'package:flutter/foundation.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++import 'package:tv_king/features/playlists/data/playlist_database.dart';
++import 'package:tv_king/features/recordings/data/recording_repository.dart';
++
++class TestPaths extends PathProviderPlatform {
++  final Directory root;
++  TestPaths(this.root);
++  @override
++  Future<String?> getExternalStoragePath() async => root.path;
++}
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  final repo = RecordingRepository.instance;
++  late Directory root;
++  late PathProviderPlatform original;
++  setUp(() async {
++    original = PathProviderPlatform.instance;
++    root = await Directory.systemTemp.createTemp('seven-rec-test');
++    PathProviderPlatform.instance = TestPaths(root);
++    debugDefaultTargetPlatformOverride = TargetPlatform.android;
++  });
++  tearDown(() async {
++    recordingTsToMp4Hook = null;
++    debugDefaultTargetPlatformOverride = null;
++    PathProviderPlatform.instance = original;
++    await root.delete(recursive: true);
++  });
++  test('two recordings on the same channel in one minute preserve both payloads', () async {
++    final at = DateTime(2026,11,28,9,15);
++    final paths = await Future.wait(List.generate(2, (_) =>
++        repo.createFilePath(channelName: 'Lab A', at: at)));
++    await File(paths.first).writeAsBytes([11,22,33]);
++    await File(paths.last).writeAsBytes([55,66]);
++    expect(await File(paths.first).readAsBytes(), [11,22,33]);
++    expect(await File(paths.last).readAsBytes(), [55,66]);
++    expect(paths.toSet(),hasLength(2));
++  });
++  test('concurrent stops convert once, denied gallery keeps the private recording, recovery retries once', () async {
++    sqfliteFfiInit();
++    final db = await databaseFactoryFfiNoIsolate.openDatabase(inMemoryDatabasePath);
++    PlaylistDatabase.instance.debugUseDatabase(db);
++    addTearDown(() async {
++      PlaylistDatabase.instance.debugUseDatabase(null);
++      await db.close();
++    });
++    final ts = File('${root.path}/clip.ts');
++    await ts.writeAsBytes([5,8,13]);
++    final rec = await repo.startRecording(channelId:'a',channelName:'Lab',filePath:ts.path);
++    int conversions = 0, exports = 0;
++    bool permitted = false;
++    recordingTsToMp4Hook = (String path) async {
++      conversions++;
++      final mp4 = File('${root.path}/clip.mp4');
++      await mp4.writeAsBytes([21,34,55]);
++      return mp4.path;
++    };
++    const channel = MethodChannel('com.manzilionellm.tvking/gallery');
++    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
++    messenger.setMockMethodCallHandler(channel,(MethodCall call) async {
++      if (call.method != 'exportVideo') return null;
++      exports++;
++      if (!permitted) throw PlatformException(code:'PERMISSION_DENIED');
++      return true;
++    });
++    addTearDown(() => messenger.setMockMethodCallHandler(channel,null));
++    await Future.wait([repo.finishRecording(rec),repo.finishRecordingByPath(ts.path)]);
++    await Future<void>.delayed(const Duration(milliseconds:2450));
++    expect(conversions,1);
++    expect(exports,1);
++    final before=await db.query('recordings');
++    final saved=File(before.single['file_path']! as String);
++    expect(await saved.readAsBytes(),[21,34,55]);
++    permitted=true;
++    await repo.recoverOrphans();
++    await Future<void>.delayed(const Duration(milliseconds:300));
++    expect(exports,2);
++    await repo.recoverOrphans();
++    await Future<void>.delayed(const Duration(milliseconds:300));
++    expect(exports,2);
++    expect(await saved.readAsBytes(),[21,34,55]);
++  });
++}

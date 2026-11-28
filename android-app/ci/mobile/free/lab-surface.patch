@@ -1,0 +1,295 @@
+diff --git a/packages/novatube_video/lib/novatube_video.dart b/packages/novatube_video/lib/novatube_video.dart
+index d9b9e7f..223e15e 100644
+--- a/packages/novatube_video/lib/novatube_video.dart
++++ b/packages/novatube_video/lib/novatube_video.dart
+@@ -17,6 +17,8 @@ class PhoneVideoPlayer extends PlatformPlayer {
+   final String Function() userAgent;
+   MethodChannel? _channel;
+   Media? _pending;
++  Media? _current;
++  int _pendingStartMs = 0;
+   bool _closed = false;
+   bool _paused = false;
+   bool firstFrame = false;
+@@ -36,8 +38,29 @@ class PhoneVideoPlayer extends PlatformPlayer {
+   Future<void> attach(int id) async {
+     if (_closed) return;
+     final channel = MethodChannel('novatube_video/$id');
++    final previous = _channel;
++    if (previous?.name == channel.name) return;
++    previous?.setMethodCallHandler(null);
+     _channel = channel;
+-    channel.setMethodCallHandler(_receive);
++    channel.setMethodCallHandler((call) async {
++      if (identical(channel, _channel)) await _receive(call);
++    });
++    if (previous != null && _current != null) {
++      // La nouvelle vue possède son propre ExoPlayer. setUrl prend le bail
++      // exclusif natif avant d'ouvrir, ce qui ferme aussi l'ancienne lecture.
++      final position = vod ? state.position : Duration.zero;
++      _epoch++;
++      _pending = _current;
++      _pendingStartMs = position.inMilliseconds;
++      _resetVideoEvidence();
++      state = PlayerState(
++        volume: state.volume,
++        rate: state.rate,
++        position: position,
++        buffering: true,
++      );
++      bufferingController.add(true);
++    }
+     try {
+       await channel.invokeMethod<void>('phoneVolume', state.volume / 100);
+       if (_closed || !identical(channel, _channel)) return;
+@@ -45,9 +68,11 @@ class PhoneVideoPlayer extends PlatformPlayer {
+       if (_closed || !identical(channel, _channel)) return;
+       await _flush();
+     } on PlatformException {
+-      if (!_closed) {
++      if (!_closed && identical(channel, _channel)) {
+         errorController.add('Android video surface initialization failed');
+       }
++    } on MissingPluginException {
++      // Flutter peut avoir retiré la vue pendant son initialisation.
+     }
+   }
+ 
+@@ -60,6 +85,7 @@ class PhoneVideoPlayer extends PlatformPlayer {
+     await channel.invokeMethod<void>('setUrl', <String, Object?>{
+       'play': !_paused,
+       'epoch': epoch,
++      if (_pendingStartMs > 0) 'startMs': _pendingStartMs,
+       'url': media.uri,
+       'vod': vod,
+       'mime': _pendingMime,
+@@ -74,13 +100,10 @@ class PhoneVideoPlayer extends PlatformPlayer {
+     if (playable is! Media) {
+       throw UnsupportedError('Un seul média par ouverture');
+     }
+-    _epoch++;
+-    _ack = -1;
+-    firstFrame = false;
+-    recovering = false;
+-    _width = _height = 0;
+-    displayAspect.value = null;
+-    audioWithoutVideo = false;
++    final epoch = ++_epoch;
++    _resetVideoEvidence();
++    _current = playable;
++    _pendingStartMs = 0;
+     _paused = !play;
+     state = PlayerState(
+       volume: state.volume,
+@@ -94,10 +117,25 @@ class PhoneVideoPlayer extends PlatformPlayer {
+     try {
+       await _flush();
+     } on PlatformException {
+-      if (!_closed) errorController.add('Android video open failed');
++      if (!_closed && epoch == _epoch) {
++        errorController.add('Android video open failed');
++      }
++    } on MissingPluginException {
++      if (!_closed && epoch == _epoch) {
++        errorController.add('Android video surface unavailable');
++      }
+     }
+   }
+ 
++  void _resetVideoEvidence() {
++    _ack = -1;
++    firstFrame = false;
++    recovering = false;
++    _width = _height = 0;
++    displayAspect.value = null;
++    audioWithoutVideo = false;
++  }
++
+   // Les événements en vol avant la prise de possession du nouveau flux sont ignorés.
+   Future<void> _receive(MethodCall call) async {
+     if (_closed) return;
+@@ -315,14 +353,16 @@ class PhoneVideoPlayer extends PlatformPlayer {
+   @override
+   Future<void> stop() async {
+     if (_closed) return;
+-    _epoch++;
++    final epoch = ++_epoch;
++    _current = null;
+     _pending = null;
++    _pendingStartMs = 0;
+     _nextMime = null;
+     displayAspect.value = null;
+     recovering = false;
+     _paused = true;
+     await _channel?.invokeMethod<void>('silence');
+-    if (_closed) return;
++    if (_closed || epoch != _epoch) return;
+     state = state.copyWith(playing: false);
+     playingController.add(false);
+   }
+@@ -331,6 +371,7 @@ class PhoneVideoPlayer extends PlatformPlayer {
+   Future<void> dispose() async {
+     if (_closed) return;
+     _closed = true;
++    _current = null;
+     _pending = null;
+     final channel = _channel;
+     _channel = null;
+diff --git a/test/features/player/phone_surface_handoff_test.dart b/test/features/player/phone_surface_handoff_test.dart
+new file mode 100644
+index 0000000..6108f94
+--- /dev/null
++++ b/test/features/player/phone_surface_handoff_test.dart
+@@ -0,0 +1,152 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:media_kit/media_kit.dart';
++import 'package:novatube_video/novatube_video.dart';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  final messenger =
++      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
++  final operations = <int, List<MethodCall>>{};
++  MethodChannel channel(int id) => MethodChannel('novatube_video/$id');
++  Future<void> emit(int id, String method, Object? value) =>
++      messenger.handlePlatformMessage(
++          channel(id).name,
++          const StandardMethodCodec()
++              .encodeMethodCall(MethodCall(method, value)),
++          (_) {});
++  setUp(() {
++    operations.clear();
++    messenger.setMockMethodCallHandler(SystemChannels.platform_views,
++        (call) async {
++      if (call.method == 'create') {
++        final id = call.arguments['id'] as int;
++        final calls = operations[id] = [];
++        messenger.setMockMethodCallHandler(channel(id), (call) async {
++          calls.add(call);
++          return null;
++        });
++      }
++      return null;
++    });
++  });
++  tearDown(() {
++    for (final id in operations.keys) {
++      messenger.setMockMethodCallHandler(channel(id), null);
++    }
++    messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
++  });
++  Future<void> show(
++      WidgetTester tester, PhoneVideoPlayer player, bool feed) async {
++    final surface = PhoneVideoSurface(
++        player: player,
++        fit: BoxFit.contain,
++        subtitlePadding: EdgeInsets.zero,
++        subtitleStyle: const TextStyle());
++    await tester.pumpWidget(Directionality(
++        textDirection: TextDirection.ltr,
++        child: feed
++            ? Stack(fit: StackFit.expand, children: [surface])
++            : Center(child: surface)));
++    await tester.pump();
++  }
++
++  testWidgets(
++      'un nouveau zap et un arrêt gagnent pendant la création de la vue',
++      (tester) async {
++    final player = PhoneVideoPlayer(vod: false, userAgent: () => '7M fixture');
++    addTearDown(player.dispose);
++    const prefix = 'https://controlled.invalid/';
++    await player.open(Media('${prefix}a'));
++    await show(tester, player, true);
++    final first = operations.keys.single;
++    final gate = Completer<void>();
++    final commands = <MethodCall>[];
++    const second = 9999;
++    messenger.setMockMethodCallHandler(channel(second), (call) async {
++      commands.add(call);
++      if (call.method == 'phoneVolume') await gate.future;
++      return null;
++    });
++    addTearDown(
++        () => messenger.setMockMethodCallHandler(channel(second), null));
++    final handoff = player.attach(second);
++    await player.open(Media('${prefix}b'));
++    gate.complete();
++    await handoff;
++    final opens = commands.where((call) => call.method == 'setUrl');
++    expect(opens.map((call) => call.arguments['url']), ['${prefix}b']);
++    await emit(second, 'ack', opens.single.arguments['epoch']);
++    await emit(first, 'firstFrame', null);
++    expect(player.firstFrame, isFalse);
++    final silence = Completer<void>();
++    messenger.setMockMethodCallHandler(channel(second), (call) async {
++      commands.add(call);
++      if (call.method == 'silence') await silence.future;
++      return null;
++    });
++    final stop = player.stop();
++    await player.open(Media('${prefix}c'));
++    final last =
++        commands.lastWhere((call) => call.method == 'setUrl').arguments;
++    await emit(second, 'ack', last['epoch']);
++    await emit(second, 'playing', true);
++    silence.complete();
++    await stop;
++    expect(player.state.playing, isTrue,
++        reason: "l'arrêt antérieur ne peut pas éteindre la nouvelle session");
++    await tester.pumpWidget(const SizedBox.shrink());
++  });
++  for (final vod in [false, true]) {
++    testWidgets(
++        'remplacement de surface : une seule ouverture ' +
++            (vod ? 'du film en pause' : 'du Direct'), (tester) async {
++      final player = PhoneVideoPlayer(vod: vod, userAgent: () => '7M fixture');
++      addTearDown(player.dispose);
++      player.forceHls();
++      const url = 'https://controlled.invalid/letter-a.m3u8';
++      await player.open(Media(url), play: !vod);
++      await show(tester, player, true);
++      final old = operations.keys.single;
++      final first = operations[old]!
++          .singleWhere((c) => c.method == 'setUrl')
++          .arguments as Map;
++      await emit(old, 'ack', first['epoch']);
++      await emit(old, 'position', 4321);
++      await emit(old, 'firstFrame', null);
++      expect(player.firstFrame, isTrue);
++
++      await show(tester, player, false);
++      expect(operations.length, 2);
++      final current = operations.keys.last;
++      final opens = operations[current]!.where((c) => c.method == 'setUrl');
++      expect(opens.length, 1,
++          reason: 'la nouvelle surface doit recevoir le média actif');
++      final args = opens.single.arguments as Map;
++      expect(args['url'], url);
++      expect(args['mime'], 'application/x-mpegURL');
++      expect(args['play'], !vod);
++      expect(args['startMs'] ?? 0, vod ? 4321 : 0);
++      expect(args['epoch'], isNot(first['epoch']));
++      expect(player.firstFrame, isFalse);
++
++      await emit(current, 'ack', args['epoch']);
++      await emit(old, 'firstFrame', null);
++      expect(player.firstFrame, isFalse,
++          reason: 'une ancienne surface ne prouve aucune image');
++      await emit(current, 'firstFrame', null);
++      expect(player.firstFrame, isTrue);
++      await player.attach(current);
++      expect(operations[current]!.where((c) => c.method == 'setUrl').length, 1);
++      await player.stop();
++      await show(tester, player, true);
++      expect(
++          operations[operations.keys.last]!.where((c) => c.method == 'setUrl'),
++          isEmpty);
++      await tester.pumpWidget(const SizedBox.shrink());
++    });
++  }
++}

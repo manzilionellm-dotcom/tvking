@@ -5,11 +5,13 @@ flutter test --no-pub --reporter expanded --dart-define=PLAY_BUILD=true \
   test/free_play \
   test/core/app/boot_without_optional_plugins_test.dart \
   test/core/observability/early_diagnostics_test.dart \
+  test/features/cast/no_receiver_playback_test.dart \
   test/core/playback/stream_slot_test.dart \
   test/features/channels/channel_metadata_isolate_test.dart \
   test/features/device/device_identity_adopt_test.dart \
   test/features/playlists/panel_getphp_reconcile_test.dart \
   test/features/playlists/panel_source_decision_test.dart \
+  test/features/playlists/m3u_rendition_favorite_test.dart \
   test/features/playlists/m3u_catalogue_refresh_test.dart \
   test/features/playlists/m3u_fetcher_failure_test.dart \
   test/features/playlists/m3u_parser_test.dart \
@@ -24,7 +26,9 @@ flutter test --no-pub --reporter expanded --dart-define=PLAY_BUILD=true \
   test/features/player/hls_playback_test.dart \
   test/features/player/local_stream_relay_wave2_test.dart \
   test/features/player/one_connection_zapping_test.dart \
+  test/features/recordings/data/recording_safety_test.dart \
   test/features/player/remembered_cast_route_test.dart \
+  test/features/player/phone_surface_handoff_test.dart \
   test/features/player/phone_video_test.dart \
   test/features/player/playback_transition_integration_test.dart \
   test/features/player/playback_transition_test.dart \

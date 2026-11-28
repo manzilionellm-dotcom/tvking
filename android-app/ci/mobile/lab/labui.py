@@ -68,3 +68,20 @@ def isolate_app():
         if test.returncode:
             adb("shell", tool, "-I", *rule)
         adb("shell", tool, "-C", *rule)
+
+
+def safe_screen():
+    """Only known fixture and public UI labels can enter a shared report."""
+    allowed = re.compile(r"(?i)^(?:add an M3U list|my own source|xtream codes|support|instant message|phone call|load my channels|favorites|movies|films|cinema|live|library|search|cast|stop|rec|next|tv|play|watch|channels|settings|allow|don.t allow|while using the app|labgroup[0-9]+|lab[0-9]+[ab]|lab film [0-9]+)$")
+    try:
+        nodes=tree()
+        out=[]
+        for n in nodes.iter("node"):
+            chunks=(n.get('text','')+'\n'+n.get('content-desc','')).splitlines()
+            tags=[part.strip() for part in chunks if allowed.fullmatch(part.strip())]
+            if tags or n.get('clickable')=='true' or n.get('class')=='android.widget.EditText':
+                out.append(dict(labels=tags,bounds=n.get('bounds'),widget=n.get('class'),
+                                package=n.get('package') if n.get('package')==PACKAGE else 'Android'))
+        return out[:60]
+    except Exception:
+        return []

@@ -14,11 +14,12 @@ from pathlib import Path
 
 from PIL import Image
 
-from labui import PACKAGE, adb, isolate_app, launch, locate, press, tap, tree
+from audio_probe import AudioProbe
+from labui import safe_screen, PACKAGE, adb, isolate_app, launch, locate, press, tap, tree
 from media_fixture import BASE, PORT, Fixture, witness
 
 now = time.monotonic
-apk, out = map(Path, sys.argv[1:])
+apk, out = map(Path, sys.argv[1:3])
 dest = out / "media-trials.jsonl"
 
 
@@ -110,7 +111,7 @@ def optical(expected, t, timeout=7):
 def open_first():
     target=import_list(8)
     start=now(); tap(target)
-    obs=optical("A",start,25); emit("first-live",**obs)
+    obs=optical("A",start,25); emit("first-live",**obs,engine=engine(),tone_at_output=sound.first("A",start))
     if not obs["ok"]: raise RuntimeError("first channel has no verified moving picture")
 
 
@@ -136,7 +137,8 @@ def zap_trials():
                 net=next((e for e in fixture.events[start_id:] if not e['independent'] and e['source']==target and e['status']==200),None)
                 obs.update(orientation=orientation,screen=dims,mode=batch,number=i+1,target=target,
                            host_input_to_first_source_request_ms=round(1000*(net['t']-t)) if net else None,
-                           first_sound_ms=None,audio_reason="emulator started without audio output")
+                           first_sound_ms=sound.first(target,last),audio_method="two successive 20 ms windows at the emulator output",
+                           first_source_response_complete_ms=round(1000*(net['end']-t)) if net else None)
                 emit("zap",**obs); rows.append(obs)
                 if batch=="spaced":
                     time.sleep(.55)
@@ -218,6 +220,13 @@ def independent(stop, records):
         stop.wait(4)
 
 
+def engine():
+    # Read only the explicitly emitted engine label; logs can also hold private data.
+    log=adb("logcat","-d","-s","flutter:I","ExoPlayerImpl:I")
+    candidates=re.findall(r'Moteur créé : (Media3|mpv)',log)
+    return candidates[-1] if candidates else ("Media3 initialization in process logs" if "ExoPlayerImpl: Init" in log else None)
+
+
 def state():
     try: pid=adb("shell","pidof",PACKAGE)
     except subprocess.CalledProcessError: pid=""
@@ -258,11 +267,36 @@ def endurance():
         stop.set(); worker.join(timeout=14)
 
 
+def player_cycles():
+    first=import_list(8)
+    for cycle in range(31):
+        if cycle:
+            first=locate("LAB00000A",12)
+        t=now();tap(first)
+        obs=optical("A",t,18)
+        if not obs["ok"]:
+            emit("cycle-failed",cycle=cycle,**obs)
+            return
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        locate("LAB00000A",12)
+        time.sleep(4)
+        if cycle in (0, 10, 20, 30):
+            memory=adb("shell","dumpsys","meminfo",PACKAGE)
+            total=re.search(r'TOTAL PSS:\s*(\d+)',memory)
+            emit("player-closed",cycle=cycle,idle_seconds=4,pss_kib=int(total[1]) if total else None,
+                 source_requests_last_3s=sum(e['t']>now()-3 and not e['independent'] and e['source'] in ('A','B') for e in fixture.events),
+                 **state())
+    t=now();tap(locate("LAB00000A",10))
+    if not optical("A",t,18)["ok"]: return
+    trim=adb("shell","am","send-trim-memory",PACKAGE,"RUNNING_CRITICAL")
+    emit("memory-trim",system_command_accepted="Error" not in trim,**optical("A",now(),20))
+
+
 def run_task(name,fn):
     try:
         fn()
     except Exception as exc:
-        emit("failure",stage=name,error=type(exc).__name__,
+        emit("failure",stage=name,error=type(exc).__name__,ui=safe_screen(),
              reason=str(exc) if type(exc) in (TimeoutError,RuntimeError) and "http" not in str(exc) else None)
         return False
     return True
@@ -278,15 +312,53 @@ with tempfile.TemporaryDirectory() as tmp:
     emit("apk",sha256=installed_sha,source="self-authored 1080p16 HLS, A=440 Hz, B=880 Hz",
          optical_clock="host ADB command to receipt of second distinct on-screen counter; upper bound")
     adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
-    with Fixture(source_dir) as fixture:
+    with Fixture(source_dir) as fixture, AudioProbe() as sound:
+        if len(sys.argv)>3 and sys.argv[3]=="scroll":
+            import scroll
+            def shelves():
+                import_list(6000)
+                scroll.measure("chains",emit)
+                if witness(screenshot()):
+                    emit("scroll-unexpected-playback",shelf="chains")
+                adb("shell","input","keyevent","KEYCODE_BACK")
+                locate("LABGROUP",12)
+                scroll.measure("categories",emit)
+                # Retourner au haut du catalogue pour ouvrir le rayon Cinéma.
+                for _ in range(12):
+                    try:
+                        movies=locate(r"Movies|Films|Cinema",2);break
+                    except TimeoutError: swipe(-1)
+                else: raise TimeoutError("Movies shelf unavailable")
+                tap(movies)
+                locate(r"Lab Film",20)
+                scroll.measure("movie-posters",emit)
+                node=scroll_find("Lab Film",4)
+                before=now();tap(node)
+                try:
+                    play=locate(r"^(Play|Watch|Lire)( now| maintenant)?$",2);tap(play)
+                except TimeoutError: pass
+                for target in "AB":
+                    trial=optical(target,before,10)
+                    if trial["ok"]:
+                        emit("cinema",**trial);break
+                else: emit("cinema",ok=False)
+            if not run_task("scroll-and-cinema",shelves): sys.exit(1)
+            sys.exit(0)
+        if sys.argv[3]=="zap":
+            if not run_task("open-small-playlist",open_first): sys.exit(1)
+            if not run_task("zaps",zap_trials): sys.exit(1)
+            sys.exit(0)
+        if sys.argv[3]=="soak":
+            if not run_task("stable-and-cuts",endurance): sys.exit(1)
+            sys.exit(0)
+        outcomes=[]
         for n in (5000,20000):
             def measure_catalog():
                 import_list(n)
                 adb("shell","am","force-stop",PACKAGE); start=now(); launch()
                 node=scroll_find("LABGROUP000"); tap(node); locate("LAB00000A")
                 emit("catalog-reopen",count=n,selectable_ms=round(1000*(now()-start)))
-            run_task(f"M3U-{n}",measure_catalog)
-        if run_task("open-small-playlist",open_first):
-            run_task("zaps",zap_trials)
-        run_task("recordings",recordings)
-        run_task("stable-and-cuts",endurance)
+            outcomes.append(run_task(f"M3U-{n}",measure_catalog))
+        outcomes.append(run_task("recordings",recordings))
+        outcomes.append(run_task("player-cycles",player_cycles))
+        if not all(outcomes): sys.exit(1)

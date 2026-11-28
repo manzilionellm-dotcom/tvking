@@ -7,7 +7,7 @@ lab=$(cd "$(dirname "$0")" && pwd)
 out="$GITHUB_WORKSPACE/results"
 mkdir -p "$out"
 sudo apt-get -qq update
-sudo apt-get -qq install -y ffmpeg python3-pil fonts-dejavu-core
+sudo apt-get -qq install -y ffmpeg python3-pil fonts-dejavu-core libsqlite3-dev pulseaudio pulseaudio-utils
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 export ANDROID_AVD_HOME="$RUNNER_TEMP/7motion-lab-avd"
 mkdir -p "$ANDROID_AVD_HOME"
@@ -15,7 +15,15 @@ sudo setfacl -m "u:$(id -un):rw" /dev/kvm
 image='system-images;android-35;google_apis;x86_64'
 sdkmanager emulator "$image" >/dev/null
 avdmanager create avd -f -n sevenlab -k "$image" -d pixel_2 <<< no
-"$ANDROID_HOME/emulator/emulator" -avd sevenlab -no-window -noaudio -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader -memory 2048 -cores 2 -partition-size 3072 >"$RUNNER_TEMP/emulator7.log" 2>&1 &
+audio=(-noaudio)
+if [[ "$suite" == media-* || "$suite" == zap-* || "$suite" == soak-* ]]; then
+  pulseaudio --start --exit-idle-time=-1
+  pactl load-module module-null-sink sink_name=seven_lab rate=48000 >/dev/null
+  pactl set-default-sink seven_lab
+  export PULSE_SINK=seven_lab QEMU_AUDIO_DRV=pa
+  audio=()
+fi
+"$ANDROID_HOME/emulator/emulator" -avd sevenlab -no-window "${audio[@]}" -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader -memory 2048 -cores 2 -partition-size 3072 >"$RUNNER_TEMP/emulator7.log" 2>&1 &
 trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
 timeout 150 adb wait-for-device
 for ((i=0; i<100; i++)); do [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] && break; sleep 3; done
@@ -41,10 +49,26 @@ adb install "$base"
 export PYTHONPATH="$lab"
 python3 -c 'from labui import isolate_app; isolate_app()'
 case "$suite" in
-  startup) python3 "$lab/startup.py" "$base" "$candidate" "$out";;
-  media-before|media-after)
-    apk="$base"
-    [[ "$suite" == media-after ]] && apk="$candidate"
-    /usr/bin/python3 "$lab/media.py" "$apk" "$out";;
+  cast) /usr/bin/python3 "$lab/cast-device.py" "$candidate" "$out";;
+  startup)
+    cc -Os -static "$lab/seed_upgrade.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/seven-lab-compat"
+    adb push "$RUNNER_TEMP/seven-lab-compat" /data/local/tmp/seven-lab-compat
+    adb shell chmod 0755 /data/local/tmp/seven-lab-compat
+    python3 "$lab/startup.py" "$base" "$candidate" "$out";;
+  zap-ab|zap-ba|scroll-ab|scroll-ba|soak-ab|features-ab|features-ba)
+    scenario=${suite%-*}
+    variants=(baseline candidate)
+    [[ "$suite" == *-ba ]] && variants=(candidate baseline)
+    for edition in "${variants[@]}"; do
+      apk="$candidate"
+      export LAB_PACKAGE=com.manzilionellm.tvking.lab
+      if [[ "$edition" == baseline ]]; then
+        apk="$base"
+        export LAB_PACKAGE=com.manzilionellm.tvking
+      fi
+      mkdir -p "$out/$edition"
+      /usr/bin/python3 "$lab/media.py" "$apk" "$out/$edition" "$scenario" || echo 'incomplete' > "$out/$edition/incomplete"
+    done
+    ! find "$out" -name incomplete | grep -q .;;
   *) exit 2;;
 esac

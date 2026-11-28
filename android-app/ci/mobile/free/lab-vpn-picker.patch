@@ -1,0 +1,138 @@
+diff --git a/lib/l10n/app_ar.arb b/lib/l10n/app_ar.arb
+index e47a584..7e3ee32 100644
+--- a/lib/l10n/app_ar.arb
++++ b/lib/l10n/app_ar.arb
+@@ -275,7 +275,7 @@
+   "castByQr": "البث عبر رمز QR",
+   "castByQrSub": "يعمل على أي تلفاز به متصفّح",
+   "castSearchingShort": "جارٍ البحث...",
+-  "castNoReceiver": "لا يوجد جهاز استقبال. تأكّد من أن التلفاز على نفس شبكة WiFi وأن DLNA مفعّل.",
++  "castNoReceiver": "لا يوجد جهاز استقبال. تأكّد من أن التلفاز على نفس شبكة WiFi وأن DLNA مفعّل. إذا كنت تستخدم VPN، فاسمح بالوصول إلى الشبكة المحلية. أغلق هذه اللوحة لمواصلة المشاهدة على هاتفك.",
+   "castInProgress": "نشط",
+   "castConnecting": "جارٍ الاتصال...",
+   "playerPreparing": "جارٍ التحضير…",
+diff --git a/lib/l10n/app_da.arb b/lib/l10n/app_da.arb
+index 245d694..40ff4b5 100644
+--- a/lib/l10n/app_da.arb
++++ b/lib/l10n/app_da.arb
+@@ -275,7 +275,7 @@
+   "castByQr": "Cast via QR-kode",
+   "castByQrSub": "Virker på ALLE tv'er med en browser",
+   "castSearchingShort": "Søger...",
+-  "castNoReceiver": "Ingen modtager. Sørg for, at dit tv er på samme WiFi, og at DLNA er aktiveret.",
++  "castNoReceiver": "Ingen modtager. Sørg for, at dit tv er på samme WiFi, og at DLNA er aktiveret. Hvis du bruger VPN, så tillad adgang til det lokale netværk. Luk panelet for at se videre på telefonen.",
+   "castInProgress": "AKTIV",
+   "castConnecting": "Forbinder...",
+   "playerPreparing": "Forbereder…",
+diff --git a/lib/l10n/app_en.arb b/lib/l10n/app_en.arb
+index 95eb2bf..0364e4e 100644
+--- a/lib/l10n/app_en.arb
++++ b/lib/l10n/app_en.arb
+@@ -281,7 +281,7 @@
+   "castByQr": "Cast via QR code",
+   "castByQrSub": "Works on ANY TV with a browser",
+   "castSearchingShort": "Searching...",
+-  "castNoReceiver": "No receiver. Make sure your TV is on the same WiFi and DLNA is enabled.",
++  "castNoReceiver": "No receiver. Make sure your TV is on the same WiFi and DLNA is enabled. If you use a VPN, allow access to the local network. Close this panel to keep watching on your phone.",
+   "castInProgress": "ACTIVE",
+   "castConnecting": "Connecting...",
+   "playerPreparing": "Preparing…",
+diff --git a/lib/l10n/app_es.arb b/lib/l10n/app_es.arb
+index 4671e36..9adb8db 100644
+--- a/lib/l10n/app_es.arb
++++ b/lib/l10n/app_es.arb
+@@ -275,7 +275,7 @@
+   "castByQr": "Transmitir por código QR",
+   "castByQrSub": "Funciona en CUALQUIER TV con navegador",
+   "castSearchingShort": "Buscando...",
+-  "castNoReceiver": "Sin receptor. Asegúrate de que tu TV esté en el mismo WiFi y DLNA esté activado.",
++  "castNoReceiver": "Sin receptor. Asegúrate de que tu TV esté en el mismo WiFi y DLNA esté activado. Si usas una VPN, permite el acceso a la red local. Cierra este panel para seguir viendo el vídeo en el teléfono.",
+   "castInProgress": "EN CURSO",
+   "castConnecting": "Conectando...",
+   "playerPreparing": "Preparando…",
+diff --git a/lib/l10n/app_fr.arb b/lib/l10n/app_fr.arb
+index 5eb52f7..fc14d36 100644
+--- a/lib/l10n/app_fr.arb
++++ b/lib/l10n/app_fr.arb
+@@ -789,7 +789,7 @@
+   "@castSearchingShort": {
+     "description": "Texte UI : castSearchingShort"
+   },
+-  "castNoReceiver": "Aucun récepteur. Vérifie que ton TV est sur le même WiFi et que DLNA est activé.",
++  "castNoReceiver": "Aucun récepteur. Vérifie que ton TV est sur le même WiFi et que DLNA est activé. Si tu utilises un VPN, autorise l’accès au réseau local. Ferme ce panneau pour continuer sur ton téléphone.",
+   "@castNoReceiver": {
+     "description": "Texte UI : castNoReceiver"
+   },
+diff --git a/lib/l10n/app_nb.arb b/lib/l10n/app_nb.arb
+index 363143c..55cd345 100644
+--- a/lib/l10n/app_nb.arb
++++ b/lib/l10n/app_nb.arb
+@@ -275,7 +275,7 @@
+   "castByQr": "Cast via QR-kode",
+   "castByQrSub": "Fungerer på ALLE TV-er med nettleser",
+   "castSearchingShort": "Søker...",
+-  "castNoReceiver": "Ingen mottaker. Sjekk at TV-en er på samme WiFi og at DLNA er aktivert.",
++  "castNoReceiver": "Ingen mottaker. Sjekk at TV-en er på samme WiFi og at DLNA er aktivert. Hvis du bruker VPN, tillat tilgang til det lokale nettverket. Lukk panelet for å fortsette å se på telefonen.",
+   "castInProgress": "AKTIV",
+   "castConnecting": "Kobler til...",
+   "playerPreparing": "Forbereder…",
+diff --git a/lib/l10n/app_sv.arb b/lib/l10n/app_sv.arb
+index 9f9f526..e3ea438 100644
+--- a/lib/l10n/app_sv.arb
++++ b/lib/l10n/app_sv.arb
+@@ -275,7 +275,7 @@
+   "castByQr": "Casta via QR-kod",
+   "castByQrSub": "Fungerar på ALLA TV-apparater med webbläsare",
+   "castSearchingShort": "Söker...",
+-  "castNoReceiver": "Ingen mottagare. Kontrollera att din TV är på samma WiFi och att DLNA är aktiverat.",
++  "castNoReceiver": "Ingen mottagare. Kontrollera att din TV är på samma WiFi och att DLNA är aktiverat. Om du använder VPN, tillåt åtkomst till det lokala nätverket. Stäng panelen för att fortsätta titta på telefonen.",
+   "castInProgress": "AKTIV",
+   "castConnecting": "Ansluter...",
+   "playerPreparing": "Förbereder…",
+diff --git a/lib/l10n/app_sw.arb b/lib/l10n/app_sw.arb
+index 5a89995..ababe23 100644
+--- a/lib/l10n/app_sw.arb
++++ b/lib/l10n/app_sw.arb
+@@ -275,7 +275,7 @@
+   "castByQr": "Tangaza kwa msimbo wa QR",
+   "castByQrSub": "Hufanya kazi kwenye TV YOYOTE yenye kivinjari",
+   "castSearchingShort": "Inatafuta...",
+-  "castNoReceiver": "Hakuna kipokeaji. Hakikisha TV yako iko kwenye WiFi sawa na DLNA imewashwa.",
++  "castNoReceiver": "Hakuna kipokeaji. Hakikisha TV yako iko kwenye WiFi sawa na DLNA imewashwa. Ukitumia VPN, ruhusu ufikiaji wa mtandao wa karibu. Funga kidirisha hiki ili uendelee kutazama kwenye simu.",
+   "castInProgress": "INAENDELEA",
+   "castConnecting": "Inaunganisha...",
+   "playerPreparing": "Inaandaa…",
+diff --git a/test/features/cast/no_receiver_playback_test.dart b/test/features/cast/no_receiver_playback_test.dart
+new file mode 100644
+index 0000000..77d375c
+--- /dev/null
++++ b/test/features/cast/no_receiver_playback_test.dart
+@@ -0,0 +1,28 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:tv_king/features/cast/presentation/cast_picker_sheet.dart';
++import 'package:tv_king/l10n/generated/app_localizations.dart';
++
++void main() {
++  testWidgets('empty live Cast picker explains local VPN access and returns to its player', (tester) async {
++    await tester.pumpWidget(MaterialApp(
++      locale: const Locale('en'),
++      localizationsDelegates: AppLocalizations.localizationsDelegates,
++      supportedLocales: AppLocalizations.supportedLocales,
++      home: Builder(builder: (context) => Scaffold(body: TextButton(
++        child: const Text('Player surface'),
++        onPressed: () => showCastPicker(context,
++            streamUrl: 'http://127.0.0.1/fixture.ts', title:'LAB A'),
++      ))),
++    ));
++    await tester.tap(find.text('Player surface'));
++    await tester.pump();
++    await tester.pump(const Duration(milliseconds:400));
++    await tester.pump(const Duration(seconds:15));
++    await tester.pump();
++    expect(find.textContaining('VPN'), findsOneWidget);
++    await tester.binding.handlePopRoute();
++    await tester.pumpAndSettle();
++    expect(find.text('Player surface'), findsOneWidget);
++  });
++}

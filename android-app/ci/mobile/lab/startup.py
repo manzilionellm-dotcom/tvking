@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from labui import PACKAGE, adb, isolate_app, launch, locate, press
+from labui import safe_screen, PACKAGE, adb, isolate_app, launch, locate, press
 
 base, candidate, dest = map(Path, sys.argv[1:])
 rows = []
@@ -43,8 +43,8 @@ def probe(kind):
         adb("shell", "am", "force-stop", PACKAGE)
     start = time.monotonic()
     launch()
-    press(r"^Support$", LIMIT)
-    locate(r"Instant message|Phone call", 10)
+    press(r"Add an M3U list|Ajouter une liste M3U", LIMIT)
+    locate(r"My own source|Ma source perso", 10)
     elapsed = round((time.monotonic()-start)*1000)
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     return elapsed
@@ -56,7 +56,7 @@ def record(variant, kind, network):
         row["home_response_ms"] = probe(kind)
         row["status"] = "ok"
     except (subprocess.SubprocessError, ValueError, IndexError, TimeoutError, ET.ParseError) as exc:
-        row.update(status="failed", error=type(exc).__name__)
+        row.update(status="failed", error=type(exc).__name__, ui=safe_screen())
         # Seulement les types d'erreur et cadres Java du crash du LAB.
         log = adb("logcat", "-d", "-b", "crash", "-v", "brief", "-t", "100")
         if PACKAGE in log:
@@ -125,5 +125,10 @@ for group in sorted({(r['version'],r['kind'],r['network']) for r in rows}):
                         p95_ms=values[math.ceil(.95*len(values))-1] if values else None,
                         worst_ms=max(values,default=None)))
 save("launch-summary.json",summary)
+from upgrade_data import check
+try:
+    check(base,candidate,dest,install)
+except Exception as error:
+    save("populated-upgrade.json",dict(status="unverified",error=type(error).__name__,ui=safe_screen()))
 if any(r["status"]!="ok" and r["version"]=="candidate" for r in rows):
     sys.exit(1)

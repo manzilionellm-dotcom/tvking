@@ -1,6 +1,7 @@
 """A/B live HLS, distinguishable tone and a frame number recoverable from the display."""
 import http.server
 import io
+import datetime
 import json
 import re
 import subprocess
@@ -104,17 +105,37 @@ class Fixture:
 
                 def serve(self, send_body):
                     path = urlsplit(self.path).path
-                    cat = re.fullmatch(r"/catalog/(8|5000|20000)\.m3u",path)
+                    cat = re.fullmatch(r"/catalog/(8|5000|6000|20000)\.m3u",path)
                     media = re.fullmatch(r"/([AB])/(live\.m3u8|[0-9]{9}\.ts)",path)
                     if cat:
                         count = int(cat[1])
-                        entries = ["#EXTM3U"]
+                        entries = [f'#EXTM3U url-tvg="{BASE}/guide.xml"'] if count==6000 else ["#EXTM3U"]
                         for index in range(count):
                             channel = "AB"[index%2]
-                            entries += [f'#EXTINF:-1 tvg-id="LAB{index:05}" group-title="LABGROUP{index//100:03}",LAB{index:05}{channel}',
-                                        f"{BASE}/{channel}/live.m3u8?entry={index}"]
+                            if count==6000 and index>=5000:
+                                group=f"Movies LAB{(index-5000)//30:03}"
+                                title=f"Lab Film {index-5000:04}"
+                                address=f"{BASE}/movie/{channel}.mp4"
+                            else:
+                                group=f"LABGROUP{index//(35 if count==6000 else 100):03}"
+                                title=f"LAB{index:05}{channel}"
+                                address=f"{BASE}/{channel}/live.m3u8?entry={index}"
+                            logo=f' tvg-logo="{BASE}/logo/{index}.png"' if count==6000 else ''
+                            entries += [f'#EXTINF:-1 tvg-id="LAB{index:05}"{logo} group-title="{group}",{title}', address]
                         data = ("\n".join(entries)+"\n").encode()
                         status, kind, name = 200, "application/vnd.apple.mpegurl", f"catalog-{count}"
+                    elif path=="/guide.xml":
+                        today=datetime.datetime.now(datetime.timezone.utc).replace(minute=0,second=0,microsecond=0)
+                        stamp=lambda t:t.strftime("%Y%m%d%H%M%S +0000")
+                        data=('<tv>'+''.join(f'<channel id="LAB{i:05}"><display-name>LAB{i:05}</display-name></channel><programme start="{stamp(today)}" stop="{stamp(today+datetime.timedelta(hours=2))}" channel="LAB{i:05}"><title>LAB guide</title></programme>' for i in range(5000))+'</tv>').encode()
+                        status,kind,name=200,"application/xml","guide"
+                    elif (logo:=re.fullmatch(r'/logo/(\d+)\.png',path)):
+                        n=int(logo[1]); temp=io.BytesIO()
+                        Image.new('RGB',(200,280),((23*n)%256,(51*n)%256,(17*n)%256)).save(temp,format='PNG')
+                        data=temp.getvalue();status,kind,name=200,"image/png","logo"
+                    elif (movie:=re.fullmatch(r'/movie/([AB])\.mp4',path)):
+                        data=(owner.root/(movie[1]+".mp4")).read_bytes()
+                        status,kind,name=200,"video/mp4","movie-"+movie[1]
                     elif media:
                         name = media[1]
                         kind = "video/mp2t" if path.endswith(".ts") else "application/vnd.apple.mpegurl"

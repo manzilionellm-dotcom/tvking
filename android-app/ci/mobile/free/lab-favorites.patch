@@ -1,0 +1,302 @@
+diff --git a/lib/features/channels/domain/channel.dart b/lib/features/channels/domain/channel.dart
+index 4a56d0d..a727880 100644
+--- a/lib/features/channels/domain/channel.dart
++++ b/lib/features/channels/domain/channel.dart
+@@ -43,6 +43,13 @@ class Channel {
+     this.epgChannelId,
+   });
+ 
++  Channel withId(String value) => Channel(
++    id: value, name: name, category: category, streamUrl: streamUrl,
++    isLive: isLive, playlistId: playlistId, logoUrl: logoUrl,
++    currentProgram: currentProgram, catchupSupported: catchupSupported,
++    catchupDays: catchupDays, catchupSource: catchupSource, epgChannelId: epgChannelId,
++  );
++
+   /// Identifiant unique de la chaîne (tvg-id côté M3U,
+   /// stream_id côté Xtream, ou identifiant interne pour
+   /// les chaînes fictives).
+diff --git a/lib/features/playlists/data/m3u_variant_ids.dart b/lib/features/playlists/data/m3u_variant_ids.dart
+new file mode 100644
+index 0000000..dd551b1
+--- /dev/null
++++ b/lib/features/playlists/data/m3u_variant_ids.dart
+@@ -0,0 +1,98 @@
++import 'dart:convert';
++
++import 'package:crypto/crypto.dart';
++import 'package:sqflite/sqflite.dart';
++
++import '../../channels/domain/channel.dart';
++
++/// Les qualités d'une même station partagent souvent le tvg-id XMLTV.
++/// Le favori identifie le flux ; le guide conserve l'id XMLTV du fournisseur.
++abstract final class M3uVariantIds {
++  static const _prefix = 'm3u.variant:';
++  static String _variant(String guide, String url) =>
++      '$_prefix${sha256.convert(utf8.encode(jsonEncode([guide, url])))}';
++
++  /// Exécuté AVANT le remplacement dans la transaction de la liste. Le flux
++  /// titulaire de l'ancien id le garde ; un autre flux ne peut pas le récupérer
++  /// simplement en passant en première position dans le M3U.
++  static Future<void> assign(
++      Transaction tx, int playlist, List<Channel> channels,
++      {required bool replacing}) async {
++    final seen = <String>{};
++    final ambiguous = <String>{};
++    for (final c in channels) {
++      final guide = c.epgChannelId;
++      if (guide != null && !seen.add(guide)) ambiguous.add(guide);
++    }
++    final known = <String>{};
++    if (replacing) {
++      final existing = await tx.rawQuery(
++          'SELECT DISTINCT epg_channel_id FROM channels WHERE playlist_id = ? '
++          "AND external_id GLOB 'm3u.variant:*' AND epg_channel_id IS NOT NULL",
++          [playlist]);
++      known.addAll(existing.map((r) => r['epg_channel_id'] as String));
++      ambiguous.addAll(known);
++    }
++    if (ambiguous.isEmpty) return;
++
++    final anchors = <String, String>{};
++    if (replacing) {
++      final guides = ambiguous.toList();
++      for (var start = 0; start < guides.length; start += 400) {
++        final part = guides.skip(start).take(400).toList();
++        final ids = [for (final guide in part) '$guide@p$playlist'];
++        final placeholders = List.filled(ids.length, '?').join(',');
++        final rows = await tx.rawQuery(
++            'SELECT epg_channel_id, stream_url FROM channels WHERE playlist_id = ? '
++            'AND external_id IN ($placeholders) ORDER BY local_id',
++            [playlist, ...ids]);
++        for (final row in rows) {
++          final guide = row['epg_channel_id'] as String?;
++          if (guide != null)
++            anchors.putIfAbsent(guide, () => row['stream_url'] as String);
++        }
++      }
++    }
++    for (var i = 0; i < channels.length; ++i) {
++      final c = channels[i];
++      final guide = c.epgChannelId;
++      if (guide == null || !ambiguous.contains(guide)) continue;
++      if (!known.contains(guide)) anchors.putIfAbsent(guide, () => c.streamUrl);
++      if (anchors[guide] != c.streamUrl)
++        channels[i] = c.withId(_variant(guide, c.streamUrl));
++    }
++  }
++
++  /// Une ancienne ligne de favori ne stockait aucune qualité. Le premier flux
++  /// du catalogue (ordre utilisé par le résolveur historique) conserve l'id.
++  static Future<void> migrate(Database db) async {
++    final groups = await db.rawQuery("""
++      SELECT c.playlist_id, c.external_id, c.epg_channel_id
++      FROM channels c JOIN playlists p ON c.playlist_id = p.id
++      WHERE p.type = 'm3u' AND c.epg_channel_id IS NOT NULL
++        AND c.external_id = c.epg_channel_id || '@p' || c.playlist_id
++      GROUP BY c.external_id, c.playlist_id, c.epg_channel_id
++      HAVING MIN(c.stream_url) <> MAX(c.stream_url)
++    """);
++    for (final group in groups) {
++      final playlist = group['playlist_id'] as int;
++      final guide = group['epg_channel_id'] as String;
++      final rows = await db.query('channels',
++          columns: ['local_id', 'stream_url'],
++          where: 'playlist_id = ? AND external_id = ?',
++          whereArgs: [playlist, group['external_id']],
++          orderBy: 'local_id');
++      final firstUrl = rows.first['stream_url'];
++      final changes = db.batch();
++      for (final row in rows) {
++        final url = row['stream_url'] as String;
++        if (url != firstUrl) {
++          changes.update(
++              'channels', {'external_id': '${_variant(guide, url)}@p$playlist'},
++              where: 'local_id = ?', whereArgs: [row['local_id']]);
++        }
++      }
++      await changes.commit(noResult: true);
++    }
++  }
++}
+diff --git a/lib/features/playlists/data/playlist_database.dart b/lib/features/playlists/data/playlist_database.dart
+index 4320216..69a34fa 100644
+--- a/lib/features/playlists/data/playlist_database.dart
++++ b/lib/features/playlists/data/playlist_database.dart
+@@ -19,6 +19,8 @@ import 'package:path/path.dart' as p;
+ import 'package:path_provider/path_provider.dart';
+ import 'package:sqflite/sqflite.dart';
+ 
++import 'm3u_variant_ids.dart';
++
+ class PlaylistDatabase {
+   PlaylistDatabase._();
+   static final PlaylistDatabase instance = PlaylistDatabase._();
+@@ -33,7 +35,7 @@ class PlaylistDatabase {
+   // reconstructible au resync sans re-fetch du bouquet).
+   // v9 : identifiants de chaînes distincts par source, favoris conservés.
+   // v10 : validateurs du catalogue M3U conservés avec sa révision locale.
+-  static const int _kDbVersion = 10;
++  static const int _kDbVersion = 11;
+ 
+   Database? _db;
+   Future<Database>? _opening;
+@@ -286,6 +288,7 @@ class PlaylistDatabase {
+     if (oldVersion < 9 && newVersion >= 9) {
+       await _scopeChannelIds(db);
+     }
++    if (oldVersion < 11 && newVersion >= 11) await M3uVariantIds.migrate(db);
+   }
+ 
+   /// Les anciens favoris ne portaient pas de source : on les rattache à
+diff --git a/lib/features/playlists/data/playlist_repository.dart b/lib/features/playlists/data/playlist_repository.dart
+index 7ecdf75..565f071 100644
+--- a/lib/features/playlists/data/playlist_repository.dart
++++ b/lib/features/playlists/data/playlist_repository.dart
+@@ -47,6 +47,7 @@ import '../../vod/domain/m3u_vod_classifier.dart';
+ import '../domain/playlist.dart';
+ import 'import_progress.dart';
+ import 'm3u_fetcher.dart';
++import 'm3u_variant_ids.dart';
+ import 'm3u_parser.dart';
+ import 'playlist_database.dart';
+ import 'source_opt_outs.dart';
+@@ -1660,6 +1661,9 @@ class PlaylistRepository {
+           where: 'id = ? AND m3u_url = ?',
+           whereArgs: [playlist.id, playlist.m3uUrl]);
+       if (updated == 0) throw const PlaylistDeletedException();
++      if (channels != null) {
++        await M3uVariantIds.assign(tx, playlist.id!, channels, replacing: replace);
++      }
+       if (replace) {
+         await tx.delete('channels', where: 'playlist_id = ?', whereArgs: [playlist.id]);
+       }
+diff --git a/test/features/playlists/m3u_rendition_favorite_test.dart b/test/features/playlists/m3u_rendition_favorite_test.dart
+new file mode 100644
+index 0000000..daa5168
+--- /dev/null
++++ b/test/features/playlists/m3u_rendition_favorite_test.dart
+@@ -0,0 +1,122 @@
++import 'dart:io';
++
++import 'package:flutter_test/flutter_test.dart';
++import 'package:http/http.dart' as http;
++import 'package:http/testing.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++import 'package:tv_king/core/flavor/flavor.dart';
++import 'package:tv_king/features/playlists/data/favorites_repository.dart';
++import 'package:tv_king/features/playlists/data/playlist_database.dart';
++import 'package:tv_king/features/playlists/data/playlist_repository.dart';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  sqfliteFfiInit();
++  FlavorConfig.setCurrent(FlavorConfig.sevenMotion);
++  test(
++      'mise à jour hors ligne : le favori v10 reste utilisable et les deux qualités deviennent distinctes',
++      () async {
++    final db =
++        await databaseFactoryFfiNoIsolate.openDatabase(inMemoryDatabasePath);
++    addTearDown(db.close);
++    await PlaylistDatabase.instance.debugCreate(db);
++    await db.insert('playlists',
++        {'id': 7, 'name': 'Ancienne source', 'type': 'm3u', 'created_at': 1});
++    for (final quality in ['sd', 'hd']) {
++      await db.insert('channels', {
++        'playlist_id': 7,
++        'external_id': 'guide@p7',
++        'name': 'Station',
++        'stream_url': 'http://127.0.0.1/$quality.ts',
++        'epg_channel_id': 'guide'
++      });
++    }
++    await db
++        .execute('CREATE TABLE favorites_scoped(scope TEXT,channel_id TEXT)');
++    await db.insert(
++        'favorites_scoped', {'scope': 'default', 'channel_id': 'guide@p7'});
++    await PlaylistDatabase.instance.debugUpgrade(db, 10, 11);
++    final rows = await db.query('channels', orderBy: 'local_id');
++    expect(rows[0]['external_id'], 'guide@p7');
++    expect(rows[1]['external_id'], isNot('guide@p7'));
++    expect(rows.map((r) => r['epg_channel_id']), everyElement('guide'));
++    expect(
++        await db.rawQuery(
++            'SELECT stream_url FROM channels JOIN favorites_scoped ON external_id=channel_id'),
++        [
++          {'stream_url': 'http://127.0.0.1/sd.ts'}
++        ]);
++    await PlaylistDatabase.instance.debugUpgrade(db, 10, 11);
++    expect(await db.query('channels', orderBy: 'local_id'), rows);
++  });
++
++  test(
++      'deux listes, deux qualités homonymes : le même favori survit au tri et à la réouverture',
++      () async {
++    final folder = await Directory.systemTemp.createTemp('seven-sqlite-');
++    final path = '${folder.path}/fixture.db';
++    final factory = databaseFactoryFfiNoIsolate;
++    var db = await factory.openDatabase(path);
++    await PlaylistDatabase.instance.debugCreate(db);
++    PlaylistDatabase.instance.debugUseDatabase(db);
++    addTearDown(() async {
++      PlaylistDatabase.instance.debugUseDatabase(null);
++      await db.close();
++      await folder.delete(recursive: true);
++    });
++    SharedPreferences.setMockInitialValues({});
++    final repo = PlaylistRepository.instance;
++    final favorites = FavoritesRepository.instance;
++    await favorites.initialize();
++    var qualities = ['sd', 'hd'];
++    await http.runWithClient(() async {
++      final a = await repo.addM3uPlaylistSmart(
++          name: 'A', url: 'http://a.invalid/list.m3u');
++      final b = await repo.addM3uPlaylistSmart(
++          name: 'B', url: 'http://b.invalid/list.m3u');
++      final all = await repo.getAllChannels();
++      final hd = all.singleWhere(
++          (c) => c.playlistId == b.id && c.streamUrl.endsWith('/hd.ts'));
++      await favorites.toggle(hd.id);
++      Future<void> check() async {
++        final chosen =
++            await repo.getChannelsByExternalIds(favorites.current.toList());
++        expect(chosen.map((c) => c.streamUrl).toList(),
++            ['http://b.invalid/hd.ts']);
++        expect(chosen.single.epgChannelId, 'guide');
++        expect(
++            (await repo.getAllChannels())
++                .where((c) => c.epgChannelId == 'unique')
++                .every((c) => c.id == 'unique@p${c.playlistId}'),
++            isTrue);
++      }
++
++      await check();
++      qualities = ['hd', 'sd'];
++      await repo.refreshPlaylist(a);
++      await repo.refreshPlaylist(b);
++      await check();
++      qualities = ['hd'];
++      await repo.refreshPlaylist(b);
++      await check();
++      await db.close();
++      db = await factory.openDatabase(path);
++      PlaylistDatabase.instance.debugUseDatabase(db);
++      await favorites.setScope('lab');
++      await favorites.setScope(FavoritesRepository.defaultScope);
++      await check();
++    },
++        () => MockClient((request) async {
++              final host = request.url.host;
++              return http.Response(
++                  [
++                    '#EXTM3U',
++                    for (final quality in qualities)
++                      '#EXTINF:-1 tvg-id="guide",Station\nhttp://$host/$quality.ts',
++                    '#EXTINF:-1 tvg-id="unique",Unique\nhttp://$host/unique.ts',
++                  ].join('\n'),
++                  200);
++            }));
++  });
++}
