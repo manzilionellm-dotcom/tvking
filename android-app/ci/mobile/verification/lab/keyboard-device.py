@@ -154,6 +154,7 @@ def select_float(ime):
     floating = keyboard_box(ui(), ime)
     width = lambda box: box[2] - box[0]
     if width(floating) >= width(dock)*.94 or floating[0] == dock[0] and floating[2] == dock[2]:
+        return_docked(ime)
         raise Blocked('floating menu tapped but reduced keyboard width could not be verified')
     return dock, floating
 
@@ -253,6 +254,11 @@ def fill(form, floating, ime, example):
         raise Blocked('Android has not shown the software keyboard')
     first_box = keyboard_box(ui(), ime)
     if floating:
+        if first_box[2]-first_box[0] < example*.8:
+            return_docked(ime)
+            first_box = keyboard_box(ui(), ime)
+            if first_box[2]-first_box[0] < example*.8:
+                raise Blocked('initial docked reference could not be restored')
         dock, active = select_float(ime)
     else:
         dock = active = first_box
@@ -300,7 +306,14 @@ def fill(form, floating, ime, example):
                 'visible_submit_activated': True, 'next_actions': next_count,
                 'docked_key_bounds': dock, 'test_key_bounds': active}
     finally:
+        rotate(0)
         if floating:
+            current = ui()
+            if not nodes(current, ime):
+                fields = edits(current)
+                if fields:
+                    tap(fields[0])
+                    until(focused)
             return_docked(ime)
 
 

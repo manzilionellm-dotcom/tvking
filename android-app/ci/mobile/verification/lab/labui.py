@@ -49,7 +49,7 @@ def locate(pattern, timeout=12):
 
 
 def tap(node):
-    left, top, right, bottom = map(int, re.findall(r"[0-9]+", node.attrib["bounds"]))
+    left, top, right, bottom = map(int, re.findall(r"-?[0-9]+", node.attrib["bounds"]))
     adb("shell", "input", "tap", str((left+right)//2), str((top+bottom)//2))
 
 
@@ -127,12 +127,24 @@ def fields(minimum=1, timeout=8):
         time.sleep(.14)
     raise TimeoutError("Source fields unavailable")
 
+def ime_shown():
+    return bool(re.search(r"mInputShown=true|mIsInputViewShown=true",adb("shell","dumpsys","input_method")))
+
 def enter(node, text):
     tap(node)
-    stop=time.monotonic()+3
-    while time.monotonic()<stop:
-        if any(n.get("focused")=="true" for n in fields()):break
+    time.sleep(.42)
     adb("shell","input","text",text)
-    time.sleep(.18)
-    adb("shell","input","keyevent","KEYCODE_BACK")
-    time.sleep(.32)
+    time.sleep(.28)
+    if ime_shown():
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        time.sleep(.35)
+
+def postpone_optimizer():
+    try:
+        for n in tree().iter("node"):
+            if re.fullmatch(r"Later|Plus tard|Ahora no|Más tarde",label(n).strip(),re.I):
+                tap(n)
+                time.sleep(.32)
+                return True
+    except (ET.ParseError,subprocess.SubprocessError): pass
+    return False

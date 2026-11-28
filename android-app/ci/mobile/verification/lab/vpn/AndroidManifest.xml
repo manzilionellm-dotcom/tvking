@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="seven.motion.vpnlab">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <application android:label="7 MOTION test VPN">
+        <activity android:name=".Consent" android:exported="true" android:theme="@android:style/Theme.Material.Light.NoActionBar"/>
+        <service android:name=".Tunnel" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="false">
+            <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
+        </service>
+    </application>
+</manifest>

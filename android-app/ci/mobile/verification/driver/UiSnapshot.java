@@ -28,23 +28,24 @@ public final class UiSnapshot extends Instrumentation {
             for (;;) {
                 try (LocalSocket client = server.accept()) {
                     AccessibilityNodeInfo root = automation.getRootInActiveWindow();
-                    if (root != null) {
-                        try (OutputStream stream = client.getOutputStream()) {
-                            XmlSerializer xml = Xml.newSerializer();
-                            xml.setOutput(stream, StandardCharsets.UTF_8.name());
-                            xml.startDocument("UTF-8", true);
-                            xml.startTag(null, "hierarchy");
+                    try (OutputStream stream = client.getOutputStream()) {
+                        XmlSerializer xml = Xml.newSerializer();
+                        xml.setOutput(stream, StandardCharsets.UTF_8.name());
+                        xml.startDocument("UTF-8",true);
+                        xml.startTag(null,"hierarchy");
+                        int active=-1;
+                        if(root!=null) {
+                            active=root.getWindowId();
                             writeNode(xml,root);
-                            for (AccessibilityWindowInfo w: automation.getWindows()) {
-                                if (w.getType()==AccessibilityWindowInfo.TYPE_INPUT_METHOD && w.getId()!=root.getWindowId()) {
-                                    AccessibilityNodeInfo keys = w.getRoot();
-                                    if(keys != null) { writeNode(xml,keys); keys.recycle(); }
-                                }
-                            }
-                            xml.endTag(null,"hierarchy");
-                            xml.endDocument();
+                            root.recycle();
                         }
-                        root.recycle();
+                        for(AccessibilityWindowInfo w: automation.getWindows()) {
+                            if(w.getId()==active) continue;
+                            AccessibilityNodeInfo node=w.getRoot();
+                            if(node!=null) { writeNode(xml,node); node.recycle(); }
+                        }
+                        xml.endTag(null,"hierarchy");
+                        xml.endDocument();
                     }
                 } catch (Exception interruptedSnapshot) {
                     // Window transitions may invalidate a single accessibility node.

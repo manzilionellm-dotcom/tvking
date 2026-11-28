@@ -52,6 +52,12 @@ adb shell wm density 420
 adb install "$base"
 export PYTHONPATH="$lab"
 python3 -c 'from labui import isolate_app; isolate_app()'
+if [[ "${SEVEN_SEED_VIDEO:-0}" == 1 ]]; then
+  cc -Os -static "$lab/seed-video.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/seed-video"
+  adb push "$RUNNER_TEMP/seed-video" /data/local/tmp/seven-seed-video
+  adb shell chmod 755 /data/local/tmp/seven-seed-video
+fi
+adb shell settings put secure show_ime_with_hard_keyboard 0
 bash "$lab/../driver/start.sh"
 export SEVEN_ACCESSIBILITY=1
 if [[ "$suite" == "startup-fast" ]]; then
@@ -66,7 +72,7 @@ elif [[ "$suite" == "catalog" ]]; then
   adb push "$RUNNER_TEMP/seven-catalog-read" /data/local/tmp/seven-catalog-read
   adb shell chmod 755 /data/local/tmp/seven-catalog-read
   /usr/bin/python3 "$lab/catalog-device.py" "$candidate" "$out"
-elif [[ "$suite" == "cinema" || "$suite" == "rec-failures" ]]; then
+elif [[ "$suite" == "cinema" || "$suite" == "rec-failures" || "$suite" == "vpn" ]]; then
   /usr/bin/python3 "$lab/$suite-device.py" "$candidate" "$out"
 elif [[ "$suite" == "keyboard" ]]; then
   /usr/bin/python3 "$lab/keyboard-device.py" "$candidate" "$out"

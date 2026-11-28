@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image
 from cast_renderer import BASE, PORT, Renderer
-from labui import fields, enter, PACKAGE, adb, isolate_app, launch, locate, press, tap, tree
+from labui import fields, enter, postpone_optimizer, PACKAGE, adb, isolate_app, launch, locate, press, tap, tree
 from media_fixture import witness
 from labui import permit_cellular
 from screen_audit import snapshot
@@ -49,6 +49,7 @@ def reveal(pattern):
 
 def find_group(pattern):
     for i in range(9):
+        postpone_optimizer()
         try: return locate(pattern,2)
         except TimeoutError:
             if i==8: raise

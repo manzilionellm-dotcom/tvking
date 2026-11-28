@@ -1,0 +1,121 @@
+"""Test the exact APK with an Android VpnService scoped to this package and two test routes."""
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from cast_renderer import BASE, PORT, Renderer
+from extended_ui import Log, assess, cells, controls, find, grant_cellular_dialog, home, observe, prepare_apk, dismiss_calibration, write_field
+from labui import PACKAGE, adb, launch, locate, press, tap, tree, label
+
+apk, out = map(Path,sys.argv[1:])
+out.mkdir(parents=True,exist_ok=True)
+log=Log(out/"dlna-vpn.jsonl")
+here=Path(__file__).resolve().parent
+vpn="seven.motion.vpnlab"
+if PACKAGE!="com.manzilionellm.tvking.lab": raise RuntimeError("only the separate LAB application is allowed")
+
+
+def mode(name):
+    """Switch the local companion, retain only bools from Android connectivity state."""
+    adb("shell","am","force-stop",vpn)
+    if name!="off":
+        adb("shell","am","start","-n",vpn+"/.Consent","--es","mode",name)
+        try: press(r"(?im)^\s*(?:OK|Allow|Autoriser)\s*$",3)
+        except TimeoutError: pass
+    deadline=time.monotonic()+10
+    while time.monotonic()<deadline:
+        conn=adb("shell","dumpsys","connectivity")
+        state=re.search(r'Transports?:[^\]\n]*\bVPN\b',conn,re.I) is not None
+        # Android versions can omit VPN contents from the network agent block, so require the route.
+        route="198.18.77.1/32" in conn
+        if ((name=="off" and not state) or (name!="off" and state and route)):break
+        time.sleep(.4)
+    isolated="10.0.2.2/32" in conn
+    verified=(not state if name=="off" else state and route and isolated==(name=="isolate"))
+    log.emit("android-vpn-state",mode=name,android_vpn_transport=state,fixture_route=route,
+             receiver_route=isolated,verified=verified)
+    if not verified:raise RuntimeError("Android VPN state or fixture routes unconfirmed")
+
+
+def local_play(first):
+    if first:
+        press(r"Add an M3U list|Ajouter une liste M3U",35)
+        write_field(cells()[0],BASE+"/catalog.m3u")
+        tap(find(r"Load my channels|Charger mes cha"))
+        dismiss_calibration(12)
+    tap(find(r"LABGROUP"));tap(locate(r"\bLABA\b"))
+    obs=observe("A",22)
+    return [obs["previous"],obs["frame"]]
+
+
+def trial(name,first):
+    mode(name)
+    home()
+    phone=local_play(first)
+    t=time.monotonic();tap(controls(r"Send to a TV|Casting.*manage|Envoyer.*télé|Diffusion.*gérer"))
+    if name=="isolate":
+        msg=locate(r"No receiver|Aucun récepteur",28)
+        guidance="vpn" in label(msg).lower()
+        seen=any("7 MOTION LAB Renderer" in label(n) for n in tree().iter("node"))
+        logs=adb("logcat","-d","-v","brief","SevenLabVpn:I","*:S")
+        dropped=len(re.findall(r'DROPPED_FIXTURE_DESCRIPTOR',logs))
+        descriptor=any(e["event"]=="description" and e["t"]>=t for e in renderer.events)
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        continued=observe("A",15)
+        log.emit("isolated",guidance=guidance,no_receiver_visible=not seen,receiver_description_reached=descriptor,
+                 tunnel_receiver_requests_dropped=dropped,phone_frames=[continued["previous"],continued["frame"]])
+        return
+    device=locate(r"7 MOTION LAB Renderer",18);touch=time.monotonic();tap(device)
+    deadline=touch+40;obs=None
+    while time.monotonic()<deadline:
+        found=[e for e in renderer.events if e["event"]=="receiver-frame" and e["t"]>=touch and e["letter"]=="A"]
+        if found:obs=found[0];break
+        time.sleep(.1)
+    if obs is None:raise TimeoutError("software receiver did not decode A after device selection")
+    tap(controls(r"Send to a TV|Casting.*manage|Envoyer.*télé|Diffusion.*gérer"))
+    press(r"^Stop$|Stop casting|Arrêter",12)
+    log.emit("cast-"+name,phone_before=phone,receiver_frames=True,touch_to_receiver_advancing_ms=round((obs["t"]-touch)*1000))
+    adb("shell","am","force-stop",PACKAGE);renderer.stop()
+    time.sleep(2)
+
+
+with tempfile.TemporaryDirectory() as tmp, Renderer(Path(tmp)) as renderer:
+    work=Path(tmp)
+    log.emit("file",sha256=prepare_apk(apk))
+    adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
+    subprocess.run(["bash",str(here/"vpn/build.sh"),str(work/"companion.apk")],check=True)
+    adb("install",str(work/"companion.apk"))
+    binary=work/"vpn-ssdp-lab"
+    subprocess.run(["cc","-O2","-static","-s",str(here/"vpn/ssdp.c"),"-o",str(binary)],check=True)
+    adb("push",str(binary),"/data/local/tmp/vpn-ssdp-lab");adb("shell","chmod","0755","/data/local/tmp/vpn-ssdp-lab")
+    uid=re.search(r" uid:(\d+)",adb("shell","cmd","package","list","packages","-U",PACKAGE))[1]
+    # SSDP itself is emulated on-device; descriptor and SOAP must really traverse the selected Android route.
+    redirect=["OUTPUT","-p","udp","-d","239.255.255.250","--dport","1900","-m","owner","--uid-owner",uid,
+              "-j","DNAT","--to-destination","127.0.0.1:18750"]
+    allow=["OUTPUT","-p","tcp","-d","10.0.2.2","--dport",str(PORT),"-m","owner","--uid-owner",uid,"-j","ACCEPT"]
+    responder=subprocess.Popen(["adb","shell","/data/local/tmp/vpn-ssdp-lab"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    try:
+        adb("shell","iptables","-I",*allow);adb("shell","iptables","-t","nat","-I",*redirect)
+        # Isolated last to separate its dropped requests from the two permitted modes.
+        for i,name in enumerate(("off","allow","isolate")):
+            log.try_stage("scenario-"+name,lambda:trial(name,i==0))
+    finally:
+        adb("shell","am","force-stop",vpn)
+        subprocess.run(["adb","shell","iptables","-D",*allow],capture_output=True)
+        subprocess.run(["adb","shell","iptables","-t","nat","-D",*redirect],capture_output=True)
+        subprocess.run(["adb","shell","pkill","-x","vpn-ssdp-lab"],capture_output=True)
+        responder.terminate()
+        subprocess.run(["adb","uninstall",vpn],capture_output=True)
+        (out/"dlna-vpn-source.json").write_text(json.dumps(renderer.events))
+
+assess(log,{
+    "three_android_modes":("android-vpn-state",lambda e:len(e)==3 and all(r["verified"] for r in e)),
+    "no_vpn_receiver_frames":("cast-off",lambda e:e[-1]["receiver_frames"]),
+    "vpn_lan_allowed_receiver_frames":("cast-allow",lambda e:e[-1]["receiver_frames"]),
+    "vpn_lan_isolated_notice_and_phone":("isolated",lambda e:e[-1]["guidance"] and e[-1]["no_receiver_visible"]
+       and not e[-1]["receiver_description_reached"] and e[-1]["tunnel_receiver_requests_dropped"]>0 and len(e[-1]["phone_frames"])==2),
+})

@@ -18,16 +18,13 @@ apk,out=map(Path,sys.argv[1:]);out.mkdir(parents=True,exist_ok=True);log=Log(out
 
 def import_xtream():
     press(r"^Xtream Codes$",35)
-    # The real form will extract all three elements from this standard personal test URL.
-    edit=cells()[0];tap(edit)
-    # adb's remote shell would interpret '&', so enter the three independently.
-    adb("shell","input","text",BASE)
-    adb("shell","input","keyevent","KEYCODE_BACK")
-    for i,value in ((1,"lab"),(2,"lab")):
-        edits=cells()
-        if len(edits)<=i:gesture(.8,.45);edits=cells()
-        tap(edits[i]);adb("shell","input","text",value);adb("shell","input","keyevent","KEYCODE_BACK")
-    tap(find(r"Load my channels|Charger mes cha",3)); locate(r"^Movies$|^Films$",60)
+    for i,value in enumerate((BASE,"lab","lab")):
+        edits=cells(i+1)
+        write_field(edits[i],value)
+    tap(find(r"Load my channels|Charger mes cha",3))
+    calibration=dismiss_calibration(12)
+    locate(r"^Movies$|^Films$",60)
+    log.emit("source-added-sheet",dismissed=calibration)
     log.emit("import-xtream",ok=True)
 
 
@@ -124,20 +121,33 @@ def episodes():
 
 def replay():
     home();tap(find(r"^Search$|^Recherche$|^Rechercher$"));edit=cells()[0]
-    tap(edit);adb("shell","input","text","LABLIVE");adb("shell","input","keyevent","KEYCODE_BACK")
-    result=find(r"LABLIVE")
+    write_field(edit,"LABLIVE")
+    result=None;deadline=now()+12
+    while now()<deadline and result is None:
+        matches=[n for n in tree().iter("node") if re.search(r"\bLABLIVE\b",label(n),re.I)
+                 and n.get("class")!="android.widget.EditText" and n.get("enabled")=="true"]
+        # Long-press the channel result, never the search field holding the same query.
+        target=next((n for n in matches if n.get("long-clickable")=="true"),None)
+        clickable=next((n for n in matches if n.get("clickable")=="true"),None)
+        result=target if target is not None else clickable
+        if result is None and matches:result=matches[-1]
+    if result is None:raise TimeoutError("Need a channel search result, excluding the edit field")
     x1,y1,x2,y2=map(int,re.findall(r'\d+',result.attrib['bounds']));x=(x1+x2)//2;y=(y1+y2)//2
     adb("shell","input","swipe",str(x),str(y),str(x),str(y),"850")
     tap(find(r"programmes.*Replay|programmes.*replay|programs.*Replay"))
-    tap(find(r"LABREPLAY"));t=now()
+    t=now();tap(find(r"LABREPLAY"))
     try:frame=observe("B",12)
     except TimeoutError:
         tap(find(r"^Replay$|^Revoir$"));frame=observe("B",18)
-    requested=any(e["resource"]=="replay" for e in source.events)
-    log.emit("server-replay",frame=frame['frame'],source_timeshift_requested=requested,ok=requested)
+    requested=resource_seen("replay",t)
+    log.emit("server-replay",frame=frame['frame'],source_timeshift_requested=requested,ok=requested,
+             touch_to_advancing_ms=round(1000*(frame["observed_at"]-t)),
+             matching_archive_minutes=(source.programs[0][1]-source.programs[0][0])//60)
 
 
 with tempfile.TemporaryDirectory() as tmp,CinemaSource(tmp) as source,AudioProbe() as audio:
+    # The panel advertises UTC. The generated URL is checked against the actual archived item's UTC minute.
+    adb("shell","setprop","persist.sys.timezone","UTC")
     adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
     log.emit("input",sha256=prepare_apk(apk),fixture="124 s MP4, H.264 1920x1080, frame clock 2 Hz, AAC eng 440 Hz/fra 880 Hz, mov_text")
     if log.try_stage("personal-Xtream",import_xtream):

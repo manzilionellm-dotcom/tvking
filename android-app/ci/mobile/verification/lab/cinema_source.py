@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlsplit, parse_qs
+from urllib.parse import urlsplit, parse_qs, unquote
 
 from media_fixture import make_clip
 
@@ -38,11 +38,11 @@ def prepare(root):
 
 
 def program_times():
-    epoch=int(time.time())
+    epoch=int(time.time())//60*60
     return [(epoch-1200,epoch-600,"LABREPLAY"),(epoch-600,epoch+600,"LABNOW"),(epoch+600,epoch+1200,"LABNEXT")]
 
 
-def xtream(action):
+def xtream(action, programs=None):
     cats=[dict(category_id="1",category_name="LABGROUP",parent_id=0)]
     if not action:
         return {"user_info":{"auth":1,"status":"Active","username":"lab","password":"lab",
@@ -67,32 +67,32 @@ def xtream(action):
                                      title=base64.b64encode(name.encode()).decode(),description="",
                                      start=dt.datetime.fromtimestamp(start,UTC).strftime("%Y-%m-%d %H:%M:%S"),
                                      end=dt.datetime.fromtimestamp(stop,UTC).strftime("%Y-%m-%d %H:%M:%S"))
-                                for i,(start,stop,name) in enumerate(program_times())]}
+                                for i,(start,stop,name) in enumerate(programs if programs is not None else program_times())]}
     return []
 
 
-def guide():
+def guide(programs=None):
     stamp=lambda ts: dt.datetime.fromtimestamp(ts,UTC).strftime("%Y%m%d%H%M%S +0000")
     entries=''.join(f'<programme channel="LABLIVE" start="{stamp(a)}" stop="{stamp(b)}"><title>{n}</title></programme>'
-                    for a,b,n in program_times())
+                    for a,b,n in (programs if programs is not None else program_times()))
     return ('<tv><channel id="LABLIVE"><display-name>LABLIVE</display-name></channel>'+entries+'</tv>').encode()
 
 
 class CinemaSource:
     def __init__(self,directory):
-        self.root=Path(directory); self.events=[]; self.server=None
+        self.root=Path(directory); self.events=[]; self.server=None; self.programs=program_times()
     def __enter__(self):
         prepare(self.root); owner=self
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self,*args): pass
             def serve(self):
-                url=urlsplit(self.path); path=url.path; query=parse_qs(url.query)
+                url=urlsplit(self.path); path=unquote(url.path); query=parse_qs(url.query)
                 if path in ("/player_api.php","/xmltv.php"):
                     action=query.get("action",[""])[0]
                     if path.endswith("xmltv.php"):
-                        data=guide(); ctype="application/xml"; what="xmltv"
+                        data=guide(owner.programs); ctype="application/xml"; what="xmltv"
                     else:
-                        data=json.dumps(xtream(action)).encode();ctype="application/json";what=action or "login"
+                        data=json.dumps(xtream(action,owner.programs)).encode();ctype="application/json";what=action or "login"
                     self.send_response(200); self.send_header("Content-Type",ctype)
                     self.send_header("Content-Length",str(len(data)));self.end_headers()
                     if self.command!="HEAD": self.wfile.write(data)
@@ -104,7 +104,23 @@ class CinemaSource:
                        (r'/(?:live/)?timeshift/lab/lab/[^/]+/[^/]+/1(?:\.ts)?',"replay","B","ts")]
                 spec=next((s for s in specs if re.fullmatch(s[0],path)),None)
                 if not spec: self.send_error(404);return
-                _,what,ch,ext=spec;file=owner.root/f"feature-{ch}.{ext}"
+                _,what,ch,ext=spec
+                if what=="replay":
+                    a,b,_=owner.programs[0]
+                    expected=dt.datetime.fromtimestamp(a,UTC).strftime("%Y-%m-%d:%H-%M")
+                    minutes=(b-a)//60
+                    # Both forms are produced by the real app depending on the original live prefix.
+                    if path not in (f"/timeshift/lab/lab/{minutes}/{expected}/1.ts",
+                                    f"/live/timeshift/lab/lab/{minutes}/{expected}/1.ts"):
+                        try:
+                            sent=dt.datetime.strptime(path.split("/")[-2],"%Y-%m-%d:%H-%M").replace(tzinfo=UTC)
+                            delta=round((sent.timestamp()-a)/60)
+                        except ValueError:
+                            delta=None
+                        owner.events.append({"t":time.monotonic(),"resource":"incorrect-archive-time","status":404,
+                                             "requested_minus_program_min":delta})
+                        self.send_error(404);return
+                file=owner.root/f"feature-{ch}.{ext}"
                 total=file.stat().st_size; start=0;end=total-1;status=200
                 header=self.headers.get("Range","")
                 if header:

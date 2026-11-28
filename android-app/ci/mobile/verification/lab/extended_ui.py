@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 from PIL import Image
-from labui import fields, enter, PACKAGE, adb, isolate_app, label, launch, locate, press, tap, tree
+from labui import fields, PACKAGE, adb, isolate_app, label, launch, locate, press, tap, tree
 from media_fixture import witness
 
 now=time.monotonic
@@ -42,8 +42,40 @@ def controls(pattern):
     return locate(pattern,2)
 
 
-def cells():
-    return fields()
+def cells(minimum=1):
+    try:
+        from labui import fields
+        return fields(minimum)
+    except ImportError:
+        deadline=now()+8
+        while now()<deadline:
+            nodes=[n for n in tree().iter("node") if n.get("package")==PACKAGE and n.get("class")=="android.widget.EditText"]
+            if len(nodes)>=minimum:return nodes
+            time.sleep(.1)
+        raise TimeoutError("Editable fields unavailable")
+
+
+def write_field(node,value):
+    try:
+        from labui import enter
+        enter(node,value)
+    except ImportError:
+        tap(node)
+        time.sleep(.22)
+        adb("shell","input","text",value)
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        time.sleep(.3)
+
+
+def dismiss_calibration(timeout=10):
+    deadline=now()+timeout
+    while now()<deadline:
+        nodes=list(tree().iter("node"))
+        if any(re.search(r"Source added|Source ajoutée|Optimize now|Optimiser maintenant",label(n),re.I) for n in nodes):
+            press(r"(?im)^\s*(?:Later|Plus tard)\s*$",5)
+            return True
+        time.sleep(.12)
+    return False
 
 
 def grant_cellular_dialog():

@@ -13,15 +13,27 @@ from pathlib import Path
 from audio_probe import AudioProbe
 from extended_ui import *
 from labui import PACKAGE,adb,launch,press,tap,locate,isolate_app
-from media_fixture import PORT,BASE,Fixture
+from media_fixture import PORT,BASE
+from recording_probe import fixture, checkpoints
+
+START=r"(?im)^\s*REC\s*$"
+STOP=r"(?im)^\s*(?:STOP|REC\s*·\s*(?:tap to stop|appuie pour arrêter))\s*$"
 
 apk,out=map(Path,sys.argv[1:]);out.mkdir(parents=True,exist_ok=True);log=Log(out/"recording-failures.jsonl")
 here=Path(__file__).resolve().parent
 
 
 def video_ids():
-    text=adb("shell","content","query","--uri","content://media/external/video/media","--projection","_id:mime_type")
-    return {int(i) for i in re.findall(r"_id=(\d+), mime_type=video/mp4",text)}
+    rows=adb("shell","content","query","--uri","content://media/external/video/media",
+             "--projection","_id:mime_type:owner_package_name:is_pending:relative_path:_display_name:_size")
+    out=set()
+    for row in rows.splitlines():
+        pairs=dict(re.findall(r"(?:^Row: \d+ |, )([a-z_]+)=([^,]*)",row))
+        if (pairs.get("mime_type")=="video/mp4" and pairs.get("is_pending")=="0"
+                and pairs.get("owner_package_name")==PACKAGE and pairs.get("relative_path","").rstrip("/")=="Movies/7 MOTION"
+                and pairs.get("_display_name","").startswith("7MOTION_") and int(pairs.get("_size") or 0)>0):
+            out.add(int(pairs["_id"]))
+    return out
 
 
 def assert_phone():
@@ -30,17 +42,17 @@ def assert_phone():
 
 def new_list():
     press(r"Add an M3U list|Ajouter une liste M3U",35)
-    tap(cells()[0]);adb("shell","input","text",BASE+"/catalog/8.m3u");adb("shell","input","keyevent","KEYCODE_BACK")
-    tap(find(r"Load my channels|Charger mes cha"));time.sleep(1.5);assert_phone()
+    write_field(cells()[0],BASE+"/catalog/8.m3u")
+    tap(find(r"Load my channels|Charger mes cha"));dismiss_calibration(12);assert_phone()
 
 
 def start_rec():
-    tap(controls(r"^REC$"));time.sleep(.5)
-    controls(r"^STOP$|^Arrêter$")
+    tap(controls(START));time.sleep(.5)
+    controls(STOP)
 
 
 def stop_rec():
-    tap(controls(r"^STOP$|^Arrêter$"))
+    tap(controls(STOP))
 
 
 def await_file(before,timeout=60):
@@ -75,15 +87,24 @@ def prove_file(index):
 
 
 def denied_notifications():
-    before=video_ids()
     state=adb("shell","dumpsys","package",PACKAGE)
     denied=bool(re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=false',state))
-    start_rec();time.sleep(10);stop_rec()
-    new=await_file(before)
-    results=[prove_file(i) for i in sorted(new)]
-    log.emit("API35-notification-denied",denied=denied,public_mp4=len(new),files=results,
-             storage_permission="MediaStore insertion by owner on API 35 requires no storage permission")
-    if len(new)==1: saved.update({next(iter(new)):results[0]['hash']})
+    for wanted in (8,12,600):
+        before=video_ids()
+        start_rec()
+        start=now()
+        time.sleep(wanted)
+        stop_rec()
+        actual=now()-start
+        new=await_file(before,timeout=120)
+        results=[prove_file(i) for i in sorted(new)]
+        for i,meta in zip(sorted(new),results):
+            meta["av_checkpoints"]=checkpoints(work/f"rec-{i}.mp4",meta["seconds"])
+        log.emit("API35-notification-denied",denied=denied,public_mp4=len(new),files=results,
+                 requested_s=wanted,observed_stop_s=round(actual,3),
+                 storage_permission="MediaStore insertion by owner on API 35 requires no storage permission")
+        if len(new)==1:
+            saved[next(iter(new))]=results[0]['hash']
 
 
 def low_storage():
@@ -100,9 +121,9 @@ def low_storage():
         adb("shell","fallocate","-l",str(release),reserve,timeout=45)
         actual=int(adb("shell","df","-k","/data").splitlines()[-1].split()[-3])*1024
         if actual>=500*1024**2:raise RuntimeError("low-space condition not reached")
-        tap(controls(r"^REC$"));time.sleep(1)
+        tap(controls(START));time.sleep(1)
         stayed=False
-        try:controls(r"^REC$");stayed=True
+        try:controls(START);stayed=True
         except TimeoutError:pass
         log.emit("low-space-REC",remaining_bytes=actual,REC_still_available=stayed,new_mp4=len(video_ids()-before))
     finally:
@@ -172,7 +193,7 @@ with tempfile.TemporaryDirectory() as tmp:
     work=Path(tmp)
     log.emit("apk",sha256=prepare_apk(apk))
     adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
-    with Fixture(work):
+    with fixture(work):
         if log.try_stage("UI-import-and-play",new_list):
             log.try_stage("notification-refusal",denied_notifications)
             log.try_stage("low-storage-trigger",low_storage)
@@ -190,6 +211,10 @@ def one_valid_public_recording(events):
 
 assess(log, {
     "notification_denied": ("API35-notification-denied", lambda e: e[-1]["denied"] and one_valid_public_recording(e)),
+    "two_short_and_ten_minutes": ("API35-notification-denied",lambda e: len(e)==3 and all(
+        one_valid_public_recording([r]) and abs(r["files"][0]["seconds"]-r["observed_stop_s"])<=6 for r in e)),
+    "marked_av_at_start_middle_end": ("API35-notification-denied",lambda e: len(e)==3 and all(
+        len(r["files"][0]["av_checkpoints"])==3 and all(p["measured"] for p in r["files"][0]["av_checkpoints"]) for r in e)),
     "low_space_refusal": ("low-space-REC",lambda e: e[-1]["new_mp4"]==0 and e[-1]["REC_still_available"]),
     "older_files_intact": ("older-files-after-low-space",lambda e: e[-1]["verified"]>0 and e[-1]["byte_identical"]),
     "interruption_injected": ("interruption",lambda e: e[-1]["injected"]),

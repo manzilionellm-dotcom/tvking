@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import statistics
 import subprocess
@@ -15,8 +16,8 @@ from pathlib import Path
 from PIL import Image
 
 from audio_probe import AudioProbe
-from labui import fields, enter, permit_cellular
-from screen_audit import snapshot
+from labui import fields, enter, postpone_optimizer, permit_cellular
+from screen_audit import snapshot,forensic_state
 from labui import safe_screen, PACKAGE, adb, isolate_app, launch, locate, press, tap, tree
 from media_fixture import BASE, PORT, Fixture, witness
 
@@ -64,6 +65,9 @@ def reset():
 
 def import_list(count):
     reset()
+    if os.environ.get("SEVEN_SEED_VIDEO")=="1":
+        from seeded_video import create_and_open
+        return create_and_open(count,swipe,emit)
     press(r"Add an M3U list|Ajouter une liste M3U",35)
     enter(fields()[0],f"{BASE}/catalog/{count}.m3u")
     button = scroll_find(r"Load my channels|Charger mes cha", 3)
@@ -74,6 +78,7 @@ def import_list(count):
         if now()>min(deadline,t+25): raise TimeoutError("no request for controlled catalog")
         time.sleep(.15)
     while now()<deadline:
+        postpone_optimizer()
         try:
             group=scroll_find(r"LABGROUP000",1); break
         except TimeoutError: pass
@@ -296,7 +301,7 @@ def run_task(name,fn):
     try:
         fn()
     except Exception as exc:
-        emit("failure",stage=name,error=type(exc).__name__,ui=snapshot(),
+        emit("failure",stage=name,error=type(exc).__name__,ui=snapshot(),windows=forensic_state(),
              reason=str(exc) if type(exc) in (TimeoutError,RuntimeError) and "http" not in str(exc) else None)
         return False
     return True

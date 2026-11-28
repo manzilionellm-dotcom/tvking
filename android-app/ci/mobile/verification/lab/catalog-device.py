@@ -2,7 +2,7 @@
 import concurrent.futures,hashlib,http.server,json,math,re,statistics,subprocess,sys,threading,time
 from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
-from labui import fields, enter, PACKAGE,adb,isolate_app,launch,locate,press,tap,tree
+from labui import fields, enter, postpone_optimizer, PACKAGE,adb,isolate_app,launch,locate,press,tap,tree
 from screen_audit import snapshot
 clock=time.monotonic
 port=18773
@@ -45,6 +45,7 @@ def scroll():
     adb('shell','input','swipe','550','1500','550','560','220')
 def find_group():
     for move in range(7):
+        postpone_optimizer()
         try:return locate(r'LABGROUP000',1.1)
         except TimeoutError:scroll()
     return locate('LABGROUP000',4)
