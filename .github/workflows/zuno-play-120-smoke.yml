@@ -1,0 +1,97 @@
+name: ZUNO 120 — quatre ouvertures du bundle officiel sur Android TV
+on:
+  push:
+    branches: ['lab/zuno-119-qualification-20261128']
+    paths: ['.github/workflows/zuno-play-120-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  tv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      BUILD_RUN: '46176676415'
+      SOURCE_SHA: 2d8c66c0f6b864f2451f699115d5f763c7466ace
+      PKG: com.sevenmotion.tv.seven_tv
+      EXPECTED_CERT: 5145b8e019f6d5fb96a207f2e73673fd954f799966fd598889211556cbdf9e61
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Contrôler la provenance du constructeur et attendre son résultat
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in {1..120}; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > "$RUNNER_TEMP/run.json"
+            jq -e --arg sha "$SOURCE_SHA" '.head_sha==$sha and .path==".github/workflows/build-zuno-play-editions.yml" and .head_branch=="ccr-b93e1afd-gwirw0"' "$RUNNER_TEMP/run.json" >/dev/null
+            if jq -e '.status=="completed"' "$RUNNER_TEMP/run.json" >/dev/null; then break; fi
+            sleep 15
+          done
+          jq -e '.conclusion=="success"' "$RUNNER_TEMP/run.json" >/dev/null
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.BUILD_RUN }}
+          name: zuno-play-auto-${{ env.SOURCE_SHA }}
+          path: bundle
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Vérifier le bundle et les pixels à chaque redémarrage à froid
+        run: |
+          set -euo pipefail
+          export LC_ALL=C OMP_THREAD_LIMIT=1
+          aab="$PWD/bundle/ZUNO-auto-120.aab"
+          metadata="$PWD/bundle/ZUNO-auto-120.json"
+          proof="$PWD/evidence"
+          kit="$PWD/android-app/ci/zuno_lab"
+          mkdir -p "$proof"
+          sha=$(sha256sum "$aab" | cut -d' ' -f1)
+          jq -e --arg sha "$sha" --arg source "$SOURCE_SHA" --arg pkg "$PKG" '.edition=="auto" and .source_sha==$source and .sha256==$sha and .package==$pkg and .version_name=="120" and .version_code==1794559153' "$metadata" > /dev/null
+          cp "$metadata" "$proof/bundle.json"
+          jarsigner -verify "$aab" > "$proof/jar-signature.txt"
+          grep -q 'jar verified\.' "$proof/jar-signature.txt"
+          keytool -printcert -jarfile "$aab" > "$RUNNER_TEMP/cert.txt"
+          cert=$(sed -n 's/^[[:space:]]*SHA256: //p' "$RUNNER_TEMP/cert.txt" | head -1 | tr -d ':' | tr A-F a-f)
+          test "$cert" = "$EXPECTED_CERT"
+          printf '%s\n' "$cert" > "$proof/upload-cert.sha256"
+          curl -fsSL --retry 3 https://github.com/google/bundletool/releases/download/1.18.2/bundletool-all-1.18.2.jar -o "$RUNNER_TEMP/bundletool.jar"
+          echo "378b5434cd1378bef6b2bc527b8c7f0ff2584b273830335bce54d6d0813c8584  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libpulse0 python3-pil tesseract-ocr
+          source "$kit/boot_lab.sh" 'system-images;android-36;android-tv;x86_64' "$proof/device"
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          grep -Fq '1920x1080' "$proof/device/resolution.txt"
+          adb shell pm list packages "$PKG" | tr -d '\r' > "$RUNNER_TEMP/installed.txt"
+          if grep -Fxq "package:$PKG" "$RUNNER_TEMP/installed.txt"; then exit 1; fi
+          adb shell input keyevent KEYCODE_BACK
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/test.jks" -alias lab -storepass android -keypass android -dname 'CN=ZUNO disposable emulator' -keyalg RSA -keysize 2048 -validity 2
+          java -jar "$RUNNER_TEMP/bundletool.jar" build-apks --bundle="$aab" --output="$RUNNER_TEMP/app.apks" --mode=universal --aapt2="$tools/aapt2" --ks="$RUNNER_TEMP/test.jks" --ks-key-alias=lab --ks-pass=pass:android --key-pass=pass:android
+          apk="$RUNNER_TEMP/universal.apk"
+          unzip -p "$RUNNER_TEMP/app.apks" universal.apk > "$apk"
+          "$tools/apksigner" verify "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep "^package: name='$PKG' versionCode='1794559153' versionName='120'" "$RUNNER_TEMP/badging.txt" > "$proof/derived-badging.txt"
+          adb install "$apk"
+          path=$(adb shell pm path "$PKG" | tr -d '\r' | sed -n 's/^package://p')
+          test -n "$path"
+          apk_sha=$(sha256sum "$apk" | cut -d' ' -f1)
+          test "$apk_sha" = "$(adb shell sha256sum "$path" | awk '{print $1}')"
+          printf '%s\n' "$apk_sha" > "$proof/derived-installed.sha256"
+          for series in 1 2; do
+            python3 "$kit/visible_launch.py" "$proof/series-$series" --package "$PKG"
+            for phase in ouverture reouverture; do
+              jq -e 'last | .foreground and (.page=="add_source" or ((.labels | index("m3u")) != null and (.labels | index("xtream")) != null))' "$proof/series-$series/$phase.json" >/dev/null
+            done
+          done
+          test "$apk_sha" = "$(adb shell sha256sum "$path" | awk '{print $1}')"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: zuno-120-tv-ouvertures
+          path: evidence/
+          if-no-files-found: warn
