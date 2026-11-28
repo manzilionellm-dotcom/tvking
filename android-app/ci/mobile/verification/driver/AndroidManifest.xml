@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="seven.motion.audit">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34"/>
+    <application android:label="7 MOTION test driver" android:hasCode="true"/>
+    <instrumentation android:name=".UiSnapshot" android:targetPackage="seven.motion.audit"/>
+</manifest>

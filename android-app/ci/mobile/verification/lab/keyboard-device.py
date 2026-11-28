@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Retest an installed 7 MOTION LAB APK through Android accessibility and its installed IME."""
+import argparse
+import contextlib
+import hashlib
+import http.server
+import json
+from pathlib import Path
+import re
+import subprocess
+import threading
+import time
+import xml.etree.ElementTree as ET
+
+from labui import PACKAGE, adb, isolate_app, label, launch, tap
+
+LAB = "com.manzilionellm.tvking.lab"
+CODE = re.compile(r'(?<![A-Z0-9])MK(?::[0-9A-F]{2}){5}(?![0-9A-F:])')
+M3U = r'Add an M3U list|Ajouter une liste M3U'
+XTREAM = r'^Xtream Codes$'
+SUBMIT = r'Load my channels|Charger mes cha'
+ERROR = r'Invalid URL|URL invalide|Username and password are required|identifiants sont requis|utilisateur et (?:le )?mot de passe'
+FLOAT = r'^(?:floating(?: keyboard)?|(?:clavier )?flottant)$'
+MORE = r'more options|all tools|more features|toolbar menu|open tools|show toolbar|fonctionnalit|boîte à outils|menu des outils|grille de fonctionnalités|toolbar.*(?:menu|expand)|access_point.*(?:expand|menu)|toolbar.*toggle'
+IME_NEXT = r'\bnext(?: (?:field|key))?\b|\bsuivant(?:e)?\b|key_pos_ime_action|key_action_next|ime_action'
+KEY_VIEW = r'(?:main_keyboard|keyboard_view|key_area|key_holder)$'
+
+
+class Blocked(Exception):
+    pass
+
+
+def rect(node):
+    coords = list(map(int, re.findall(r'-?\d+', node.get('bounds', ''))))
+    return tuple(coords) if len(coords) == 4 else (0, 0, 0, 0)
+
+
+def center(box):
+    l, t, r, b = box
+    return (l+r)//2, (t+b)//2
+
+
+def inside(point, box):
+    x, y = point
+    l, t, r, b = box
+    return l <= x < r and t <= y < b
+
+
+def ui():
+    import os
+    if os.environ.get("SEVEN_ACCESSIBILITY")=="1":
+        from labui import tree
+        return tree()
+    remote = '/data/local/tmp/7motion-lab-keyboard.xml'
+    for _ in range(3):
+        adb('shell', 'rm', '-f', remote)
+        try:
+            adb('shell', 'uiautomator', 'dump', '--windows', remote, timeout=16)
+            return ET.fromstring(adb('shell', 'cat', remote))
+        except (ET.ParseError, subprocess.SubprocessError):
+            time.sleep(.3)
+    raise Blocked('Android did not return an accessibility hierarchy')
+
+
+def nodes(root, package):
+    return [n for n in root.iter('node') if n.get('package') == package and
+            n.get('enabled') == 'true' and rect(n)[2] > rect(n)[0] and rect(n)[3] > rect(n)[1]]
+
+
+def find(root, package, regex, *, ids=False):
+    for n in nodes(root, package):
+        for value in (n.get('text', ''), n.get('content-desc', ''), n.get('resource-id', '') if ids else ''):
+            if re.search(regex, value.strip(), re.I):
+                return n
+    return None
+
+
+def until(fn, seconds=20):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        result = fn(ui())
+        if result is not None:
+            return result
+    raise AssertionError('expected UI state did not appear')
+
+
+def edits(root):
+    return [n for n in nodes(root, LAB) if n.get('class') == 'android.widget.EditText']
+
+
+def focused(root):
+    return next((n for n in edits(root) if n.get('focused') == 'true'), None)
+
+
+def home():
+    adb('shell', 'am', 'force-stop', LAB)
+    launch()
+    until(lambda r: find(r, LAB, M3U), 45)
+
+
+def keyboard_box(root, ime):
+    keys = [rect(n) for n in nodes(root, ime)
+            if re.fullmatch(r'[a-zA-Z]', (n.get('text') or n.get('content-desc') or '').strip())]
+    if len(keys) >= 12:
+        # Anchor the measured keyboard to its real alphabet keys, including moved floating keyboards.
+        return (min(k[0] for k in keys), min(k[1] for k in keys),
+                max(k[2] for k in keys), max(k[3] for k in keys))
+    views = [rect(n) for n in nodes(root, ime)
+             if re.search(KEY_VIEW, n.get('resource-id', ''), re.I)]
+    if views:
+        return min(views, key=lambda box: (box[2]-box[0])*(box[3]-box[1]))
+    raise Blocked('the installed IME does not expose measurable key geometry')
+
+
+def select_float(ime):
+    start = ui()
+    dock = keyboard_box(start, ime)
+    float_button = find(start, ime, FLOAT)
+    if float_button is None:
+        menu = find(start, ime, MORE, ids=True)
+        if menu is None:
+            raise Blocked('installed IME has no accessible floating-keyboard menu')
+        tap(menu)
+        float_button = find(ui(), ime, FLOAT)
+    if float_button is None:
+        raise Blocked('floating mode not offered by the installed IME')
+    tap(float_button)
+    time.sleep(.4)
+    floating = keyboard_box(ui(), ime)
+    width = lambda box: box[2] - box[0]
+    if width(floating) >= width(dock)*.94 or floating[0] == dock[0] and floating[2] == dock[2]:
+        raise Blocked('floating menu tapped but reduced keyboard width could not be verified')
+    return dock, floating
+
+
+def return_docked(ime):
+    tree = ui()
+    ctrl = find(tree, ime, FLOAT)
+    if ctrl is None:
+        menu = find(tree, ime, MORE, ids=True)
+        if menu is None:
+            return
+        tap(menu)
+        ctrl = find(ui(), ime, FLOAT)
+    if ctrl is not None:
+        tap(ctrl)
+
+
+def ime_next(ime):
+    before = until(focused)
+    current = ui()
+    key = find(current, ime, IME_NEXT, ids=True)
+    if key is None:
+        raise Blocked('real IME Next action key unavailable to UI Automator')
+    tap(key)
+    old = (before.get('text'), before.get('hint'), before.get('password'), rect(before))
+    after = until(lambda root: (n if (n := focused(root)) is not None and
+        (n.get('text'), n.get('hint'), n.get('password'), rect(n)) != old else None))
+    return after
+
+
+def text(s):
+    adb('shell','input','text',s)
+
+
+def click_visible(regex, *, scroll=False, cover=None):
+    for _ in range(6 if scroll else 1):
+        root = ui()
+        n = find(root, LAB, regex)
+        if n is not None and (cover is None or not inside(center(rect(n)), cover)):
+            tap(n)
+            return
+        app = nodes(root, LAB)
+        if not app: break
+        bottom = max(rect(n)[3] for n in app)
+        width = max(rect(n)[2] for n in app)
+        end = min(bottom-25, cover[1]-15) if cover and cover[0] < width*.12 else bottom-25
+        x = max(18, int(width*.08))
+        adb('shell','input','swipe',str(x),str(int(end*.84)),str(x),str(int(end*.32)),'360')
+    raise AssertionError('control not reachable by touch and scroll: '+regex)
+
+
+def rotate(index):
+    adb('shell','settings','put','system','user_rotation',str(index))
+    time.sleep(1)
+
+
+def support():
+    home()
+    click_visible(r'^(?:Assistance|Support)$')
+    for pattern in (r'Instant message|Message instantané', r'Phone call|Appel téléphonique'):
+        until(lambda root: find(root, LAB, pattern))
+    # Do not send a support message or place a call.
+    adb('shell','input','keyevent','KEYCODE_BACK')
+    until(lambda root: find(root, LAB, M3U))
+    return {'support_choices': 2, 'returned_to_home': True}
+
+
+def fill(form, floating, ime, example):
+    home()
+    # For the M3U scenario this is the actual code-copy button on the home screen.
+    code = None
+    if form == 'm3u':
+        n = until(lambda root: find(root, LAB, CODE.pattern))
+        code = CODE.search(label(n)).group()
+        tap(n)
+    click_visible(M3U if form == 'm3u' else XTREAM)
+    first = until(lambda root: next(iter(edits(root)), None))
+    tap(first)
+    until(focused)
+    if 'mInputShown=true' not in adb('shell','dumpsys','input_method'):
+        raise Blocked('Android has not shown the software keyboard')
+    first_box = keyboard_box(ui(), ime)
+    if floating:
+        dock, active = select_float(ime)
+    else:
+        dock = active = first_box
+        if dock[2]-dock[0] < int(example*.8):
+            raise Blocked('a full-width docked keyboard could not be established')
+    try:
+        if form == 'm3u':
+            adb('shell','input','keyevent','KEYCODE_PASTE')
+            until(lambda root: next((n for n in edits(root) if n.get('text') == code), None))
+            retained = code
+        else:
+            retained = 'http://127.0.0.1:9'
+            text(retained)
+        rotate(1)
+        landscape = until(lambda root: next((n for n in edits(root) if n.get('text') == retained), None))
+        # WindowManager rotation is an independent witness even on a square/letterboxed surface.
+        orientation = adb('shell','dumpsys','input')
+        if not re.search(r'(?:SurfaceOrientation:\s*1\b|orientation=1\b|rotation=ROTATION_90)', orientation):
+            raise Blocked('landscape rotation was not confirmed by the device')
+        rotate(0)
+        again = until(lambda root: next((n for n in edits(root) if n.get('text') == retained), None))
+        tap(again)
+        if form == 'm3u':
+            # Empty is a local validation error and cannot issue a provider request.
+            adb('shell','input','keycombination','KEYCODE_CTRL_LEFT','KEYCODE_A')
+            adb('shell','input','keyevent','KEYCODE_DEL')
+            until(lambda root: (n if (n := focused(root)) is not None and
+                    retained not in (n.get('text') or '') else None))
+        next_count = 1
+        ime_next(ime)
+        if form == 'xtream':
+            text('LABuser')
+            pw = ime_next(ime)
+            if pw.get('password') != 'true':
+                raise AssertionError('Next did not reach the protected password field')
+            ime_next(ime)
+            next_count = 3
+        text('LABname')
+        until(lambda root: next((n for n in edits(root) if n.get('text') == 'LABname'), None))
+        before_submit = keyboard_box(ui(), ime)
+        if floating and before_submit[2]-before_submit[0] >= .94*(dock[2]-dock[0]):
+            raise Blocked('the IME left floating mode after rotation')
+        click_visible(SUBMIT, scroll=True, cover=before_submit)
+        until(lambda root: find(root, LAB, ERROR))
+        return {'copy_paste_exact': True if code else None, 'rotation_retained': True,
+                'visible_submit_activated': True, 'next_actions': next_count,
+                'docked_key_bounds': dock, 'test_key_bounds': active}
+    finally:
+        if floating:
+            return_docked(ime)
+
+
+def manual_during_outage():
+    home()
+    received = threading.Event()
+    class Provider(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != '/owned.m3u':
+                self.send_error(404); return
+            body = b'#EXTM3U\n#EXTINF:-1 tvg-id="7m-lab" group-title="LABGROUP900",LAB900A\nhttp://127.0.0.1:9/controlled.ts\n'
+            self.send_response(200); self.send_header('Content-Length',str(len(body)))
+            self.end_headers(); self.wfile.write(body); received.set()
+        def log_message(self,*args): pass
+    with http.server.ThreadingHTTPServer(('127.0.0.1',0),Provider) as server:
+        port = server.server_port
+        thread = threading.Thread(target=server.serve_forever,daemon=True); thread.start()
+        adb('reverse',f'tcp:{port}',f'tcp:{port}')
+        try:
+            click_visible(M3U)
+            tap(until(lambda root: next(iter(edits(root)), None)))
+            text(f'http://127.0.0.1:{port}/owned.m3u')
+            adb('shell','input','keyevent','KEYCODE_BACK')
+            click_visible(SUBMIT,scroll=True)
+            if not received.wait(20): raise AssertionError('loopback provider did not receive the import')
+            click_visible(r'LABGROUP900',scroll=True)
+            until(lambda root:find(root,LAB,'LAB900A'))
+            return {'provider_get':True,'selectable_personal_channel':True,'panel_connectivity':'blocked'}
+        finally:
+            adb('reverse','--remove',f'tcp:{port}')
+            server.shutdown()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('apk',type=Path)
+    parser.add_argument('output',type=Path)
+    args = parser.parse_args()
+    if PACKAGE != LAB: raise ValueError('This suite requires the separate LAB package')
+    apk_hash = hashlib.sha256(args.apk.read_bytes()).hexdigest()
+    paths = adb('shell','pm','path',LAB).splitlines()
+    if len(paths) != 1: raise ValueError('The installed LAB must be the single delivered APK')
+    installed_hash = adb('shell','sha256sum',paths[0].removeprefix('package:')).split()[0]
+    if installed_hash != apk_hash: raise ValueError('installed bytes differ from the supplied APK')
+    # The dedicated emulator is already rooted by the LAB runner.
+    isolate_app()
+    ime = adb('shell','settings','get','secure','default_input_method').split('/')[0]
+    width = int(re.findall(r'(\d+)x\d+',adb('shell','wm','size'))[-1])
+    changes = [('system','accelerometer_rotation','0'),('system','user_rotation','0'),
+               ('secure','show_ime_with_hard_keyboard','1')]
+    result = {'apk_sha256':apk_hash,'package':LAB,'ime':ime,'screen_width_px':width,'cases':[]}
+    args.output.mkdir(parents=True,exist_ok=True)
+    report = args.output/'keyboard-support.json'
+    def run(name,fn):
+        row={'name':name}
+        try: row.update(fn()); row['status']='PASS'
+        except Blocked as e: row.update(status='BLOCKED',reason=str(e))
+        except Exception as e:
+            row.update(status='FAIL',reason=str(e) if isinstance(e,AssertionError) else type(e).__name__)
+        result['cases'].append(row)
+        report.write_text(json.dumps(result,indent=2)+'\n')
+        print(name,row['status'],flush=True)
+    with contextlib.ExitStack() as restore:
+        for scope,key,value in changes:
+            prior=adb('shell','settings','get',scope,key)
+            restore.callback(adb,'shell','settings',*(['delete',scope,key] if prior=='null' else ['put',scope,key,prior]))
+            adb('shell','settings','put',scope,key,value)
+        run('support and Android Back',support)
+        for floating in (False,True):
+            for form in ('m3u','xtream'):
+                run(f"{form}.{'floating' if floating else 'docked'}",lambda f=form,k=floating:fill(f,k,ime,width))
+        run('personal import during panel outage',manual_during_outage)
+    codes={row['status'] for row in result['cases']}
+    return 1 if 'FAIL' in codes else 2 if 'BLOCKED' in codes else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

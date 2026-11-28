@@ -1,0 +1,114 @@
+"""Drive Android through its visible accessibility tree; keep private labels in memory."""
+import re
+import os
+import socket
+import subprocess
+import time
+from xml.etree import ElementTree as ET
+
+PACKAGE = os.environ.get("LAB_PACKAGE", "com.manzilionellm.tvking.lab")
+assert PACKAGE in {"com.manzilionellm.tvking.lab", "com.manzilionellm.tvking"}
+
+
+def adb(*args, timeout=20):
+    return subprocess.check_output(["adb", *args], timeout=timeout, text=True).strip()
+
+
+def tree():
+    if os.environ.get("SEVEN_ACCESSIBILITY")=="1":
+        for _ in range(3):
+            try:
+                with socket.create_connection(("127.0.0.1",18431),2) as sock:
+                    with sock.makefile("rb") as raw:
+                        return ET.parse(raw).getroot()
+            except (OSError,ET.ParseError):
+                time.sleep(.08)
+        raise ET.ParseError("Accessibility tree unavailable")
+    path = "/data/local/tmp/seven-lab-ui.xml"
+    # A previous tree must not be mistaken for a successful response.
+    adb("shell", "rm", "-f", path)
+    adb("shell", "uiautomator", "dump", path, timeout=12)
+    return ET.fromstring(adb("shell", "cat", path))
+
+
+def label(node):
+    return " ".join(filter(None, (node.get("text"), node.get("content-desc"))))
+
+
+def locate(pattern, timeout=12):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            for node in tree().iter("node"):
+                if re.search(pattern, label(node), re.I) and node.get("enabled") == "true":
+                    return node
+        except (ET.ParseError, subprocess.SubprocessError):
+            pass
+        time.sleep(.06)
+    raise TimeoutError("Visible control unavailable: " + pattern)
+
+
+def tap(node):
+    left, top, right, bottom = map(int, re.findall(r"[0-9]+", node.attrib["bounds"]))
+    adb("shell", "input", "tap", str((left+right)//2), str((top+bottom)//2))
+
+
+def press(pattern, timeout=12):
+    tap(locate(pattern, timeout))
+
+
+def launch():
+    component = adb("shell", "cmd", "package", "resolve-activity", "--brief",
+                    "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
+                    PACKAGE).splitlines()[-1]
+    if not component.startswith(PACKAGE + "/"):
+        raise ValueError("No LAB launcher")
+    adb("shell", "am", "start", "-a", "android.intent.action.MAIN", "-c",
+        "android.intent.category.LAUNCHER", "-n", component)
+
+
+def isolate_app():
+    lines = adb("shell", "cmd", "package", "list", "packages", "-U", PACKAGE)
+    uid = re.search(r"^package:"+re.escape(PACKAGE)+r" uid:([0-9]+)$", lines, re.M)[1]
+    for tool in ("iptables", "ip6tables"):
+        rule = ["OUTPUT", "!", "-o", "lo", "-m", "owner", "--uid-owner", uid,
+                "-j", "REJECT"]
+        # Le service Android et ADB restent connectés, le téléphone LAB accède
+        # uniquement au serveur contrôlé du banc via adb reverse.
+        test = subprocess.run(["adb", "shell", tool, "-C", *rule], capture_output=True)
+        if test.returncode:
+            adb("shell", tool, "-I", *rule)
+        adb("shell", tool, "-C", *rule)
+
+
+def safe_screen():
+    """Only known fixture and public UI labels can enter a shared report."""
+    allowed = re.compile(r"(?i)^(?:add an M3U list|my own source|xtream codes|support|instant message|phone call|load my channels|favorites|movies|films|cinema|live|library|search|cast|stop|rec|next|tv|play|watch|channels|settings|allow|don.t allow|while using the app|labgroup[0-9]+|lab[0-9]+[ab]|lab film [0-9]+)$")
+    try:
+        nodes=tree()
+        out=[]
+        for n in nodes.iter("node"):
+            chunks=(n.get('text','')+'\n'+n.get('content-desc','')).splitlines()
+            tags=[part.strip() for part in chunks if allowed.fullmatch(part.strip())]
+            if tags or n.get('clickable')=='true' or n.get('class')=='android.widget.EditText':
+                out.append(dict(labels=tags,bounds=n.get('bounds'),widget=n.get('class'),
+                                package=n.get('package') if n.get('package')==PACKAGE else 'Android'))
+        return out[:60]
+    except Exception:
+        return []
+
+def permit_cellular(timeout=.65):
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        try:
+            nodes=list(tree().iter("node"))
+        except ET.ParseError: continue
+        alert=any(re.search(r"Cellular data|Donn.es mobiles",label(n),re.I) for n in nodes)
+        if alert:
+            for n in nodes:
+                if re.search(r"warn me again|avertir",label(n),re.I):
+                    tap(n);break
+            press(r"^(Continue|Continuer|Play anyway)$",3)
+            return True
+        time.sleep(.08)
+    return False
