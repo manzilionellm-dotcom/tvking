@@ -62,3 +62,5 @@ with tempfile.TemporaryDirectory() as stage,Renderer(Path(stage))as server:
     except Exception as ex:
         import traceback
         emit('incomplete',error=type(ex).__name__,stack=[(Path(f.filename).name,f.name,f.lineno) for f in traceback.extract_tb(ex.__traceback__)[-4:]],ui=curated_state())
+
+if not any(record.get("stage")=="native-picker" and record.get("views") for record in map(json.loads,path.read_text().splitlines())):raise SystemExit(1)

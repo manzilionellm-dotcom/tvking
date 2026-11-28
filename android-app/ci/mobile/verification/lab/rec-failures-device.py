@@ -56,13 +56,21 @@ def new_list():
         dismiss_calibration(7);assert_phone()
 
 
+def rec_button(pattern):
+    from rec_ui import locate as optical_button
+    try:return controls(pattern)
+    except TimeoutError:
+        clear_playback_intros(1)
+        node=optical_button(pattern)
+        if node is not None:return node
+        return controls(pattern)
 def start_rec():
-    tap(controls(START));time.sleep(.5)
-    controls(STOP)
+    tap(rec_button(START));time.sleep(.5)
+    rec_button(STOP)
 
 
 def stop_rec():
-    tap(controls(STOP))
+    control=rec_button(STOP);before=now();tap(control);return before
 
 
 def await_file(before,timeout=60):
@@ -97,6 +105,8 @@ def prove_file(index):
     result=dict(hash=sha,seconds=float(meta['format']['duration']),video=streams.get('video',{}).get('codec_name'),
                 audio=streams.get('audio',{}).get('codec_name'),first_pts_av_s={s:streams[s].get('start_time') for s in streams},
                 optical=checks,tone=audio,moving=all(checks) and checks[0]!=checks[1],valid_mp4='mp4' in meta['format']['format_name'])
+    from aac_proof import cyclic_source
+    result['aac_packet_proof']=cyclic_source(work/'A.mp4',path)
     return result
 
 
@@ -108,14 +118,14 @@ def denied_notifications():
         start_rec()
         start=now()
         time.sleep(wanted)
-        stop_rec()
+        stop_dispatch=stop_rec()
         actual=now()-start
-        saved_at=now();new=await_file(before,timeout=270);publish_s=now()-saved_at
+        saved_at=now();new=await_file(before,timeout=270);observed=now();publish_s=observed-saved_at
         results=[prove_file(i) for i in sorted(new)]
         for i,meta in zip(sorted(new),results):
             meta["av_checkpoints"]=checkpoints(work/f"rec-{i}.mp4",meta["seconds"])
         log.emit("API35-notification-denied",denied=denied,public_mp4=len(new),files=results,
-                 requested_s=wanted,observed_stop_s=round(actual,3),stop_to_public_s=round(publish_s,3),
+                 requested_s=wanted,observed_stop_s=round(actual,3),stop_to_public_s=round(publish_s,3),stop_dispatch_to_public_observation_s=round(observed-stop_dispatch,3) if new else None,
                  storage_permission="MediaStore insertion by owner on API 35 requires no storage permission")
         if len(new)==1:
             saved[next(iter(new))]=results[0]['hash']
@@ -123,28 +133,34 @@ def denied_notifications():
 
 def low_storage():
     before=video_ids()
-    avail=int(adb("shell","df","-k","/data").splitlines()[-1].split()[-3])*1024
-    target=420*1024**2
-    release=avail-target
-    if release<=0 or shutil.disk_usage(work).free<release+1536*1024**2:
-        log.emit("low-storage",blocked="safe reservation unavailable",available=avail);return
-    # Entirely disposable AVD and scoped temporary file, never a user device.
-    reserve=adb("shell","mktemp","/data/local/tmp/seven-lab-space.XXXXXX")
-    if not re.fullmatch(r"/data/local/tmp/seven-lab-space\.[a-zA-Z0-9]+",reserve):raise RuntimeError("unexpected reservation path")
-    try:
-        adb("shell","fallocate","-l",str(release),reserve,timeout=45)
-        actual=int(adb("shell","df","-k","/data").splitlines()[-1].split()[-3])*1024
-        if actual>=500*1024**2:raise RuntimeError("low-space condition not reached")
-        tap(controls(START))
+    from low_space import recording_volume
+    def press_low(actual,mode):
+        tap(rec_button(START))
         saw_warning=False
         try:locate(r"space|storage|espace|stockage",2);saw_warning=True
         except TimeoutError:pass
         stayed=False
-        try:controls(START);stayed=True
+        try:rec_button(START);stayed=True
         except TimeoutError:pass
-        log.emit("low-space-REC",remaining_bytes=actual,low_storage_message=saw_warning,REC_still_available=stayed,new_mp4=len(video_ids()-before))
-    finally:
-        adb("shell","rm","-f",reserve)
+        log.emit("low-space-REC",method=mode,remaining_bytes=actual,low_storage_message=saw_warning,
+                 REC_still_available=stayed,new_mp4=len(video_ids()-before))
+    with recording_volume() as available:
+        if available is not None:
+            press_low(available,"400 MiB filesystem measured at the exact app recording directory")
+    if available is None:
+        avail=int(adb("shell","df","-k","/data").splitlines()[-1].split()[-3])*1024
+        release=avail-420*1024**2
+        if release<=0 or shutil.disk_usage(work).free<release+1536*1024**2:
+            log.emit("low-storage",blocked="isolated mount or safe reservation unavailable",available=avail);return
+        reserve=adb("shell","mktemp","/data/local/tmp/seven-lab-space.XXXXXX")
+        if not re.fullmatch(r"/data/local/tmp/seven-lab-space\.[a-zA-Z0-9]+",reserve):raise RuntimeError("unexpected reservation path")
+        try:
+            adb("shell","fallocate","-l",str(release),reserve,timeout=45)
+            actual=int(adb("shell","df","-k","/data").splitlines()[-1].split()[-3])*1024
+            if actual>=500*1024**2:raise RuntimeError("low-space condition not reached")
+            press_low(actual,"disposable emulator data volume")
+        finally:
+            adb("shell","rm","-f",reserve)
     intact=bool(saved) and all(i in video_ids() and prove_file(i)['hash']==h for i,h in saved.items())
     log.emit("older-files-after-low-space",verified=len(saved),byte_identical=intact)
 

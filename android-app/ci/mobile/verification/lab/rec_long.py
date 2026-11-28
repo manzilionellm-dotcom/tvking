@@ -39,25 +39,35 @@ def run(env):
     # capture is allowed to fail without concealing the observed REC state or the public MP4.
     dbpath='/data/user/0/'+pkg+'/app_flutter/tv_king.db'
     env['reset']()
-    deadline=now()+65
-    while now()<deadline and not cmd('sh','-c',"'test -s "+dbpath+" && echo yes'"):time.sleep(.2)
-    time.sleep(1);adb('shell','am','force-stop',pkg);adb('shell','/data/local/tmp/seven-seed-video',dbpath,'8')
+    from ui_state import wait_for_schema
+    wait_for_schema(dbpath)
+    adb('shell','am','force-stop',pkg);adb('shell','/data/local/tmp/seven-seed-video',dbpath,'8')
     uid=adb('shell','stat','-c','%u',dbpath);assert uid.isdigit() and int(uid)>=10000
     adb('shell',f'chown {uid}:{uid} {dbpath}*');launch()
     try:focus_channel()
     except TimeoutError:
         from labui import open_fixture_group
         click(open_fixture_group('LABGROUP000',r'LAB00000A'))
-    clear_playback_intros(4)
+    from labui import permit_cellular
+    clear_playback_intros(4);permit_cellular(.7)
     try:first=env['optical']('A',now(),12)
     except Exception as ex:first={'observed':False,'error':type(ex).__name__}
     emit('rec-independent-phone',optical=first)
     def target(pattern):
-        for _ in range(5):
+        from rec_ui import locate as optical_button
+        from labui import permit_cellular
+        for attempt in range(3):
+            if attempt==1:
+                try:permit_cellular(.6);n=optical_button(pattern)
+                except (OSError,subprocess.SubprocessError):n=None
+                if n is not None:
+                    emit('rec-visible-button',method='actual rendered word, OCR',action='stop' if pattern==stop else 'start')
+                    return n
             try:return control(pattern)
             except (TimeoutError,subprocess.TimeoutExpired):
                 clear_playback_intros(1)
                 try:
+                    if pattern==stop or any(record[2]=='0' for record in rows()):continue
                     from ui_state import candidate
                     x=candidate(r'(?im)^Lab00000A$',1);click(x)
                 except TimeoutError:pass
@@ -75,30 +85,46 @@ def run(env):
     before=public();created={}
     for requested in ((8,12,600) if os.getenv('SEVEN_REC_SERIES')=='1' else (600,)):
         state('before-'+str(requested),now())
-        click(target(r"(?im)^\s*REC\s*$"));start=now();target(stop)
-        emit('rec-action',action='start-confirmed',requested_s=requested,confirmation_ms=round(1000*(now()-start)))
+        control_node=target(r"(?im)^\s*REC\s*$");start=now();click(control_node)
+        # The true REC button has just been touched. Check the application's current recording
+        # plus its foreground capture service even if the four-second toolbar has auto-hidden.
+        confirmed=None;limit=start+5
+        while now()<limit:
+            active_record=any(record[2]=='0' for record in rows())
+            running=cmd('dumpsys','activity','services',pkg)
+            if active_record and ('RecordingForegroundService' in running or 'RecForegroundService' in running or 'RecordingCaptureService' in running):
+                confirmed='active database row and recording foreground service';break
+            time.sleep(.2)
+        if confirmed is None:
+            target(stop);confirmed='visible STOP control'
+        emit('rec-action',action='start-confirmed',requested_s=requested,confirmation=confirmed,confirmation_ms=round(1000*(now()-start)))
         next_sample=start
         while now()<start+requested:
             if now()>=next_sample:
                 state('recording-'+str(requested),start);next_sample+=30
             time.sleep(max(0,min(.25,start+requested-now())))
-        button=target(stop);click(button);end=now()
-        emit('rec-action',action='stop-touched',requested_s=requested,wall_s=round(end-start,3))
-        added=set();deadline=end+(330 if requested==600 else 120);next_sample=end
+        button=target(stop);dispatch=now();click(button);end=now()
+        emit('rec-action',action='stop-touched',requested_s=requested,wall_s=round(end-start,3),stop_dispatch_ms=round(1000*(end-dispatch)))
+        last_absent=dispatch;added=set();deadline=end+(330 if requested==600 else 120);next_sample=end
         while now()<deadline:
-            added=public()-before
+            query_started=now();added=public()-before
             if added:break
+            last_absent=query_started
             if now()>=next_sample:
                 state('publishing-'+str(requested),end);next_sample+=12
             time.sleep(.4)
         delay=now()-end
         state('published-or-deadline-'+str(requested),end)
         emit('REC',requested_s=requested,public_items=len(added),stop_to_mediastore_s=round(delay,3),
+             stop_dispatch_to_first_public_observation_s=round(end+delay-dispatch,3) if added else None,
+             observed_publication_interval_s=[round(last_absent-dispatch,3),round(end+delay-dispatch,3)] if added else None,
              note='actual public rows, never counted pending or private files')
         before|=added
         for row in sorted(added):
             m=env['media_file'](row,requested);created[row]=(m['sha256'],requested)
-            emit('public-file-analysis',row=row,**m)
+            from aac_proof import cyclic_source
+            comparison=cyclic_source(env['source_dir']/'A.mp4',env['source_dir']/f'saved-{row}.mp4')
+            emit('public-file-analysis',row=row,aac_packet_proof=comparison,**m)
         if not added:emit('diagnostic-log-counts',counters=log_signatures())
     if created:
         import recording_reopen

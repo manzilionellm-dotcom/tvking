@@ -116,7 +116,7 @@ def stop_cast():
 fixtures = None
 with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
     redirect=[]
-    responder=None; ad=None
+    responder=None; ad=None; group=None
     try:
         adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
         source_and_phone()
@@ -131,15 +131,9 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
         try:phone=optical("A")
         except TimeoutError:phone=[]
         emit("dismiss-no-receiver",phone_frames=phone)
-        binary=Path(tmp)/"sevenlab-ssdp"
-        subprocess.run(["cc","-O2","-s","-static",str(lab/"receiver-ssdp.c"),"-o",str(binary)],check=True)
-        adb("push",str(binary),"/data/local/tmp/sevenlab-ssdp")
-        adb("shell","chmod","755","/data/local/tmp/sevenlab-ssdp")
-        # Only the tested app's own fixture discovery datagrams are redirected to the loopback responder.
-        redirect=["OUTPUT","-p","udp","-d","239.255.255.250","--dport","1900","-m","owner",
-                  "--uid-owner",network_uid(),"-j","DNAT","--to-destination","127.0.0.1:18750"]
-        responder=subprocess.Popen(["adb","shell","/data/local/tmp/sevenlab-ssdp"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        adb("shell","iptables","-t","nat","-I",*redirect)
+        from local_discovery import LocalDiscovery
+        group=LocalDiscovery(lab,tmp,"127.0.0.1")
+        emit("ssdp-loopback",**group.start())
         from receiver_ad import Ad
         ad=Ad(lab,tmp,"127.0.0.1");ad.start()
         emit("discovery-fixture",mode="test-only local unicast advertisement; subsequent device XML, SOAP and decoder are genuine")
@@ -182,6 +176,7 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
              stack=[(Path(f.filename).name,f.lineno,f.name) for f in traceback.extract_tb(exc.__traceback__)[-6:]])
         raise
     finally:
+        if group:emit("ssdp-loopback-result",**group.stop())
         if ad:emit("ad-samples",sampled_sends=ad.stop())
         if redirect:
             subprocess.run(["adb","shell","iptables","-t","nat","-D",*redirect],capture_output=True)

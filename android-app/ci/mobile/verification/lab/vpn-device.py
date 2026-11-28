@@ -98,29 +98,24 @@ with tempfile.TemporaryDirectory() as tmp, Renderer(Path(tmp)) as renderer:
     adb("install",str(work/"companion.apk"))
     subprocess.run(["adb","shell","cmd","appops","set",vpn,"ACTIVATE_VPN","allow"],capture_output=True)
     log.emit("vpn-system-consent",method="allowlisted test companion in disposable Android; verify each TUN in the kernel")
-    binary=work/"vpn-ssdp-lab"
-    subprocess.run(["cc","-O2","-static","-s",str(here/"vpn/ssdp.c"),"-o",str(binary)],check=True)
-    adb("push",str(binary),"/data/local/tmp/vpn-ssdp-lab");adb("shell","chmod","0755","/data/local/tmp/vpn-ssdp-lab")
+    from local_discovery import LocalDiscovery
+    group=LocalDiscovery(here,work,"10.0.2.2")
+    log.emit("ssdp-loopback",**group.start())
     uid=re.search(r" uid:(\d+)",adb("shell","cmd","package","list","packages","-U",PACKAGE))[1]
     # SSDP itself is emulated on-device; descriptor and SOAP must really traverse the selected Android route.
-    redirect=["OUTPUT","-p","udp","-d","239.255.255.250","--dport","1900","-m","owner","--uid-owner",uid,
-              "-j","DNAT","--to-destination","127.0.0.1:18750"]
     allow=["OUTPUT","-p","tcp","-d","10.0.2.2","--dport",str(PORT),"-m","owner","--uid-owner",uid,"-j","ACCEPT"]
-    responder=subprocess.Popen(["adb","shell","/data/local/tmp/vpn-ssdp-lab"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     from receiver_ad import Ad
     ad=Ad(here,work,"10.0.2.2");ad.start()
     try:
-        adb("shell","iptables","-I",*allow);adb("shell","iptables","-t","nat","-I",*redirect)
+        adb("shell","iptables","-I",*allow)
         # Isolated last to separate its dropped requests from the two permitted modes.
         for i,name in enumerate(("off","allow","isolate")):
             log.try_stage("scenario-"+name,lambda:trial(name,i==0))
     finally:
+        log.emit("ssdp-loopback-result",**group.stop())
         log.emit("ad-samples",sampled_sends=ad.stop(),method="test-only unicast SSDP")
         adb("shell","am","force-stop",vpn)
         subprocess.run(["adb","shell","iptables","-D",*allow],capture_output=True)
-        subprocess.run(["adb","shell","iptables","-t","nat","-D",*redirect],capture_output=True)
-        subprocess.run(["adb","shell","pkill","-x","vpn-ssdp-lab"],capture_output=True)
-        responder.terminate()
         subprocess.run(["adb","uninstall",vpn],capture_output=True)
         (out/"dlna-vpn-source.json").write_text(json.dumps(renderer.events))
 
