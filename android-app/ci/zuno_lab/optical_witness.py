@@ -243,8 +243,10 @@ def read_marker(im):
     return None,None,None
 
 
-def motion(folder, name, target, timeout, rows, save=False):
-    deadline=time.monotonic()+timeout
+REFERENCE_WINDOW_S = 9
+
+def motion(folder, name, target, timeout, rows, save=False, *, started_at=None):
+    deadline=(time.monotonic() if started_at is None else started_at)+timeout
     prev=None
     while time.monotonic()<deadline:
         start=time.monotonic()
@@ -264,10 +266,14 @@ def motion(folder, name, target, timeout, rows, save=False):
     return None
 
 
-def run(folder, count):
+def run(folder, count, target_window_s=REFERENCE_WINDOW_S):
+    diagnostic = (APK_PACKAGE.endswith(".lab.tracediag") and os.environ.get("ZUNO_DIAG_FULL_SCREEN") == "yes")
+    if target_window_s != REFERENCE_WINDOW_S and not diagnostic:
+        raise ValueError("Fenêtre étendue réservée au diagnostic des phases")
+
     folder.mkdir(exist_ok=True, parents=True)
     event(folder,"started", package=APK_PACKAGE, source="two synthetic HLS 1080p25; 2 s segments")
-    if not (APK_PACKAGE.endswith(".lab.tracediag") and os.environ.get("ZUNO_DIAG_FULL_SCREEN") == "yes"):
+    if not diagnostic:
         open_fixture(folder)
     rows=[]
     cases=[]
@@ -305,7 +311,12 @@ def run(folder, count):
                 before,after=clocked_key(code)
                 attempt.update(key_elapsed_min=before,key_elapsed_max=after)
                 attempt["status"] = "command-returned"
-                end=motion(folder,str(i+1),target,9,rows,i<2)
+                observation_start=time.monotonic()
+                attempt.update(observation_start_s=observation_start,
+                               target_window_s=target_window_s, reference_window_s=REFERENCE_WINDOW_S,
+                               reference_window_status="unknown", movement_upper_over_9s=None)
+                end=motion(folder,str(i+1),target,target_window_s,rows,i<2,started_at=observation_start)
+                attempt["observation_end_s"]=end if end is not None else time.monotonic()
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                 event(folder, "trial-collection-failure", number=i+1, stage=attempt["status"],
                       reason=type(exc).__name__)
@@ -313,9 +324,14 @@ def run(folder, count):
                                      else "capture-failed")
                 raise
             if end is None:
-                attempt["status"] = "target-timeout"
+                attempt.update(status="target-timeout", reference_window_status="not-confirmed")
                 raise RuntimeError("Destination non confirmée ; conserver l’expiration puis recalibrer hors série.")
-            attempt.update(status="verified-motion",movement_upper_ms=round((end-dispatch)*1000,3))
+            # La fenêtre historique lance une capture tant que le délai n'est
+            # pas écoulé. Une capture lancée à temps peut se terminer plus tard.
+            inside_reference = rows[-1][1] < observation_start + REFERENCE_WINDOW_S
+            attempt.update(status="verified-motion",movement_upper_ms=round((end-dispatch)*1000,3),
+                           reference_window_status="verified-motion" if inside_reference else "not-confirmed",
+                           movement_upper_over_9s=end-dispatch > REFERENCE_WINDOW_S)
             persist()
             last_confirmed=target
             if phase=="spaced":
@@ -330,11 +346,16 @@ def run(folder, count):
             if sys.exc_info()[0] is None and (not complete or len(verified_film) != count*2 or
                     any(row.get("outcome") != "mouvement_observe" for row in verified_film)):
                 raise RuntimeError("La totalité des commandes doit aussi être visible sur le film")
+    if target_window_s > REFERENCE_WINDOW_S and any(
+            trial["reference_window_status"] != "verified-motion" for trial in cases):
+        raise RuntimeError("Série recueillie ; au moins une cible n’était pas confirmée dans la fenêtre de référence de 9 s")
 
 
 if __name__ == "__main__":
     p=argparse.ArgumentParser()
     p.add_argument("folder",type=Path)
     p.add_argument("--count",type=int,default=100)
+    p.add_argument("--target-window-seconds", type=int, choices=(REFERENCE_WINDOW_S, 20),
+                   default=REFERENCE_WINDOW_S)
     a=p.parse_args()
-    run(a.folder,a.count)
+    run(a.folder,a.count,a.target_window_seconds)

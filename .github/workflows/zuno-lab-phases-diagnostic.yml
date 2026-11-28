@@ -54,6 +54,7 @@ jobs:
             --build-number=1794559152 --build-name=119-trace --obfuscate --split-debug-info=build/symbols-lab \
             --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_EDITION=auto \
             --dart-define=BACKEND_URL=http://127.0.0.1:18789 --dart-define=ZUNO_PLAYER_PROBE_URL=http://127.0.0.1:18471/A/index.m3u8 --dart-define=GIT_SHA="$GITHUB_SHA" \
+            --dart-define=ZUNO_LAB_FAST_ZAP=true --dart-define=ZUNO_LAB_PROGRESSIVE_XTREAM=true \
             --dart-define=APP_BUILD_TS="$(date +%s)" --target=lib/main_tv.dart
           }
           if ! compile >"$RUNNER_TEMP/build-lab.log" 2>&1; then
@@ -137,7 +138,7 @@ jobs:
           adb reverse tcp:18471 tcp:18471
           curl -fsS --retry 5 http://127.0.0.1:18471/A/index.m3u8 >/dev/null
           status=0
-          ZUNO_DIAG_FULL_SCREEN=yes python3 android-app/ci/zuno_lab/optical_witness.py "$out/optical" --count 12 || status=$?
+          ZUNO_DIAG_FULL_SCREEN=yes python3 android-app/ci/zuno_lab/optical_witness.py "$out/optical" --count 12 --target-window-seconds 20 || status=$?
           kill "$tracer" 2>/dev/null || true
           python3 android-app/ci/zuno_lab/path_trace/summarize.py "$out"
           adb shell sha256sum "$installed" | awk '{print $1}' > "$out/installed-after.sha256"

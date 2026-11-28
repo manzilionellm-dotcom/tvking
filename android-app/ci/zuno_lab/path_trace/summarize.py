@@ -16,7 +16,7 @@ def summarize(out):
     rows=[]
     for i,t in enumerate(trials):
         start=t['dispatch_s'];channel=t['target']
-        limit=trials[i+1]['dispatch_s'] if i+1<len(trials) else start+12
+        limit=trials[i+1]['dispatch_s'] if i+1<len(trials) else t.get('observation_end_s', start+12)
         slot=[r for r in media if start<=r['start_s']<limit and r['resource'].startswith('/'+channel+'/')]
         manifest=next((r for r in slot if r['resource'].endswith('.m3u8')),None)
         segment=next((r for r in slot if r['resource'].endswith('.ts')),None)
@@ -31,7 +31,10 @@ def summarize(out):
             segment_bytes_declared=segment['content_length'] if segment else None,
             first_segment_server_finished_to_first_sample_ms=ms(first-segment['end_s']) if segment and first else None,
             key_to_first_target_upper_ms=ms(first-start) if first else None,
-            key_to_movement_upper_ms=t.get('movement_upper_ms')))
+            key_to_movement_upper_ms=t.get('movement_upper_ms'),
+            observation_window_s=t.get('target_window_s'),
+            reference_window_status=t.get('reference_window_status'),
+            movement_upper_over_9s=t.get('movement_upper_over_9s')))
     if rows:
         with (out/'source'/'phases.csv').open('w',newline='') as f:
             w=csv.DictWriter(f,fieldnames=rows[0]);w.writeheader();w.writerows(rows)

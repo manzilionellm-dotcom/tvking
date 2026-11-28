@@ -54,6 +54,7 @@ jobs:
             --build-number=1794559152 --build-name=119-catdiag --obfuscate --split-debug-info=build/symbols-lab \
             --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_EDITION=auto \
             --dart-define=BACKEND_URL=http://127.0.0.1:18789 --dart-define=GIT_SHA="$GITHUB_SHA" \
+            --dart-define=ZUNO_LAB_FAST_ZAP=true --dart-define=ZUNO_LAB_PROGRESSIVE_XTREAM=true \
             --dart-define=APP_BUILD_TS="$(date +%s)" --target=lib/main_tv.dart
           mkdir -p build/lab
           cp build/app/outputs/flutter-apk/app-release.apk build/lab/ZUNO-DIAGNOSTIC.apk
@@ -75,7 +76,10 @@ jobs:
           mkdir -p "$out"
           cp build/lab/{SHA256SUMS,signature.txt,badging.txt} "$out"
           echo "$GITHUB_SHA" > "$out/git-commit.txt"
-          sudo apt-get -qy install ffmpeg >/dev/null
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -qy ffmpeg >/dev/null
+          fi
           ffmpeg -v error -f lavfi -i testsrc2=size=480x270:rate=15 -f lavfi -i sine=440 -t 4 -c:v mpeg2video -c:a mp2 -f mpegts "$RUNNER_TEMP/catalog.ts"
           sed 's/-memory 1536/-memory 1024/' ci/zuno_lab/boot_lab.sh > "$RUNNER_TEMP/boot1g.sh"
           source "$RUNNER_TEMP/boot1g.sh" 'system-images;android-36;android-tv;x86_64' "$out"
