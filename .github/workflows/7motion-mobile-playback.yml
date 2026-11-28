@@ -1,7 +1,7 @@
-name: 7 MOTION LAB · lecture avec témoin optique
+name: 7 MOTION LAB · vérifier la navigation vers la lecture
 'on':
   push:
-    branches: [qa/7motion-mobile-playback-20261128]
+    branches: [qa/dot-7motion-playback-navigation]
 permissions:
   contents: read
   actions: read
@@ -9,19 +9,19 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     name: Android 35 · ${{ matrix.edition }} · ${{ matrix.suite }}
-    timeout-minutes: 125
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {edition: public, suite: soak}
-          - {edition: lab, suite: soak}
+          - {edition: public, suite: smoke}
           - {edition: lab, suite: smoke}
-          - {edition: lab, suite: rec}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Vérifier le pilote de navigation
+        run: python3 -m unittest discover -s android-app/ci/mobile/verification/lab -p test_fixture_navigation.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: matrix.edition == 'public'
         with:
