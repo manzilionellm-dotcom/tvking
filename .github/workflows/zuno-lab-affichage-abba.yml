@@ -1,8 +1,7 @@
-name: ZUNO LAB — images du témoin intermédiaire et du livrable sur le même AVD
+name: ZUNO LAB — zapping de la version livrée et du candidat sur le même AVD
 on:
-  push:
-    branches: ['lab/zuno-119-qualification-20261128']
-    paths: ['.github/workflows/zuno-lab-affichage-abba.yml']
+  workflow_call:
+
 permissions:
   contents: read
   actions: read
@@ -24,37 +23,21 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: d58c1b79409e99c152170bacc3d399bf2130b925
-          path: pilote
-          sparse-checkout: android-app/ci/zuno_lab
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
           ref: 43b00811fb03ef4b7ec482c53a46269008dd214a
           path: origine
           sparse-checkout: android-app/ci/novatube_tv
           persist-credentials: false
-      - name: Attendre le constructeur du nouveau candidat
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for i in {1..90}; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/46095717223" > "$RUNNER_TEMP/constructeur.json"
-            if [[ "$(jq -r .status "$RUNNER_TEMP/constructeur.json")" == completed ]]; then break; fi
-            sleep 15
-          done
-          jq -e '.conclusion=="success" and .head_sha=="daba06b196754e4fff9dbfd8a454bd804b752be6"' "$RUNNER_TEMP/constructeur.json"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: 46091822042
-          name: zuno-lab-926377d224daf77b14b775981adfe1590e5d113a
-          path: AppliA
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
           run-id: 46095717223
           name: zuno-lab-daba06b196754e4fff9dbfd8a454bd804b752be6
+          path: AppliA
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          name: zuno-lab-${{ github.sha }}
           path: AppliB
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
       - name: Rejouer la même série 100 + 100 et le même mode de capture
@@ -68,7 +51,7 @@ jobs:
           mkdir -p "$base/source"
           python3 "$PYTHONPATH/pilot_live_source.py" prepare "$fixture"
           python3 android-app/ci/zuno_lab/path_trace/source.py "$PYTHONPATH/pilot_live_source.py" "$fixture" "$base/source" >"$RUNNER_TEMP/origine.log" 2>&1 &
-          kit="$PWD/pilote/android-app/ci/zuno_lab"
+          kit="$PWD/android-app/ci/zuno_lab"
           source "$kit/boot_lab.sh" 'system-images;android-36;android-tv;x86_64' "$base/appareil"
           test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
           adb shell input keyevent KEYCODE_BACK
@@ -88,7 +71,7 @@ jobs:
             (cd "Appli$which" && sha256sum -c SHA256SUMS)
             file="Appli$which/ZUNO-LAB.apk"
             expected=$(sha256sum "$file" | cut -d' ' -f1)
-            if [[ "$which" == A ]]; then test "$expected" = 24f0e56b3fcc09a788acb367c97ef482c6e011a4ff507462d0a9e865506e75d9; fi
+            if [[ "$which" == A ]]; then test "$expected" = ef566b3405666f6692feae771652537f6f1ee7bca760244f92bf2594a5ba51ab; fi
             adb install "$file"
             path=$(adb shell pm path "$BENCH_PACKAGE" | tr -d '\r' | sed 's/^package://')
             adb shell sha256sum "$path" | awk '{print $1}' > "$trial/installed-before.sha256"
@@ -110,6 +93,23 @@ jobs:
             previous="$path"
           done
           exit "$rc"
+      - name: Afficher le nombre de mouvements et le P95 par APK et par cadence
+        if: always()
+        run: |
+          set -euo pipefail
+          for trial in resultats/[01]-[AB]; do
+            if [[ ! -f "$trial/optical/trials.json" ]]; then
+              echo "$trial : aucune série collectée" | tee -a "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            printf 'Ordre %s, passage %s\n' "$ORDER" "$trial" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [[ -f "$trial/installed-before.sha256" ]]; then cat "$trial/installed-before.sha256" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+            jq -c '. as $all | ["spaced","burst"][] as $phase |
+              [$all[] | select(.phase==$phase)] as $attempts |
+              [$attempts[] | select(.status=="verified-motion") | .movement_upper_ms] | sort |
+              {phase:$phase,planned:100,attempted:($attempts|length),verified:length,
+               p95_upper_ms:(if length==100 then .[94] else null end)}' "$trial/optical/trials.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

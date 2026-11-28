@@ -1,17 +1,14 @@
 name: ZUNO LAB — installation et double ouverture du candidat
 on:
-  push:
-    branches: ['lab/zuno-119-qualification-20261128']
-    paths: ['.github/workflows/zuno-lab-delivery.yml']
+  workflow_call:
 
 permissions:
   contents: read
   actions: read
 
 env:
-  BUILD_RUN: '46095717223'
-  BUILD_SHA: daba06b196754e4fff9dbfd8a454bd804b752be6
-  RIGHTS_RUN: '46095717245'
+  BUILD_RUN: ${{ github.run_id }}
+  BUILD_SHA: ${{ github.sha }}
   LAB_PACKAGE: com.sevenmotion.tv.seven_tv.lab
 
 jobs:
@@ -22,18 +19,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Attendre le constructeur signé de cette révision
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          for i in {1..60}; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > "$RUNNER_TEMP/run.json"
-            jq -e --arg expected "$BUILD_SHA" '.head_sha==$expected and .path==".github/workflows/zuno-lab-build.yml" and .head_branch=="lab/zuno-119-qualification-20261128"' "$RUNNER_TEMP/run.json" >/dev/null
-            if [[ "$(jq -r .status "$RUNNER_TEMP/run.json")" == completed ]]; then break; fi
-            sleep 20
-          done
-          jq -e '.conclusion=="success"' "$RUNNER_TEMP/run.json" >/dev/null
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
@@ -153,7 +138,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: comparaison-journal-926-daba
+          name: comparaison-journal-926-candidat
           path: ${{ runner.temp }}/journal/
   deliver:
     needs: [launch,journal]
@@ -163,13 +148,6 @@ jobs:
       contents: write
       actions: read
     steps:
-      - name: Contrôler les trois transitions de droits pour cette révision
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RIGHTS_RUN" > "$RUNNER_TEMP/rights.json"
-          jq -e --arg sha "$BUILD_SHA" '.head_sha==$sha and .path==".github/workflows/zuno-lab-guide.yml" and .conclusion=="success"' "$RUNNER_TEMP/rights.json"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
@@ -195,10 +173,9 @@ jobs:
           if ! gh api "repos/$repo/git/ref/tags/$tag" > tag.json 2>/dev/null; then
             gh api --method POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" > tag.json
           fi
-          tag_sha=$(jq -r '.object.sha' tag.json)
-          gh api "repos/$repo/compare/$BUILD_SHA...$tag_sha" | jq -e '.status=="ahead" or .status=="identical"'
+          jq -e --arg src "$BUILD_SHA" '.object.type=="commit" and .object.sha==$src' tag.json
           if ! gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
-            gh release create "$tag" --verify-tag --prerelease --latest=false -R "$repo" --title "ZUNO LAB 119 — diagnostic de session corrigé" --notes "Canal LAB. Source exacte de l’APK $BUILD_SHA, constructeur $BUILD_RUN, paquet $LAB_PACKAGE. Clé de test propre à ce constructeur. Panel local, ajout de listes personnelles. Cette préversion est indépendante de la diffusion Play."
+            gh release create "$tag" --verify-tag --prerelease --latest=false -R "$repo" --title "ZUNO LAB 119 — essai import et rapidité" --notes "Canal LAB. Source exacte de l’APK $BUILD_SHA, constructeur $BUILD_RUN, paquet $LAB_PACKAGE. Clé de test propre à ce constructeur. Panel local, ajout de listes personnelles. Cette remise pour essai interne dépend des tests de régression et de deux ouvertures sur TV et téléphone. Les mesures de rapidité figurent dans les jobs de mesure séparés du même run."
           fi
           gh api "repos/$repo/releases/tags/$tag" > publication.json
           jq -e --arg name "$tag" '.tag_name==$name and .prerelease and (.draft|not)' publication.json

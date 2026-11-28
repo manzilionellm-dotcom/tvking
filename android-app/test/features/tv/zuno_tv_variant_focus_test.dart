@@ -1,6 +1,8 @@
 import 'package:tv_king/features/tv/presentation/tv_app.dart';
 import 'package:tv_king/features/tv/presentation/tv_activation_screen.dart';
 import 'package:tv_king/features/subscription/data/subscription_state.dart';
+import 'package:tv_king/features/subscription/data/now_playing.dart';
+import 'package:tv_king/features/profiles/data/profile_repository.dart';
 import 'package:tv_king/features/security/data/parental_controls.dart';
 import 'package:tv_king/core/update/build_flags.dart';
 import 'package:native_video_player/native_video_player.dart';
@@ -152,6 +154,47 @@ void main() {
     }
     expect(tvProviderChannelName(channel('قناة HD'), 'Chaîne'), 'قناة HD');
   });
+
+  testWidgets('un appui bref ouvre le flux dès le relâchement sur ZUNO Android TV', (tester) async {
+    await ProfileRepository.instance.load();
+    await SubscriptionState.instance.initialize();
+    await ParentalControls.instance.load();
+    final channels = <Channel>[
+      for (final name in ['Mire Rouge', 'Mire Bleue']) Channel(
+        id: name, name: name, category: 'Tests', isLive: true,
+        streamUrl: 'https://example.invalid/${name.split(' ').last}',
+      ),
+    ];
+    final compact = find.byKey(const ValueKey('zuno-zap-previous'));
+    try {
+      await show(tester, TvPlayerScreen(channels: channels, startIndex: 0));
+      final player = tester.widget<NativeVideoView>(find.byType(NativeVideoView)).controller;
+      player.applyBackendEvent('firstFrame', null);
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(compact, findsOneWidget);
+      expect(NowPlaying.instance.current, channels[0].cleanName);
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(NowPlaying.instance.current, channels[1].cleanName);
+      expect(player.hasRenderedCurrentSource, isFalse);
+      expect(compact, findsNothing); // setUrl n’a encore aucune copie confirmée.
+      player.applyBackendEvent('ack', 1);
+      player.applyBackendEvent('holdFrame', true);
+      await tester.pump();
+      expect(compact, findsOneWidget);
+      player.applyBackendEvent('firstFrame', null);
+      await tester.pump();
+      expect(compact, findsNothing);
+      expect(player.hasRenderedCurrentSource, isTrue);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 10));
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android),
+      skip: !const bool.fromEnvironment('ZUNO_LAB_FAST_ZAP'));
 
   testWidgets('une seule lecture du guide par chaîne ouverte au zapping', (tester) async {
     final channels = PlaylistRepository.instance.currentChannels;

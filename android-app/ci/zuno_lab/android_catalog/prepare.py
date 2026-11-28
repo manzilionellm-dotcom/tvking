@@ -23,6 +23,6 @@ for name, dependency in [('tv_app','catalog_probe'), ('tv_live_screen','catalog_
     path.write_text(f"import '{dependency}.dart';\n" + path.read_text())
 replace(tv / "tv_live_screen.dart", "void _setPreview(Channel c) {", "void _setPreview(Channel c) {\n    CatalogCounts.focus.add(c.id);\n    CatalogCounts.selections++;")
 replace(tv / "tv_player_screen.dart", "    TvActivity.enter();", "    CatalogCounts.opens++;\n    TvActivity.enter();")
-replace(tv / "tv_player_screen.dart", "void _zap(int delta) {", "void _zap(int delta) {\n    CatalogCounts.zapIntents++;")
+replace(tv / "tv_player_screen.dart", "void _zap(int delta, {PhysicalKeyboardKey? releaseKey}) {", "void _zap(int delta, {PhysicalKeyboardKey? releaseKey}) {\n    CatalogCounts.zapIntents++;")
 
 replace(tv / "tv_player_screen.dart", "    TvActivity.leave();", "    CatalogCounts.closes++;\n    TvActivity.leave();")

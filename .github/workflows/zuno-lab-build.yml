@@ -10,6 +10,18 @@ on:
       - 'android-app/ci/mobile/verify_work_database.sh'
       - 'android-app/packages/native_video_player/android/src/main/**'
       - 'android-app/lib/**'
+      - 'android-app/test/features/tv/fast_zap_test.dart'
+      - 'android-app/test/features/tv/zuno_preview_release_test.dart'
+      - 'android-app/test/features/playlists/zuno_progressive_xtream_test.dart'
+      - '.github/workflows/zuno-lab-guide.yml'
+      - 'android-app/test/features/tv/desktop/zuno_mobile_cast_controls_test.dart'
+      - 'android-app/test/features/tv/zuno_tv_variant_focus_test.dart'
+      - 'android-app/test/features/playlists/xtream_category_parallel_test.dart'
+      - '.github/workflows/zuno-lab-affichage-abba.yml'
+      - '.github/workflows/zuno-lab-delivery.yml'
+      - '.github/workflows/zuno-lab-preview.yml'
+      - 'android-app/ci/zuno_lab/preview_*.py'
+      - 'android-app/ci/zuno_lab/hub_remote.py'
 
 permissions:
   contents: read
@@ -59,6 +71,7 @@ jobs:
             --build-number=1794559152 --build-name=119-lab --obfuscate --split-debug-info=build/symbols-lab \
             --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_EDITION=auto \
             --dart-define=BACKEND_URL=http://127.0.0.1:18789 --dart-define=GIT_SHA="$GITHUB_SHA" \
+            --dart-define=ZUNO_LAB_FAST_ZAP=true --dart-define=ZUNO_LAB_PROGRESSIVE_XTREAM=true \
             --dart-define=APP_BUILD_TS="$(date +%s)" --target=lib/main_tv.dart
           }
           if ! compile >"$RUNNER_TEMP/build-lab.log" 2>&1; then
@@ -85,3 +98,58 @@ jobs:
           path: android-app/build/lab/
           if-no-files-found: error
           retention-days: 14
+
+  regressions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+      - name: Tester l'import des listes, le zapping, l'aperçu et les droits sur la révision du constructeur
+        working-directory: android-app
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter gen-l10n
+          flutter test --no-pub --concurrency=1 --reporter expanded \
+            --dart-define=PLAY_BUILD=true --dart-define=ZUNO_EDITION=auto --dart-define=ZUNO_FREE_PLAYER=true \
+            --dart-define=BACKEND_URL=http://127.0.0.1:18789 \
+            --dart-define=ZUNO_LAB_FAST_ZAP=true --dart-define=ZUNO_LAB_PROGRESSIVE_XTREAM=true \
+            test/features/tv/fast_zap_test.dart \
+            test/features/tv/zuno_preview_release_test.dart \
+            test/features/playlists/zuno_progressive_xtream_test.dart \
+            test/features/playlists/xtream_category_parallel_test.dart \
+            test/features/playlists/xtream_catalog_parallel_test.dart \
+            test/features/playlists/xtream_single_shot_test.dart \
+            test/features/tv/tv_source_entry_form_test.dart
+
+  guide-rights:
+    uses: ./.github/workflows/zuno-lab-guide.yml
+    permissions:
+      contents: read
+
+  preview:
+    needs: build
+    uses: ./.github/workflows/zuno-lab-preview.yml
+    permissions:
+      actions: read
+      contents: read
+
+  zapping:
+    needs: build
+    uses: ./.github/workflows/zuno-lab-affichage-abba.yml
+    permissions:
+      actions: read
+      contents: read
+
+  internal-apk:
+    needs: [build, regressions, guide-rights]
+    uses: ./.github/workflows/zuno-lab-delivery.yml
+    permissions:
+      actions: read
+      contents: write

@@ -24,7 +24,7 @@ def main():
                       streamUrl: kZunoPlayerProbeUrl.replaceFirst('/A/', '/B/'),''')
     player='lib/features/tv/presentation/tv_player_screen.dart'
     replace(player,"import 'dart:async';","import 'dart:async';\nimport 'dart:developer' as trace_time;")
-    for point, phase in [('  void _zap(int delta) {','dart_zap'),('  void _open({bool reuse = false}) {','dart_open')]:
+    for point, phase in [('  void _zap(int delta, {PhysicalKeyboardKey? releaseKey}) {','dart_zap'),('  void _open({bool reuse = false, bool finishingZap = false}) {','dart_open')]:
         replace(player,point,point+f"\n    print('ZUNO_PHASE {phase} ticks=\u0024{{trace_time.Timeline.now}}');")
     kt='packages/native_video_player/android/src/main/kotlin/com/manzilionellm/native_video_player/NativeVideoView.kt'
     marker='    private fun openCurrent('

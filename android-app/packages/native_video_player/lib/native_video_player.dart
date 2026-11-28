@@ -314,6 +314,11 @@ class NativeVideoController extends ChangeNotifier {
   /// Passe à true au 1er onRenderedFirstFrame → on peut masquer le logo.
   bool firstFrame = false;
 
+  // L’horloge audio peut aussi lever le chargement historique. Seul un
+  // rendu confirmé pour cette ouverture autorise à garder son image au zap.
+  int? _renderedEpoch;
+  bool get hasRenderedCurrentSource => _renderedEpoch == _epoch;
+
   /// Erreur de lecture remontée par ExoPlayer (l'écran déclenche _recover).
   bool hasError = false;
 
@@ -546,6 +551,7 @@ class NativeVideoController extends ChangeNotifier {
           }
         }
       case 'firstFrame':
+        _renderedEpoch = _epoch;
         firstFrame = true;
         isBuffering = false;
         holdFrame = false;
@@ -571,6 +577,7 @@ class NativeVideoController extends ChangeNotifier {
       case 'cues':
         cues = (call.arguments as String?) ?? '';
       case 'reopen':
+        _renderedEpoch = null;
         videoQuality = videoQuality.withAiPicture(null);
         firstFrame = false;
         isBuffering = true;

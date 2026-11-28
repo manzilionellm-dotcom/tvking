@@ -1,19 +1,6 @@
 name: ZUNO LAB — contre-épreuve du guide et du relais
 on:
-  push:
-    branches: ['lab/zuno-119-qualification-20261128']
-    paths:
-      - '.github/workflows/zuno-lab-guide.yml'
-      - 'android-app/packages/tvking_device/android/src/main/**'
-      - 'android-app/lib/core/blackbox/black_box.dart'
-      - 'android-app/lib/features/tv/presentation/tv_player_screen.dart'
-      - 'android-app/lib/features/tv/presentation/tv_live_screen.dart'
-      - 'android-app/lib/features/tv/presentation/tv_app.dart'
-      - 'android-app/lib/features/tv/presentation/tv_shell.dart'
-      - 'android-app/lib/features/tv/desktop/desktop_cast_controls.dart'
-      - 'android-app/lib/features/cast/data/cast_manager.dart'
-      - 'android-app/test/features/tv/desktop/zuno_mobile_cast_controls_test.dart'
-      - 'android-app/test/features/tv/zuno_tv_variant_focus_test.dart'
+  workflow_call:
 
 permissions:
   contents: read
@@ -38,7 +25,7 @@ jobs:
           flutter pub get && flutter gen-l10n
           screen=lib/features/tv/presentation/tv_player_screen.dart
           git show "a096b2f85de082622ec232fa198069bdefbbccab:android-app/$screen" > "$screen"
-          options=(--no-pub --concurrency=1 --reporter expanded --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_EDITION=auto --dart-define=BACKEND_URL=http://127.0.0.1:18789)
+          options=(--no-pub --concurrency=1 --reporter expanded --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_LAB_FAST_ZAP=true --dart-define=ZUNO_LAB_PROGRESSIVE_XTREAM=true --dart-define=ZUNO_EDITION=auto --dart-define=BACKEND_URL=http://127.0.0.1:18789)
           # Vérifier les trois retraits sur le vrai Navigator, puis rétablir
           # le candidat. Une autre assertion rouge n’est pas une reproduction.
           shell=lib/features/tv/presentation/tv_app.dart
@@ -74,7 +61,7 @@ jobs:
         working-directory: android-app
         run: |
           set -euo pipefail
-          options=(--no-pub --concurrency=1 --reporter expanded --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_EDITION=auto --dart-define=BACKEND_URL=http://127.0.0.1:18789)
+          options=(--no-pub --concurrency=1 --reporter expanded --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_LAB_FAST_ZAP=true --dart-define=ZUNO_LAB_PROGRESSIVE_XTREAM=true --dart-define=ZUNO_EDITION=auto --dart-define=BACKEND_URL=http://127.0.0.1:18789)
           manager=lib/features/cast/data/cast_manager.dart
           controls=lib/features/tv/desktop/desktop_cast_controls.dart
           suite=test/features/tv/desktop/zuno_mobile_cast_controls_test.dart
@@ -99,7 +86,7 @@ jobs:
         run: |
           set -euo pipefail
           flutter test --no-pub --concurrency=2 --reporter expanded \
-            --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_EDITION=auto \
+            --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_LAB_FAST_ZAP=true --dart-define=ZUNO_LAB_PROGRESSIVE_XTREAM=true --dart-define=ZUNO_EDITION=auto \
             --dart-define=BACKEND_URL=http://127.0.0.1:18789 \
             test/core/blackbox test/features/profiles/profile_migration_test.dart \
             test/features/tv/zuno_pip_service_test.dart test/features/tv/zuno_pip_player_widget_test.dart \

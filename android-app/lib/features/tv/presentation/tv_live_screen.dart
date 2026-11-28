@@ -144,17 +144,20 @@ class _TvLiveScreenState extends State<TvLiveScreen> {
   /// rend d'abord le décodeur de l'aperçu : la recherche peut lancer une
   /// chaîne, et un abonnement « 1 connexion » refuserait deux flux.
   Future<void> _openSearch() async {
+    if (_playerOpen) return;
     _catDebounce?.cancel();
-    await TvLivePreview.releaseActive();
-    if (!mounted) return;
     setState(() => _playerOpen = true);
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => const TvShell(child: TvSearchScreen()),
-      ),
-    );
-    if (!mounted) return;
-    setState(() => _playerOpen = false);
+    try {
+      await TvLivePreview.releaseActive();
+      if (!mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => const TvShell(child: TvSearchScreen()),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _playerOpen = false);
+    }
   }
 
   Future<void> _openVipCountries() async {

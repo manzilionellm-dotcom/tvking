@@ -1,12 +1,10 @@
 name: ZUNO LAB — 30 passages aperçu vers plein écran
 on:
-  push:
-    branches: [lab/zuno-119-qualification-20261128]
-    paths: ['android-app/ci/zuno_lab/hub_remote.py', '.github/workflows/zuno-lab-preview.yml', 'android-app/ci/zuno_lab/preview_*.py']
+  workflow_call:
 
 env:
-  BUILD_RUN: '46095717223'
-  BUILD_SHA: daba06b196754e4fff9dbfd8a454bd804b752be6
+  BUILD_RUN: ${{ github.run_id }}
+  BUILD_SHA: ${{ github.sha }}
   BENCH_PACKAGE: com.sevenmotion.tv.seven_tv.lab
 
 permissions:
@@ -23,17 +21,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Attendre la réussite du constructeur exact
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for i in {1..65}; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > "$RUNNER_TEMP/build.json"
-            jq -e --arg sha "$BUILD_SHA" '.head_sha==$sha and .path==".github/workflows/zuno-lab-build.yml" and .head_branch=="lab/zuno-119-qualification-20261128"' "$RUNNER_TEMP/build.json" >/dev/null
-            if [[ "$(jq -r .status "$RUNNER_TEMP/build.json")" == completed ]]; then break; fi
-            sleep 15
-          done
-          jq -e '.conclusion=="success"' "$RUNNER_TEMP/build.json" >/dev/null
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
@@ -104,6 +91,12 @@ jobs:
           adb shell sha256sum "$installed" | awk '{print $1}' > "$out/installed-after.sha256"
           cmp "$out/installed-before.sha256" "$out/installed-after.sha256"
           exit "$status"
+      - name: Afficher les transitions effectivement mesurées
+        if: always()
+        run: |
+          if [[ -f zuno-optics/preview/summary.json ]]; then
+            jq -c . zuno-optics/preview/summary.json | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Conserver uniquement les résultats expurgés
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
