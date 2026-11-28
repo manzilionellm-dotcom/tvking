@@ -35,7 +35,7 @@ if [[ "$suite" != startup-fast && "$suite" != inspection ]]; then
   export PULSE_SINK=seven_lab QEMU_AUDIO_DRV=pa
   audio=()
 fi
-"$ANDROID_HOME/emulator/emulator" -avd sevenlab -no-window "${audio[@]}" -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader -memory 3072 -cores 4 -partition-size 3072 >"$RUNNER_TEMP/emulator7.log" 2>&1 &
+"$ANDROID_HOME/emulator/emulator" -avd sevenlab -no-window "${audio[@]}" -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader -memory "${SEVEN_RAM_MIB:-3072}" -cores 4 -partition-size 3072 >"$RUNNER_TEMP/emulator7.log" 2>&1 &
 trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
 timeout 150 adb wait-for-device
 for ((i=0; i<100; i++)); do [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] && break; sleep 3; done

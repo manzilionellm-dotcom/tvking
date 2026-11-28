@@ -51,11 +51,14 @@ def run(open_first, optical, emit, sound):
             emit('lifecycle-reset',reason='prior intervention did not return advancing video')
             open_first()
 
-    open_first()
+    try:open_first()
+    except (TimeoutError,RuntimeError) as initial:
+        emit('lifecycle-setup-retry',error=type(initial).__name__)
+        open_first()
     pid=adb('shell','pidof',PACKAGE)
     adb('shell','input','keyevent','KEYCODE_HOME')
     time.sleep(4)
-    focus=adb('shell','dumpsys','window','windows')
+    focus=adb('shell','dumpsys','window','displays')
     focused=re.search(r'mCurrentFocus=([^\n]+)',focus)
     backgrounded=bool(focused and PACKAGE not in focused[1])
     t=time.monotonic()
