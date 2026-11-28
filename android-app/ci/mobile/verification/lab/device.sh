@@ -28,6 +28,7 @@ if [[ ! -x "$ANDROID_HOME/emulator/emulator" || ! -f "$ANDROID_HOME/$package_dir
 fi
 avdmanager create avd -f -n sevenlab -k "$image" -d pixel_2 <<< no
 audio=(-noaudio)
+if [[ "$suite" == *lifecycle* ]]; then export SEVEN_RAM_MIB=1536; fi
 if [[ "$suite" != startup-fast && "$suite" != inspection ]]; then
   pulseaudio --start --exit-idle-time=-1
   pactl load-module module-null-sink sink_name=seven_lab rate=48000 >/dev/null
@@ -35,7 +36,7 @@ if [[ "$suite" != startup-fast && "$suite" != inspection ]]; then
   export PULSE_SINK=seven_lab QEMU_AUDIO_DRV=pa
   audio=()
 fi
-"$ANDROID_HOME/emulator/emulator" -avd sevenlab -no-window "${audio[@]}" -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader -memory 3072 -cores 4 -partition-size 3072 >"$RUNNER_TEMP/emulator7.log" 2>&1 &
+"$ANDROID_HOME/emulator/emulator" -avd sevenlab -no-window "${audio[@]}" -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader -memory "${SEVEN_RAM_MIB:-3072}" -cores 4 -partition-size 3072 >"$RUNNER_TEMP/emulator7.log" 2>&1 &
 trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
 timeout 150 adb wait-for-device
 for ((i=0; i<100; i++)); do [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] && break; sleep 3; done
@@ -51,7 +52,10 @@ adb shell svc power stayon true
 adb shell settings put secure immersive_mode_confirmations confirmed
 adb shell input keyevent 224
 adb shell wm dismiss-keyguard || true
-if [[ "$suite" == smoke && "${SEVEN_API:-35}" == 25 ]]; then
+if [[ "$suite" == pair-catalog-* || "$suite" == startup-* || "$suite" == keyboard || "$suite" == *cycles* ]]; then
+  adb shell wm size 720x1280
+  adb shell wm density 280
+elif [[ "$suite" == smoke && "${SEVEN_API:-35}" == 25 ]]; then
   adb shell wm size 480x720
   adb shell wm density 200
 else
@@ -60,6 +64,9 @@ else
 fi
 {
   adb shell getprop ro.build.fingerprint
+  echo "boot_id=$(adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')"
+  echo "runner_job=$GITHUB_JOB; run=$GITHUB_RUN_ID; attempt=$GITHUB_RUN_ATTEMPT"
+  echo "RAM_requested_MiB=${SEVEN_RAM_MIB:-3072}"
   adb shell getprop ro.product.cpu.abilist
   adb shell wm size
   adb shell wm density
@@ -78,7 +85,16 @@ if [[ "${SEVEN_SEED_VIDEO:-0}" == 1 ]]; then
   adb push "$RUNNER_TEMP/catalog-read" /data/local/tmp/seven-catalog-read
   adb shell chmod 755 /data/local/tmp/seven-catalog-read
 fi
-adb shell settings put secure show_ime_with_hard_keyboard 0
+if [[ "$suite" == *lifecycle* ]]; then
+  cc -O2 -static "$lab/ram_pressure.c" -o "$RUNNER_TEMP/seven-pressure"
+  adb push "$RUNNER_TEMP/seven-pressure" /data/local/tmp/seven-pressure
+  adb shell chmod 0755 /data/local/tmp/seven-pressure
+fi
+if [[ "$suite" == keyboard ]]; then
+  adb shell settings put secure show_ime_with_hard_keyboard 1
+else
+  adb shell settings put secure show_ime_with_hard_keyboard 0
+fi
 adb shell settings put secure immersive_mode_confirmations confirmed
 bash "$lab/../driver/start.sh"
 export SEVEN_ACCESSIBILITY=1
@@ -108,6 +124,20 @@ elif [[ "$suite" == pair-* ]]; then
     cc -Os -static "$lab/catalog-read.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/catalog-read"
     adb push "$RUNNER_TEMP/catalog-read" /data/local/tmp/seven-catalog-read
     adb shell chmod 0755 /data/local/tmp/seven-catalog-read
+    probe="$RUNNER_TEMP/7m-transfer"
+    platform="$ANDROID_HOME/platforms/android-35/android.jar"
+    mkdir -p "$probe/classes"
+    javac --release 8 -d "$probe/classes" "$lab/CatalogTransfer.java"
+    "$ANDROID_HOME/build-tools/35.0.0/d8" --min-api 25 --lib "$platform" --output "$probe/transfer.jar" "$probe/classes/seven/motion/qa/CatalogTransfer.class"
+    adb push "$probe/transfer.jar" /data/local/tmp/seven-transfer.jar
+    adb shell 'CLASSPATH=/data/local/tmp/seven-transfer.jar app_process / seven.motion.qa.CatalogTransfer' > "$out/catalog-android-transfer.jsonl" 2>"$RUNNER_TEMP/catalog-transfer-errors.txt" &
+    for attempt in {1..30}; do
+      if grep -qm1 '"ready":true' "$out/catalog-android-transfer.jsonl"; then
+        export SEVEN_CATALOG_METRICS="$out/catalog-android-transfer.jsonl"
+        break
+      fi
+      sleep .3
+    done
   fi
   for edition in "${editions[@]}"; do
     export LAB_PACKAGE=com.manzilionellm.tvking.lab
@@ -117,6 +147,10 @@ elif [[ "$suite" == pair-* ]]; then
       apk="$base"
     fi
     mkdir -p "$out/$edition"
+    if [[ "$edition" == public ]]; then other=com.manzilionellm.tvking.lab; else other=com.manzilionellm.tvking; fi
+    if adb shell pm path "$other" | grep -q '^package:'; then adb shell am force-stop "$other"; fi
+    if adb shell pidof "$other" | grep -Eq '[0-9]'; then exit 8; fi
+    echo "$other absent de la table des processus avant installation" > "$out/$edition/isolation.txt"
     adb install -r "$apk"
     python3 -c 'from labui import isolate_app;isolate_app()'
     if [[ "$kind" == catalog || "$kind" == cinema ]]; then
