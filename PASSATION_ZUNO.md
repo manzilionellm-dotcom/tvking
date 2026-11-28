@@ -1,5 +1,15 @@
 # Passation ZUNO LAB — 28 novembre 2026
 
+## Candidat de rapidité du 28 novembre
+
+Le candidat `f7b26a034296448b45d3c07b1a4b651058563610` ajoute trois corrections au LAB Android TV. Un appui bref peut lancer la chaîne au relâchement de la touche. Les répétitions restent regroupées. Le passage de l'aperçu au plein écran et la création d'un nouvel aperçu attendent la libération native du précédent. Lors du premier import Xtream, le Direct peut utiliser jusqu'à 48 chaînes avant la fin du chargement du catalogue. Un échec de l'import retire ce lot provisoire. Le plafond par import reste de 50 000 chaînes.
+
+Le [constructeur et les vérifications de ce candidat](https://github.com/manzilionellm-dotcom/tvking/actions/runs/46166695527) utilisent le même commit. Les preuves d'installation sur TV et téléphone, la remise de l'APK, les 30 passages de l'aperçu et les deux ordres de zapping ont chacun leur propre job. Le lien de la préversion est émis après vérification de l'installation et du SHA-256. Une nouvelle clé de test est créée par le constructeur pour ce paquet LAB.
+
+Les 38 tests de régression du [job Flutter](https://github.com/manzilionellm-dotcom/tvking/actions/runs/46166695527/job/141045701161) passent. Les [contre-épreuves du guide, des droits et du Cast](https://github.com/manzilionellm-dotcom/tvking/actions/runs/46166695527/job/141045701176) passent également. Le test du relâchement à 40 ms utilise une surface Android simulée. Les chronos de première image et de mouvement sont mesurés séparément sur les émulateurs.
+
+Les résultats et le reçu de remise qui suivent concernent le candidat précédent `daba06b1`.
+
 ## État de la remise et du dernier candidat
 
 **Prêt pour test interne, diffusion Play bloquée.** Le constructeur [46095717223](https://github.com/manzilionellm-dotcom/tvking/actions/runs/46095717223) a signé la source `daba06b196754e4fff9dbfd8a454bd804b752be6` en `com.sevenmotion.tv.seven_tv.lab`, version `119-lab` / `1794559152`. Les quatre jobs des octets, du journal et des ouvertures de [46095766247](https://github.com/manzilionellm-dotcom/tvking/actions/runs/46095766247) sont verts. La livraison indépendante [46098199811](https://github.com/manzilionellm-dotcom/tvking/actions/runs/46098199811) a conclu `success` à 02:28:42 UTC. À 02:30:04 UTC l’URL publique de l’APK a été retéléchargée puis comparée ici avec le constructeur et les deux appareils avant/après. Les quatre copies portent le SHA-256 `ef566b3405666f6692feae771652537f6f1ee7bca760244f92bf2594a5ba51ab`, 125 948 180 octets et la signature LAB v2/v3. [Reçu et URL du fichier](android-app/ci/zuno_lab/results/remise-119-lab.json).
