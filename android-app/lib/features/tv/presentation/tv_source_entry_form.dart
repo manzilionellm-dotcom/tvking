@@ -12,6 +12,8 @@ import 'package:flutter/services.dart';
 import '../../../core/blackbox/black_box.dart';
 import '../../../core/i18n/l10n_extension.dart';
 import '../../playlists/data/import_progress.dart';
+import '../../playlists/data/deleted_sources.dart';
+import '../../profiles/data/active_profile.dart';
 import '../../playlists/data/local_m3u_bytes.dart';
 import '../../playlists/data/playlist_repository.dart';
 import '../../playlists/data/remote_source_repository.dart';
@@ -168,20 +170,40 @@ class _TvSourceEntryFormState extends State<TvSourceEntryForm> {
     });
     FocusScope.of(context).unfocus();
     bool added = false;
+    bool openedEarly = false;
+    final owner = ActiveProfile.instance.id;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final failureText = context.l10n.tvConnectError;
+    void showFirstChannels() {
+      if (!mounted ||
+          owner != ActiveProfile.instance.id ||
+          widget.onAdded == null ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      openedEarly = true;
+      widget.onAdded!();
+    }
     try {
       await RemoteSourceRepository.runUserImport<void>(() async {
         if (mounted) setState(() => _importStarted = true);
         if (submit != null) {
           await submit(draft, name);
         } else if (draft.kind == OpenSourceKind.xtream) {
-          await ownedByActiveProfile(
-            PlaylistRepository.instance.addXtreamPlaylist(
-              name: name,
-              serverUrl: draft.serverUrl!,
-              username: draft.username!,
-              password: draft.password!,
-            ),
+          final early = PlaylistRepository.progressiveXtream;
+          final pending = PlaylistRepository.instance.addXtreamPlaylist(
+            name: name,
+            serverUrl: draft.serverUrl!,
+            username: draft.username!,
+            password: draft.password!,
+            onFirstChannels: early ? showFirstChannels : null,
+            ownerProfileId: early ? owner : null,
           );
+          if (early) {
+            await pending;
+          } else {
+            await ownedByActiveProfile(pending);
+          }
         } else {
           await ownedByActiveProfile(
             PlaylistRepository.instance.addM3uPlaylist(
@@ -201,6 +223,12 @@ class _TvSourceEntryFormState extends State<TvSourceEntryForm> {
         'ajout source ouverte échoué (${error.runtimeType})',
       );
       if (mounted) setState(() => _error = 'connect_failed');
+      if (openedEarly &&
+          owner == ActiveProfile.instance.id &&
+          error is! PlaylistDeletedException &&
+          messenger?.mounted == true) {
+        messenger!.showSnackBar(SnackBar(content: Text(failureText)));
+      }
     } finally {
       // Le wrapper du dépôt a déjà nettoyé le bus AVANT de libérer la file.
       if (mounted) {
@@ -210,7 +238,7 @@ class _TvSourceEntryFormState extends State<TvSourceEntryForm> {
         });
       }
     }
-    if (mounted && added) widget.onAdded?.call();
+    if (mounted && added && !openedEarly) widget.onAdded?.call();
     if (mounted && !added) _refocusAfterFailure(_submitFocus);
   }
 

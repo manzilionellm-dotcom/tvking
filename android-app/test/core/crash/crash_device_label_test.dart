@@ -26,7 +26,7 @@ void main() {
     expect(exit.headline, isNot(contains('MAC')));
   });
 
-  test('API 29 : pas de raison native, le modèle reste lisible', () {
+  test('API 29 : une session interrompue garde une cause inconnue et son modèle', () {
     final String label = crashDeviceLabel(
       manufacturer: 'Amazon',
       model: 'AFTMM',
@@ -43,7 +43,7 @@ void main() {
       rssMb: 0,
       deviceLabel: label,
     );
-    expect(exit.headline, contains('raison inconnue (Android < 11)'));
+    expect(exit.headline, contains('Session interrompue · cause Android inconnue'));
     expect(exit.headline, contains('Amazon AFTMM · API 29'));
   });
 
@@ -71,7 +71,7 @@ void main() {
     );
   });
 
-  test('sortie normale : la ligne ne devient pas un rapport de plantage', () {
+  test('un passage en arrière-plan ne prouve pas la cause de sortie', () {
     const BlackBoxLastExit exit = BlackBoxLastExit(
       brutal: false,
       at: null,
@@ -82,6 +82,9 @@ void main() {
       rssMb: 0,
       deviceLabel: 'Amazon AFTMM · API 29',
     );
-    expect(exit.headline, 'Dernière session terminée normalement.');
+    expect(
+      exit.headline,
+      'Dernière session passée en arrière-plan. Cause de sortie inconnue.',
+    );
   });
 }

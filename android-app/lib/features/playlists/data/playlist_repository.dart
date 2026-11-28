@@ -39,6 +39,7 @@ import '../../channels/domain/channel_genre.dart';
 import '../../epg/data/epg_repository.dart';
 import '../../epg/data/epg_targets.dart';
 import '../../profiles/data/active_profile.dart';
+import '../../profiles/data/profile_repository.dart';
 import '../../profiles/domain/family_profile.dart';
 import '../domain/playlist.dart';
 import '../domain/source_fingerprint.dart';
@@ -90,6 +91,23 @@ class PlaylistRepository {
   // affichait "0 chaînes" jusqu'à la prochaine mise à jour.
   List<Channel> _channelsCache = const <Channel>[];
   List<Playlist> _playlistsCache = const <Playlist>[];
+  ({int id, Completer<bool> result})? _pendingXtream;
+  // Les objets du lot provisoire gardent leur verdict même si l'import finit
+  // pendant la transition de route. Une chaîne définitive n'a aucune entrée.
+  final _xtreamOutcomes = Expando<Future<bool>>('provisional Xtream');
+
+  Future<bool>? provisionalXtreamResult(Channel channel) => _xtreamOutcomes[channel];
+
+  void _settleXtream(int? id, {required bool accepted}) {
+    final pending = _pendingXtream;
+    if (pending == null || pending.id != id) return;
+    _pendingXtream = null;
+    pending.result.complete(accepted);
+  }
+
+  static bool get progressiveXtream =>
+      const bool.fromEnvironment('ZUNO_LAB_PROGRESSIVE_XTREAM') &&
+      AppPlatform.isZunoAndroidTv;
 
   // FILTRE FLAVOR (POINT UNIQUE) : sur un flavor `adultOnly` (ex. « Privé »),
   // on ne laisse passer QUE les chaînes du genre Adulte. Comme tout l'UI
@@ -103,8 +121,9 @@ class PlaylistRepository {
         .toList(growable: false);
   }
 
-  Stream<List<Channel>> get channelsStream =>
-      _channelsController.stream.map(_applyFlavorFilter);
+  Stream<List<Channel>> get channelsStream => _channelsController.stream
+      .where((list) => !progressiveXtream || identical(list, _channelsCache))
+      .map(_applyFlavorFilter);
   Stream<List<Playlist>> get playlistsStream => _playlistsController.stream;
 
   /// Snapshot synchrone des chaînes actuellement chargées. À utiliser
@@ -150,6 +169,14 @@ class PlaylistRepository {
   }
 
   void _onProfileChanged() {
+    // Invalide aussi un échantillon qui serait encore en décodage pendant
+    // l'aller-retour rapide entre deux profils.
+    if (progressiveXtream) ++_stateRevision;
+    if (_pendingXtream != null) {
+      _settleXtream(_pendingXtream!.id, accepted: false);
+      _channelsCache = const <Channel>[];
+      _channelsController.add(_channelsCache);
+    }
     unawaited(() async {
       await _loadProfileSwitches();
       await _emitCurrentState();
@@ -163,6 +190,7 @@ class PlaylistRepository {
     int playlistId, {
     required String owner,
     required Iterable<String> others,
+    bool notify = true,
   }) async {
     bool touched = false;
     for (final String other in others) {
@@ -182,7 +210,7 @@ class PlaylistRepository {
     }
     if (!touched) return;
     await _loadProfileSwitches();
-    await _emitCurrentState();
+    if (notify) await _emitCurrentState();
   }
 
   /// Une coupure peut interrompre le nettoyage des milliers de chaînes,
@@ -716,7 +744,11 @@ class PlaylistRepository {
     String? originM3uUrl,
     http.Client? httpClient,
     bool restoreDeleted = true,
+    VoidCallback? onFirstChannels,
+    String? ownerProfileId,
   }) async {
+    final owner = ownerProfileId ?? ActiveProfile.instance.id;
+    final publish = _firstXtreamChannels(owner, onFirstChannels);
     if (restoreDeleted) {
       await DeletedSources.restoreManually(<String>[
         ...SourceFingerprint.xtreamAliases(serverUrl, username),
@@ -761,6 +793,8 @@ class PlaylistRepository {
         xtream,
         playlistId: playlistId,
         wantEpg: newPlaylist.epgUrl != null,
+        onFirstChannels: publish,
+        ownerProfileId: ownerProfileId,
       );
       final Playlist saved = newPlaylist.copyWith(
         id: playlistId,
@@ -782,13 +816,18 @@ class PlaylistRepository {
       if (newPlaylist.epgUrl != null && epgPlan != null) {
         unawaited(_syncEpg(newPlaylist.epgUrl!, epgPlan));
       }
+      _settleXtream(playlistId, accepted: true);
       return saved;
     } catch (_) {
+      _settleXtream(playlistId, accepted: false);
       // ÉCHEC après insertion (fetch catégories/chaînes, 0 chaîne) → on
       // retire la playlist orpheline : on ne garde QUE le valide.
       if (playlistId != null) {
         BlackBox.instance.info('DB', 'liste $playlistId supprimée (import Xtream échoué)');
         await _deletePlaylist(playlistId);
+        if (publish != null) {
+          await _emitCurrentState();
+        }
       }
       rethrow;
     } finally {
@@ -816,6 +855,7 @@ class PlaylistRepository {
     // Une relecture déjà en vol ne doit pas republier l'ancien cache après
     // la suppression immédiate affichée ci-dessous.
     _stateRevision++;
+    _settleXtream(playlistId, accepted: false);
     BlackBox.instance.info('DB', 'liste $playlistId supprimée ($reason)');
     // Vidage SYNCHRONE du cache mémoire + émission immédiate d'une
     // liste vide AVANT le DELETE SQL. Sur grosses playlists (20k+
@@ -1134,13 +1174,50 @@ class PlaylistRepository {
     );
   }
 
+  /// Seul un premier import TV demandé depuis le formulaire LAB peut montrer
+  /// un extrait. Les chaînes provisoires restent en mémoire jusqu'au résultat
+  /// complet. Une autre source ou un autre profil garde son catalogue.
+  void Function(List<Channel>)? _firstXtreamChannels(String owner, VoidCallback? ready) {
+    if (ready == null ||
+        !progressiveXtream ||
+        !mergeAllPlaylists ||
+        RepairFlags.importFirstBatchOff ||
+        _pendingXtream != null ||
+        _channelsCache.isNotEmpty) {
+      return null;
+    }
+    final revision = _stateRevision;
+    return (channels) {
+      if (channels.isEmpty ||
+          owner != ActiveProfile.instance.id ||
+          revision != _stateRevision ||
+          _pendingXtream != null ||
+          _channelsCache.isNotEmpty) {
+        return;
+      }
+      final id = channels.first.playlistId;
+      if (id == null) return;
+      final result = Completer<bool>();
+      _pendingXtream = (id: id, result: result);
+      for (final channel in channels) {
+        _xtreamOutcomes[channel] = result.future;
+      }
+      _channelsCache = channels;
+      _channelsController.add(channels);
+      ready();
+    };
+  }
+
   Future<_ImportedCatalog> _fetchInsertXtream(
     XtreamClient xtream, {
     required int playlistId,
     required bool wantEpg,
+    void Function(List<Channel>)? onFirstChannels,
+    String? ownerProfileId,
   }) async {
     final List<Channel> channels = await xtream.fetchLiveChannels(
       playlistId: playlistId,
+      onFirstChannels: onFirstChannels,
     );
     if (channels.isEmpty) {
       // Compte sans chaîne live → on lève ; le `catch` de l'appelant retire l'orpheline.
@@ -1149,7 +1226,23 @@ class PlaylistRepository {
       );
     }
     await _ensurePlaylistRow(playlistId);
-    await _insertChannels(channels);
+    if (ownerProfileId != null) {
+      // Les interrupteurs des autres profils doivent être posés AVANT que
+      // leurs premières chaînes puissent être lues ou émises depuis SQLite.
+      final others = <String>{
+        ...ProfileRepository.instance.catalog.profiles.map((p) => p.id),
+        ActiveProfile.instance.id,
+      }..remove(ownerProfileId);
+      await reserveForProfile(playlistId, owner: ownerProfileId, others: others, notify: false);
+    }
+    if (onFirstChannels == null) {
+      await _insertChannels(channels);
+    } else {
+      // Le lot d'aperçu n'a rien écrit. Une interruption de l'écriture
+      // finale ne doit pas laisser une fraction du catalogue sur disque.
+      final db = await PlaylistDatabase.instance.database;
+      await db.transaction((txn) => _insertChannelsImpl(channels, executor: txn));
+    }
     return _ImportedCatalog(
       channels.length,
       wantEpg
@@ -1464,6 +1557,10 @@ class PlaylistRepository {
 
   Future<void> _emitCurrentState() async {
     final int revision = ++_stateRevision;
+    if (progressiveXtream && _profileOffOwner != ActiveProfile.instance.id) {
+      await _loadProfileSwitches();
+      if (revision != _stateRevision) return;
+    }
     final Stopwatch sw = Stopwatch()..start();
     final guides = <String, String>{};
     final List<Channel> channels = await _getAllChannels(guides);

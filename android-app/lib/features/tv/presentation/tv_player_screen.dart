@@ -26,6 +26,12 @@ import '../../cast/data/cast_platform.dart';
 //  enchaîner 20 setUrl gelait la box.
 // =========================================================
 import 'dart:async';
+import 'dart:io';
+
+import '../../../core/update/build_flags.dart';
+import '../../../core/app/app_platform.dart';
+import '../../security/data/parental_controls.dart';
+import '../../profiles/data/profile_repository.dart';
 
 import '../desktop/desktop_cast_controls.dart';
 import '../data/zuno_pip_service.dart';
@@ -84,8 +90,14 @@ import '../../subscription/data/subscription_state.dart';
 import '../core/tv_dimens.dart';
 import '../core/tv_remote_map.dart';
 import '../core/tv_zap.dart';
+import '../core/tv_provider_channel_name.dart';
 import 'tv_channel_guide_screen.dart';
 import 'tv_cinema_common.dart';
+
+const _fastZapBuild = kFreeZunoPlayer && bool.fromEnvironment('ZUNO_LAB_FAST_ZAP');
+bool get _fastZap => _fastZapBuild && AppPlatform.isZunoAndroidTv;
+
+enum _ZapPicture { normal, previous, covered }
 
 class TvPlayerScreen extends StatefulWidget {
   const TvPlayerScreen({
@@ -105,10 +117,102 @@ class TvPlayerScreen extends StatefulWidget {
   final String? startAtUrl;
 
   @override
-  State<TvPlayerScreen> createState() => _TvPlayerScreenState();
+  State<TvPlayerScreen> createState() => _PlayerAccessState();
 }
 
-class _TvPlayerScreenState extends State<TvPlayerScreen>
+/// Le lecteur possède la liste de zap au moment de son ouverture. Si le
+/// profil devient protégé, cette ancienne session doit être démontée, même
+/// si Direct a déjà filtré sa propre grille derrière le lecteur.
+class _PlayerAccessState extends State<TvPlayerScreen> {
+  bool _closed = false;
+  late List<Channel> _channels;
+  late int _index;
+
+  @override
+  void initState() {
+    super.initState();
+    _channels = widget.channels;
+    _index = widget.startIndex;
+    if (!kFreeZunoPlayer) return;
+    final mode = ParentalControls.instance.kidsMode;
+    mode.addListener(_onKidsMode);
+    if (!mode.value) return;
+    final current = _channels[_index];
+    if (current.genre == ChannelGenre.adult) {
+      _close();
+      return;
+    }
+    // Le Direct écarte déjà les chaînes qui attendent leur préclassement.
+    // Garder la variante sélectionnée par identité évite toute substitution
+    // entre deux chaînes homonymes ou partageant le même identifiant EPG.
+    _channels = [
+      for (final channel in widget.channels)
+        if (identical(channel, current) ||
+            _knownSafe(channel))
+          channel,
+    ];
+    _index = _channels.indexOf(current);
+  }
+
+  static bool _knownSafe(Channel channel) {
+    final genre = ChannelPrecompute.cachedGenre(channel);
+    return genre != null && genre != ChannelGenre.adult;
+  }
+
+  void _onKidsMode() {
+    if (!_closed && ParentalControls.instance.kidsMode.value) {
+      setState(_close);
+    }
+  }
+
+  void _close() {
+    _closed = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive && !route.isFirst) {
+        Navigator.of(context).removeRoute(route);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    if (kFreeZunoPlayer) {
+      ParentalControls.instance.kidsMode.removeListener(_onKidsMode);
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_closed) {
+      return ColoredBox(color: TvAppTokens.playbackOf(context).bg);
+    }
+    return _TvPlayerSession(
+      channels: _channels,
+      startIndex: _index,
+      startAtUrl: widget.startAtUrl,
+    );
+  }
+}
+
+class _TvPlayerSession extends StatefulWidget {
+  const _TvPlayerSession({
+    required this.channels,
+    required this.startIndex,
+    this.startAtUrl,
+  });
+
+  final List<Channel> channels;
+  final int startIndex;
+  final String? startAtUrl;
+
+  @override
+  State<_TvPlayerSession> createState() => _TvPlayerScreenState();
+}
+
+class _TvPlayerScreenState extends State<_TvPlayerSession>
     with WidgetsBindingObserver {
   late final NativeVideoController _controller;
   late final ZunoPipPlayback _pip;
@@ -138,10 +242,16 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
   String _shownEngine = 'hardware';
   String? _engineNote;
   bool _followOn = true;
-  String? _guideTitle;
-  bool _guideFollowed = false;
+  EpgProgram? _guideProgram;
+  bool? _guideFollowed;
+  String? get _guideTitle =>
+      !_zapHolding && _guideProgram?.channelId == _current.id
+          ? _guideProgram?.title
+          : null;
   bool get _canFollow =>
-      _followOn && _guideTitle != null && _guideTitle!.trim().isNotEmpty;
+      _followOn &&
+      _guideFollowed != null &&
+      (_guideTitle?.trim().isNotEmpty ?? false);
   bool get _showStart => _missed?.canRewind == true || _catchup;
   bool _canTimeshift = false;
   DateTime? _livePausedAt;
@@ -175,7 +285,32 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
   // Zap maintenu : on change le numéro À L'ÉCRAN tout de suite, et on
   // n'ouvre le flux qu'une fois la télécommande relâchée (~180 ms sans
   // nouvel appui). Un seul setUrl au lieu d'un par répétition de touche.
-  Timer? _zapSettle;
+  final _zapSettle = TvZapCommit<PhysicalKeyboardKey>();
+  _ZapPicture _zapPicture = _ZapPicture.normal;
+
+  bool get _profilePermitsPrevious =>
+      ProfileRepository.instance.isReady && SubscriptionState.instance.isLoaded &&
+      !ParentalControls.instance.kidsMode.value &&
+      !ProfileRepository.instance.activeIsKids &&
+      !SubscriptionState.instance.shouldBlockUser;
+
+  bool get _healthyForPreview =>
+      _appActive && _focus.hasFocus && !_pip.isInPipMode && !_casting &&
+      !_fatal && !_catchup && !_recoverArmed && _recoverAttempts == 0 &&
+      !_controller.hasError && !_controller.nativeRetrying &&
+      !_controller.engineExhausted && !_controller.isEnded &&
+      !_isRecording && !_startingRecording && _livePausedAt == null;
+
+  void _coverPrevious() {
+    if (mounted && _zapPicture == _ZapPicture.previous) {
+      setState(() => _zapPicture = _ZapPicture.covered);
+    }
+  }
+
+  void _checkPreviewPermission() {
+    if (!_profilePermitsPrevious) _coverPrevious();
+  }
+
   bool _zapHolding = false;
   String _numBuffer = ''; // saisie d'un numéro de chaîne (touches 0-9)
   // Une fois par minute, tant que l'image tourne : on note le
@@ -190,6 +325,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
   // fichier capture EXACTEMENT ce qui est à l'écran. Hors enregistrement, la
   // lecture reste DIRECTE (le relais n'est pas dans le chemin).
   Recording? _activeRecording;
+  bool _startingRecording = false;
   bool get _isRecording => _activeRecording != null;
   String?
   _relayPlayUrl; // URL locale 127.0.0.1 utilisée pendant l'enregistrement
@@ -252,6 +388,16 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     super.initState();
     TvActivity.enter();
     BlackBox.instance.info('SCREEN', 'Lecteur ouvert');
+    final approval = PlaylistRepository.instance.provisionalXtreamResult(_current);
+    if (approval != null) {
+      // Une source retirée pendant son import peut déjà jouer. Fermer
+      // uniquement ce lecteur, même si un autre écran est passé devant.
+      unawaited(approval.then((accepted) {
+        if (accepted || !mounted) return;
+        final route = ModalRoute.of(context);
+        if (route != null && route.isActive) route.navigator?.removeRoute(route);
+      }));
+    }
     // Halo autour de l'image, selon le genre de la chaîne.
     // Aucun pixel de la vidéo n'est relu ni recoloré.
     TvAmbientDirector.instance.show(_current.genre);
@@ -277,11 +423,13 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
       onSuspend: _suspendOutside,
       onResume: _resumeInside,
       onModeChanged: () {
+        if (_pip.isInPipMode) _coverPrevious();
         _publishVideoAspect();
         if (mounted) setState(() {});
       },
       onVisibilityChanged: (bool visible) {
         _appActive = visible;
+        if (!visible) _coverPrevious();
         _lastProgress = DateTime.now();
       },
     );
@@ -302,6 +450,11 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     // marche mais pas les chaînes »). On le met en pause le temps du direct,
     // il reprend tout seul en quittant le lecteur.
     unawaited(CinemaDownloads.pauseForLive());
+    if (_fastZap) {
+      ProfileRepository.instance.addListener(_coverPrevious);
+      SubscriptionState.instance.addListener(_checkPreviewPermission);
+      ParentalControls.instance.kidsMode.addListener(_checkPreviewPermission);
+    }
     _controller.addListener(_onPlayer);
     // Favoris en direct (le ❤ se met à jour tout seul).
     FavoritesRepository.instance.initialize();
@@ -368,9 +521,10 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
   }
 
   void _suspendOutside(bool forceStop) {
+    _coverPrevious();
     _appActive = false;
     _cancelRecover();
-    _zapSettle?.cancel();
+    _zapSettle.cancel();
     if (NativeVideoController.backgroundPauseOnly && !forceStop) {
       _controller.pause();
     } else {
@@ -423,7 +577,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     _watchdog?.cancel();
     _tasteTimer?.cancel();
     _toastTimer?.cancel();
-    _zapSettle?.cancel();
+    _zapSettle.cancel();
     _cancelRecover();
     _favSub?.cancel();
     // Si on quitte le lecteur en plein enregistrement : on finalise proprement
@@ -432,6 +586,11 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
       final Recording rec = _activeRecording!;
       LocalStreamRelay.instance.stopRecording(rec.streamUrl ?? _playingUrl);
       RecordingRepository.instance.finishRecording(rec);
+    }
+    if (_fastZap) {
+      ProfileRepository.instance.removeListener(_coverPrevious);
+      SubscriptionState.instance.removeListener(_checkPreviewPermission);
+      ParentalControls.instance.kidsMode.removeListener(_checkPreviewPermission);
     }
     _controller.removeListener(_onPlayer);
     subtitlesFlag.changes.removeListener(_onSubsFlag);
@@ -469,6 +628,17 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     // affichée. On ignore ses erreurs / sa première image, sinon l'écran
     // croirait que la mauvaise chaîne est prête et lancerait une
     // reconnexion inutile.
+    if (_zapPicture != _ZapPicture.normal) {
+      if (!_healthyForPreview || !_profilePermitsPrevious ||
+          _controller.reopenCount != _seenReopen ||
+          (_zapHolding && (_controller.isBuffering || _controller.holdFrame))) {
+        _coverPrevious();
+      }
+      if (!_zapHolding && _controller.hasRenderedCurrentSource &&
+          !_controller.holdFrame && !_controller.hasError) {
+        setState(() => _zapPicture = _ZapPicture.normal);
+      }
+    }
     if (_zapHolding) return;
     // Replay : l'archive n'a JAMAIS montré d'image et le lecteur est déjà
     // en échec ou en train de réessayer → elle n'existe pas chez le
@@ -574,7 +744,8 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     _offerSubtitles();
   }
 
-  void _open({bool reuse = false}) {
+  void _open({bool reuse = false, bool finishingZap = false}) {
+    if (!finishingZap) _zapPicture = _ZapPicture.normal;
     _lastProgress = DateTime.now();
     _lastPos = Duration.zero;
     _everShownFrame = false; // nouvelle ouverture → pas encore d'image
@@ -654,35 +825,39 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
           defaultTargetPlatform == TargetPlatform.macOS ||
           defaultTargetPlatform == TargetPlatform.linux);
 
-  void _zap(int delta) {
+  void _zap(int delta, {PhysicalKeyboardKey? releaseKey}) {
     final int n = widget.channels.length;
     if (n <= 1) return;
+    final next = tvNextZapIndex(_index, delta, n);
+    // Tant que l’image de départ manque, une rafale de touches reste groupée.
+    final shortPress = _fastZap && releaseKey != null && !_zapHolding &&
+        _zapPicture == _ZapPicture.normal && _controller.hasRenderedCurrentSource &&
+        !_controller.isBuffering && !_controller.holdFrame && _healthyForPreview;
+    if (_fastZap) {
+      final preview = shortPress && _profilePermitsPrevious &&
+          tvMayPreviewZapChannel(_current) && tvMayPreviewZapChannel(widget.channels[next]);
+      _zapPicture = preview ? _ZapPicture.previous : _ZapPicture.covered;
+    }
     // On ne peut enregistrer qu'1 chaîne à la fois (1 connexion) : changer de
     // chaîne clôt et SAUVEGARDE l'enregistrement en cours.
     if (_isRecording) _finalizeRecording(resumeDirect: false);
     _livePausedAt = null;
     setState(() {
-      _index = tvNextZapIndex(_index, delta, n);
+      _index = next;
       _zapHolding = true;
       _canTimeshift = TimeshiftPause.supports(_current);
     });
     _showOverlayTemporarily();
-    // 180 ms : sous le délai d'une vraie image (souvent > 0,5 s), donc un
-    // appui simple ne paraît pas lent. Une touche maintenue repart le
-    // chrono : un seul flux s'ouvre, sur la chaîne où l'on s'arrête.
-    _zapSettle?.cancel();
     _cancelRecover();
-    // 180 ms : voir [ReconnectPlan.zapSettleMs]. Sous le délai d'une
-    // vraie image, et assez long pour qu'une touche maintenue n'ouvre
-    // qu'UN flux (deux connexions feraient refuser la chaîne).
-    _zapSettle = Timer(
+    _zapSettle.arm(
       const Duration(milliseconds: ReconnectPlan.zapSettleMs),
       () {
         if (!mounted) return;
         _zapHolding = false;
         TvAmbientDirector.instance.show(_current.genre);
-        _open();
+        _open(finishingZap: true);
       },
+      releaseKey: shortPress ? releaseKey : null,
     );
   }
 
@@ -800,7 +975,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
 
   /// « Réessayer » manuel depuis l'écran d'erreur : on repart d'un budget neuf.
   void _manualRetry() {
-    _zapSettle?.cancel();
+    _zapSettle.cancel();
     _zapHolding = false;
     _cancelRecover();
     setState(() {
@@ -827,51 +1002,78 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
   }
 
   Future<void> _startRecording() async {
-    if (_isRecording) return;
-    // L'adresse qui JOUE (éventuellement une adresse de secours).
-    final String realUrl = _playingUrl;
+    if (_isRecording || _startingRecording) return;
+    _startingRecording = true;
+    final channel = _current;
+    final realUrl = _playingUrl;
+    final relay = LocalStreamRelay.instance;
+    final repo = RecordingRepository.instance;
+    String? localUrl;
+    bool attached = false;
+    bool current() => mounted && channel.id == _current.id && _playingUrl == realUrl;
     try {
-      final String path = await RecordingRepository.instance.createFilePath(
-        channelName: _current.cleanName,
-      );
-
-      // 1) On bascule D'ABORD la lecture sur le relais : le lecteur lâche la
-      //    connexion DIRECTE et le relais ouvre L'UNIQUE connexion vers le
-      //    serveur. On évite ainsi d'avoir 2 connexions en même temps
-      //    (incompatible avec les fournisseurs max_connections=1).
-      final String localUrl = await LocalStreamRelay.instance.playUrlFor(
-        realUrl,
-      );
+      final path = await repo.createFilePath(channelName: channel.cleanName);
+      localUrl = await relay.playUrlFor(realUrl);
+      if (!current()) return;
       _relayPlayUrl = localUrl;
       _controller.setUrl(localUrl);
-
-      // 2) On attache l'écriture fichier à CETTE MÊME session relais (pas de
-      //    nouvelle connexion : le tee recopie juste les octets vers le .ts).
-      final bool ok = await LocalStreamRelay.instance.startRecording(
-        realUrl: realUrl,
-        filePath: path,
-      );
-      if (!ok) {
-        _relayPlayUrl = null;
-        _controller.setUrl(realUrl); // on revient au direct
-        _flash(context.l10n.tvRecordingError);
+      attached = await relay.startRecording(realUrl: realUrl, filePath: path);
+      if (!attached) {
+        if (mounted && current() && _relayPlayUrl == localUrl) {
+          _relayPlayUrl = null;
+          _controller.setUrl(realUrl);
+          _flash(context.l10n.tvRecordingError);
+        }
         return;
       }
-
-      // 3) On enregistre la fiche en base (liste « Enregistrements »).
-      final Recording rec = await RecordingRepository.instance.startRecording(
-        channelId: _current.id,
-        channelName: _current.cleanName,
+      final closed = relay.recordingFinished(realUrl);
+      final rec = await repo.startRecording(
+        channelId: channel.id,
+        channelName: channel.cleanName,
         filePath: path,
-        channelLogoUrl: _current.logoUrl,
+        channelLogoUrl: channel.logoUrl,
         streamUrl: realUrl,
       );
-      if (mounted) {
-        setState(() => _activeRecording = rec);
-        _flash(context.l10n.tvRecordingStarted);
+      if (!mounted || !current() || _relayPlayUrl != localUrl) {
+        await relay.stopRecording(realUrl);
+        await repo.finishRecording(rec);
+        return;
       }
-    } catch (e) {
+      setState(() => _activeRecording = rec);
+      _flash(context.l10n.tvRecordingStarted);
+      // Un arrêt automatique de la source ou du disque clôt aussi la fiche.
+      // Un stop manuel a déjà détaché la fiche avant de fermer le fichier.
+      unawaited(closed.then((completed) async {
+        if (!mounted || !identical(_activeRecording, rec)) return;
+        setState(() => _activeRecording = null);
+        if (_relayPlayUrl == localUrl) {
+          _relayPlayUrl = null;
+          if (current() && _appActive && !_casting && !_zapHolding &&
+              !(_livePausedAt != null && _canTimeshift)) {
+            _controller.setUrl(realUrl);
+          }
+        }
+        await repo.finishRecording(rec);
+        if (mounted && current()) {
+          if (completed) {
+            final size = await File(rec.filePath).length();
+            if (mounted && current()) _flash(context.l10n.tvRecordingSaved(_humanSize(size)));
+          } else {
+            _flash(context.l10n.tvRecordingError);
+          }
+        }
+      }).catchError((Object error) {
+        BlackBox.instance.warn('REC', 'clôture interrompue (${error.runtimeType})');
+      }));
+    } catch (error) {
+      if (attached) await relay.stopRecording(realUrl);
+      if (current() && localUrl != null && _relayPlayUrl == localUrl) {
+        _relayPlayUrl = null;
+        _controller.setUrl(realUrl);
+      }
       if (mounted) _flash(context.l10n.tvRecordingError);
+    } finally {
+      _startingRecording = false;
     }
   }
 
@@ -1237,13 +1439,20 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     final int gen = ++_missedGen;
     final String id = _current.id;
     final Channel channel = _current;
-    if (mounted) setState(() => _missed = null);
+    setState(() {
+      _missed = null;
+      _guideProgram = null;
+      _guideFollowed = null;
+    });
     unawaited(() async {
       try {
         final EpgProgram? program = await EpgRepository.instance.currentProgram(
           id,
         );
         if (!mounted || gen != _missedGen || _current.id != id) return;
+        // Le bandeau et les commandes utilisent la même lecture du guide.
+        setState(() => _guideProgram = program);
+        TvAmbientDirector.instance.noteEpg(program?.category);
         final String title = program?.title.trim() ?? '';
         bool followed = false;
         try {
@@ -1274,9 +1483,8 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
             );
           }
         } catch (_) {}
-        if (!mounted || gen != _missedGen) return;
+        if (!mounted || gen != _missedGen || _current.id != id) return;
         setState(() {
-          _guideTitle = title.isEmpty ? null : title;
           _guideFollowed = followed;
           _missed = summary;
         });
@@ -1284,8 +1492,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
         if (mounted && gen == _missedGen) {
           setState(() {
             _missed = null;
-            _guideTitle = null;
-            _guideFollowed = false;
+            _guideFollowed = null;
           });
         }
       }
@@ -1374,8 +1581,8 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
   void _openGuide() {
     // Si l'utilisateur tient encore Haut/Bas, on ouvre d'abord la chaîne
     // affichée : le guide et l'image doivent parler de la même chaîne.
-    if (_zapSettle?.isActive ?? false) {
-      _zapSettle!.cancel();
+    if (_zapSettle.isActive) {
+      _zapSettle.cancel();
       _zapHolding = false;
       _open();
     }
@@ -1491,13 +1698,14 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
   }
 
   Future<void> _toggleFollow() async {
-    final String? title = _guideTitle;
-    if (title == null || title.isEmpty) return;
+    final String? title = _guideTitle?.trim();
+    if (!_canFollow || title == null || title.isEmpty) return;
+    final int gen = _missedGen;
     final bool now = await FollowedLog.instance.togglePin(
       title: title,
       channelId: _current.id,
     );
-    if (!mounted) return;
+    if (!mounted || gen != _missedGen || _zapHolding) return;
     final String code = Localizations.localeOf(context).languageCode;
     setState(() => _guideFollowed = now);
     _flash(
@@ -1515,7 +1723,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
   }
 
   void _jumpNumber() {
-    _zapSettle?.cancel();
+    _zapSettle.cancel();
     _zapHolding = false;
     final int? n = int.tryParse(_numBuffer);
     _numBuffer = '';
@@ -1541,8 +1749,10 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
 
   // Télécommandes universelles : toutes les variantes mènent à l'action.
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    // On prend l'appui ET la répétition (touche maintenue). Le relâchement
-    // (KeyUp) est ignoré. Le flux, lui, n'est ouvert qu'une fois dans _zap.
+    if (event is KeyUpEvent && !event.synthesized && _appActive && node.hasFocus &&
+        _zapSettle.release(event.physicalKey)) {
+      return KeyEventResult.handled;
+    }
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
@@ -1550,7 +1760,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     final TvRemoteEvent? remote = readTvRemoteKey(k);
 
     // ÉCRAN D'ERREUR : OK = Réessayer. Le Retour quitte le lecteur.
-    if (_fatal && remote?.action == TvRemoteAction.select) {
+    if (_fatal && !_zapHolding && remote?.action == TvRemoteAction.select) {
       _manualRetry();
       return KeyEventResult.handled;
     }
@@ -1575,16 +1785,18 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     if (remote?.action == TvRemoteAction.up ||
         remote?.action == TvRemoteAction.channelUp ||
         remote?.action == TvRemoteAction.pageUp) {
-      _zap(-1);
+      _zap(-1, releaseKey: event is KeyDownEvent ? event.physicalKey : null);
       return KeyEventResult.handled;
     }
     if (remote?.action == TvRemoteAction.down ||
         remote?.action == TvRemoteAction.channelDown ||
         remote?.action == TvRemoteAction.pageDown) {
-      _zap(1);
+      _zap(1, releaseKey: event is KeyDownEvent ? event.physicalKey : null);
       return KeyEventResult.handled;
     }
 
+    // Un autre bouton doit rendre la barre visible dès son premier appui.
+    _coverPrevious();
     if (remote?.action == TvRemoteAction.left) {
       _navBtn(-1);
       return KeyEventResult.handled;
@@ -1645,6 +1857,10 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
 
   @override
   Widget build(BuildContext context) {
+    final previous = _zapPicture == _ZapPicture.previous &&
+        (_zapHolding || _controller.holdFrame);
+    final awaitingZapImage = _zapPicture != _ZapPicture.normal &&
+        (_zapHolding || _controller.holdFrame || !_controller.firstFrame);
     // Material TRANSPARENT obligatoire : le lecteur est poussé comme route
     // SÉPARÉE (hors de TvShell). Sans Material ancêtre, Flutter dessine tout
     // texte avec son style d'ERREUR (police machine à écrire + double
@@ -1659,6 +1875,12 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
           focusNode: _focus,
           autofocus: true,
           onKeyEvent: _onKey,
+          onFocusChange: (focused) {
+            if (!focused) {
+              _zapSettle.forgetRelease();
+              _coverPrevious();
+            }
+          },
           // TACTILE (TV/tablette à écran tactile) : tap = affiche/masque la
           // barre ; glissé vertical = zap. Les boutons de la barre captent leur
           // propre tap (ils gagnent l'arène des gestes) avant ce fond.
@@ -1690,9 +1912,9 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
                   // déjà à l'écran : écran noir, le son continuait.
                   if (!_pip.isInPipMode &&
                       !_casting &&
-                      (_zapHolding ||
-                          (_buffering && !_fatal && !_everShownFrame)))
-                    _loadingCard(),
+                      (_zapHolding || (!_fatal &&
+                          (awaitingZapImage || (_buffering && !_everShownFrame)))))
+                    if (previous) _compactZapNotice() else _loadingCard(),
                   if (!_pip.isInPipMode && _missed != null)
                     Align(
                       alignment: Alignment.topCenter,
@@ -1712,7 +1934,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
                   // Panneau de lecture (façon YouTube / Netflix) : glisse depuis le
                   // bas + fondu, masqué automatiquement après 5 s. Contient l'info
                   // chaîne + tous les contrôles (dont REC et ❤ en bas).
-                  Align(
+                  if (!previous) Align(
                     alignment: Alignment.bottomCenter,
                     // L'opacité de la barre appelle saveLayer. On isole
                     // ce calque pour qu'il ne repeigne pas le reste.
@@ -1731,6 +1953,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
                             ignoring: !_overlay || _pip.isInPipMode,
                             child: _ControlsBar(
                               channel: _current,
+                              guideTitle: _guideTitle,
                               qualityController: _casting ? null : _controller,
                               index: _index,
                               total: widget.channels.length,
@@ -1747,9 +1970,9 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
                                   : null,
                               followLabel: followedWord(
                                 Localizations.localeOf(context).languageCode,
-                                _guideFollowed ? 'following' : 'follow',
+                                _guideFollowed == true ? 'following' : 'follow',
                               ),
-                              followOn: _guideFollowed,
+                              followOn: _guideFollowed == true,
                               followIndex: _followBtn,
                               onStart: _showStart
                                   ? () => _activateBtn(_startBtn ?? 3)
@@ -1795,6 +2018,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
                             if (!mounted) return;
                             _cancelRecover();
                             _lastProgress = DateTime.now();
+                            if (active) _coverPrevious();
                             setState(() => _casting = active);
                             _updatePip();
                           },
@@ -1898,6 +2122,29 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
                 ],
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _compactZapNotice() {
+    final tokens = TvAppTokens.playbackOf(context);
+    final name = tvProviderChannelName(_current, context.l10n.tvVoiceKindChannel);
+    return PositionedDirectional(
+      top: TvDimens.safeV,
+      start: TvDimens.safeH,
+      child: IgnorePointer(
+        child: Container(
+          key: const ValueKey('zuno-zap-previous'),
+          constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * .45),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+          decoration: BoxDecoration(color: tokens.bg, borderRadius: BorderRadius.circular(8)),
+          child: Text(
+            '${context.l10n.tvPlayerLoading} ${_index + 1} · $name',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: tokens.ui(TvDimens.label, color: tokens.text),
           ),
         ),
       ),
@@ -2095,74 +2342,6 @@ class _PinnedVideoState extends State<_PinnedVideo> {
   }
 }
 
-/// Programme « maintenant » sous le nom, dans la barre du lecteur.
-/// Une requête indexée par chaîne : au zap on ne recharge que celle-ci.
-class _LiveEpgLine extends StatefulWidget {
-  const _LiveEpgLine({required this.channelId});
-  final String channelId;
-
-  @override
-  State<_LiveEpgLine> createState() => _LiveEpgLineState();
-}
-
-class _LiveEpgLineState extends State<_LiveEpgLine> {
-  Timer? _wait;
-  EpgProgram? _shown;
-
-  @override
-  void initState() {
-    super.initState();
-    _load(widget.channelId);
-  }
-
-  @override
-  void didUpdateWidget(covariant _LiveEpgLine old) {
-    super.didUpdateWidget(old);
-    if (old.channelId == widget.channelId) return;
-    // Zap rapide : on efface tout de suite le programme de la chaîne
-    // précédente (sinon il s'affiche sous le mauvais nom), et on ne
-    // requête la base qu'une fois le zapping calmé.
-    _wait?.cancel();
-    _shown = null;
-    final String id = widget.channelId;
-    _wait = Timer(const Duration(milliseconds: 200), () => _load(id));
-  }
-
-  void _load(String id) {
-    // Un guide absent ou une base occupée ne doit pas faire tomber
-    // le lecteur : on cache simplement la ligne.
-    EpgRepository.instance.currentProgram(id).then((EpgProgram? p) {
-      if (!mounted || widget.channelId != id) return;
-      setState(() => _shown = p);
-      TvAmbientDirector.instance.noteEpg(p?.category);
-    }, onError: (Object _) {});
-  }
-
-  @override
-  void dispose() {
-    _wait?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final EpgProgram? p = _shown;
-    if (p == null || p.title.trim().isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(top: 4),
-      child: Text(
-        '${context.l10n.tvEpgNow}  ·  ${p.title}',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TvAppTokens.playbackOf(context).ui(
-          TvDimens.label,
-          color: TvAppTokens.playbackOf(context).accentBright,
-        ),
-      ),
-    );
-  }
-}
-
 /// Panneau de lecture moderne (façon YouTube / Netflix) : dégradé sombre en
 /// bas, infos chaîne (logo + nom + DIRECT + n° de chaîne) puis une rangée de
 /// commandes « verre » animées. À droite (« en bas ») : REC et ❤ favori.
@@ -2171,6 +2350,7 @@ class _LiveEpgLineState extends State<_LiveEpgLine> {
 class _ControlsBar extends StatelessWidget {
   const _ControlsBar({
     required this.channel,
+    required this.guideTitle,
     this.qualityController,
     required this.index,
     required this.total,
@@ -2202,6 +2382,7 @@ class _ControlsBar extends StatelessWidget {
   });
 
   final Channel channel;
+  final String? guideTitle;
   final NativeVideoController? qualityController;
   final int index;
   final int total;
@@ -2463,7 +2644,19 @@ class _ControlsBar extends StatelessWidget {
             ),
           ),
           // Programme en cours, sous le nom : le guide sans quitter l'image.
-          _LiveEpgLine(channelId: channel.id),
+          if (guideTitle?.trim().isNotEmpty ?? false)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                '${context.l10n.tvEpgNow}  ·  $guideTitle',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TvAppTokens.playbackOf(context).ui(
+                  TvDimens.label,
+                  color: TvAppTokens.playbackOf(context).accentBright,
+                ),
+              ),
+            ),
           const SizedBox(height: 6),
           Row(
             children: <Widget>[

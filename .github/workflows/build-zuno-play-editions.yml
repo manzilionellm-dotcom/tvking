@@ -49,6 +49,13 @@ jobs:
       - run: flutter gen-l10n
       - run: flutter analyze --no-fatal-infos --no-fatal-warnings
       - run: flutter test --reporter expanded
+      - name: Tester le zapping, la libération de l’aperçu et le premier import en configuration Play
+        run: |
+          flutter test --no-pub --concurrency=1 --reporter expanded \
+            --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_EDITION=auto \
+            --dart-define=ZUNO_LAB_FAST_ZAP=true --dart-define=ZUNO_LAB_PROGRESSIVE_XTREAM=true \
+            test/features/tv/fast_zap_test.dart test/features/tv/zuno_preview_release_test.dart \
+            test/features/playlists/zuno_progressive_xtream_test.dart
       - name: Vérifier le bouton de mise à jour du build Google Play
         run: flutter test --reporter expanded --dart-define=PLAY_BUILD=true test/core/update/play_store_update_ui_test.dart
       - name: Vérifier la connexion temps réel et sa reprise
@@ -206,6 +213,7 @@ jobs:
             --build-number="$PLAY_VERSION_CODE" --build-name="$PLAY_VERSION_NAME" \
             --obfuscate --split-debug-info=build/symbols-play \
             --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_EDITION="$ZUNO_EDITION" \
+            --dart-define=ZUNO_LAB_FAST_ZAP=true --dart-define=ZUNO_LAB_PROGRESSIVE_XTREAM=true \
             --dart-define=GIT_SHA="$SOURCE_SHA" --dart-define=APP_BUILD_TS="$(date +%s)" \
             --target=lib/main_tv.dart
           mkdir -p build/play
@@ -222,6 +230,10 @@ jobs:
           java -jar /tmp/bundletool.jar dump manifest --bundle "$AAB" > build/play/AndroidManifest.xml
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           python3 ci/tv/verify_apk_jni.py "$AAB" --bundle --dexdump "$BUILD_TOOLS/dexdump"
+          # Room crée sa base par réflexion avant Flutter. Vérifier le DEX réellement livré.
+          java -jar /tmp/bundletool.jar build-apks --bundle "$AAB" --output "$RUNNER_TEMP/zuno-universal.apks" --mode universal
+          unzip -p "$RUNNER_TEMP/zuno-universal.apks" universal.apk > "$RUNNER_TEMP/zuno-universal.apk"
+          bash ci/mobile/verify_work_database.sh "$RUNNER_TEMP/zuno-universal.apk"
           python3 ci/play_editions/verify.py --edition "$ZUNO_EDITION" --manifest build/play/AndroidManifest.xml --bundle "$AAB" --source-sha "$SOURCE_SHA"
       - name: Conserver le bundle de cette édition
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
