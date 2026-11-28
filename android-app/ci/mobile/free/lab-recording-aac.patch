@@ -1,0 +1,171 @@
+--- a/lib/features/recordings/data/ffmpeg_converter.dart
++++ b/lib/features/recordings/data/ffmpeg_converter.dart
+@@ -27,11 +27,12 @@
+ 
+ import 'package:flutter/foundation.dart';
+ import 'package:ffmpeg_kit_flutter_new_min/ffmpeg_kit.dart';
++import 'package:ffmpeg_kit_flutter_new_min/ffprobe_kit.dart';
+ import 'package:ffmpeg_kit_flutter_new_min/return_code.dart';
+ 
+ abstract final class FfmpegConverter {
+   /// Convertit [srcPath] (un `.ts`) en `.mp4` posé À CÔTÉ (même nom, même
+-  /// dossier). Copie la vidéo, transcode l'audio en AAC. Retourne le chemin
++  /// dossier). Copie la vidéo et l’AAC compatible, convertit les autres pistes audio en AAC. Retourne le chemin
+   /// du `.mp4` produit, ou `null` si la conversion échoue (l'appelant garde
+   /// alors le `.ts`, toujours lisible dans l'app).
+   static Future<String?> tsToMp4(String srcPath) async {
+@@ -45,25 +46,29 @@
+       outPath = '$stem-$index.mp4';
+     }
+     final File staging = File('$outPath.partial');
+-    // On n'écrase jamais un .mp4 déjà présent (nom horodaté → collision rare).
+-
+-
+-    // -y            : écrase la sortie temporaire au besoin
+-    // -fflags +genpts : régénère des timestamps propres (flux live tronqué)
+-    // -map 0:v:0? / 0:a:0? : 1re piste vidéo + 1re piste audio si présentes
+-    // -c:v copy     : VIDÉO copiée (aucune perte de qualité)
+-    // -c:a aac -b:a 160k : audio en AAC (compatible galerie)
+-    // -movflags +faststart : moov en tête → lecture immédiate
+-    final String cmd =
+-        '-y -fflags +genpts -i ${_q(srcPath)} -map 0:v:0? -map 0:a:0? '
+-        '-c:v copy -c:a aac -b:a 160k -movflags +faststart -f mp4 ${_q(staging.path)}';
++    final String common = '-y -fflags +genpts -i ${_q(srcPath)} '
++        '-map 0:v:0? -map 0:a:0? -c:v copy';
++    final String output = '-movflags +faststart -f mp4 ${_q(staging.path)}';
+ 
+     try {
+-      final session = await FFmpegKit.execute(cmd);
+-      final returnCode = await session.getReturnCode();
+-      if (ReturnCode.isSuccess(returnCode) &&
+-          await staging.exists() &&
+-          await staging.length() > 0) {
++      // L'ADTS du transport MPEG-TS doit être converti en configuration AAC de MP4.
++      // Garde également le transcodage historique si la copie d'un AAC reconnu échoue.
++      if (await _firstAudioIsAac(srcPath)) {
++        bool copied = false;
++        try {
++          final copy = await FFmpegKit.execute('$common -c:a copy -bsf:a aac_adtstoasc $output');
++          copied = ReturnCode.isSuccess(await copy.getReturnCode());
++        } catch (_) {
++          // L'encodage AAC historique peut fonctionner sans ce filtre de bitstream.
++        }
++        if (copied && await staging.exists() && await staging.length() > 0) {
++          await staging.rename(outPath);
++          return outPath;
++        }
++      }
++      final session = await FFmpegKit.execute('$common -c:a aac -b:a 160k $output');
++      if (ReturnCode.isSuccess(await session.getReturnCode()) &&
++          await staging.exists() && await staging.length() > 0) {
+         await staging.rename(outPath);
+         return outPath;
+       }
+@@ -84,6 +89,20 @@
+     }
+   }
+ 
++  static Future<bool> _firstAudioIsAac(String path) async {
++    try {
++      final session = await FFprobeKit.getMediaInformation(path);
++      final info = session.getMediaInformation();
++      if (info == null) return false;
++      for (final stream in info.getStreams()) {
++        if (stream.getType() == 'audio') return stream.getCodec() == 'aac';
++      }
++    } catch (_) {
++      // La conversion historique peut aboutir même si la sonde est indisponible.
++    }
++    return false;
++  }
++
+   /// Échappe un chemin pour la ligne de commande FFmpegKit (guillemets).
+   static String _q(String p) => '"${p.replaceAll('"', r'\"')}"';
+ }
+diff --git a/test/features/recordings/data/recording_codec_test.dart b/test/features/recordings/data/recording_codec_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/features/recordings/data/recording_codec_test.dart
+@@ -0,0 +1,82 @@
++import 'dart:io';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:tv_king/features/recordings/data/ffmpeg_converter.dart';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  const platform = MethodChannel('flutter.arthenica.com/ffmpeg_kit');
++  final broker = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
++  late Directory directory;
++  String codec = 'aac';
++  bool probeFailure = false;
++  bool copyException = false;
++  bool copyFailure = false;
++  bool encodeFailure = false;
++  late List<List<String>> commands;
++  late Map<int,List<String>> sessions;
++  int next = 0;
++  setUp(() async {
++    directory = await Directory.systemTemp.createTemp('seven-aac-');
++    commands=[];sessions={};next=0;
++    codec='aac';probeFailure=false;copyException=false;copyFailure=false;encodeFailure=false;
++    broker.setMockMethodCallHandler(platform,(call) async {
++      final args=call.arguments is Map ? call.arguments as Map : {};
++      switch(call.method) {
++        case 'ffmpegSession': case 'mediaInformationSession':
++          final argv=(args['arguments'] as List).cast<String>();
++          sessions[++next]=argv;
++          if(call.method=='ffmpegSession')commands.add(argv);
++          return {'sessionId':next,'createTime':1};
++        case 'getMediaInformation':
++          if(probeFailure)throw PlatformException(code:'probe unavailable');
++          return {'streams':[{'codec_type':'video','codec_name':'h264'},{'codec_type':'audio','codec_name':codec}]};
++        case 'ffmpegSessionExecute':
++          final cmd=sessions[args['sessionId']]!;
++          if(copyException && cmd.contains('aac_adtstoasc'))throw PlatformException(code:'codec unavailable');
++          await File(cmd.last).writeAsString('completed-output');
++          return null;
++        case 'abstractSessionGetReturnCode':
++          final cmd=sessions[args['sessionId']]!;
++          return (cmd.contains('aac_adtstoasc') ? copyFailure : encodeFailure) ? 1 : 0;
++        case 'abstractSessionGetAllLogsAsString':return '';
++        case 'getPlatform': case 'getArch': case 'getPackageName':case 'getVersion':return 'lab';
++        case 'getLogLevel':return 16;
++        case 'isLTSBuild':return false;
++        case 'getExternalLibraries':return <String>[];
++        default:return null;
++      }
++    });
++  });
++  tearDown(() async {broker.setMockMethodCallHandler(platform,null);await directory.delete(recursive:true);});
++  Future<String?> execute() async {
++    final source=File('${directory.path}/marked.ts');await source.writeAsString('source');
++    final output=await FfmpegConverter.tsToMp4(source.path);
++    expect(await source.readAsString(),'source');return output;
++  }
++  test('AAC is copied, ADTS adapted and existing output preserved',() async {
++    final original=File('${directory.path}/marked.mp4');await original.writeAsString('prior');
++    expect(await execute(),'${directory.path}/marked-2.mp4');
++    expect(await original.readAsString(),'prior');
++    expect(commands.single,contains('aac_adtstoasc'));
++  });
++  test('AC3 retains AAC transcode',() async {
++    codec='ac3';expect(await execute(),isNotNull);
++    expect(commands.single,containsAllInOrder(['-c:a','aac','-b:a','160k']));
++  });
++  test('probe failure retains AAC transcode',() async {
++    probeFailure=true;expect(await execute(),isNotNull);expect(commands.single,contains('160k'));
++  });
++  test('copy return-code error triggers historical fallback',() async {
++    copyFailure=true;expect(await execute(),isNotNull);expect(commands.length,2);expect(commands.last,contains('160k'));
++  });
++  test('copy platform exception triggers historical fallback',() async {
++    copyException=true;expect(await execute(),isNotNull);expect(commands.length,2);expect(commands.last,contains('160k'));
++  });
++  test('all failing leaves source, no published file and no temporary file',() async {
++    copyFailure=true;encodeFailure=true;
++    expect(await execute(),isNull);
++    expect(await File('${directory.path}/marked.mp4').exists(),false);
++    expect(await File('${directory.path}/marked.mp4.partial').exists(),false);
++  });
++}

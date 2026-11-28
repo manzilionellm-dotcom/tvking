@@ -1,0 +1,130 @@
+diff --git a/lib/features/player/presentation/player_gesture_layer.dart b/lib/features/player/presentation/player_gesture_layer.dart
+--- a/lib/features/player/presentation/player_gesture_layer.dart
++++ b/lib/features/player/presentation/player_gesture_layer.dart
+@@ -57,6 +57,9 @@
+     required this.onDoubleTapCenter,
+     super.key,
+   });
++
++  // Conserver le trajet depuis le contact, même si Android regroupe les MOVE.
++  static const zapDragStartBehavior = DragStartBehavior.down;
+ 
+   /// Surface de lecture (vidéo + overlays) sur laquelle poser les gestes.
+   final Widget child;
+diff --git a/lib/features/player/presentation/video_player_screen.dart b/lib/features/player/presentation/video_player_screen.dart
+--- a/lib/features/player/presentation/video_player_screen.dart
++++ b/lib/features/player/presentation/video_player_screen.dart
+@@ -3736,6 +3736,7 @@
+         ),
+       Listener(onPointerDown: (_) => unawaited(_warmFeed()), child: PageView.builder(
+       scrollDirection: Axis.vertical,
++      dragStartBehavior: PlayerGestureLayer.zapDragStartBehavior,
+       controller: _zapPageController,
+       // Physics élastique — donne le rebond doux qu'on attend d'un
+       // feed TikTok / Reels au lieu du clamp brutal par défaut.
+diff --git a/test/features/player/live_channel_swipe_test.dart b/test/features/player/live_channel_swipe_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/features/player/live_channel_swipe_test.dart
+@@ -0,0 +1,77 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:tv_king/features/player/presentation/player_gesture_layer.dart';
++
++Future<void> drag(
++  WidgetTester tester,
++  double fraction, {
++  required int samples,
++  required int durationMs,
++}) async {
++  final rect = tester.getRect(find.byType(PageView));
++  final start = Offset(
++      rect.center.dx, rect.top + rect.height * (fraction > 0 ? .85 : .15));
++  final finger = await tester.createGesture();
++  await finger.down(start, timeStamp: const Duration(milliseconds: 100));
++  for (var i = 1; i <= samples; i++) {
++    final elapsed = durationMs * i ~/ samples;
++    await tester.pump(Duration(milliseconds: durationMs ~/ samples));
++    await finger.moveTo(start - Offset(0, rect.height * fraction * i / samples),
++        timeStamp: Duration(milliseconds: 100 + elapsed));
++  }
++  await finger.up(timeStamp: Duration(milliseconds: 105 + durationMs));
++  await tester.pumpAndSettle();
++}
++
++void main() {
++  for (final viewport in [const Size(390, 844), const Size(844, 390)]) {
++    testWidgets(
++        'Un grand glissé groupé sélectionne la chaîne une seule fois sur $viewport',
++        (tester) async {
++      tester.view.devicePixelRatio = 1;
++      tester.view.physicalSize = viewport;
++      addTearDown(tester.view.resetPhysicalSize);
++      addTearDown(tester.view.resetDevicePixelRatio);
++      final selected = <int>[];
++      var taps = 0;
++      await tester.pumpWidget(MaterialApp(
++          home: Scaffold(
++              body: PageView.builder(
++        scrollDirection: Axis.vertical,
++        physics: const BouncingScrollPhysics(),
++        dragStartBehavior: PlayerGestureLayer.zapDragStartBehavior,
++        onPageChanged: selected.add,
++        itemCount: 2,
++        itemBuilder: (_, page) => PlayerGestureLayer(
++          onTap: () => taps++,
++          seekEnabled: false,
++          verticalGesturesEnabled: false,
++          position: () => Duration.zero,
++          duration: () => Duration.zero,
++          volume: () => 50,
++          onSetVolume: (_) {},
++          onSeekTo: (_) {},
++          onDoubleTapCenter: () {},
++          child: Center(child: Text('Direct $page')),
++        ),
++      ))));
++      await drag(tester, .54, samples: 1, durationMs: 240);
++      expect(selected, [1]);
++      await drag(tester, -.70, samples: 2, durationMs: 240);
++      expect(selected, [1, 0]);
++      expect(taps, 0);
++
++      // Un mouvement bref et lent ne doit pas passer à la chaîne suivante.
++      await drag(tester, .12, samples: 3, durationMs: 420);
++      expect(selected, [1, 0]);
++      await tester.tap(find.text('Direct 0'));
++      await tester.pump(const Duration(milliseconds: 350));
++      expect(taps, 1);
++      expect(selected, [1, 0]);
++
++      // Avec plusieurs positions temporelles valides, Flutter reconnaît le lancer.
++      await drag(tester, .35, samples: 12, durationMs: 185);
++      expect(selected, [1, 0, 1]);
++    });
++  }
++}
+diff --git a/test/free_play/catalogue_scroll_test.dart b/test/free_play/catalogue_scroll_test.dart
+--- a/test/free_play/catalogue_scroll_test.dart
++++ b/test/free_play/catalogue_scroll_test.dart
+@@ -12,6 +12,7 @@
+ import 'package:tv_king/features/playlists/data/playlist_database.dart';
+ import 'package:tv_king/features/playlists/data/playlist_repository.dart';
+ import 'package:tv_king/features/simple_home/presentation/simple_home_screen.dart';
++import 'package:tv_king/features/player/presentation/video_player_screen.dart';
+ import 'package:tv_king/l10n/generated/app_localizations.dart';
+ 
+ import '../support/premium_capture_fonts.dart';
+@@ -93,6 +94,12 @@
+     await tester.tap(find.text('Groupe 799'));
+     await tester.pumpAndSettle();
+     expect(find.text('Station 7990'), findsOneWidget);
++    // Un glissé parti d'une chaîne fait défiler la catégorie sans ouvrir le lecteur.
++    final row = find.text('Station 7990');
++    await tester.dragFrom(tester.getCenter(row), const Offset(0, -170));
++    await tester.pumpAndSettle();
++    expect(find.byType(SimpleHomeScreen), findsOneWidget);
++    expect(find.byType(VideoPlayerScreen), findsNothing);
+     final channel = Channel(
+         id: 'logo',
+         name: 'Logo',

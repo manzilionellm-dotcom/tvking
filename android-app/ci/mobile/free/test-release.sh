@@ -30,8 +30,10 @@ flutter test --no-pub --reporter expanded --dart-define=PLAY_BUILD=true \
   test/features/player/local_stream_relay_wave2_test.dart \
   test/features/player/one_connection_zapping_test.dart \
   test/features/recordings/data/gallery_access_test.dart \
+  test/features/recordings/data/recording_codec_test.dart \
   test/features/recordings/data/recording_safety_test.dart \
   test/features/player/remembered_cast_route_test.dart \
+  test/features/player/live_channel_swipe_test.dart \
   test/features/player/phone_surface_handoff_test.dart \
   test/features/player/phone_video_test.dart \
   test/features/player/playback_transition_integration_test.dart \
