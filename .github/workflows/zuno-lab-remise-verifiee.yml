@@ -1,0 +1,67 @@
+name: ZUNO LAB — remise des octets déjà ouverts sur TV et téléphone
+on:
+  push:
+    branches: ['lab/zuno-119-qualification-20261128']
+    paths: ['.github/workflows/zuno-lab-remise-verifiee.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  remettre:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LAB_BUILD: '46166695527'
+      LAB_SOURCE: f7b26a034296448b45d3c07b1a4b651058563610
+      LAB_TAG: zuno-lab-119-f7b26a034296-46166695527
+      LAB_DIGEST: ccd4190cac7576bcf8098fc3710670f6e47fa7d5b7372f21d1cb81683f773c92
+    steps:
+      - name: Attester les constructeurs, droits, appareils et SHA indépendamment
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = manzilionellm-dotcom/tvking
+          test "$GITHUB_REF" = refs/heads/lab/zuno-119-qualification-20261128
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LAB_BUILD" |
+            jq -e --arg sha "$LAB_SOURCE" '.head_sha==$sha and .path==".github/workflows/zuno-lab-build.yml" and .head_branch=="lab/zuno-119-qualification-20261128"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LAB_BUILD/jobs?per_page=100" > jobs.json
+          for job in 'build' 'regressions' 'guide-rights / guide' 'internal-apk / exact' 'internal-apk / journal' \
+            'internal-apk / launch (phone, system-images;android-30;google_apis;x86_64)' \
+            'internal-apk / launch (tv, system-images;android-36;android-tv;x86_64)'; do
+            jq -e --arg job "$job" '[.jobs[]|select(.name==$job)] | length==1 and .[0].conclusion=="success"' jobs.json
+          done
+          for kind in tv phone; do
+            gh run download "$LAB_BUILD" -R "$GITHUB_REPOSITORY" -n "zuno-lab-$kind-preuves" -D "$kind"
+            test "$(cat "$kind/installed.before")" = "$LAB_DIGEST"
+            cmp "$kind/installed.before" "$kind/installed.after"
+          done
+          gh run download "$LAB_BUILD" -R "$GITHUB_REPOSITORY" -n "zuno-lab-$LAB_SOURCE" -D APK
+          (cd APK && sha256sum -c SHA256SUMS)
+          echo "$LAB_DIGEST  APK/ZUNO-LAB.apk" | sha256sum -c -
+      - name: Publier uniquement la préversion de test et vérifier le téléchargement sans connexion
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          # Ce tag suit le reçu de qualification. La source des octets figure dans le nom et le reçu.
+          echo "Vérification du tag dédié à la préversion"
+          if ! gh api "repos/$repo/git/ref/tags/$LAB_TAG" > tag.json 2>/dev/null; then
+            gh api --method POST "repos/$repo/git/refs" -f ref="refs/tags/$LAB_TAG" -f sha="$GITHUB_SHA" > tag.json
+          fi
+          jq -e --arg ref "refs/tags/$LAB_TAG" '.ref==$ref and .object.type=="commit"' tag.json
+          tag_sha=$(jq -r '.object.sha' tag.json)
+          gh api "repos/$repo/compare/$LAB_SOURCE...$tag_sha" | jq -e '.status=="ahead" or .status=="identical"'
+          if ! gh release view "$LAB_TAG" -R "$repo" >/dev/null 2>&1; then
+            echo "Création de la préversion sur le tag contrôlé"
+            gh release create "$LAB_TAG" --verify-tag --prerelease --latest=false -R "$repo" --title "ZUNO LAB 119 — zapping et import progressif" --notes "Essai interne sur TV et téléphone. Un ANR a été consigné sur la TV émulée lors des retours HOME. La rapidité du zapping reste à qualifier. Source de l’APK $LAB_SOURCE, constructeur $LAB_BUILD, paquet com.sevenmotion.tv.seven_tv.lab. Clé LAB propre à cette compilation. Le panel intégré utilise la boucle locale du banc. Installation personnelle des listes disponible."
+          fi
+          gh api "repos/$repo/releases/tags/$LAB_TAG" > release.json
+          jq -e --arg tag "$LAB_TAG" '.tag_name==$tag and .prerelease and (.draft|not)' release.json
+          for asset in ZUNO-LAB.apk SHA256SUMS signature.txt; do
+            if ! jq -e --arg n "$asset" 'any(.assets[];.name==$n)' release.json >/dev/null; then
+              gh release upload "$LAB_TAG" -R "$repo" "APK/$asset"
+            fi
+          done
+          url="https://github.com/$repo/releases/download/$LAB_TAG/ZUNO-LAB.apk"
+          curl -fLsS --retry 5 --retry-all-errors "$url" -o "$RUNNER_TEMP/relu.apk"
+          echo "$LAB_DIGEST  $RUNNER_TEMP/relu.apk" | sha256sum -c -
+          echo "APK LAB servi et conforme aux deux appareils. SHA-256 $LAB_DIGEST" >> "$GITHUB_STEP_SUMMARY"
