@@ -14,6 +14,7 @@ flutter test --no-pub --reporter expanded --dart-define=PLAY_BUILD=true \
   test/features/playlists/m3u_fetcher_failure_test.dart \
   test/features/playlists/m3u_parser_test.dart \
   test/features/playlists/m3u_stream_parity_test.dart \
+  test/features/playlists/xtream_atomic_refresh_test.dart \
   test/features/playlists/multiple_active_sources_test.dart \
   test/features/playlists/playlist_database_migration_test.dart \
   test/features/playlists/source_calibrator_test.dart \
@@ -23,6 +24,7 @@ flutter test --no-pub --reporter expanded --dart-define=PLAY_BUILD=true \
   test/features/player/hls_playback_test.dart \
   test/features/player/local_stream_relay_wave2_test.dart \
   test/features/player/one_connection_zapping_test.dart \
+  test/features/player/remembered_cast_route_test.dart \
   test/features/player/phone_video_test.dart \
   test/features/player/playback_transition_integration_test.dart \
   test/features/player/playback_transition_test.dart \

@@ -1,0 +1,190 @@
+name: 7 MOTION mobile LAB
+'on':
+  push:
+    branches: [lab/7motion-mobile-20261128]
+permissions:
+  contents: read
+concurrency:
+  group: 7motion-mobile-lab-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  BASE_RECIPE: 4bf1cc56e184820010c64f1a38cc3d33fbe484da
+  PHONE_BASE: 37fdf3305c5de9d35e20fd6567df38008fc7a7ee
+  PLAY_SOURCE: 8ea5a55075d8b5ad334643b780067c486a917f61
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: candidate-recipe
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: baseline-recipe
+          ref: ${{ env.BASE_RECIPE }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: production-source
+          ref: ${{ env.PLAY_SOURCE }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: phone
+          ref: ${{ env.PHONE_BASE }}
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Préparer la clé de cette paire LAB et les dépendances
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          keytool -genkeypair -alias androiddebugkey -keyalg RSA -keysize 3072 -validity 3650 \
+            -keystore "$RUNNER_TEMP/7motion-qa.jks" -storetype JKS -storepass android \
+            -keypass android -dname 'CN=7 MOTION LAB, O=7 MOTION'
+          python3 -m venv "$RUNNER_TEMP/mobile-lab-python"
+          "$RUNNER_TEMP/mobile-lab-python/bin/pip" install --disable-pip-version-check PyYAML==6.0.2 numpy==2.2.6
+          mkdir -p "$HOME/.gradle/init.d" delivered
+          cp candidate-recipe/android-app/ci/mobile/lab/central.gradle "$HOME/.gradle/init.d/mobile-lab-central.gradle"
+          git -C phone worktree add --detach "$GITHUB_WORKSPACE/phone-candidate" "$PHONE_BASE"
+          echo "$RUNNER_TEMP/mobile-lab-python/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+      - name: Compiler et contrôler le témoin
+        shell: bash
+        run: bash candidate-recipe/android-app/ci/mobile/lab/build-release.sh baseline phone baseline-recipe
+      - name: Compiler et contrôler le candidat
+        shell: bash
+        run: bash candidate-recipe/android-app/ci/mobile/lab/build-release.sh candidate phone-candidate candidate-recipe
+      - name: Vérifier la paire destinée au test de mise à jour
+        working-directory: delivered
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmp baseline-cert.der candidate-cert.der
+          sha256sum baseline.apk candidate.apk | tee SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: 7motion-mobile-lab-apks
+          path: delivered/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+  device:
+    name: 7 MOTION LAB · Android API 35 · ${{ matrix.suite }}
+    needs: [build, lab-download]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [startup, media-before, media-after]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: 7motion-mobile-lab-apks
+          path: ${{ runner.temp }}/7motion-apks
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Tester les deux fichiers vérifiés sur un émulateur neuf
+        shell: bash
+        env:
+          SUITE: ${{ matrix.suite }}
+          LAB_DOWNLOAD: ${{ needs.lab-download.outputs.url }}
+        run: |
+          set -euo pipefail
+          pair="$RUNNER_TEMP/7motion-apks"
+          (cd "$pair" && sha256sum -c SHA256SUMS)
+          curl -fsSL --retry 5 --retry-all-errors "$LAB_DOWNLOAD" -o "$pair/download.apk"
+          cmp "$pair/candidate.apk" "$pair/download.apk"
+          mkdir -p results
+          bash android-app/ci/mobile/lab/test-device.sh "$pair/baseline.apk" "$pair/download.apk" "$SUITE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-mobile-lab-${{ matrix.suite }}
+          path: results/
+          if-no-files-found: warn
+          retention-days: 14
+  play-comparison:
+    name: Comparer les APK universels des deux bundles Play
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: '15016270576'
+          path: ${{ runner.temp }}/play-public
+          github-token: ${{ github.token }}
+          run-id: '45597012864'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: '15057765967'
+          path: ${{ runner.temp }}/play-internal
+          github-token: ${{ github.token }}
+          run-id: '45679269830'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Contrôler le paquet, les empreintes et les deux versions Android
+        shell: bash
+        env:
+          LAB_PACKAGE: com.manzilionellm.tvking
+        run: |
+          set -euo pipefail
+          lab=android-app/ci/mobile/lab
+          public=$(python3 "$lab/play-reference.py" "$RUNNER_TEMP/play-public" public results)
+          internal=$(python3 "$lab/play-reference.py" "$RUNNER_TEMP/play-internal" internal results)
+          bash "$lab/test-device.sh" "$public" "$internal" startup
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-mobile-play-comparison
+          path: results/
+          if-no-files-found: warn
+          retention-days: 14
+  lab-download:
+    name: Déposer uniquement l’APK LAB de cette compilation
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    outputs:
+      url: ${{ steps.lab.outputs.url }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: 7motion-mobile-lab-apks
+          path: pair
+      - id: lab
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd pair && sha256sum -c SHA256SUMS)
+          tag="7motion-mobile-lab-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cp pair/candidate.apk 7MOTION-LAB.apk
+          gh release create "$tag" 7MOTION-LAB.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title '7 MOTION LAB · Essai mobile' \
+            --notes 'APK Android de laboratoire installé à côté de 7 MOTION. Résultats des contrôles dans le run associé.'
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/7MOTION-LAB.apk"
+          curl -fsSL --retry 5 --retry-all-errors "$url" -o download.apk
+          cmp download.apk pair/candidate.apk
+          echo "url=$url" >> "$GITHUB_OUTPUT"

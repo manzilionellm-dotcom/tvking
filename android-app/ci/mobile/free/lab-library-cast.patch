@@ -1,0 +1,522 @@
+diff --git a/lib/features/cast/data/cast_manager.dart b/lib/features/cast/data/cast_manager.dart
+index 35aa4e0..910bca0 100644
+--- a/lib/features/cast/data/cast_manager.dart
++++ b/lib/features/cast/data/cast_manager.dart
+@@ -466,12 +466,13 @@ class CastManager extends ChangeNotifier {
+   bool get isCasting =>
+       _state == CastState.casting || _state == CastState.paused;
+ 
+-  /// `true` dès qu'un device est prêt à recevoir un flux — qu'il
+-  /// soit déjà en train de caster ou simplement "connecté en attente".
+-  /// Utilisé par `playChannel()` pour décider de router le flux vers
+-  /// la TV au lieu d'ouvrir le player local.
++  /// Cible mémorisée par le sélecteur, même avant toute lecture distante.
+   bool get hasTarget => _selectedDevice != null;
+ 
++  /// Récepteur de la session explicitement engagée depuis le lecteur.
++  CastDevice? get activeTarget =>
++      isCasting || _state == CastState.connecting ? _device : null;
++
+   // ----- Discovery -----
+ 
+   /// Lance la découverte SSDP et expose les résultats dans
+@@ -486,9 +487,9 @@ class CastManager extends ChangeNotifier {
+     Duration timeout = const Duration(seconds: 5),
+     bool keepExisting = true,
+   }) async {
+-    if (_state == CastState.discovering) return;
++    if (_discoveryTimer?.isActive == true) return;
+     if (!keepExisting) _discovered.clear();
+-    _state = CastState.discovering;
++    if (activeTarget == null) _state = CastState.discovering;
+     notifyListeners();
+ 
+     _discoverySub?.cancel();
+@@ -529,7 +530,7 @@ class CastManager extends ChangeNotifier {
+       _discoverySub = null;
+       _mdnsSub = null;
+       if (_state == CastState.discovering) {
+-        _state = isCasting ? CastState.casting : CastState.idle;
++        _state = CastState.idle;
+         notifyListeners();
+       }
+     });
+@@ -543,7 +544,7 @@ class CastManager extends ChangeNotifier {
+     _mdnsSub = null;
+     _discoveryTimer = null;
+     if (_state == CastState.discovering) {
+-      _state = isCasting ? CastState.casting : CastState.idle;
++      _state = CastState.idle;
+       notifyListeners();
+     }
+   }
+@@ -589,8 +590,6 @@ class CastManager extends ChangeNotifier {
+   // ----- Sélection sans lecture (mode "global picker") -----
+ 
+   /// Mémorise un device comme cible par défaut, sans envoyer de flux.
+-  /// `playChannel()` enverra automatiquement les chaînes vers ce
+-  /// device tant qu'il n'est pas désélectionné via [clearTarget].
+   void selectDevice(CastDevice device) {
+     _selectedDevice = device;
+     notifyListeners();
+diff --git a/lib/features/cast/presentation/cast_button.dart b/lib/features/cast/presentation/cast_button.dart
+index 9fc5efa..e5af2c2 100644
+--- a/lib/features/cast/presentation/cast_button.dart
++++ b/lib/features/cast/presentation/cast_button.dart
+@@ -15,8 +15,7 @@
+ //    - Device sélectionné      → ouvre une feuille minimaliste
+ //      "Déconnecter de <device>"
+ //
+-//  C'est exactement le modèle YouTube/Netflix : tu connectes
+-//  une fois, ensuite tout tap de chaîne part vers la TV.
++//  Le bouton Cast du lecteur lance la diffusion sur le récepteur choisi.
+ // =========================================================
+ 
+ import 'package:flutter/material.dart';
+diff --git a/lib/features/cast/presentation/cast_picker_sheet.dart b/lib/features/cast/presentation/cast_picker_sheet.dart
+index 1700c09..88b3516 100644
+--- a/lib/features/cast/presentation/cast_picker_sheet.dart
++++ b/lib/features/cast/presentation/cast_picker_sheet.dart
+@@ -52,8 +52,7 @@ Future<void> showCastPicker(
+ 
+ /// Ouvre le picker en mode "global" (depuis Home, Live, etc.).
+ /// → Tap sur un device = on mémorise la cible, sans envoyer de flux.
+-///   Ensuite, dès que l'utilisateur tape sur une chaîne, le flux part
+-///   automatiquement vers la TV (modèle YouTube/Netflix).
++/// La diffusion commence à la demande depuis le bouton Cast du lecteur.
+ Future<void> showCastPickerGlobal(BuildContext context) {
+   return showModalBottomSheet<void>(
+     context: context,
+@@ -113,7 +112,7 @@ class _CastPickerSheetState extends State<CastPickerSheet> {
+     // playback démarre direct, comme Netflix.
+ 
+     // Mode "global" : on mémorise juste la cible. Pas de flux à
+-    // envoyer maintenant — playChannel s'en chargera ensuite.
++    // envoyer avant une demande explicite dans le lecteur.
+     if (_isGlobalMode) {
+       mgr.selectDevice(device);
+       if (!mounted) return;
+@@ -225,13 +224,15 @@ class _CastPickerSheetState extends State<CastPickerSheet> {
+               listenable: CastManager.instance,
+               builder: (BuildContext context, _) {
+                 final CastManager mgr = CastManager.instance;
+-                final List<CastDevice> devices = mgr.discoveredDevices;
+-                // "Actif" = soit en train de caster, soit pré-sélectionné
+-                // (mode global). Les deux états méritent le marqueur
+-                // "EN COURS" pour rassurer l'utilisateur que sa cible
+-                // est bien en place.
+-                final CastDevice? active =
+-                    mgr.device ?? mgr.selectedDevice;
++                final selected = mgr.selectedDevice;
++                final available = mgr.discoveredDevices;
++                // La TV peut être mémorisée avant le nouveau scan. Sa tuile
++                // reste utilisable pour le premier envoi depuis le lecteur.
++                final devices = <CastDevice>[
++                  if (selected != null && !available.contains(selected)) selected,
++                  ...available,
++                ];
++                final active = mgr.activeTarget ?? (_isGlobalMode ? selected : null);
+                 final bool discovering = mgr.state == CastState.discovering;
+ 
+                 return Column(
+diff --git a/lib/features/player/presentation/play_channel.dart b/lib/features/player/presentation/play_channel.dart
+index 7726cdf..0872385 100644
+--- a/lib/features/player/presentation/play_channel.dart
++++ b/lib/features/player/presentation/play_channel.dart
+@@ -9,20 +9,9 @@
+ //    - Optionnellement, on passe une `overrideUrl` (catch-up)
+ //      qui sera lue au lieu de l'URL live de la chaîne
+ //
+-//  Routing cast (« connecte une fois, chaque tap suit ») :
+-//    Le picker global (bouton Cast dans la top-bar, cf. cast_button.dart)
+-//    permet de MÉMORISER une TV sans envoyer de flux tout de suite
+-//    (CastManager.selectDevice). L'app promet alors explicitement à
+-//    l'utilisateur (toast « Connecté à {TV}. Tape une chaîne pour
+-//    l'envoyer. », cf. castConnectedTapChannel) que le PROCHAIN tap de
+-//    chaîne partira vers cette TV — exactement ce que fait ce helper :
+-//    tant qu'une cible est mémorisée (CastManager.hasTarget), on caste
+-//    au lieu d'ouvrir le lecteur local. Documenté aussi par
+-//    CastManager.hasTarget lui-même (« Utilisé par playChannel() pour
+-//    décider de router le flux vers la TV »).
+-//    Un échec de cast (TV éteinte, réseau) retombe sur la lecture locale
+-//    — jamais d'écran bloqué à cause d'un cast qui rate.
+-//    Pour DÉCONNECTER : bouton Cast → device déjà connecté → déconnecter.
++//  Une TV mémorisée dans le catalogue ne lance aucune diffusion. Le
++//  premier toucher ouvre le lecteur du téléphone. Une fois le Cast engagé
++//  depuis le lecteur, les zaps pilotent le récepteur de la session.
+ //
+ //  Toutes les surfaces (Home, Grid, Favoris, Search, Detail
+ //  sheet, TV Guide) passent par ce helper.
+@@ -61,7 +50,7 @@ Future<void> playChannel(
+   if (!context.mounted || denied()) return;
+ 
+   final CastManager mgr = CastManager.instance;
+-  final CastDevice? target = mgr.selectedDevice;
++  final CastDevice? target = mgr.activeTarget;
+   if (target != null) {
+     final String title = overrideTitle ?? channel.cleanName;
+     try {
+diff --git a/lib/features/player/presentation/video_player_screen.dart b/lib/features/player/presentation/video_player_screen.dart
+index d440832..75181d1 100644
+--- a/lib/features/player/presentation/video_player_screen.dart
++++ b/lib/features/player/presentation/video_player_screen.dart
+@@ -2447,7 +2447,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
+     if (!_screenActive) return;
+     if ((_phoneVideo != null) != _useNativeVideo && _playerOpenedOnce &&
+         _ownsPlayback && !_playbackTerminated && !_userPaused &&
+-        !CastManager.instance.hasTarget) {
++        CastManager.instance.activeTarget == null) {
+       if (widget.overrideUrl != null || !_currentChannel.isLive) {
+         _pauseResumeTarget = _player.state.position;
+         _pauseResumeChannelId = _currentChannel.id;
+diff --git a/lib/features/playlists/data/playlist_repository.dart b/lib/features/playlists/data/playlist_repository.dart
+index 71e9394..7ecdf75 100644
+--- a/lib/features/playlists/data/playlist_repository.dart
++++ b/lib/features/playlists/data/playlist_repository.dart
+@@ -1555,18 +1555,20 @@ class PlaylistRepository {
+         if (channels.isEmpty) {
+           throw Exception(l10nNow.xtreamRefreshNoChannels);
+         }
+-        await db.delete(
+-          'channels',
+-          where: 'playlist_id = ?',
+-          whereArgs: <Object>[playlist.id!],
+-        );
+-        await _insertChannels(channels);
+-        await _updatePlaylistMetrics(
+-          playlist.copyWith(
+-            channelCount: channels.length,
+-            lastSyncedAt: DateTime.now().millisecondsSinceEpoch,
+-          ),
+-        );
++        // Les chaînes et leur compteur représentent la même révision. Une
++        // erreur, même dans la dernière tranche, conserve l'ancienne révision.
++        await db.transaction((tx) async {
++          await _updatePlaylistMetrics(
++            playlist.copyWith(
++              channelCount: channels.length,
++              lastSyncedAt: DateTime.now().millisecondsSinceEpoch,
++            ),
++            executor: tx,
++          );
++          await tx.delete('channels', where: 'playlist_id = ?',
++              whereArgs: <Object>[playlist.id!]);
++          await _insertChannels(channels, executor: tx);
++        });
+         await _emitCurrentState();
+         // PONT EPG : mêmes alias qu'à l'ajout (le refresh re-télécharge
+         // get_live_streams → correspondances à jour avant la sync XMLTV).
+@@ -1724,10 +1726,11 @@ class PlaylistRepository {
+         .recordMemoryBreadcrumbWithCounts('sqlite.insert.done', channels: channels.length);
+   }
+ 
+-  Future<void> _updatePlaylistMetrics(Playlist playlist) async {
++  Future<void> _updatePlaylistMetrics(Playlist playlist,
++      {DatabaseExecutor? executor}) async {
+     if (playlist.id == null) return;
+-    final Database db = await PlaylistDatabase.instance.database;
+-    final int count = await db.update(
++    final writer = executor ?? await PlaylistDatabase.instance.database;
++    final int count = await writer.update(
+       'playlists',
+       <String, Object?>{
+         'last_synced_at': playlist.lastSyncedAt,
+diff --git a/lib/l10n/app_ar.arb b/lib/l10n/app_ar.arb
+index d581b76..e47a584 100644
+--- a/lib/l10n/app_ar.arb
++++ b/lib/l10n/app_ar.arb
+@@ -267,7 +267,7 @@
+   "tracksNoSubtitles": "لا توجد ترجمات. نصيحة: في بعض عمليات البث تكون مضمّنة لكن تُكتشف متأخرًا.",
+   "castToDevice": "بثّ إلى {device}",
+   "castFailedLocal": "فشل البث — التشغيل محليًا. ({error})",
+-  "castConnectedTapChannel": "متصل بـ {device}. اضغط على قناة لإرسالها.",
++  "castConnectedTapChannel": "تم اختيار {device}. اضغط على زر البث في المشغّل للمشاهدة على التلفزيون.",
+   "castSendingTo": "جارٍ الإرسال إلى {device}",
+   "castFailedRetry": "فشل البث. حاول مرة أخرى.",
+   "castSessionStopped": "تم إيقاف جلسة البث",
+diff --git a/lib/l10n/app_da.arb b/lib/l10n/app_da.arb
+index 2bbc066..245d694 100644
+--- a/lib/l10n/app_da.arb
++++ b/lib/l10n/app_da.arb
+@@ -267,7 +267,7 @@
+   "tracksNoSubtitles": "Ingen undertekster. Tip: i nogle streams er de indlejret, men opdages sent.",
+   "castToDevice": "Cast til {device}",
+   "castFailedLocal": "Cast mislykkedes — afspiller lokalt. ({error})",
+-  "castConnectedTapChannel": "Forbundet til {device}. Tryk på en kanal for at sende den.",
++  "castConnectedTapChannel": "{device} er valgt. Tryk på Cast i afspilleren for at se med på tv.",
+   "castSendingTo": "Sender til {device}",
+   "castFailedRetry": "Cast mislykkedes. Prøv igen.",
+   "castSessionStopped": "Cast-session stoppet",
+diff --git a/lib/l10n/app_en.arb b/lib/l10n/app_en.arb
+index 6a52453..95eb2bf 100644
+--- a/lib/l10n/app_en.arb
++++ b/lib/l10n/app_en.arb
+@@ -273,7 +273,7 @@
+   "tracksNoSubtitles": "No subtitles. Tip: on some streams they're embedded but detected late.",
+   "castToDevice": "Cast to {device}",
+   "castFailedLocal": "Cast failed — playing locally. ({error})",
+-  "castConnectedTapChannel": "Connected to {device}. Tap a channel to send it.",
++  "castConnectedTapChannel": "{device} selected. Tap Cast in the player to watch on TV.",
+   "castSendingTo": "Sending to {device}",
+   "castFailedRetry": "Cast failed. Try again.",
+   "castSessionStopped": "Cast session stopped",
+diff --git a/lib/l10n/app_es.arb b/lib/l10n/app_es.arb
+index 81d50e6..4671e36 100644
+--- a/lib/l10n/app_es.arb
++++ b/lib/l10n/app_es.arb
+@@ -267,7 +267,7 @@
+   "tracksNoSubtitles": "Sin subtítulos. Consejo: en algunos flujos están incrustados pero se detectan tarde.",
+   "castToDevice": "Transmitir a {device}",
+   "castFailedLocal": "No se pudo transmitir — reproduciendo en local. ({error})",
+-  "castConnectedTapChannel": "Conectado a {device}. Toca un canal para enviarlo.",
++  "castConnectedTapChannel": "{device} seleccionado. Toca el botón Cast del reproductor para ver el vídeo en la TV.",
+   "castSendingTo": "Enviando a {device}",
+   "castFailedRetry": "La transmisión falló. Inténtalo de nuevo.",
+   "castSessionStopped": "Sesión de transmisión detenida",
+diff --git a/lib/l10n/app_fr.arb b/lib/l10n/app_fr.arb
+index 710382a..5eb52f7 100644
+--- a/lib/l10n/app_fr.arb
++++ b/lib/l10n/app_fr.arb
+@@ -747,7 +747,7 @@
+       }
+     }
+   },
+-  "castConnectedTapChannel": "Connecté à {device}. Tape une chaîne pour l'envoyer.",
++  "castConnectedTapChannel": "{device} sélectionné. Touchez Cast dans le lecteur pour diffuser sur la TV.",
+   "@castConnectedTapChannel": {
+     "description": "Texte UI : castConnectedTapChannel",
+     "placeholders": {
+diff --git a/lib/l10n/app_nb.arb b/lib/l10n/app_nb.arb
+index 58eeb2a..363143c 100644
+--- a/lib/l10n/app_nb.arb
++++ b/lib/l10n/app_nb.arb
+@@ -267,7 +267,7 @@
+   "tracksNoSubtitles": "Ingen undertekster. Tips: i noen strømmer er de innebygd, men oppdages sent.",
+   "castToDevice": "Cast til {device}",
+   "castFailedLocal": "Cast mislyktes — spiller lokalt. ({error})",
+-  "castConnectedTapChannel": "Koblet til {device}. Trykk på en kanal for å sende den.",
++  "castConnectedTapChannel": "{device} er valgt. Trykk på Cast i spilleren for å se på TV.",
+   "castSendingTo": "Sender til {device}",
+   "castFailedRetry": "Cast mislyktes. Prøv igjen.",
+   "castSessionStopped": "Cast-økt stoppet",
+diff --git a/lib/l10n/app_sv.arb b/lib/l10n/app_sv.arb
+index 65ea0a6..9f9f526 100644
+--- a/lib/l10n/app_sv.arb
++++ b/lib/l10n/app_sv.arb
+@@ -267,7 +267,7 @@
+   "tracksNoSubtitles": "Inga undertexter. Tips: i vissa strömmar är de inbäddade men upptäcks sent.",
+   "castToDevice": "Casta till {device}",
+   "castFailedLocal": "Cast misslyckades — spelar lokalt. ({error})",
+-  "castConnectedTapChannel": "Ansluten till {device}. Tryck på en kanal för att skicka den.",
++  "castConnectedTapChannel": "{device} har valts. Tryck på Cast i spelaren för att visa på tv:n.",
+   "castSendingTo": "Skickar till {device}",
+   "castFailedRetry": "Cast misslyckades. Försök igen.",
+   "castSessionStopped": "Cast-sessionen stoppad",
+diff --git a/lib/l10n/app_sw.arb b/lib/l10n/app_sw.arb
+index eb35c66..5a89995 100644
+--- a/lib/l10n/app_sw.arb
++++ b/lib/l10n/app_sw.arb
+@@ -267,7 +267,7 @@
+   "tracksNoSubtitles": "Hakuna manukuu. Kidokezo: katika baadhi ya mitiririko yamejengwa ndani lakini hugunduliwa kwa kuchelewa.",
+   "castToDevice": "Tangaza kwa {device}",
+   "castFailedLocal": "Utangazaji umeshindwa — inacheza papo hapo. ({error})",
+-  "castConnectedTapChannel": "Imeunganishwa na {device}. Gusa chaneli ili kuituma.",
++  "castConnectedTapChannel": "Umechagua {device}. Gusa kitufe cha Cast kwenye kichezaji ili kutazama kwenye TV.",
+   "castSendingTo": "Inatuma kwa {device}",
+   "castFailedRetry": "Utangazaji umeshindwa. Jaribu tena.",
+   "castSessionStopped": "Kipindi cha utangazaji kimesimamishwa",
+diff --git a/test/features/player/remembered_cast_route_test.dart b/test/features/player/remembered_cast_route_test.dart
+new file mode 100644
+index 0000000..7987113
+--- /dev/null
++++ b/test/features/player/remembered_cast_route_test.dart
+@@ -0,0 +1,88 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++import 'package:tv_king/core/flavor/flavor.dart';
++import 'package:tv_king/features/cast/data/cast_manager.dart';
++import 'package:tv_king/features/cast/domain/cast_device.dart';
++import 'package:tv_king/features/channels/data/recently_watched_repository.dart';
++import 'package:tv_king/features/channels/domain/channel.dart';
++import 'package:tv_king/features/player/presentation/play_channel.dart';
++import 'package:tv_king/features/player/presentation/video_player_screen.dart';
++import 'package:tv_king/features/playlists/data/playlist_database.dart';
++
++class _PushObserver extends NavigatorObserver {
++  final routes = <Route<dynamic>>[];
++
++  @override
++  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
++    routes.add(route);
++  }
++}
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  sqfliteFfiInit();
++  FlavorConfig.setCurrent(FlavorConfig.sevenMotion);
++  late Database db;
++  setUpAll(() async {
++    db = await databaseFactoryFfiNoIsolate.openDatabase(inMemoryDatabasePath);
++    await PlaylistDatabase.instance.debugCreate(db);
++    PlaylistDatabase.instance.debugUseDatabase(db);
++    await RecentlyWatchedRepository.instance.initialize();
++  });
++  tearDownAll(() async {
++    PlaylistDatabase.instance.debugUseDatabase(null);
++    await db.close();
++  });
++
++  for (final kind in [CastDeviceKind.chromecast, CastDeviceKind.dlna]) {
++    testWidgets(
++        'une cible $kind simplement mémorisée laisse le premier toucher sur le téléphone',
++        (tester) async {
++      const connectivity =
++          MethodChannel('dev.fluttercommunity.plus/connectivity');
++      tester.binding.defaultBinaryMessenger
++          .setMockMethodCallHandler(connectivity, (_) async => ['wifi']);
++      addTearDown(() => tester.binding.defaultBinaryMessenger
++          .setMockMethodCallHandler(connectivity, null));
++      final manager = CastManager.instance;
++      manager.selectDevice(CastDevice(
++        id: 'lab',
++        name: 'TV LAB',
++        kind: kind,
++        host: '127.0.0.1',
++        port: 9999,
++        controlUrl: 'http://127.0.0.1:9999/lab',
++      ));
++      addTearDown(manager.clearTarget);
++      final observer = _PushObserver();
++      late BuildContext pageContext;
++      await tester.pumpWidget(MaterialApp(
++          navigatorObservers: [observer],
++          home: Builder(
++            builder: (context) {
++              pageContext = context;
++              return const SizedBox();
++            },
++          )));
++      const channel = Channel(
++          id: 'lab',
++          name: 'LAB',
++          category: 'Test',
++          streamUrl: 'http://127.0.0.1/lab.ts',
++          isLive: true);
++      unawaited(playChannel(pageContext, channel));
++      // Laisse la garde réseau aboutir sans instancier le décodeur Flutter.
++      await tester.idle();
++      expect(observer.routes, hasLength(2));
++      final route = observer.routes.last as MaterialPageRoute<void>;
++      final screen = route.builder(pageContext) as VideoPlayerScreen;
++      expect(screen.channel.id, channel.id);
++      expect(manager.state, CastState.idle);
++      Navigator.of(pageContext).removeRoute(route);
++    });
++  }
++}
+diff --git a/test/features/playlists/xtream_atomic_refresh_test.dart b/test/features/playlists/xtream_atomic_refresh_test.dart
+new file mode 100644
+index 0000000..ac47149
+--- /dev/null
++++ b/test/features/playlists/xtream_atomic_refresh_test.dart
+@@ -0,0 +1,95 @@
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:flutter_test/flutter_test.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++import 'package:tv_king/core/flavor/flavor.dart';
++import 'package:tv_king/features/playlists/data/playlist_database.dart';
++import 'package:tv_king/features/playlists/data/playlist_repository.dart';
++import 'package:tv_king/features/playlists/domain/playlist.dart';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  sqfliteFfiInit();
++  FlavorConfig.setCurrent(FlavorConfig.sevenMotion);
++
++  test(
++      'un échec en seconde tranche Xtream conserve le catalogue et permet une nouvelle tentative',
++      () async {
++    SharedPreferences.setMockInitialValues(<String, Object>{});
++    final previousOverrides = HttpOverrides.current;
++    HttpOverrides.global = null;
++    addTearDown(() => HttpOverrides.global = previousOverrides);
++    final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
++    await PlaylistDatabase.instance.debugCreate(db);
++    PlaylistDatabase.instance.debugUseDatabase(db);
++    addTearDown(() async {
++      PlaylistDatabase.instance.debugUseDatabase(null);
++      await db.close();
++    });
++
++    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
++    addTearDown(() => server.close(force: true));
++    server.listen((request) async {
++      final action = request.uri.queryParameters['action'];
++      final Object response = switch (action) {
++        null => {
++            'user_info': {'auth': 1, 'status': 'Active'}
++          },
++        'get_live_categories' => [
++            {'category_id': '1', 'category_name': 'Test'}
++          ],
++        'get_live_streams' => [
++            for (var i = 1; i <= 1200; i++)
++              {'stream_id': i, 'name': 'Canal $i', 'category_id': '1'},
++          ],
++        _ => throw StateError('Requête inattendue'),
++      };
++      request.response.headers.contentType = ContentType.json;
++      request.response.write(jsonEncode(response));
++      await request.response.close();
++    });
++
++    final playlist = Playlist(
++      id: 1,
++      type: PlaylistType.xtream,
++      name: 'LAB',
++      createdAt: 1,
++      lastSyncedAt: 2,
++      channelCount: 1,
++      isActive: true,
++      xtreamServer: 'http://127.0.0.1:${server.port}',
++      xtreamUsername: 'fixture',
++      xtreamPassword: 'fixture',
++    );
++    await db.insert('playlists', playlist.toMap());
++    await db.insert('channels', {
++      'playlist_id': 1,
++      'external_id': 'p1:ancien',
++      'name': 'Ancien',
++      'stream_url': 'http://127.0.0.1/ancien',
++    });
++    final oldChannels = await db.query('channels');
++    final oldPlaylist = await db.query('playlists');
++    await db.execute(
++      "CREATE TEMP TRIGGER reject_refresh BEFORE INSERT ON channels "
++      "WHEN NEW.name = 'Canal 1001' BEGIN SELECT RAISE(ABORT,'échec simulé'); END",
++    );
++    final repo = PlaylistRepository.instance;
++    await expectLater(
++        repo.refreshPlaylist(playlist), throwsA(isA<DatabaseException>()));
++    final rows = await db.query('channels', where: 'playlist_id = 1');
++    expect(rows.length, oldChannels.length,
++        reason:
++            'Une première tranche de la nouvelle révision a été validée seule.');
++    expect(rows, oldChannels);
++    expect(await db.query('playlists'), oldPlaylist);
++    await db.execute('DROP TRIGGER reject_refresh');
++    expect(await repo.refreshPlaylist(playlist), isTrue);
++    expect((await db.query('playlists')).single['channel_count'], 1200);
++    expect(
++        (await db.rawQuery('SELECT COUNT(*) AS n FROM channels')).single['n'],
++        1200);
++  });
++}

@@ -1,0 +1,14 @@
+// Resolve the existing Maven coordinates through Google's Maven Central mirror.
+gradle.beforeSettings { settings ->
+    settings.pluginManagement.repositories {
+        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+        google()
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+gradle.beforeProject { project ->
+    project.buildscript.repositories {
+        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+    }
+}

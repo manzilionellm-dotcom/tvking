@@ -1,0 +1,113 @@
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -614,10 +614,6 @@
+ }
+ 
+ class _AppEntryState extends State<_AppEntry> with WidgetsBindingObserver {
+-  // Onboarding/DevicePicker retires du flow (cf. build). On garde le
+-  // flag `_onboardingDone` pour ne pas re-evaluer en boucle et pour
+-  // qu'on puisse restaurer le flow sans refactor si on change d'avis.
+-  bool? _onboardingDone;
+   // Verrouillage biométrique : null = pas encore chargé, true/false = état
+   // du réglage `security.lock_on_open`. Tant que `_unlocked` est false ET
+   // que le lock est activé, on affiche `LockScreen` au lieu de l'app.
+@@ -763,15 +759,13 @@
+       (_) => _maybeCheckUpdate(),
+     );
+     _resolveAd();
+-    OnboardingState.instance.hasCompleted().then((bool done) {
+-      if (mounted) {
+-        setState(() {
+-          _onboardingDone = done;
+-          // DevicePicker retire — la decision se fait via DeviceClass.auto
+-          // (taille d'ecran). Plus de drapeau `_devicePicked`.
+-        });
++    // L'ancien tutoriel a été retiré. Son marqueur reste compatible avec les
++    // installations existantes sans retenir l'accueil ni les verrous de sécurité.
++    unawaited(BootDiagnostics.step('onboardingMarker', () async {
++      if (!await OnboardingState.instance.hasCompleted()) {
++        await OnboardingState.instance.markCompleted();
+       }
+-    });
++    }));
+ 
+     // Verrouillage à l'ouverture = OPT-IN (désactivé par défaut). Sur une
+     // install fraîche, l'app s'ouvre SANS empreinte ni code — aucune
+@@ -836,9 +830,7 @@
+   @override
+   Widget build(BuildContext context) {
+     // Splash tant qu'on n'a pas chargé les flags persistés.
+-    if (_onboardingDone == null ||
+-        _lockEnabled == null ||
+-        _ageGateConfirmed == null) {
++    if (_lockEnabled == null || _ageGateConfirmed == null) {
+       return const _Splash();
+     }
+ 
+@@ -896,30 +888,6 @@
+       }
+       // Box sans capteur ni PIN système : on n'affiche rien (un LockScreen
+       // y serait une impasse sans clavier tactile pratique).
+-    }
+-
+-    // 1) DevicePicker + 2) Onboarding : SUPPRIMES (decision produit
+-    //    2026-06-01). L'utilisateur entre directement dans l'app, pas
+-    //    de demo / tuto / choix de classe d'appareil au 1er lancement.
+-    //
+-    //    - DeviceClass reste en mode `auto` (DeviceClassRepository
+-    //      defaut) : l'app detecte au runtime via la taille d'ecran.
+-    //    - OnboardingState est marquee completed silencieusement la
+-    //      1ere fois pour ne PAS replonger l'user dans le tuto si on
+-    //      change d'avis et qu'on remet l'ecran un jour.
+-    //
+-    //    L'utilisateur qui n'a pas de playlist arrive directement sur
+-    //    le home avec un etat vide + bouton "Ajouter une playlist"
+-    //    (deja present dans Reglages > Playlists). C'est plus direct
+-    //    qu'un onboarding qui lui explique ce qu'il sait deja
+-    //    (il a installe une app IPTV, il sait qu'il faut une source).
+-    if (_onboardingDone == false) {
+-      // One-shot : marque completed pour ne pas re-evaluer cette
+-      // branche aux prochains setState et eviter le flash UI. Pas
+-      // d'attente du Future (best-effort cote persistance).
+-      _onboardingDone = true;
+-      // ignore: discarded_futures
+-      OnboardingState.instance.markCompleted();
+     }
+ 
+     // 3) Gate de monétisation — l'admin peut geler / bannir un
+--- a/lib/features/onboarding/data/onboarding_state.dart
++++ b/lib/features/onboarding/data/onboarding_state.dart
+@@ -16,7 +16,8 @@
+ 
+   Future<bool> hasCompleted() async {
+     final SharedPreferences prefs = await SharedPreferences.getInstance();
+-    return prefs.getBool(_kKey) ?? false;
++    // Une valeur ancienne ou illisible concerne uniquement le tutoriel retiré.
++    return prefs.get(_kKey) == true;
+   }
+ 
+   Future<void> markCompleted() async {
+--- /dev/null
++++ b/test/free_play/onboarding_pref_upgrade_test.dart
+@@ -0,0 +1,21 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:tv_king/features/onboarding/data/onboarding_state.dart';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  test('un marqueur de bienvenue illisible ne bloque pas une mise à jour', () async {
++    SharedPreferences.setMockInitialValues(<String, Object>{
++      'onboarding.completed.v1': 'valeur non booléenne',
++      'security.lock_on_open': true,
++      'fixture.favorite': 'A',
++    });
++    final state = OnboardingState.instance;
++    if (!await state.hasCompleted()) await state.markCompleted();
++    final prefs = await SharedPreferences.getInstance();
++    expect(prefs.getBool('onboarding.completed.v1'), true);
++    expect(prefs.getBool('security.lock_on_open'), true);
++    expect(prefs.getString('fixture.favorite'), 'A');
++  });
++}
