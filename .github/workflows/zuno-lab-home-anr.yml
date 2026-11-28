@@ -1,0 +1,54 @@
+name: ZUNO LAB — diagnostic du retour HOME sur TV
+on:
+  workflow_dispatch:
+  push:
+    branches: ['lab/zuno-119-qualification-20261128']
+    paths:
+      - '.github/workflows/zuno-lab-home-anr.yml'
+      - 'android-app/ci/zuno_lab/home_anr/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  home:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    env:
+      LAB_PACKAGE: com.sevenmotion.tv.seven_tv.lab
+      APK_DIGEST: ccd4190cac7576bcf8098fc3710670f6e47fa7d5b7372f21d1cb81683f773c92
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46166695527
+          name: zuno-lab-f7b26a034296448b45d3c07b1a4b651058563610
+          path: apk
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Reproduire le premier HOME et recueillir la cause Android
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -m unittest discover -s android-app/ci/zuno_lab/home_anr
+          echo "$APK_DIGEST  apk/ZUNO-LAB.apk" | sha256sum -c -
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libpulse0 tesseract-ocr python3-pil
+          source android-app/ci/zuno_lab/boot_lab.sh 'system-images;android-36;android-tv;x86_64' "$PWD/qa/device"
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          adb install -g apk/ZUNO-LAB.apk
+          apk_path=$(adb shell pm path "$LAB_PACKAGE" | tr -d '\r' | sed -n 's/^package://p')
+          adb shell sha256sum "$apk_path" | awk '{print $1}' > qa/installed.before
+          test "$(cat qa/installed.before)" = "$APK_DIGEST"
+          python3 android-app/ci/zuno_lab/visible_launch.py qa/visible
+          python3 android-app/ci/zuno_lab/home_anr/observe.py apk/ZUNO-LAB.apk qa/home
+          adb shell sha256sum "$apk_path" | awk '{print $1}' > qa/installed.after
+          cmp qa/installed.before qa/installed.after
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: diagnostic-home-tv
+          path: qa/
+          retention-days: 14
+          if-no-files-found: error
