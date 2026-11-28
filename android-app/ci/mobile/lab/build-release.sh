@@ -7,8 +7,8 @@ recipe="$recipe_root/android-app/ci/mobile"
 runner_scripts="$GITHUB_WORKSPACE/candidate-recipe/android-app/ci/mobile/lab"
 delivered="$GITHUB_WORKSPACE/delivered"
 case "$variant" in
-    baseline) expected_sha=$BASE_RECIPE; version=0.4.4-lab-base; version_code=1795900014 ;;
-    candidate) expected_sha=$GITHUB_SHA; version=0.4.10-lab; version_code=1795900015 ;;
+    baseline) expected_sha=$BASE_RECIPE; version=0.4.4-lab-base; version_code=1795900016 ;;
+    candidate) expected_sha=$GITHUB_SHA; version=0.4.11-lab; version_code=1795900017 ;;
     *) exit 2 ;;
 esac
 test "$(git -C "$recipe_root" rev-parse HEAD)" = "$expected_sha"

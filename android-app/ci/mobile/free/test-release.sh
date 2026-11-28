@@ -33,9 +33,34 @@ flutter test --no-pub --reporter expanded --dart-define=PLAY_BUILD=true \
   test/features/recordings/data/recording_codec_test.dart \
   test/features/recordings/data/recording_safety_test.dart \
   test/features/player/remembered_cast_route_test.dart \
+  test/features/player/live_channel_threshold_test.dart \
+  test/features/player/live_channel_navigation_test.dart \
   test/features/player/live_channel_swipe_test.dart \
   test/features/player/phone_surface_handoff_test.dart \
   test/features/player/phone_video_test.dart \
   test/features/player/playback_transition_integration_test.dart \
   test/features/player/playback_transition_test.dart \
   test/features/player/upstream_placeholder_test.dart
+
+# The screen under test uses its real event listener and build tree. The test
+# bootstrap is isolated to this subshell and its changes must not reach the APK.
+(
+  fixture_dir=$(cd "$(dirname "$0")" && pwd)
+  player=lib/features/player/presentation/video_player_screen.dart
+  test_path=test/features/player/rendered_frame_mask_test.dart
+  test ! -e "$test_path"
+  backup=$(mktemp)
+  cp "$player" "$backup"
+  original_sum=$(sha256sum "$player")
+  restore_frame_source() {
+    cp "$backup" "$player"
+    rm -f "$backup" "$test_path"
+  }
+  trap restore_frame_source EXIT
+  cp "$fixture_dir/rendered_frame_mask_test.dart" "$test_path"
+  python3 "$fixture_dir/prepare-frame-observer-test.py" "$player"
+  flutter test --no-pub --reporter expanded --dart-define=PLAY_BUILD=true --dart-define=STANDALONE_FRAME_OBSERVER=true "$test_path"
+  restore_frame_source
+  trap - EXIT
+  test "$(sha256sum "$player")" = "$original_sum"
+)

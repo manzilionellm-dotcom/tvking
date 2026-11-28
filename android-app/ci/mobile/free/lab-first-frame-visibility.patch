@@ -1,0 +1,11 @@
+--- a/lib/features/player/presentation/video_player_screen.dart
++++ b/lib/features/player/presentation/video_player_screen.dart
+@@ -2936,7 +2936,7 @@
+     }
+     _sawFrame = true;
+     if (_playedChannelId != _currentChannel.id) {
+-      _playedChannelId = _currentChannel.id;
++      setState(() => _playedChannelId = _currentChannel.id);
+       unawaited(_warmFeed());
+ 
+       // Lecture saine → on réarme les gardes anti-boucle du fallback : un
