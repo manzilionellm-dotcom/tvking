@@ -189,12 +189,13 @@ class Fixture:
                     self.send_response(status); self.send_header("Content-Type", kind)
                     self.send_header("Content-Length", len(data)); self.end_headers()
                     headers_sent=time.monotonic()
+                    body_complete = True
                     try:
                         if send_body: self.wfile.write(data)
                     except (BrokenPipeError, ConnectionResetError):
-                        return
+                        body_complete = False
                     # Catalogue fixture identifiers only. Never retain raw query strings.
-                    event_meta={'method':'GET' if send_body else 'HEAD'}
+                    event_meta={'method':'GET' if send_body else 'HEAD','body_completed':body_complete}
                     if entry is not None:event_meta['lab_entry']=entry
                     if resource:event_meta.update(resource=resource,session=ticket,sequence=sequence)
                     if name=="logo":

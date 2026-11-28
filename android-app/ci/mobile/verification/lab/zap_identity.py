@@ -27,13 +27,13 @@ def network_observation(events,first,last,end,expected,released=None):
     after=[e for e in media if e['t']>=(last if released is None else released)]
     exact=[e for e in media if e['lab_entry']==expected and e['t']>=last]
     request=min(exact,key=lambda e:e['t'],default=None)
-    response=min(exact,key=lambda e:e['end'],default=None)
+    response=min((e for e in exact if e.get('body_completed',True)),key=lambda e:e['end'],default=None)
     headers=min((e['headers_sent'] for e in exact if 'headers_sent' in e),default=None)
-    body=[e for e in after if e.get('resource')=='segment']
+    body=[e for e in after if e.get('resource')=='segment' and e.get('body_completed',True)]
     body.sort(key=lambda e:e['end'])
     tickets={}
     for e in media:
-        if e.get('resource')!='segment' or not e.get('session'):continue
+        if e.get('resource')!='segment' or not e.get('session') or not e.get('body_completed',True):continue
         k=(e['lab_entry'],e['session'])
         tickets.setdefault(k,[]).append(e)
     overlap=[]

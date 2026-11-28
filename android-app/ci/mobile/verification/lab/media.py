@@ -20,6 +20,7 @@ from PIL import Image
 
 from audio_probe import AudioProbe
 from native_capture import AndroidCapture, MissingCapture
+from frame_motion import forward
 from zap_identity import plans,network_observation
 from process_exit import guest_exit
 from labui import open_fixture_group,hit_visible,clear_playback_intros,choose,set_field,fields, enter, postpone_optimizer, permit_cellular
@@ -39,7 +40,8 @@ def emit(task, **values):
         output.write(json.dumps({"task": task, "host_s": now(), **values})+"\n")
 
 
-display=AndroidCapture(emit)
+from emulator_display import EmulatorDisplay
+display=EmulatorDisplay(emit)
 ready_pid=None
 
 def screenshot():
@@ -88,7 +90,14 @@ def import_list(count):
         from seeded_video import create_and_open
         try:return create_and_open(count,swipe,emit)
         except (TimeoutError,RuntimeError,ET.ParseError) as exc:
-            emit("fixture-setup-retry",count=count,method="normal-source-form",failed_method="seeded-empty-database",reason=type(exc).__name__)
+            emit("fixture-setup-retry",count=count,method="reopen-existing-fixture",failed_method="seeded-empty-database",reason=type(exc).__name__)
+            for retry in range(2):
+                adb("shell","am","force-stop",PACKAGE);launch()
+                try:
+                    row=open_fixture_group("LABGROUP000",r"LAB00000A")
+                    emit("controlled-source",count=count,selectable=True,mode="previously seeded, reopened Android category")
+                    return row
+                except (TimeoutError,RuntimeError,ET.ParseError,subprocess.SubprocessError):pass
             reset()
     from extended_ui import source_form
     t=now()
@@ -114,7 +123,7 @@ def import_list(count):
 
 
 def optical(expected, t, timeout=7):
-    previous=None; first=None; samples=0; wrong=0; unclassified=0; black=0; last_wrong_ms=None; seen=[]
+    previous=None; previous_at=None; first=None; samples=0; wrong=0; unclassified=0; black=0; last_wrong_ms=None; seen=[]
     capture_missing=0
     while now()-t<timeout:
         try:
@@ -132,18 +141,18 @@ def optical(expected, t, timeout=7):
         if marker[0] != expected:
             wrong+=1;last_wrong_ms=round(1000*(taken-t)); previous=None; continue
         if first is None: first=taken
-        if previous is not None and marker[1]!=previous[1]:
+        if previous is not None and previous_at is not None and forward(previous,marker,taken-previous_at):
             return dict(ok=True, capture_missing=capture_missing,near_black_centre_samples=black,last_wrong_observation_ms=last_wrong_ms, first_correct_ms=round(1000*(first-t)), advancing_ms=round(1000*(taken-t)),
-                        first_frame=previous[1],second_frame=marker[1],samples=samples,
+                        first_frame=previous[1],second_frame=marker[1],forward_frames=(marker[1]-previous[1])%256,frame_pair_observation_ms=round(1000*(taken-previous_at)),samples=samples,
                         wrong_samples=wrong,unclassified_samples=unclassified)
-        previous=marker
+        previous=marker;previous_at=taken
     return dict(ok=False, capture_missing=capture_missing,near_black_centre_samples=black,last_wrong_observation_ms=last_wrong_ms, first_correct_ms=round(1000*(first-t)) if first else None, advancing_ms=None,
                 samples=samples,wrong_samples=wrong,unclassified_samples=unclassified,last_channel=seen[-1] if seen else None)
 
 
 def open_first():
     global start_index,ready_pid
-    target=import_list(2 if sys.argv[3]=="zap" else 8)
+    target=import_list(2 if sys.argv[3] in ("zap","input-comparison") else 8)
     ready_pid=safe_observation(lambda:adb("shell","pidof",PACKAGE,timeout=4))
     match=re.search(r'\bLAB(\d{5})A\b',caption(target),re.I)
     if not match:raise RuntimeError("controlled channel identity absent from selected row")
@@ -160,6 +169,7 @@ def open_first():
             start=now();clear_playback_intros(1)
     emit("cellular-dialog",shown=allowed)
     obs=optical("A",start,42); emit("first-live",**obs,engine=safe_observation(engine),tone_at_output=safe_observation(lambda:sound.first("A",start)))
+    if obs["ok"]:display.cross_check(witness)
     if not obs["ok"]:
         # Retry the same selection only if a fresh tree still contains that exact button.
         candidates=[n for n in safe_observation(tree,ET.Element("hierarchy")).iter("node") if n.get("package")==PACKAGE and n.get("clickable")=="true" and
@@ -175,8 +185,21 @@ def open_first():
                     moving=True;break
                 previous=mark
             emit("first-live-recorded-display",moving=moving,**result)
-            if not moving:raise RuntimeError("first channel has no verified moving picture")
+            if not moving:
+                consumed=[e for e in fixture.events if not e['independent'] and e.get('source')=='A' and e.get('resource')=='segment' and e['status']==200]
+                # Preserve an unverified initial opening. Continue the UI trial only after
+                # the fixture confirms that the process actually requested the selected A.
+                observed_engine=safe_observation(engine)
+                emit("initial-display-unverified",consumed_A=len(consumed),engine=observed_engine,process=state(),windows=safe_observation(forensic_state,{}))
+                if sys.argv[3] not in ("zap","input-comparison") or not consumed or not observed_engine:
+                    raise RuntimeError("first channel has no verified moving picture")
 
+
+def open_for_input():
+    for attempt in range(1,4):
+        if run_task("initial-video-input-"+str(attempt),open_first):return
+        emit("input-setup-retry",attempt=attempt,remaining=3-attempt)
+    raise RuntimeError("three initial video openings failed for input measurement")
 
 def final_player_entry():
     root=tree()
@@ -193,7 +216,7 @@ def settle(expected,duration=2.5):
         time.sleep(.12)
     markers=[v['mark'] for v in samples]
     passed=bool(not missing and len(markers)>=2 and all(m and m[0]==expected for m in markers)
-                and len({m[1] for m in markers if m})>=2)
+                and any(forward(a['mark'],b['mark'],(b['t_ms']-a['t_ms'])/1000) for a,b in zip(samples,samples[1:])))
     return dict(ok=passed,window_ms=round((now()-start)*1000),samples=samples,capture_missing=missing)
 
 def zap_trials():
@@ -207,24 +230,32 @@ def zap_trials():
             rows=[]
             for i in range(n):
                 # The only two rows are A=0 and B=1. All five intentional gestures alternate between them.
+                pre=safe_observation(screenshot)
+                premark=witness(pre) if pre is not None else None
+                if pre is not None:dims=pre.size
+                if premark:index="AB".index(premark[0])
                 moves=plans(batch,index);events=[]
                 first=now();start_id=len(fixture.events)
                 for step,(direction,next_index) in enumerate(moves):
-                    stamp=now();swipe(direction,dims,125 if batch=="burst" else 185);released=now()
-                    events.append(dict(request=next_index,start_ms=round((stamp-first)*1000),release_ms=round((released-first)*1000)))
+                    w,h=dims;high,low=.86,.13
+                    a,b=(high,low) if direction==1 else (low,high)
+                    coords=[round(w*.42),round(h*a),round(w*.42),round(h*b)]
+                    stamp=now();adb("shell","input","touchscreen","swipe",*map(str,coords),"165" if batch=="burst" else "240");released=now()
+                    events.append(dict(request=next_index,coordinates=coords,start_ms=round((stamp-first)*1000),release_ms=round((released-first)*1000)))
                     index=next_index
                     if batch=="burst" and step+1<len(moves):time.sleep(.10)
                 target="AB"[index]
-                obs=optical(target,stamp,7)
+                obs=optical(target,stamp,20)
                 optical_ok=obs['ok']
                 stable=settle(target) if batch=="burst" else None
                 overlay=safe_observation(final_player_entry) if batch=="burst" else None
                 net=network_observation(fixture.events[start_id:],first,stamp,now(),index,released)
-                obs.update(orientation=orientation,screen=dims,mode=batch,number=i+1,target=target,target_entry=index,
-                           requests=events,unique_optical_programmes=2,first_motion_verified=optical_ok,settling=stable,
+                obs.update(capture=display.status(),orientation=orientation,screen=dims,mode=batch,number=i+1,target=target,target_entry=index,
+                           requests=events,unique_optical_programmes=2,first_motion_verified=optical_ok,settling=stable,pre_gesture_letter=premark[0] if premark else None,pre_gesture_counter=premark[1] if premark else None,
                            final_overlay_entry=overlay,**net,
                            first_sound_ms=sound.first(target,stamp),audio_method="two successive 20 ms windows at the emulator output")
-                obs['ok']=bool(optical_ok and (stable is None or stable['ok']) and (overlay is None or overlay==index))
+                exact_after_release=(overlay==index or net['latest_segment_entry']==index and net['exact_entry_confirmed_after_last'])
+                obs['ok']=bool(premark and premark[0]!=target and optical_ok and (stable is None or stable['ok'] and exact_after_release) and (overlay is None or overlay==index))
                 emit("zap",**obs); rows.append(obs)
                 if batch=="spaced":time.sleep(.55)
             vals=sorted(x["advancing_ms"] for x in rows if x["ok"])
@@ -345,6 +376,8 @@ def state():
 
 
 def endurance():
+    import datetime
+    from soak_details import snapshot as extra
     probes=[]; stop=threading.Event()
     worker=threading.Thread(target=independent,args=(stop,probes),daemon=True); worker.start()
     try:
@@ -356,7 +389,7 @@ def endurance():
                 emit("soak-open-failure",attempt=setup,error=type(exc).__name__,exit_evidence=evidence,
                      independent=probes[-1] if probes else None,ui=safe_observation(snapshot,[]),**state())
                 if setup==3 or evidence.get('java') and evidence['java'].get('exception_classes'):raise
-        start=prior=now(); capture_failures=0; first_missing=None; longest_capture_outage=0; emit("soak-start",required_seconds=5400,first_channel="A",independent_probe_started=worker.is_alive()); last=None; outage=None; longest=0
+        start=prior=now(); capture_failures=0; first_missing=None; longest_capture_outage=0; emit("soak-start",utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),required_seconds=5400,first_channel="A",independent_probe_started=worker.is_alive()); last=None; outage=None; longest=0
         while now()-start<5400:
             try:frame=witness(screenshot())
             except MissingCapture:
@@ -378,6 +411,7 @@ def endurance():
                 outage=prior
                 events=[e for e in fixture.events if not e['independent'] and e["source"] in ("A","B")]
                 process=state()
+                emit("soak-forensics",**extra(adb,PACKAGE,fixture,sound,start,last),independent=probes[-1] if probes else None)
                 emit("freeze-observed",t_since_start_s=round(observed-start,2),last_frame=last,
                      independent=probes[-1] if probes else None,
                      last_source_event={k:events[-1][k] for k in ("status","kind","source","t")} if events else None,
@@ -386,16 +420,25 @@ def endurance():
                     emit("soak-aborted",completed=False,elapsed_s=round(observed-start,2),last_frame=last,
                          independent=probes[-1] if probes else None,exit_evidence=guest_exit(adb,PACKAGE,ready_pid))
                     raise RuntimeError("application process exited during the stable trial")
-            emit("soak-sample",elapsed_s=round(observed-start,2),optical=frame,gap_s=round(gap,2),
+            emit("soak-sample",utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),elapsed_s=round(observed-start,2),optical=frame,gap_s=round(gap,2),
                  independent=probes[-1] if probes else None)
             time.sleep(2.3)
         emit("soak-summary",capture_loss_count=capture_failures,longest_capture_outage_s=round(max(longest_capture_outage,now()-first_missing if first_missing is not None else 0),2),duration_s=round(now()-start,2),longest_observed_gap_s=round(longest,2),
              independent_probes=len(probes),independent_frames=sum(bool(x['optical']) for x in probes))
         for seconds in (5,15,60):
-            fixture.deny_until=now()+seconds
-            time.sleep(seconds); t=now()
+            down=now();fixture.deny_until=down+seconds
+            sample_index=len(fixture.events);during=[]
+            while now()<fixture.deny_until:
+                try:mark=witness(screenshot())
+                except MissingCapture:mark=None
+                during.append(dict(elapsed_s=round(now()-down,3),marker=mark,tone_A_1s_ms=sound.first("A",now()-1)))
+                time.sleep(min(1.2,max(0,fixture.deny_until-now())))
+            t=fixture.deny_until
             obs=optical("A",t,45)
             emit("server-cut",seconds=seconds,**obs)
+            denied=[e for e in fixture.events[sample_index:] if not e.get("independent") and e["status"]==503 and e.get("source") in ("A","B")]
+            emit("cut-trace",requested_seconds=seconds,server_deny_start_host_s=down,server_restore_host_s=t,during=during,
+                denied_phone_requests=len(denied),independent=probes[-1] if probes else None,post_restore=extra(adb,PACKAGE,fixture,sound,start,last))
     finally:
         stop.set(); worker.join(timeout=14)
 
@@ -444,8 +487,8 @@ with tempfile.TemporaryDirectory() as tmp:
     source_dir=Path(tmp)
     adb("install","-r",str(apk),timeout=120); isolate_app()
 
-    installed_sha=installed_digest(PACKAGE)
     with apk.open("rb") as f: expected=hashlib.file_digest(f,"sha256").hexdigest()
+    installed_sha=installed_digest(PACKAGE,expected,apk.stat().st_size)
     if installed_sha != expected: raise RuntimeError("Installed APK file hash mismatch")
     emit("apk",sha256=installed_sha,source="self-authored 1080p16 HLS, A=440 Hz, B=880 Hz",
          optical_clock="host ADB command to receipt of second distinct on-screen counter; upper bound")
@@ -453,9 +496,15 @@ with tempfile.TemporaryDirectory() as tmp:
     fixture_factory=Fixture
     if sys.argv[3]=="rec":
         from recording_probe import fixture as fixture_factory
-    with fixture_factory(source_dir) as fixture, AudioProbe() as sound:
-        fixture.tag_playback=(sys.argv[3]=="zap")
+    from android_sound import AndroidSound
+    with fixture_factory(source_dir) as fixture, AndroidSound() as sound:
+        emit("digital-audio-witness",**sound.status())
+        fixture.tag_playback=(sys.argv[3] in ("zap","input-comparison"))
         emit("fixture-reference",programmes=fixture_reference(source_dir),hls_segment_seconds=1)
+        if sys.argv[3]=="input-comparison":
+            from input_compare import run
+            if not run_task("input-comparison",lambda:run(open_for_input,screenshot,optical,emit,fixture,sound)):sys.exit(1)
+            sys.exit(0)
         if sys.argv[3]=="lifecycle":
             import lifecycle_device
             if not run_task("android-lifecycle",lambda:lifecycle_device.run(open_first,optical,emit,sound)):sys.exit(1)
@@ -515,7 +564,7 @@ with tempfile.TemporaryDirectory() as tmp:
             if not run_task("scroll-and-cinema",shelves): sys.exit(1)
             sys.exit(0)
         if sys.argv[3]=="zap":
-            if not run_task("open-small-playlist",open_first): sys.exit(1)
+            if not run_task("open-small-playlist",open_for_input): sys.exit(1)
             if not run_task("zaps",zap_trials): sys.exit(1)
             sys.exit(0)
         if sys.argv[3]=="soak":

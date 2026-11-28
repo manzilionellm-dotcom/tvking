@@ -1,7 +1,7 @@
-name: 7 MOTION LAB · navigation, Direct 90 min et REC du fichier signé 0.4.9
+name: 7 MOTION LAB · Zaps AB BA, geste long, état initial optique et touche de chaîne
 'on':
   push:
-    branches: [qa/7motion-mobile-navigation-049-20261128]
+    branches: [qa/7motion-mobile-final-video-0410-20261128]
 permissions:
   actions: read
   contents: read
@@ -14,26 +14,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {api: 35, suite: smoke}
-          - {api: 25, suite: smoke}
-          - {api: 35, suite: startup-fresh}
-          - {api: 35, suite: startup-upgrade}
-          - {api: 35, suite: startup-adverse}
-          - {api: 35, suite: pair-soak-ab}
+          - {api: 35, suite: input-comparison}
           - {api: 35, suite: soak}
+          - {api: 35, suite: pair-soak-ab}
+          - {api: 35, suite: pair-soak-ba}
           - {api: 35, suite: pair-zap-ab}
           - {api: 35, suite: pair-zap-ba}
-          - {api: 35, suite: pair-scroll-ab}
-          - {api: 35, suite: pair-scroll-ba}
-          - {api: 35, suite: pair-catalog-ab}
-          - {api: 35, suite: pair-cinema-ba}
-          - {api: 35, suite: rec-failures}
-          - {api: 35, suite: rec}
-          - {api: 35, suite: cycles}
-          - {api: 35, suite: lifecycle}
-          - {api: 35, suite: keyboard}
-          - {api: 35, suite: cast}
-          - {api: 35, suite: vpn}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -61,11 +47,11 @@ jobs:
           usb=android-app/ci/mobile/verification
           cp -n android-app/ci/mobile/lab/*.* "$usb/lab/"
           mkdir -p results
-          tag=7motion-mobile-lab-46191776180-1
+          tag=7motion-mobile-lab-46197284032-1
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/7MOTION-LAB.apk"
           apk="$RUNNER_TEMP/exact.apk"
           digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name=="7MOTION-LAB.apk") | .digest')
-          [[ "$digest" == "sha256:917f973551aca4ccad325c4795680b537dc0646227c27318581a5625e09908e2" ]]
+          [[ "$digest" == "sha256:48aded847ac37e5c93fe14dc033a49c43ab0a52ddf4ed2a4ba9d174a7c4ea101" ]]
           curl --fail --location --silent --show-error --retry 5 --retry-all-errors "$url" -o "$apk"
           echo "${digest#sha256:}  $apk" | sha256sum --check
           echo "${digest#sha256:}  7MOTION-LAB.apk" > results/download.sha256
@@ -76,14 +62,20 @@ jobs:
             before=$(python3 "$usb/lab/play-reference.py" "$RUNNER_TEMP/public" public results)
             export LAB_PACKAGE=com.manzilionellm.tvking
           elif [[ "$SUITE" == startup-upgrade || "$SUITE" == startup-adverse ]]; then
-            gh run download 46191776180 --repo "$GITHUB_REPOSITORY" -n 7motion-mobile-lab-apks -D "$RUNNER_TEMP/pair"
+            gh run download 46197284032 --repo "$GITHUB_REPOSITORY" -n 7motion-mobile-lab-apks -D "$RUNNER_TEMP/pair"
             (cd "$RUNNER_TEMP/pair" && sha256sum --check SHA256SUMS)
             cmp "$RUNNER_TEMP/pair/candidate.apk" "$apk"
             before="$RUNNER_TEMP/pair/baseline.apk"
           fi
           case "$SUITE" in
-            smoke|lifecycle|cycles|rec|soak|pair-soak-*|pair-zap-*|pair-scroll-*) export SEVEN_SEED_VIDEO=1;;
+            input-comparison|smoke|lifecycle|cycles|rec|soak|pair-soak-*|pair-zap-*|pair-scroll-*) export SEVEN_SEED_VIDEO=1;;
           esac
+          driver="$RUNNER_TEMP/scrcpy-v3.3.4"
+          mkdir -p "$driver"
+          curl -fsSL --retry 4 --retry-all-errors https://github.com/Genymobile/scrcpy/releases/download/v3.3.4/scrcpy-linux-x86_64-v3.3.4.tar.gz -o "$driver/archive.tgz"
+          echo "0305d98c06178c67e12427bbf340c436d0d58c9e2a39bf9ffbbf8f54d7ef95a5  $driver/archive.tgz" | sha256sum --check
+          tar -xzf "$driver/archive.tgz" --strip-components=1 -C "$driver"
+          export SEVEN_SCRCPY="$driver/scrcpy"
           export PYTHONUNBUFFERED=1 SEVEN_FIXTURE_CACHE="$RUNNER_TEMP/7motion-shared-clips"
           case "$SUITE" in
             *soak*|*zap*|*scroll*|rec|smoke|cycles) ;;
@@ -117,10 +109,55 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && (contains(matrix.suite,'soak') || contains(matrix.suite,'zap') || contains(matrix.suite,'scroll') || matrix.suite == 'rec' || matrix.suite == 'smoke' || matrix.suite == 'cycles')
         with:
-          name: seven-nav049-first-api${{ matrix.api }}-${{ matrix.suite }}
+          name: seven-finalvideo-0410-first-api${{ matrix.api }}-${{ matrix.suite }}
           path: milestone/
           if-no-files-found: warn
           retention-days: 7
+      - name: Publier la demi-heure mesurée
+        if: success() && contains(matrix.suite,'soak')
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          import json,time,pathlib,shutil
+          stop=time.monotonic()+2700
+          while time.monotonic()<stop:
+              data=[]
+              for p in pathlib.Path('results').rglob('media-trials.jsonl'):
+                  try:rows=[json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+                  except ValueError:continue
+                  data.append((p,rows))
+              if any(any(r.get('task')=='soak-sample' and r['elapsed_s']>=1800 for r in rows)for _,rows in data) or pathlib.Path(__import__('os').environ['RUNNER_TEMP']+'/7m.complete').exists():break
+              time.sleep(12)
+          for file,rows in data:
+              out=pathlib.Path('interim')/file.relative_to('results')
+              out.parent.mkdir(parents=True,exist_ok=True)
+              out.write_text(''.join(json.dumps(r)+'\n' for r in rows))
+          PYTHON
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && contains(matrix.suite,'soak')
+        with:
+          name: seven-half-hour-0410-${{ matrix.suite }}
+          path: interim/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Attendre la bascule entre les éditions
+        if: success() && startsWith(matrix.suite,'pair-')
+        shell: bash
+        run: |
+          for tick in {1..1600}; do
+            if [[ -f "$RUNNER_TEMP/7m.complete" || ( -f results/public/edition-isolation.json && -f results/lab/edition-isolation.json ) ]]; then break; fi
+            sleep 4
+          done
+          mkdir -p first-edition
+          case "${{ matrix.suite }}" in *-ba) first=lab;; *) first=public;; esac
+          cp -a "results/$first/." first-edition/ || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: seven-isolated-0410-${{ matrix.suite }}
+          path: first-edition/
+          if-no-files-found: warn
+          retention-days: 14
       - name: Terminer les mesures dans le même AVD
         if: success() && (contains(matrix.suite,'soak') || contains(matrix.suite,'zap') || contains(matrix.suite,'scroll') || matrix.suite == 'rec' || matrix.suite == 'smoke' || matrix.suite == 'cycles')
         shell: bash
@@ -136,7 +173,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: 7motion-nav049-api${{ matrix.api }}-${{ matrix.suite }}
+          name: seven-final-0410-api${{ matrix.api }}-${{ matrix.suite }}
           path: results/
           if-no-files-found: warn
           retention-days: 21

@@ -16,23 +16,41 @@ def adb(*args, timeout=20):
     return subprocess.check_output(["adb", *args], timeout=timeout, text=True).strip()
 
 
+_restarted=False
 def tree():
+    global _restarted
     if os.environ.get("SEVEN_ACCESSIBILITY")=="1":
-        for _ in range(3):
+        for cycle in range(2):
+            for _ in range(2):
+                try:
+                    with socket.create_connection(("127.0.0.1",18431),2) as sock:
+                        sock.settimeout(5);sock.sendall(b"SNAPSHOT\n")
+                        with sock.makefile("rb") as raw:root=ET.parse(raw).getroot()
+                        if root.find("node") is not None:return root
+                except (OSError,ET.ParseError):pass
+                time.sleep(.1)
+            if _restarted:break
+            _restarted=True
             try:
-                with socket.create_connection(("127.0.0.1",18431),2) as sock:
-                    sock.settimeout(6)
-                    sock.sendall(b"SNAPSHOT\n")
-                    with sock.makefile("rb") as raw:
-                        return ET.parse(raw).getroot()
-            except (OSError,ET.ParseError):
-                time.sleep(.08)
-        raise ET.ParseError("Accessibility tree unavailable")
-    path = "/data/local/tmp/seven-lab-ui.xml"
-    # A previous tree must not be mistaken for a successful response.
-    adb("shell", "rm", "-f", path)
-    adb("shell", "uiautomator", "dump", path, timeout=12)
-    return ET.fromstring(adb("shell", "cat", path))
+                adb("shell","am","force-stop","seven.motion.audit",timeout=6)
+                subprocess.Popen(["adb","shell","am","instrument","-w","seven.motion.audit/.UiSnapshot"],
+                    stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+                time.sleep(1)
+            except (OSError,subprocess.SubprocessError):pass
+        # CLI UiAutomator needs the accessibility session released by our own instrumentation.
+        try:adb("shell","am","force-stop","seven.motion.audit",timeout=6)
+        except (OSError,subprocess.SubprocessError):pass
+        os.environ["SEVEN_ACCESSIBILITY"]="0"
+    path="/data/local/tmp/seven-lab-ui.xml"
+    for attempt in range(3):
+        try:
+            adb("shell","rm","-f",path,timeout=5)
+            adb("shell","uiautomator","dump",path,timeout=16)
+            root=ET.fromstring(adb("shell","cat",path,timeout=6))
+            if root.find("node") is not None:return root
+        except (OSError,ET.ParseError,subprocess.SubprocessError):pass
+        time.sleep(.2)
+    raise ET.ParseError("Android accessibility and fresh CLI snapshots were both unavailable")
 
 
 def label(node):
