@@ -1,0 +1,82 @@
+"""Observe app-private recording and Android publication during a genuine REC session."""
+import hashlib
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+def run(env):
+    adb,tap,now,emit=(env[x] for x in ('adb','tap','now','emit'))
+    public,control=env['public_mp4'],env['rec_control']
+    pkg=env['PACKAGE'];db='/data/user/0/'+pkg+'/app_flutter/tv_king.db'
+    stop=r"(?im)^\s*(?:STOP|Arrêter|REC\s*·\s*(?:tap to stop|appuie pour arrêter))\s*$"
+    def cmd(*args):
+        p=subprocess.run(['adb','shell',*args],capture_output=True,text=True,timeout=12)
+        return p.stdout.strip() if p.returncode==0 else ''
+    def rows():
+        return [line.split(',') for line in cmd('/data/local/tmp/seven-rec-rows',db).splitlines() if re.match(r'^\d+,',line)]
+    def state(stage,started):
+        listing=cmd("find /sdcard/Android/data/"+pkg+"/files/Recordings /data/user/0/"+pkg+"/app_flutter/Recordings '/sdcard/Movies/7 MOTION' -type f -exec stat -c '%n %s' {} \\; 2>/dev/null; true")
+        sizes=[]
+        for line in listing.splitlines():
+            try:name,n=line.rsplit(' ',1);n=int(n)
+            except ValueError:continue
+            sizes.append(dict(scope='public-files' if '/Movies/' in name else 'private',file=hashlib.sha256(Path(name).name.encode()).hexdigest()[:10],extension=Path(name).suffix.lstrip('.')[:8],bytes=n))
+        service=cmd('dumpsys','activity','services',pkg)
+        records=rows()
+        emit('rec-forensic',phase=stage,elapsed_s=round(now()-started,2),pid=cmd('pidof',pkg),
+             rec_service='RecordingForegroundService' in service or 'RecForegroundService' in service or 'RecordingCaptureService' in service,
+             foreground='isForeground=true' in service,rows=records,files=sizes,published=sorted(public()),
+             fixture_A_last15=sum(e['source']=='A' and not e['independent'] and e['t']>now()-15 for e in env['fixture'].events))
+    def log_signatures():
+        data=adb('logcat','-d','-v','brief','*:W',timeout=30)
+        terms=['ENOSPC','No space left','FATAL EXCEPTION','OutOfMemory','Permission Denial','FFmpegKit','MediaMuxer','remux','MediaProvider','GalleryExporter','RecForeground']
+        return {word:sum(word.lower() in l.lower() for l in data.splitlines()) for word in terms}
+    env['open_first']()
+    before=public();created={}
+    for requested in ((8,12,600) if os.getenv('SEVEN_REC_SERIES')=='1' else (600,)):
+        state('before-'+str(requested),now())
+        tap(control(r"(?im)^\s*REC\s*$"));start=now();control(stop)
+        emit('rec-action',action='start-confirmed',requested_s=requested,confirmation_ms=round(1000*(now()-start)))
+        next_sample=start
+        while now()<start+requested:
+            if now()>=next_sample:
+                state('recording-'+str(requested),start);next_sample+=30
+            time.sleep(max(0,min(.25,start+requested-now())))
+        button=control(stop);tap(button);end=now()
+        emit('rec-action',action='stop-touched',requested_s=requested,wall_s=round(end-start,3))
+        added=set();deadline=end+(330 if requested==600 else 120);next_sample=end
+        while now()<deadline:
+            added=public()-before
+            if added:break
+            if now()>=next_sample:
+                state('publishing-'+str(requested),end);next_sample+=12
+            time.sleep(.4)
+        delay=now()-end
+        state('published-or-deadline-'+str(requested),end)
+        emit('REC',requested_s=requested,public_items=len(added),stop_to_mediastore_s=round(delay,3),
+             note='actual public rows, never counted pending or private files')
+        before|=added
+        for row in sorted(added):
+            m=env['media_file'](row,requested);created[row]=(m['sha256'],requested)
+            emit('public-file-analysis',row=row,**m)
+        if not added:emit('diagnostic-log-counts',counters=log_signatures())
+    if created:
+        import recording_reopen
+        from inspect import signature
+        emit('reboot-helper',available=bool(signature(recording_reopen.reopen)) if hasattr(recording_reopen,'reopen') else False)
+        adb('reboot');subprocess.run(['adb','wait-for-device'],check=True,timeout=120)
+        limit=now()+110
+        while now()<limit:
+            if cmd('getprop','sys.boot_completed')=='1':break
+            time.sleep(1)
+        adb('shell','input','keyevent','KEYCODE_WAKEUP');adb('shell','wm','dismiss-keyguard')
+        for row,(expected,requested) in created.items():
+            uri=f'content://media/external/video/media/{row}'
+            p=subprocess.Popen(['adb','exec-out','content','read','--uri',uri],stdout=subprocess.PIPE)
+            with p.stdout as stream:digest=hashlib.file_digest(stream,'sha256').hexdigest()
+            p.wait(timeout=25)
+            adb('shell','am','start','-a','android.intent.action.VIEW','-d',uri,'-t','video/mp4','-f','1')
+            optical=env['optical']('A',now(),27)
+            emit('device-reboot-play',row=row,requested_s=requested,sha256=digest,matched=digest==expected,viewer_advancing=optical)

@@ -1,0 +1,60 @@
+name: 7 MOTION LAB 0.4.9 · film, replay et diagnostic REC dix minutes
+'on':
+  push:
+    branches: [qa/7motion-mobile-cinema049-deep-20261128]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  paths:
+    name: Android 35 · ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [rec-fresh, rec-after-two, cinema-normal, cinema-replay-first]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Rouvrir le même APK et exercer les commandes visibles
+        env:
+          SUITE: ${{ matrix.suite }}
+          SEVEN_API: '35'
+          SEVEN_SEED_VIDEO: '1'
+          SEVEN_ROUTE_PRESET: '1'
+          LAB_PACKAGE: com.manzilionellm.tvking.lab
+        run: |
+          set -euo pipefail
+          root=android-app/ci/mobile/verification
+          cp -n android-app/ci/mobile/lab/*.* "$root/lab/"
+          mkdir -p results
+          apk="$RUNNER_TEMP/7motion-exact.apk"
+          url="https://github.com/manzilionellm-dotcom/tvking/releases/download/7motion-mobile-lab-46191776180-1/7MOTION-LAB.apk"
+          curl -fsSL --retry 4 --retry-all-errors "$url" -o "$apk"
+          echo "917f973551aca4ccad325c4795680b537dc0646227c27318581a5625e09908e2  $apk" | sha256sum --check
+          echo "$url" > results/release-url.txt
+          sha256sum "$apk" | awk '{print $1}' > results/download.sha256
+          d="$root/lab/device.sh"
+          # Compile the two helpers after the emulator is available and isolated.
+          sed -i '/^bash ".*driver\/start.sh"/i for name in rec-rows seed-cinema; do cc -static -Os "$lab/$name.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/seven-$name"; adb push "$RUNNER_TEMP/seven-$name" "/data/local/tmp/seven-$name"; adb shell chmod 755 "/data/local/tmp/seven-$name"; done' "$d"
+          if [[ "$SUITE" == rec-* ]]; then
+            if [[ "$SUITE" == rec-after-two ]]; then export SEVEN_REC_SERIES=1; fi
+            sed -i '/^def recordings():/a\    import rec_long; return rec_long.run(globals())' "$root/lab/media.py"
+            bash "$d" "$apk" "$apk" rec
+          else
+            if [[ "$SUITE" == cinema-replay-first ]]; then export SEVEN_CINEMA_SEED=1 SEVEN_REPLAY_FIRST=1; fi
+            cp "$root/lab/cinema-device.py" "$root/lab/keyboard-device.py"
+            bash "$d" "$apk" "$apk" keyboard
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: seven-049-deep-${{ matrix.suite }}
+          path: results/

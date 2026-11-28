@@ -19,13 +19,14 @@ apk,out=map(Path,sys.argv[1:]);out.mkdir(parents=True,exist_ok=True);log=Log(out
 def import_xtream():
     source_form(r"^(?:Xtream Codes|Codes Xtream)$", [BASE, "lab", "lab"])
     calibration=dismiss_calibration(12)
-    locate(r"^Movies$|^Films$",60)
+    locate(r"^(Movies|Films|Cin.ma)$",60)
     log.emit("source-added-sheet",dismissed=calibration)
+    if not any(e["resource"]=="login" for e in source.events):raise RuntimeError("no matching login request")
     log.emit("import-xtream",ok=True)
 
 
 def movie_detail():
-    home();tap(find(r"^Movies$|^Films$"));tap(find(r"LABMOVIE"))
+    home();tap(find(r"^(Movies|Films|Cin.ma)$"));tap(find(r"LABMOVIE"))
     return find(r"^Watch$|^Resume$|^Regarder$|^Reprendre$")
 
 
@@ -34,7 +35,9 @@ def resource_seen(name,since):
 
 
 def first_movie():
-    button=movie_detail();anchor=engine_anchor();t=now();tap(button);frame=observe("A",30)
+    button=movie_detail();anchor=engine_anchor();t=now();tap(button)
+    try:frame=observe("A",30)
+    finally:log.emit("film-runtime",engine=player_at(anchor),movie_http=resource_seen("movie",t))
     if not resource_seen("movie",t):raise RuntimeError("movie HTTP was not observed")
     log.emit("film-first",touch_to_advancing_ms=round(1000*(frame["observed_at"]-t)),counter=frame["frame"],engine=player_at(anchor),
              desired_tone_ms=audio.first("A",t),cellular_prompt=frame["cellular_dialog"])
@@ -146,12 +149,29 @@ with tempfile.TemporaryDirectory() as tmp,CinemaSource(tmp) as source,AudioProbe
     adb("shell","setprop","persist.sys.timezone","UTC")
     adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
     log.emit("input",sha256=prepare_apk(apk),fixture="124 s MP4, H.264 1920x1080, frame clock 2 Hz, AAC eng 440 Hz/fra 880 Hz, mov_text")
-    if log.try_stage("personal-Xtream",import_xtream):
+    imported=False
+    if os.environ.get("SEVEN_CINEMA_SEED")!="1":imported=log.try_stage("personal-Xtream",import_xtream)
+    def fixture_only():
+        # All writes take place after reset, with a second blank-playlist guard in the fixture.
+        prepare_apk(apk);db="/data/user/0/"+PACKAGE+"/app_flutter/tv_king.db"
+        until=now()+60
+        while now()<until:
+            if subprocess.run(["adb","shell","test","-s",db]).returncode==0:break
+            time.sleep(.3)
+        time.sleep(1)
+        adb("shell","am","force-stop",PACKAGE)
+        adb("shell","/data/local/tmp/seven-seed-cinema",db)
+        uid=adb("shell","stat","-c","%u",db)
+        if not uid.isdigit() or int(uid)<10000:raise RuntimeError("wrong app database owner")
+        adb("shell",f"chown {uid}:{uid} {db}*");launch()
+        log.emit("seeded",fixture="new blank LAB database only, synthetic Xtream, normal film/replay buttons")
+    if imported or log.try_stage("seed-controlled-source",fixture_only):
+        if os.environ.get("SEVEN_REPLAY_FIRST")=="1":log.try_stage("replay",replay)
         if log.try_stage("first-film",first_movie):
             log.try_stage("tracks",tracks)
             log.try_stage("rotation-resume",rotate_resume)
         log.try_stage("series",episodes)
-        log.try_stage("replay",replay)
+        if os.environ.get("SEVEN_REPLAY_FIRST")!="1":log.try_stage("replay",replay)
     (out/"cinema-endpoints.json").write_text(json.dumps(source.events))
 
 assess(log, {

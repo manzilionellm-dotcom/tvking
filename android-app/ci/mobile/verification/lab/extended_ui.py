@@ -101,7 +101,15 @@ def source_form(pattern, values):
                 else:adb("shell","input","swipe",str(w//2),str(int(.90*h)),str(w//2),str(int(.46*h)),"350")
                 time.sleep(.3)
         if result is None:raise TimeoutError("An expected source edit field remained clipped")
-        set_field(result,value)
+        hit_visible(result)
+        time.sleep(.35)
+        adb("shell","input","keycombination","113","29")
+        adb("shell","input","text",value)
+        time.sleep(.3)
+        if index == 0 and "127.0.0.1" not in label(fields(1)[0]):
+            raise TimeoutError("Server text did not enter the first field")
+        from labui import ime_shown
+        if ime_shown():adb("shell","input","keyevent","KEYCODE_BACK");time.sleep(.35)
     for attempt in range(6):
         try:
             target=locate(r"Load my channels|Charger mes cha",2)
@@ -216,7 +224,7 @@ def prepare_apk(path):
     with path.open("rb") as f:digest=hashlib.file_digest(f,"sha256").hexdigest()
     if installed_digest(PACKAGE)!=digest:raise RuntimeError("installed package hash mismatch")
     adb("shell","pm","clear",PACKAGE);isolate_app()
-    adb("shell","pm","set-permission-flags",PACKAGE,"android.permission.POST_NOTIFICATIONS","user-set","user-fixed")
+    adb("shell","pm","grant",PACKAGE,"android.permission.POST_NOTIFICATIONS")
     launch()
     return digest
 
