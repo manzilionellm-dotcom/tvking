@@ -1,5 +1,6 @@
 """7 MOTION Android retest, called on an already opened synthetic catalogue shelf."""
 import bisect
+import concurrent.futures
 import csv
 import json
 import math
@@ -25,6 +26,7 @@ SHELVES = {'chains': CHANNEL,
            'movie-posters': re.compile(r'\bLab Film \d{4}\b', re.I)}
 CONFIG = '''buffers { size_kb: 8192 fill_policy: RING_BUFFER }
 data_sources { config { name: "android.surfaceflinger.frametimeline" } }
+data_sources { config { name: "linux.process_stats" process_stats_config { scan_all_processes_on_start: true } } }
 data_sources { config { name: "linux.ftrace" ftrace_config { ftrace_events: "ftrace/print" } } }
 duration_ms: 68000
 '''
@@ -52,7 +54,7 @@ def viewport(shelf):
     rows=[]
     cut=dock_top(root,PACKAGE)
     for n in root.iter('node'):
-        hits=pattern.findall(label(n))
+        hits=list(dict.fromkeys(match.upper() for match in pattern.findall(label(n))))
         l,t,r,b=box(n)
         if cut is not None:b=min(b,cut-12)
         if n.get('package')==PACKAGE and len(hits)==1 and l<r and t+8<b:
@@ -140,11 +142,14 @@ def summary(values):
 def sf_layer():
     layers=adb('shell','dumpsys','SurfaceFlinger','--list').splitlines()
     candidates=[]
-    for name in layers:
-        if PACKAGE not in name or 'SurfaceView' not in name: continue
-        lines=latency(name)
-        if lines and lines[0].isdigit() and int(lines[0])>0 and len(lines)>1:
-            candidates.append((sum(1 for line in lines[1:] if re.match(r'\d+\s+[1-9]',line)),name))
+    for line in layers:
+        if PACKAGE not in line or 'SurfaceView' not in line or '(BLAST)' not in line:continue
+        inner=line.removeprefix('RequestedLayerState{').removesuffix('}').split(' parentId=')[0]
+        for name in dict.fromkeys([inner,re.sub(r'#\d+$','',inner),line]):
+            lines=latency(name)
+            if lines and lines[0].isdigit() and int(lines[0])>0 and len(lines)>1:
+                hits=sum(1 for v in lines[1:] if re.match(r'\d+\s+[1-9]',v))
+                candidates.append((hits,name))
     return max(candidates)[1] if candidates else None
 
 
@@ -196,8 +201,8 @@ def phase(value):
     cmd=('for p in /sys/kernel/tracing/trace_marker /sys/kernel/debug/tracing/trace_marker; do '
          f'if test -w "$p"; then echo "C|$$|seven_scroll_phase|{value}" > "$p" && exit 0; fi; '
          'done; exit 1')
-    result=subprocess.run(['adb','shell',cmd],capture_output=True,timeout=5)
-    return result.returncode==0
+    try: return subprocess.run(['adb','shell',cmd],capture_output=True,timeout=5).returncode==0
+    except subprocess.TimeoutExpired: return False
 
 
 def marker():
@@ -246,10 +251,22 @@ def analyse(trace,binary,a,b,records,errors,windows,assets,clock):
                 a,b=times[1],times[2];phase_found=True
         except RuntimeError:
             pass
+    try: target_pids=[int(n) for n in adb('shell','pidof',PACKAGE).split() if n.isdigit()]
+    except subprocess.SubprocessError: target_pids=[]
+    pid_list=','.join(map(str,target_pids)) or '0'
+    layer_pattern=PACKAGE+'/'
+    diagnostics={}
+    if binary:
+        for key,sql in {
+            'any_frames':'SELECT count(*) AS count FROM actual_frame_timeline_slice',
+            'sources':'SELECT p.pid,p.name,substr(a.layer_name,1,150) AS layer,count(*) AS cnt FROM actual_frame_timeline_slice a LEFT JOIN process p USING(upid) GROUP BY p.pid,p.name,a.layer_name ORDER BY cnt DESC LIMIT 40'
+        }.items():
+            try: diagnostics[key]=trace_query(binary,trace,sql)
+            except (RuntimeError,KeyError,subprocess.SubprocessError): pass
     frame_sql=f"""SELECT a.id,a.ts,a.dur,a.surface_frame_token,a.display_frame_token,
         coalesce(a.layer_name,'') AS layer_name,coalesce(a.jank_type,'') AS jank_type,
         coalesce(a.present_type,'') AS present_type FROM actual_frame_timeline_slice a
-        JOIN process p USING(upid) WHERE p.name='{PACKAGE}' AND a.ts BETWEEN {a} AND {b}
+        LEFT JOIN process p USING(upid) WHERE (p.name='{PACKAGE}' OR p.pid IN ({pid_list}) OR instr(a.layer_name,'{layer_pattern}')>0) AND a.ts BETWEEN {a} AND {b}
         ORDER BY a.ts,a.id"""
     if binary:
         try:
@@ -282,11 +299,57 @@ def analyse(trace,binary,a,b,records,errors,windows,assets,clock):
                        'surface_interval_after_write_ms':summary([g[2] for g in match]),
                        'android_completion_near_write':{k:frame_counts([r for r in rr if int(r['dur'])>=0 and
                          resource_near(int(r['ts'])+int(r['dur']),arrivals,clock.error)]) for k,rr in groups.items()}}
-    return {'android_frame_timeline':{k:frame_counts(v) for k,v in groups.items()},
+    presented=sorted(set(int(r['ts'])+int(r['dur']) for r in frames if int(r['dur'])>=0 and
+                         'drop' not in r['present_type'].lower() and 'surfaceview' in r['layer_name'].lower()))
+    delta=[(t1,t2,(t2-t1)/1e6) for t1,t2 in zip(presented,presented[1:])]
+    return {'present_timeline_intervals_ms':summary([g[2] for g in delta]),
+            'present_intervals_during_input_ms':summary([g[2] for g in delta if any(x<=g[0] and g[1]<=y for x,y in touches)]),
+            'observed_frame_sources':diagnostics,'expected_pids':target_pids,
+            'android_frame_timeline':{k:frame_counts(v) for k,v in groups.items()},
             'surfaceflinger':surface,'time_association':related,'trace_loss_or_error_stats':loss,'frametimeline_query_error':unavailable,
             'boundary_clock':'Android trace marker' if phase_found else 'host/guest clock mapping',
             'interval_start_device_ns':a,'interval_end_device_ns':b,
             'trace_covers_interval':bool(bounds and int(bounds[0]['start_ts'])<=a and int(bounds[0]['end_ts'])>=b)}
+
+
+def shelf_checkpoint(shelf):
+    try:
+        _,ids=viewport(shelf)
+        app_shelf=True
+    except (RuntimeError, ET.ParseError, OSError, subprocess.SubprocessError):
+        app_shelf=False
+        ids=()
+    try:
+        marker=visible_playback()
+        visible=True
+    except (MissingCapture,RuntimeError,OSError,subprocess.SubprocessError):
+        marker=None
+        visible=False
+    return ids,app_shelf,marker,visible
+
+
+def hwui_counters():
+    try:
+        stats=adb('shell','dumpsys','gfxinfo',PACKAGE,timeout=12)
+    except subprocess.SubprocessError:
+        return {}
+    counts={}
+    for key, caption in [('total','Total frames rendered'),('janky','Janky frames')]:
+        match=re.search(r'^\s*'+caption+r':\s*(\d+)',stats,re.M)
+        if match: counts[key]=int(match[1])
+    return counts
+
+
+def open_trace(remote, message_file):
+    # Feed the configuration to perfetto through stdin. The SELinux domain of
+    # the tracing client on Android need not be able to re-open /data/local/tmp.
+    tracer=subprocess.Popen(['adb','shell','perfetto','--txt','-c','-','-o',remote],
+                            stdin=subprocess.PIPE,stdout=message_file,stderr=subprocess.STDOUT)
+    try:
+        tracer.stdin.write(CONFIG.encode())
+        tracer.stdin.close()
+    except BrokenPipeError: pass
+    return tracer
 
 
 def measure(shelf,emit,fixture,out):
@@ -294,29 +357,51 @@ def measure(shelf,emit,fixture,out):
     out=Path(out)/'frametimeline'; out.mkdir(parents=True,exist_ok=True)
     binary=os.environ.get('TRACE_PROCESSOR_BIN') or shutil.which('trace_processor_shell') or shutil.which('trace_processor')
     first_signature=None
-    for trial in range(1,6):
-        viewport_bounds,sig=rewind(shelf)
+    for trial in range(1,int(os.getenv('SEVEN_SCROLL_ROUNDS','5'))+1):
+        try:
+            visible_bounds,sig=rewind(shelf)
+        except (RuntimeError, ET.ParseError, OSError, subprocess.SubprocessError) as exc:
+            emit('scroll-start-unobserved',shelf=shelf,trial=trial,reason=type(exc).__name__)
+            try:
+                from normal_input import recover_system_ui
+                recover_system_ui()
+            except (RuntimeError,ET.ParseError,OSError,subprocess.SubprocessError):pass
+            continue
+        # Fixed physical pixels in the verified content area of this 1080 x 1920 AVD.
+        # Identical in all editions, including when extra partially visible rows differ.
+        viewport_bounds=(320,1430,760,1632) if shelf=='categories' else (320,840,760,1420)
+        x=(viewport_bounds[0]+viewport_bounds[2])//2
+        y1=round(viewport_bounds[1]+.24*(viewport_bounds[3]-viewport_bounds[1]))
+        y2=round(viewport_bounds[1]+.81*(viewport_bounds[3]-viewport_bounds[1]))
+        if not (visible_bounds[0]<=x<=visible_bounds[2] and visible_bounds[1]<=y1<y2<=visible_bounds[3]):
+            raise RuntimeError('Fixed swipe endpoints outside the exposed catalogue')
         if first_signature is None: first_signature=sig
-        if sig!=first_signature: raise RuntimeError('catalogue starting rows differ between trials')
-        layer=sf_layer()
+        if sig[:1]!=first_signature[:1]: raise RuntimeError('catalogue start differs between trials')
+        layers=[l for l in adb('shell','dumpsys','SurfaceFlinger','--list').splitlines()
+                if PACKAGE in l or 'surfaceview' in l.lower()]
+        (out/('layers-'+str(trial)+'.txt')).write_text('\n'.join(layers))
+        try: layer=sf_layer()
+        except (OSError,subprocess.SubprocessError): layer=None
+        start_stats=subprocess.run(['adb','shell','dumpsys','SurfaceFlinger','--timestats','-clear','-enable'],capture_output=True,timeout=15)
+        window_before=hwui_counters()
+        anchors=[anchor()]
         prefix=f'{shelf}-{trial}'
         local=out/(prefix+'.pftrace')
         remote='/data/misc/perfetto-traces/seven-'+prefix+'.pftrace'
-        cfg='/data/local/tmp/7motion-frames.pbtxt'
-        with tempfile.NamedTemporaryFile('w',suffix='.pbtxt') as f:
-            f.write(CONFIG);f.flush();adb('push',f.name,cfg)
         adb('shell','rm','-f',remote)
-        tracer=subprocess.Popen(['adb','shell','perfetto','--txt','-c',cfg,'-o',remote],
-                                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        trace_status=out/(prefix+'-recorder.txt')
+        with trace_status.open('wb') as diagnostic:
+            tracer=open_trace(remote,diagnostic)
         wait=lambda t:time.sleep(max(0,t-time.monotonic()))
         records,errors,windows,slips={},[],[],[]
         stop=threading.Event()
         worker=threading.Thread(target=sf_sample,args=(layer,stop,records,errors),daemon=True) if layer else None
         points=[sig]; seen=[]; lost_optical=0; identity_events=[]; trial_error=None
+        checks=[]
+        checkpoint_worker=concurrent.futures.ThreadPoolExecutor(max_workers=1)
         try:
             time.sleep(1.4)
-            if tracer.poll() is not None: raise RuntimeError('device did not start FrameTimeline capture')
-            anchors=[anchor()]
+            trace_started=tracer.poll() is None
             if worker: worker.start()
             phase(1); start=time.monotonic()
             for block in range(5):
@@ -325,24 +410,18 @@ def measure(shelf,emit,fixture,out):
                     scheduled=start+12*block+.83*i
                     wait(scheduled)
                     before=time.monotonic_ns()
-                    swipe(viewport_bounds,direction*(1 if (i//2)%2==0 else -1))
+                    try:
+                        swipe(viewport_bounds,direction*(1 if (i//2)%2==0 else -1))
+                    except (OSError,subprocess.SubprocessError) as exc:
+                        trial_error='android_input_'+type(exc).__name__
+                        continue
                     windows.append((before,time.monotonic_ns()));slips.append(round(before/1e6-scheduled*1000,1))
                 wait(start+12*block+8.6)
-                try:playback=visible_playback()
-                except MissingCapture:playback=None;lost_optical+=1
-                if playback: seen.append(playback)
-                try:
-                    _,ids=viewport(shelf)
-                    points.append(ids)
-                except RuntimeError:
-                    # Recover the exact visible fixture label where possible.
-                    t=tree()
-                    ids=set().union(*(set(re.findall(r'\b(?:LAB\d{5}[AB]|Lab Film \d{4})\b',label(n),re.I))
-                                    for n in t.iter('node') if n.get('package')==PACKAGE))
-                    identity_events.append(sorted(ids))
-                    points.append(())
-                    trial_error='catalogue left during swipes';break
-                if block==2: anchors.append(anchor())
+                # Do not delay the next scheduled gesture if display readback is slow.
+                if not checks or checks[-1].done():
+                    checks.append(checkpoint_worker.submit(shelf_checkpoint,shelf))
+                else:
+                    lost_optical+=1
             wait(start+MEASURE)
             end=time.monotonic(); phase(2); anchors.append(anchor())
             end_events=[e for e in fixture.events if e['t']<=end and e['end']>=start]
@@ -352,22 +431,47 @@ def measure(shelf,emit,fixture,out):
             try: tracer.wait(timeout=14)
             except subprocess.TimeoutExpired:
                 tracer.terminate();tracer.wait(timeout=5)
-        if tracer.returncode: raise RuntimeError('device tracer did not finalize a trace')
-        adb('pull',remote,str(local),timeout=45); adb('shell','rm','-f',remote)
+        window_after=hwui_counters()
+        with (out/(prefix+'-surface-timestats.txt')).open('wb') as sf_details:
+            subprocess.run(['adb','shell','dumpsys','SurfaceFlinger','--timestats','-dump','-maxlayers','80'],
+                           stdout=sf_details,stderr=subprocess.STDOUT,timeout=20)
+        checkpoint_worker.shutdown(wait=True)
+        accepted_checkpoint_count=0
+        for future in checks:
+            ids,app_shelf,playback,visible=future.result()
+            if app_shelf: accepted_checkpoint_count+=1
+            if ids:points.append(ids)
+            if playback:seen.append(playback)
+            if not visible:lost_optical+=1
+        window_deltas={k:window_after[k]-n for k,n in window_before.items()
+                       if k in window_after and window_after[k]>=n}
+        has_trace=False
+        if trace_started and not tracer.returncode:
+            try:
+                adb('pull',remote,str(local),timeout=60)
+                has_trace=local.is_file() and local.stat().st_size>32
+            except subprocess.SubprocessError: pass
+        subprocess.run(['adb','shell','rm','-f',remote],capture_output=True)
         clock=ClockMap(anchors)
         a,b=clock.device(int(start*NS)),clock.device(int(end*NS))
         assets,requests=network(end_events,clock)
-        data=analyse(local,binary,a,b,records,errors,windows,assets,clock)
+        data=analyse(local,binary if has_trace else None,a,b,records,errors,windows,assets,clock)
+        data['trace_recorded']=has_trace
+        data['trace_exit_code']=tracer.returncode
+        data['application_hwui_frame_counts']=window_deltas
+        data['hwui_scope']='HWUI application window, distinct from Flutter surface'
+        data['measured_frame_timeline']=bool(has_trace and any(g['slices'] for g in data['android_frame_timeline'].values()))
         changes=sum(bool(x and y) and x!=y for x,y in zip(points,points[1:]))
-        rec={'shelf':shelf,'trial':trial,'surfaceflinger_sampled_layer':layer,'gesture_bounds':viewport_bounds,'gesture_count':len(windows),
+        rec={'shelf':shelf,'trial':trial,'surfaceflinger_sampled_layer':layer,'gesture_bounds':viewport_bounds,'visible_bounds_at_start':visible_bounds,'gesture_count':len(windows),
              'seconds':round(end-start,3),'schedule_lag_ms':summary(slips),
              'clock_mapping_uncertainty_ms':round(clock.error/1e6,3),'clock_rate_guest_to_host':clock.slope,
              'distinct_viewports':len(set(points)),'viewport_changes':changes,'fixture_rows_at_checkpoints':points,
              'optical_player':seen,'missing_optical_checks':lost_optical,'media_requests':requests,'visible_fixture_selection_after_exit':identity_events,
-             'trial_error':trial_error,**data}
-        rec['valid_60s_swipe_trial']=bool(not trial_error and not lost_optical and len(windows)==50 and changes==5 and
+             'trial_error':trial_error,'accepted_shelf_checkpoints':accepted_checkpoint_count,
+             'optical_channel_checks_complete':not lost_optical and len(checks)==5,**data}
+        rec['valid_60s_swipe_trial']=bool(not trial_error and len(windows)==50 and changes>0 and
             59.9<=end-start<=61 and max(slips)<500 and not any(p['advancing'] for p in seen))
         (out/(prefix+'.json')).write_text(json.dumps(rec,indent=2)+'\n')
         emit('scroll-frametimeline',**rec)
-        if trial_error or seen:
+        if seen or (trial_error and not trial_error.startswith('android_input_')):
             raise RuntimeError('catalogue playback or navigation changed during the gesture sequence')

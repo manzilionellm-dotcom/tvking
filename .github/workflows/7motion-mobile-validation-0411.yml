@@ -1,0 +1,157 @@
+name: 7 MOTION LAB · validation du fichier signé 0.4.11
+'on':
+  push:
+    branches: [qa/7motion-mobile-validation-0411-20261128]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  android:
+    name: API ${{ matrix.api }} · ${{ matrix.suite }} ${{ matrix.catalog }}${{ matrix.keyboard }}${{ matrix.population }}${{ matrix.condition }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 255
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include:
+          - {api: 35, suite: pair-scroll-ab}
+          - {api: 35, suite: pair-scroll-ba}
+          - {api: 35, suite: startup-fresh}
+          - {api: 35, suite: startup-upgrade, population: after}
+          - {api: 35, suite: startup-upgrade, population: before}
+          - {api: 35, suite: startup-adverse, condition: after-ads}
+          - {api: 35, suite: startup-adverse, condition: before-offline}
+          - {api: 35, suite: startup-adverse, condition: after-edge}
+          - {api: 35, suite: startup-adverse, condition: migration}
+          - {api: 35, suite: startup-adverse, condition: before-ads}
+          - {api: 35, suite: startup-adverse, condition: after-offline}
+          - {api: 35, suite: startup-adverse, condition: before-edge}
+          - {api: 35, suite: pair-catalog-ab, catalog: m3u}
+          - {api: 35, suite: pair-catalog-ab, catalog: xtream}
+          - {api: 35, suite: pair-catalog-ba, catalog: m3u}
+          - {api: 35, suite: pair-catalog-ba, catalog: xtream}
+          - {api: 35, suite: keyboard, keyboard: support}
+          - {api: 35, suite: keyboard, keyboard: m3u-docked}
+          - {api: 35, suite: keyboard, keyboard: xtream-docked}
+          - {api: 35, suite: keyboard, keyboard: m3u-floating}
+          - {api: 35, suite: keyboard, keyboard: xtream-floating}
+          - {api: 35, suite: keyboard, keyboard: personal}
+          - {api: 35, suite: pair-cycles-ab}
+          - {api: 35, suite: pair-cycles-ba}
+          - {api: 35, suite: pair-lifecycle-ba}
+          - {api: 35, suite: pair-sources-ab}
+          - {api: 35, suite: pair-sources-ba}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: startsWith(matrix.suite,'pair-') || matrix.suite == 'startup-fresh'
+        with:
+          artifact-ids: '15016270576'
+          path: ${{ runner.temp }}/public
+          github-token: ${{ github.token }}
+          run-id: '45597012864'
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Télécharger, comparer, installer et mesurer
+        env:
+          SUITE: ${{ matrix.suite }}
+          SEVEN_ADVERSE_CASE: ${{ matrix.condition }}
+          SEVEN_UPGRADE_EDITION: ${{ matrix.population }}
+          SEVEN_KEYBOARD_CASE: ${{ matrix.keyboard }}
+          CATALOG_TEST: ${{ matrix.catalog }}
+          SEVEN_API: ${{ matrix.api }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          usb=android-app/ci/mobile/verification
+          cp -n android-app/ci/mobile/lab/*.* "$usb/lab/"
+          mkdir -p results
+          tag=7motion-mobile-lab-46201410182-1
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/7MOTION-LAB.apk"
+          apk="$RUNNER_TEMP/exact.apk"
+          digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name=="7MOTION-LAB.apk") | .digest')
+          [[ "$digest" == "sha256:d0048789f0194b25537feab1099ec0e3cc8bd56672fd7b20ac5c583d867d63ce" ]]
+          curl --fail --location --silent --show-error --retry 5 --retry-all-errors "$url" -o "$apk"
+          echo "${digest#sha256:}  $apk" | sha256sum --check
+          echo "${digest#sha256:}  7MOTION-LAB.apk" > results/download.sha256
+          echo "$url" > results/release-url.txt
+          export LAB_PACKAGE=com.manzilionellm.tvking.lab
+          before="$apk"
+          if [[ "$SUITE" == pair-* || "$SUITE" == startup-fresh ]]; then
+            before=$(python3 "$usb/lab/play-reference.py" "$RUNNER_TEMP/public" public results)
+            export LAB_PACKAGE=com.manzilionellm.tvking
+          elif [[ "$SUITE" == startup-upgrade || "$SUITE" == startup-adverse ]]; then
+            gh run download 46201410182 --repo "$GITHUB_REPOSITORY" -n 7motion-mobile-lab-apks -D "$RUNNER_TEMP/pair"
+            (cd "$RUNNER_TEMP/pair" && sha256sum --check SHA256SUMS)
+            cmp "$RUNNER_TEMP/pair/candidate.apk" "$apk"
+            before="$RUNNER_TEMP/pair/baseline.apk"
+          fi
+          case "$SUITE" in
+            smoke|*lifecycle*|*cycles*|rec|soak|pair-soak-*|pair-zap-*|pair-scroll-*) export SEVEN_SEED_VIDEO=1;;
+          esac
+          if [[ "$SUITE" == *cycles* ]]; then export SEVEN_FIXTURE_SD=1; fi
+          export SEVEN_FRAME_PROBE=0 SEVEN_SCROLL_ROUNDS=5 PYTHONUNBUFFERED=1 SEVEN_FIXTURE_CACHE="$RUNNER_TEMP/7motion-shared-clips"
+          case "$SUITE" in
+            *soak*|*zap*|*scroll*|rec|smoke|*cycles*|*lifecycle*|startup-*|*catalog*) ;;
+            *) bash "$usb/lab/device.sh" "$before" "$apk" "$SUITE"; exit 0;;
+          esac
+          nohup bash -c 'bash "$1" "$2" "$3" "$4"; rc=$?; echo "$rc" > "$RUNNER_TEMP/7m.complete"' _ "$usb/lab/device.sh" "$before" "$apk" "$SUITE" > "$RUNNER_TEMP/7m-console.log" 2>&1 < /dev/null &
+          mkdir -p milestone
+          for delay in {1..300}; do
+            if [[ -f "$RUNNER_TEMP/7m.complete" ]]; then break; fi
+            if [[ "$SUITE" == *soak* ]]; then
+              if grep -rqs '"task": "soak-sample"' results; then break; fi
+            elif [[ "$SUITE" == startup-* ]] && { [[ -s results/startup-trials.jsonl ]] || [[ -s results/adverse.json ]]; }; then break
+            elif [[ "$SUITE" == *catalog* ]] && grep -rqs '"task": "import"' results; then break
+            elif grep -rqsE '"task": "(first-live|scroll-frametimeline|failure)"' results; then break; fi
+            sleep 3
+          done
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import json,shutil
+          base=Path('results')
+          for p in base.rglob('*'):
+              if p.is_file() and p.suffix in ('.jsonl','.json','.txt','.sha256'):
+                  target=Path('milestone')/p.relative_to(base)
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  if p.suffix=='.jsonl':
+                      with target.open('w') as out:
+                          for line in p.open():
+                              try:row=json.loads(line)
+                              except ValueError:continue
+                              print(json.dumps(row),file=out)
+                  else:shutil.copyfile(p,target)
+          PYTHON
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && (contains(matrix.suite,'soak') || contains(matrix.suite,'zap') || contains(matrix.suite,'scroll') || matrix.suite == 'rec' || matrix.suite == 'smoke' || contains(matrix.suite,'cycles') || contains(matrix.suite,'lifecycle') || startsWith(matrix.suite,'startup-') || contains(matrix.suite,'catalog'))
+        with:
+          name: seven-validation0411-first-api${{ matrix.api }}-${{ matrix.suite }}${{ matrix.catalog }}${{ matrix.keyboard }}${{ matrix.population }}${{ matrix.condition }}
+          path: milestone/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Terminer les mesures dans le même AVD
+        if: success() && (contains(matrix.suite,'soak') || contains(matrix.suite,'zap') || contains(matrix.suite,'scroll') || matrix.suite == 'rec' || matrix.suite == 'smoke' || contains(matrix.suite,'cycles') || contains(matrix.suite,'lifecycle') || startsWith(matrix.suite,'startup-') || contains(matrix.suite,'catalog'))
+        shell: bash
+        run: |
+          for tick in {1..3500}; do
+            if [[ -f "$RUNNER_TEMP/7m.complete" ]]; then
+              tail -n 30 "$RUNNER_TEMP/7m-console.log"
+              exit "$(cat "$RUNNER_TEMP/7m.complete")"
+            fi
+            sleep 4
+          done
+          exit 2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-validation0411-api${{ matrix.api }}-${{ matrix.suite }}${{ matrix.catalog }}${{ matrix.keyboard }}${{ matrix.population }}${{ matrix.condition }}
+          path: results/
+          if-no-files-found: warn
+          retention-days: 21

@@ -401,28 +401,98 @@ def endurance():
 
 
 def player_cycles():
-    first=import_list(8)
-    for cycle in range(31):
-        if cycle:
-            first=locate("LAB00000A",12)
-        t=now();tap(first)
-        obs=optical("A",t,18)
-        if not obs["ok"]:
-            emit("cycle-failed",cycle=cycle,**obs)
-            return
-        adb("shell","input","keyevent","KEYCODE_BACK")
-        locate("LAB00000A",12)
-        time.sleep(4)
-        if cycle in (0, 10, 20, 30):
-            memory=adb("shell","dumpsys","meminfo",PACKAGE)
-            total=re.search(r'TOTAL PSS:\s*(\d+)',memory)
-            emit("player-closed",cycle=cycle,idle_seconds=4,pss_kib=int(total[1]) if total else None,
-                 source_requests_last_3s=sum(e['t']>now()-3 and not e['independent'] and e['source'] in ('A','B') for e in fixture.events),
-                 **state())
-    t=now();tap(locate("LAB00000A",10))
-    if not optical("A",t,18)["ok"]: return
-    trim=adb("shell","am","send-trim-memory",PACKAGE,"RUNNING_CRITICAL")
-    emit("memory-trim",system_command_accepted="Error" not in trim,**optical("A",now(),20))
+    global ready_pid
+    from catalog_view import bounds
+    def entry():
+        failure=None
+        for trial in (1,2,3):
+            try:
+                target=import_list(8)
+                return target
+            except (TimeoutError,RuntimeError,ET.ParseError) as e:
+                emit('cycle-catalogue-setup',attempt=trial,error=type(e).__name__)
+                failure=e
+        raise failure
+    def row_visible(root):
+        from catalog_view import channel_visible
+        return channel_visible(root,PACKAGE,r"LAB%05dA"%start_index,r"LABGROUP000")
+
+    def row():
+        root=safe_observation(tree,ET.Element("hierarchy"))
+        known=row_visible(root)
+        if known is not None:return known
+        return open_fixture_group('LABGROUP000',r'LAB%05dA'%start_index)
+
+    def instances():
+        logs=safe_observation(lambda:adb('logcat','-d','-v','brief','--pid='+ready_pid,'ExoPlayerImpl:I','*:S',timeout=12),'')
+        return set(re.findall(r'\bInit\s+([a-fA-F0-9]+)',logs))
+    def measurement(cycle,stage,tready,since):
+        mem=adb('shell','dumpsys','meminfo',PACKAGE,timeout=20)
+        total=re.search(r'TOTAL PSS:\s*(\d+)',mem) or re.search(r'^\s*TOTAL\s+(\d+)',mem,re.M)
+        proc=adb('shell','pidof',PACKAGE).strip()
+        lg=safe_observation(lambda:adb('logcat','-d','-v','brief','--pid='+proc,'ExoPlayerImpl:I','*:S',timeout=10),'')
+        init=set(re.findall(r'\bInit\s+([a-fA-F0-9]+)',lg))
+        closed=set(re.findall(r'\bRelease\s+([a-fA-F0-9]+)',lg))
+        uid=adb('shell','stat','-c','%u','/data/user/0/'+PACKAGE)
+        established=None
+        try:
+            tables=[adb('shell','cat','/proc/net/'+f) for f in ('tcp','tcp6')]
+            established=sum(len(cols)>7 and cols[3]=='01' and cols[7]==uid and cols[2].endswith(':%04X'%PORT)
+                            for tab in tables for line in tab.splitlines()[1:] for cols in [line.split()])
+        except (OSError,subprocess.SubprocessError):pass
+        emit('player-memory',cycle=cycle,stage=stage,idle_to_measurement_s=round(tready-since,3),
+             pss_kib=int(total[1]) if total else None,requested_media_after_idle=sum(e['t']>=since+2 and e['t']<=tready and not e['independent'] and e['source'] in ('A','B') for e in fixture.events),
+             userspace_engine_ids_in_retained_log=len(init),userspace_engine_releases_in_retained_log=len(closed),
+             unmatched_engine_ids_in_retained_log=len(init-closed) if init else None,
+             established_source_sockets_for_app=established,**state())
+    target=entry()
+    global start_index
+    start_index=int(re.search(r"\bLAB(\d{5})A\b",caption(target),re.I)[1])
+    ready_pid=adb('shell','pidof',PACKAGE).strip()
+    def opened(t):
+        return [e for e in fixture.events if e['t']>=t and not e['independent'] and e.get('source')=='A' and e.get('kind')=='playlist']
+    successes=0
+    for attempt in range(1,46):
+        i=successes+1
+        if attempt>1:target=row()
+        prior_instances=instances()
+        t=now();hit_visible(target,dock=True);clear_playback_intros(2)
+        deadline=t+12
+        while now()<deadline and not opened(t):time.sleep(.15)
+        if not opened(t):
+            # Retry the originating channel only when it is still displayed on the catalogue page.
+            r=safe_observation(tree,ET.Element('hierarchy'))
+            same=row_visible(r)
+            if same is not None and accessibility(same,'click'):
+                emit('cycle-same-channel-selected-again',cycle=i);t=now();clear_playback_intros(2)
+        obs=optical('A',t,25 if i in (1,10,20,30) else 12)
+        pid=safe_observation(lambda:adb('shell','pidof',PACKAGE),'').strip()
+        on_catalogue=row_visible(safe_observation(tree,ET.Element('hierarchy'))) is not None
+        requested=bool(opened(t))
+        created=bool(instances()-prior_instances)
+        if not (obs['ok'] or ((requested or created) and not on_catalogue and pid==ready_pid)):
+            emit('cycle-open-unconfirmed',cycle=i,optical=obs,requested=requested,catalogue=on_catalogue,same_pid=pid==ready_pid)
+            if pid!=ready_pid:raise RuntimeError('Application process changed between player cycles')
+            if not on_catalogue:
+                adb('shell','input','keyevent','KEYCODE_BACK')
+            continue
+        emit('cycle-open',cycle=i,attempt=attempt,optical=obs,requested=requested,created_new_native_instance=created,same_pid=pid==ready_pid)
+        adb('shell','input','keyevent','KEYCODE_BACK')
+        row()
+        returned=now()
+        time.sleep(5)
+        tready=now()
+        emit('cycle-closed',cycle=i,rest_seconds=round(tready-returned,3))
+        if i in (1,10,20,30):measurement(i,'after-return',tready,returned)
+        successes+=1
+        if successes==30:break
+    if successes<30:raise RuntimeError('Fewer than 30 confirmed player closes')
+    t=now();hit_visible(row(),dock=True);clear_playback_intros(1)
+    if not optical('A',t,40)['ok']:raise RuntimeError('Initial moving channel missing before memory trim')
+    trim=adb('shell','am','send-trim-memory',PACKAGE,'RUNNING_CRITICAL')
+    t=now();obs=optical('A',t,42)
+    emit('memory-trim',system_command_accepted='Error' not in trim,**obs,**state())
+    if not obs['ok']:raise RuntimeError('No moving channel after OS trim request')
 
 
 def run_task(name,fn):
@@ -474,11 +544,29 @@ with tempfile.TemporaryDirectory() as tmp:
             sys.exit(0)
         if len(sys.argv)>3 and sys.argv[3]=="scroll":
             import scroll_perfetto as scroll
+            if os.environ.get("SEVEN_FRAME_PROBE")=="1":
+                import_list(6000)
+                scroll.measure("chains",emit,fixture,out)
+                sys.exit(0)
             def shelves():
                 import_list(6000)
                 results=[]
                 results.append(run_task("scroll-chains",lambda:scroll.measure("chains",emit,fixture,out)))
                 def to_home():
+                    def at_home():
+                        r=safe_observation(tree,ET.Element("hierarchy"))
+                        labels=[caption(n) for n in r.iter("node") if n.get("package")==PACKAGE]
+                        return any(re.search(r'From your channels|World Radio|Vos cha.nes|Depuis vos cha.nes',v,re.I) for v in labels)
+                    if at_home():return
+                    root=safe_observation(tree,ET.Element("hierarchy"))
+                    nav=next((n for n in root.iter("node") if n.get("package")==PACKAGE and
+                              re.fullmatch(r'Home|Accueil',caption(n),re.I) and n.get("clickable")=="true"),None)
+                    if nav is not None:
+                        if not accessibility(nav,"click"):hit_visible(nav)
+                        limit=now()+4
+                        while now()<limit:
+                            if at_home():return
+                            time.sleep(.18)
                     root=safe_observation(tree,ET.Element("hierarchy"))
                     header=next((n for n in root.iter("node") if n.get("package")==PACKAGE and
                                 re.fullmatch(r"LABGROUP\d{3}(?:\s+\d+)?",caption(n),re.I) and n.get("clickable")=="true"),None)

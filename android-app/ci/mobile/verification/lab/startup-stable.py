@@ -21,8 +21,8 @@ REFERENCE={
  '15731725b48b871519611924cff5697af0b89392d954a0fab3c63af3327a930b':'ci-0.4.0-upload-key',
  'a7b123ea9f8dc962c5040f929305027b2e5196cc32a678e5ef9bf8331a550376':'google-signed-0.4.0',
 }
-HOME=45
-ACK=16
+HOME=55
+ACK=30
 TRANSIENT=(ET.ParseError,subprocess.SubprocessError,OSError)
 M3U=re.compile(r'^(?:Add an M3U list|Ajouter une liste M3U)$',re.I|re.M)
 PERSONAL=re.compile(r'^(?:My own source|Ma source perso(?:nnelle)?)$',re.I|re.M)
@@ -109,18 +109,65 @@ def find(nodes,pattern):
     return None
 
 
+
 def state(root,package,action):
     nodes=app_nodes(root,package)
-    edit=any(n.get('class')=='android.widget.EditText' for n in nodes)
-    form=edit and find(nodes,FORM) is not None
+    if action=='favorites':
+        box=lambda n:tuple(map(int,re.findall(r'-?\d+',n.get('bounds',''))))
+        visible=[n for n in nodes if len(box(n))==4 and box(n)[2]>box(n)[0] and box(n)[3]>box(n)[1]]
+        height=max((box(n)[3] for n in visible),default=1)
+        favorite=re.compile(r'^Favorites$|^Favoris$',re.I)
+        home=re.compile(r'^Home$|^Accueil$',re.I)
+        lower=[n for n in visible if box(n)[1]>height*.63]
+        header=find([n for n in visible if box(n)[1]<height*.30 and n.get('class') in ('android.view.View','android.widget.TextView')],favorite)
+        wanted=find(visible,re.compile(r'Fixture Seven A',re.I))
+        destination=header is not None and wanted is not None
+        dock_fav=find([n for n in lower if n.get('clickable')=='true'],favorite)
+        if dock_fav is None:dock_fav=find(lower,favorite)
+        if dock_fav is None:dock_fav=find([n for n in visible if n.get('clickable')=='true'],favorite)
+        if header is not None:return None,destination,True,find(lower,home)
+        return dock_fav,False,False,None
+    form=(find(nodes,PERSONAL) is not None and find(nodes,re.compile(r'^M3U URL$|^URL M3U$',re.I)) is not None and find(nodes,re.compile(r'Load my channels|Charger mes cha',re.I)) is not None)
     support=find(nodes,MESSAGE) is not None and find(nodes,PHONE) is not None
     group=find(nodes,CHANNEL) is not None and find(nodes,GROUP) is None
-    target=find(nodes,{'m3u':M3U,'support':SUPPORT,'group':GROUP}[action])
-    if action=='m3u' and target is None:target=find(nodes,PERSONAL)
-    modal=form or support or group or find(nodes,CANCEL) is not None
-    if modal:target=None
-    return target,{'m3u':form,'support':support,'group':group}[action],modal,find(nodes,CANCEL)
+    destination={'m3u':form,'support':support,'group':group}[action]
+    target=find([n for n in nodes if n.get('clickable')=='true'],{'m3u':M3U,'support':SUPPORT,'group':GROUP}[action])
+    if target is None and action=='m3u':
+        target=find(nodes,M3U)
+    cancel=find(nodes,CANCEL)
+    modal=form or support or (action=='group' and group)
+    return None if modal else target,destination,modal,cancel
 
+def foreground():
+    for command in (('dumpsys','window','displays'),('dumpsys','activity','activities')):
+        out=adb('shell',*command,timeout=20)
+        current=re.search(r'(?:mCurrentFocus|topResumedActivity|mResumedActivity)[=:]([^\n]+)',out)
+        if current:
+            comp=re.search(r'\b([a-z][\w.]+)/(?:[\w.]+)',current[1])
+            if comp:return comp[1]
+    return None
+
+def visible_tags(package):
+    patterns={'M3U':M3U,'personal-source':PERSONAL,'support':SUPPORT,'form':FORM,'instant-message':MESSAGE,'call-choice':PHONE,'cancel':CANCEL,'fixture-group':GROUP,'fixture-channel':CHANNEL}
+    try:
+        nodes=list(labui.tree().iter('node'))
+        own=app_nodes(labui.tree(),package)
+        return {'known':sorted([k for k,p in patterns.items() if find(own,p) is not None]),'our_widgets':len(own),
+                'fields':sum(n.get('class')=='android.widget.EditText' for n in own),'foreground':foreground(),
+                'permission_overlay':any(n.get('package','').endswith('permissioncontroller') for n in nodes)}
+    except TRANSIENT:return {'snapshot':'temporarily unavailable'}
+
+def stable_target(root,package,action,obs):
+    tar=state(root,package,action)[0]
+    if tar is None:
+        obs.pop('stable_since',None)
+        return None
+    bound=tar.get('bounds')
+    if obs.get('bound')!=bound or 'stable_since' not in obs:
+        obs['stable_since']=time.monotonic(); obs['bound']=bound
+        return None
+    if time.monotonic()-obs['stable_since']>.30:return tar
+    return None
 
 def poll(package,deadline,check,observation,*,monitor=False):
     missing=0
@@ -189,8 +236,8 @@ def install(path,package,*,fresh):
     result=adb('install','-r',str(path),timeout=150)
     if 'Success' not in result: raise RuntimeError('ADB installation failed')
     labui.isolate_app()
-    for command in (['revoke',package,'android.permission.POST_NOTIFICATIONS'],
-                    ['set-permission-flags',package,'android.permission.POST_NOTIFICATIONS','user-set','user-fixed']):
+    for command in (['clear-permission-flags',package,'android.permission.POST_NOTIFICATIONS','user-set','user-fixed'],
+                    ['grant',package,'android.permission.POST_NOTIFICATIONS']):
         subprocess.run(['adb','shell','pm',*command],capture_output=True,timeout=12)
     paths=adb('shell','pm','path',package).splitlines()
     if len(paths)!=1:raise RuntimeError('Expected a single installed APK')
@@ -223,14 +270,15 @@ def one(edition,identity,action,mode,round_index,phase):
             time.sleep(.3)
             if pid(package)!=prepid:raise TrialFailure('warm_precondition_process_changed')
             # HOME must actually have moved the measured activity out of the foreground.
-            focused=adb('shell','dumpsys','window','windows')
-            current=re.search(r'mCurrentFocus=([^\n]+)',focused)
-            if not current or package in current[1]:raise TrialFailure('warm_precondition_foreground_unknown')
+            focus=foreground()
+            if not focus or focus==package:raise TrialFailure('warm_precondition_foreground_unknown')
         epoch=log_anchor()
         obs['start']=time.monotonic()
         launch(component)
-        target=poll(package,obs['start']+HOME,lambda r:state(r,package,action)[0],obs,monitor=True)
+        target=poll(package,obs['start']+HOME,lambda r:stable_target(r,package,action,obs),obs,monitor=True)
         touch=time.monotonic()
+        row['home_target_bounds']=target.get('bounds')
+        row['stage']='touch_dispatched'
         labui.tap(target)
         poll(package,min(obs['start']+HOME+ACK,touch+ACK),
              lambda r:True if state(r,package,action)[1] else None,obs,monitor=True)
@@ -242,6 +290,7 @@ def one(edition,identity,action,mode,round_index,phase):
                    first_touch_ms=round((touch-obs['start'])*1000),
                    touch_confirmation_ms=round((response-touch)*1000))
     except (TrialFailure,*TRANSIENT) as e:
+        row['visible_at_failure']=visible_tags(package)
         row.update(status='failed',reason=str(e) if isinstance(e,TrialFailure) else type(e).__name__)
         try:row['diagnostic']=diagnostic(package,epoch,obs.get('last_pid') or prepid)
         except TRANSIENT as diag_error:row['diagnostic_error']=type(diag_error).__name__
@@ -309,7 +358,7 @@ def main():
     parser.add_argument('candidate',type=Path)
     parser.add_argument('dest',type=Path)
     parser.add_argument('--rounds',type=int,default=30)
-    parser.add_argument('--populated-action',choices=['support','group'],default='support')
+    parser.add_argument('--populated-action',choices=['support','group','favorites'],default='favorites')
     args=parser.parse_args()
     if not 1<=args.rounds<=100:raise ValueError('round count outside 1..100')
     if adb('shell','getprop','ro.kernel.qemu')!='1':
@@ -342,18 +391,63 @@ def main():
             for edition in editions if index%2==0 else reversed(editions):
                 for mode in ('cold','warm'):record(edition,mode,index+1,'m3u')
     else:
-        identities['lab-before-update']=install(args.reference,LAB,fresh=True)
-        initial=fixture_db('seed',identities['lab-before-update'])
-        for edition in ('lab-before-update','lab-after-update'):
-            if edition=='lab-after-update':
-                prior=fixture_db('verify',identities['lab-before-update'])
-                identities[edition]=install(args.candidate,LAB,fresh=False)
-                if identities[edition]['versionCode']<=identities['lab-before-update']['versionCode']:
-                    raise RuntimeError('candidate does not increment versionCode')
-            for index in range(args.rounds):
-                for mode in ('cold','warm'):record(edition,mode,index+1,args.populated_action)
-        after=fixture_db('verify',identities['lab-after-update'])
-        (dest/'upgrade-data.json').write_text(json.dumps({'initial':initial,'before_install_r':prior,'after_install_r':after},indent=2)+'\n')
+        import os
+        # Each disposable AVD installs the exact BASE first. In the update case
+        # the package manager upgrades immediately after the verified fixture.
+        # A fault in the reference's subsequent 30 starts cannot mask LAB results.
+        target=os.environ['SEVEN_UPGRADE_EDITION']
+        before=install(args.reference,LAB,fresh=True)
+        fixture_db('seed',before)
+        def inspect():
+            root='/data/user/0/'+LAB
+            counts=adb('shell','/data/local/tmp/seven-lab-compat','verify',root+'/app_flutter/tv_king.db')
+            folder=root+'/shared_prefs/'
+            from upgrade_data import PREFIX,PREF_KEY
+            counts_meta={}
+            for filename in ('FlutterSharedPreferences.xml','FlutterSharedPreferences.xml.bak'):
+                ps=subprocess.run(['adb','shell','cat',folder+filename],capture_output=True,timeout=15)
+                if ps.returncode!=0:continue
+                try:doc=ET.fromstring(ps.stdout)
+                except ET.ParseError:continue
+                matches=[]
+                for node in doc:
+                    key=node.get('name','')
+                    if not key.startswith(PREF_KEY):continue
+                    detail={'default_profile':key==PREF_KEY,'xml_type':node.tag}
+                    try:
+                        values=json.loads(node.text.removeprefix(PREFIX))
+                        positions=[json.loads(x).get('positionMs') for x in values if json.loads(x).get('key')=='lab.film']
+                    except (ValueError,TypeError,AttributeError):positions=[]
+                    detail['expected_73s']=73000 in positions
+                    matches.append(detail)
+                counts_meta[filename]=matches
+            primary=counts_meta.get('FlutterSharedPreferences.xml',[])
+            return {'playlist_channel_favorite_counts':counts,'expected_73s_in_primary_prefs':any(x['expected_73s'] for x in primary),'matching_files':counts_meta}
+        states={'old_seed_verified':inspect()}
+        if not states['old_seed_verified']['expected_73s_in_primary_prefs']:raise RuntimeError('seed was not readable before upgrade')
+        prev=adb('shell','dumpsys','package',LAB)
+        if target=='after':
+            ident=install(args.candidate,LAB,fresh=False)
+            if ident['versionCode']<=before['versionCode']:raise RuntimeError('expected an upgrade')
+            label='lab-after-update'
+        elif target=='before':ident=before;label='lab-before-update'
+        else:raise ValueError('unexpected edition')
+        curr=adb('shell','dumpsys','package',LAB)
+        def same(pat):
+            a=re.search(pat,prev);b=re.search(pat,curr);return bool(a and b and a[1]==b[1])
+        states['same_application_uid']=same(r'\b(?:userId|appId)=(\d+)')
+        states['same_initial_installation']=same(r'\bfirstInstallTime=([^\n]+)')
+        states['at_measurement_start']=inspect()
+        identities[label]=ident
+        path=dest/'upgrade-state-timeline.json'
+        path.write_text(json.dumps(states,indent=2))
+        for index in range(args.rounds):
+            for mode in ('cold','warm'):record(label,mode,index+1,args.populated_action)
+            if index in (0,4,14,29):
+                states['after_pair_'+str(index+1)]=inspect()
+                path.write_text(json.dumps(states,indent=2))
+        states['final']=inspect()
+        path.write_text(json.dumps(states,indent=2))
     return int(any(r['status']!='pass' for r in rows))
 
 

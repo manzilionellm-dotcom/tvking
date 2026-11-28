@@ -1,5 +1,5 @@
 """Check the same APK under complete disconnection, emulated EDGE and a damaged legacy marker."""
-import importlib.util,json,subprocess,sys,time
+import importlib.util,json,os,subprocess,sys,time
 from pathlib import Path
 from xml.etree import ElementTree as ET
 import labui
@@ -34,33 +34,31 @@ def net_command(*args):
             failure=type(exc).__name__
     raise RuntimeError("Network setting unavailable: "+args[-2]+" "+args[-1]+" "+str(failure))
 
-def restore(condition):
-    if condition=='external_advertising_denied': return
-    ops=[('shell','svc','data','enable'),('shell','svc','wifi','enable')]
-    if condition.startswith('mobile_edge'):
-        ops[:0]=[('emu','network','delay','none'),('emu','network','speed','full')]
-    for op in ops:
-        try: net_command(*op)
-        except RuntimeError as error:
-            rows.append({'stage':'restore','condition':condition,'reason':str(error)})
-            (out/'adverse.json').write_text(json.dumps(rows,indent=2))
-
-for name,path in [('before',base),('after',apk)]:
-    ident=st.install(path,st.LAB,fresh=True)
-    for condition in ('external_advertising_denied','offline','mobile_edge_external_services_denied'):
-        try:
-            if condition=='offline':
-                net_command('shell','svc','wifi','disable');net_command('shell','svc','data','disable')
-            if condition.startswith('mobile_edge'):
-                net_command('shell','svc','wifi','disable');net_command('shell','svc','data','enable')
-                net_command('emu','network','delay','edge');net_command('emu','network','speed','edge')
-            probe(name,ident,condition)
-        except (RuntimeError,OSError,subprocess.SubprocessError) as ex:
-            rows.append({'edition':name,'condition':condition,'status':'unmeasured','reason':type(ex).__name__})
-            (out/'adverse.json').write_text(json.dumps(rows,indent=2))
-        finally:
-            restore(condition)
-ident=st.install(base,st.LAB,fresh=True);probe('before',ident,'uncorrupted')
-marker(True);probe('before',ident,'typed_legacy_marker')
-ident=st.install(apk,st.LAB,fresh=False);probe('after',ident,'typed_legacy_marker_upgrade')
-(out/'adverse-migration.json').write_text(json.dumps(dict(repaired=marker(False)),indent=2))
+case=os.environ['SEVEN_ADVERSE_CASE']
+if case=='migration':
+    ident=st.install(base,st.LAB,fresh=True)
+    probe('before',ident,'uncorrupted')
+    marker(True)
+    probe('before',ident,'typed_legacy_marker')
+    ident=st.install(apk,st.LAB,fresh=False)
+    probe('after',ident,'typed_legacy_marker_upgrade')
+    (out/'adverse-migration.json').write_text(json.dumps(dict(repaired=marker(False)),indent=2))
+else:
+    name,mode=case.split('-',1)
+    condition={'ads':'external_advertising_denied','offline':'offline','edge':'mobile_edge_external_services_denied'}[mode]
+    ident=st.install({'before':base,'after':apk}[name],st.LAB,fresh=True)
+    try:
+        if mode in ('offline','edge'):
+            net_command('shell','svc','wifi','disable')
+            net_command('shell','svc','data','enable' if mode=='edge' else 'disable')
+        if mode=='edge':
+            net_command('emu','network','delay','edge')
+            net_command('emu','network','speed','edge')
+        netstate={'wifi_setting':st.adb('shell','settings','get','global','wifi_on').strip(),
+                  'mobile_data_setting':st.adb('shell','settings','get','global','mobile_data').strip(),
+                  'network_profile_report':net_command('emu','network','status').strip() if mode=='edge' else None}
+        (out/'adverse-network.json').write_text(json.dumps(netstate,indent=2))
+        probe(name,ident,condition)
+    except (RuntimeError,OSError,subprocess.SubprocessError) as ex:
+        rows.append({'edition':name,'condition':condition,'status':'unmeasured','reason':type(ex).__name__})
+        (out/'adverse.json').write_text(json.dumps(rows,indent=2))

@@ -9,7 +9,7 @@ def bounds(node):
     return tuple(map(int,values)) if len(values)==4 else (0,0,0,0)
 
 def caption(node):
-    return ' '.join(filter(None,(node.get('text'),node.get('content-desc')))).strip()
+    return ' '.join(dict.fromkeys(v for v in (node.get('text'),node.get('content-desc')) if v)).strip()
 
 def dock_top(root,package):
     nodes=list(root.iter('node'))
