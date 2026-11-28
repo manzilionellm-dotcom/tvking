@@ -1,0 +1,105 @@
+--- a/lib/features/epg/data/catchup_url_builder.dart
++++ b/lib/features/epg/data/catchup_url_builder.dart
+@@ -43,7 +43,7 @@
+     // 1. Template explicite catchup-source
+     if (channel.catchupSource != null &&
+         channel.catchupSource!.isNotEmpty) {
+-      return _fillTemplate(channel.catchupSource!, program);
++      return _fillTemplate(channel.catchupSource!, program, channel.streamUrl);
+     }
+ 
+     // 2. Xtream auto-detect
+@@ -56,7 +56,7 @@
+ 
+   // ----- Helpers -----
+ 
+-  static String _fillTemplate(String template, EpgProgram p) {
++  static String _fillTemplate(String template, EpgProgram p, String streamUrl) {
+     final int startSec = p.startTime ~/ 1000;
+     final int endSec = p.stopTime ~/ 1000;
+     final int duration = endSec - startSec;
+@@ -72,21 +72,25 @@
+         '${start.minute.toString().padLeft(2, '0')}'
+         '${start.second.toString().padLeft(2, '0')}';
+ 
+-    return template
+-        .replaceAll(r'${start}', startSec.toString())
+-        .replaceAll(r'${end}', endSec.toString())
+-        .replaceAll(r'${duration}', duration.toString())
+-        .replaceAll(r'${utc}', startSec.toString())
+-        .replaceAll(r'${lutc}', nowSec.toString())
+-        .replaceAll(r'${timestamp}', nowSec.toString())
+-        .replaceAll(r'${offset}', offset.toString())
+-        .replaceAll(r'${Y}', start.year.toString())
+-        .replaceAll(r'${m}', start.month.toString().padLeft(2, '0'))
+-        .replaceAll(r'${d}', start.day.toString().padLeft(2, '0'))
+-        .replaceAll(r'${H}', start.hour.toString().padLeft(2, '0'))
+-        .replaceAll(r'${M}', start.minute.toString().padLeft(2, '0'))
+-        .replaceAll(r'${S}', start.second.toString().padLeft(2, '0'))
+-        .replaceAll(r'${start-time}', yyyyMMddHHmmss);
++    final replacements = <String,String>{
++      'start': '$startSec', 'end': '$endSec', 'duration': '$duration',
++      'utc': '$startSec', 'lutc': '$nowSec', 'timestamp': '$nowSec', 'offset': '$offset',
++      'Y': '${start.year}', 'm': start.month.toString().padLeft(2,'0'),
++      'd': start.day.toString().padLeft(2,'0'), 'H': start.hour.toString().padLeft(2,'0'),
++      'M': start.minute.toString().padLeft(2,'0'), 'S': start.second.toString().padLeft(2,'0'),
++      'start-time': yyyyMMddHHmmss,
++    };
++    final filled = template.replaceAllMapped(RegExp(r'\$?\{([A-Za-z-]+)\}'),
++        (m) => replacements[m[1]] ?? m[0]!);
++    final live = Uri.tryParse(streamUrl);
++    if (live == null || !live.hasScheme) return filled;
++    if (filled.startsWith('?') || filled.startsWith('&')) {
++      final query = [if (live.hasQuery) live.query, filled.substring(1)].join('&');
++      return live.replace(query: query).toString();
++    }
++    final part = Uri.tryParse(filled);
++    if (part == null || part.hasScheme) return filled;
++    return live.resolveUri(part).toString();
+   }
+ 
+   /// Détection automatique Xtream Codes :
+--- /dev/null
++++ b/test/features/epg/m3u_archive_template_test.dart
+@@ -0,0 +1,41 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:tv_king/features/playlists/data/m3u_parser.dart';
++import 'package:tv_king/features/epg/data/catchup_url_builder.dart';
++import 'package:tv_king/features/epg/domain/epg_program.dart';
++
++void main() {
++  String? archive(String mode, String template) {
++    final input =
++        '#EXTM3U\n#EXTINF:-1 catchup="$mode" catchup-days="7" catchup-source="$template",LAB\n'
++        'http://lab.invalid/live/61.ts?fixture=control\n';
++    final channel = M3uParser.parse(input, playlistId: 1).channels.single;
++    final show = EpgProgram(
++        channelId: channel.id,
++        startTime: 1704067200000,
++        stopTime: 1704067500000,
++        title: 'LAB');
++    return CatchupUrlBuilder.build(channel: channel, program: show);
++  }
++
++  test('absolute bare-brace M3U archive URI from the existing parser example',
++      () {
++    expect(archive('default', 'http://lab.invalid/{start}/{duration}'),
++        'http://lab.invalid/1704067200/300');
++  });
++  test('absolute dollar-brace M3U placeholder remains compatible', () {
++    expect(archive('default', r'http://lab.invalid/${utc}/${duration}'),
++        'http://lab.invalid/1704067200/300');
++  });
++  test('an append query keeps the live URL and its existing access query', () {
++    for (final prefix in ['?', '&']) {
++      expect(archive('append', '${prefix}start={utc}&length={duration}'),
++          'http://lab.invalid/live/61.ts?fixture=control&start=1704067200&length=300');
++    }
++  });
++  test(
++      'relative replay path uses the source authority with date placeholders in UTC',
++      () {
++    expect(archive('default', '../archive/{Y}/{m}/{d}/{H}/{M}/{S}.ts'),
++        'http://lab.invalid/archive/2024/01/01/00/00/00.ts');
++  });
++}

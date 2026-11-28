@@ -16,6 +16,9 @@ flutter test --no-pub --reporter expanded --dart-define=PLAY_BUILD=true \
   test/features/playlists/m3u_fetcher_failure_test.dart \
   test/features/playlists/m3u_parser_test.dart \
   test/features/playlists/m3u_stream_parity_test.dart \
+  test/features/epg/m3u_archive_template_test.dart \
+  test/features/epg/xtream_archive_zone_test.dart \
+  test/features/epg/xtream_archive_persistence_test.dart \
   test/features/playlists/xtream_atomic_refresh_test.dart \
   test/features/playlists/multiple_active_sources_test.dart \
   test/features/playlists/playlist_database_migration_test.dart \

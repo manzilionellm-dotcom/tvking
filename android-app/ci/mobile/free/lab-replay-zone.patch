@@ -1,0 +1,462 @@
+--- a/lib/features/epg/data/catchup_url_builder.dart
++++ b/lib/features/epg/data/catchup_url_builder.dart
+@@ -17,7 +17,12 @@
+ //  Si rien ne match → retourne null (catch-up non disponible).
+ // =========================================================
+ 
++import 'package:timezone/data/latest_all.dart' as tzdata;
++import 'package:timezone/timezone.dart' as tz;
++
+ import '../../channels/domain/channel.dart';
++import '../../playlists/data/playlist_repository.dart';
++import '../../playlists/domain/playlist.dart';
+ import '../../epg/domain/epg_program.dart';
+ 
+ abstract final class CatchupUrlBuilder {
+@@ -96,33 +101,27 @@
+ 
+     final List<String> seg = uri.pathSegments;
+     if (seg.length < 3) return null;
+-
+-    // On cherche soit "/USER/PASS/STREAM" soit "/live/USER/PASS/STREAM"
+-    String? user;
+-    String? pass;
+-    String? streamWithExt;
+-    int? userIdx;
+-
+-    if (seg[0] == 'live' && seg.length >= 4) {
+-      user = seg[1];
+-      pass = seg[2];
+-      streamWithExt = seg[3];
+-      userIdx = 1;
+-    } else {
+-      user = seg[0];
+-      pass = seg[1];
+-      streamWithExt = seg[2];
+-      userIdx = 0;
++    final int credentials = seg.length - 3;
++    final bool withLive = credentials > 0 && seg[credentials - 1] == 'live';
++    // Keep M3U inference limited to recognized Xtream URLs; an unrelated
++    // numeric CDN filename does not imply a provider archive.
++    Playlist? source;
++    if (channel.playlistId != null) {
++      for (final p in PlaylistRepository.instance.currentPlaylists) {
++        if (p.id == channel.playlistId && p.type == PlaylistType.xtream) {
++          source = p;
++          break;
++        }
++      }
+     }
+-
+-    // Sanity check : le dernier segment doit être un id numérique + ext
+-    final RegExp streamRe = RegExp(r'^(\d+)(\.\w+)?$');
+-    final Match? m = streamRe.firstMatch(streamWithExt);
+-    if (m == null) return null;
+-    final String streamId = m.group(1)!;
+-
++    if (credentials != 0 && !withLive && source == null) return null;
++    final String user = seg[credentials], pass = seg[credentials + 1];
++    if (user.isEmpty || pass.isEmpty) return null;
++    final match = RegExp(r'^(\d+)(?:\.\w+)?$').firstMatch(seg.last);
++    if (match == null) return null;
++    final String streamId = match.group(1)!;
+     final int minutes = ((p.stopTime - p.startTime) / 60000).round();
+-    final DateTime start = p.startDateTime;
++    final DateTime start = _panelStart(p.startTime, source?.xtreamTimeZone);
+     final String formatted =
+         '${start.year.toString().padLeft(4, '0')}'
+         '-${start.month.toString().padLeft(2, '0')}'
+@@ -131,7 +130,7 @@
+         '-${start.minute.toString().padLeft(2, '0')}';
+ 
+     final List<String> newSegs = <String>[
+-      ...seg.take(userIdx),
++      ...seg.take(credentials - (withLive ? 1 : 0)),
+       'timeshift',
+       user,
+       pass,
+@@ -143,6 +142,28 @@
+     return result.toString();
+   }
+ 
++  /// Xtream interprets the archive minute on its own clock. Absolute M3U
++  /// placeholders bypass this conversion. Unknown/absent declarations retain
++  /// the behavior of older lists until the next successful provider refresh.
++  static DateTime _panelStart(int epochMs, String? zone) {
++    final DateTime local = DateTime.fromMillisecondsSinceEpoch(epochMs);
++    if (zone == null || zone.isEmpty) return local;
++    final DateTime utc = local.toUtc();
++    if (zone == 'UTC' || zone == 'GMT' || zone == 'Z') return utc;
++    final fixed = RegExp(r'^(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d{2}))?$', caseSensitive: false)
++        .firstMatch(zone);
++    if (fixed != null) {
++      final hours = int.parse(fixed[2]!);
++      final minutes = int.parse(fixed[3] ?? '0');
++      if (hours > 14 || minutes >= 60 || (hours == 14 && minutes != 0)) return local;
++      final offset = Duration(minutes: (fixed[1] == '-' ? -1 : 1) * (hours * 60 + minutes));
++      return utc.add(offset);
++    }
++    if (!tz.timeZoneDatabase.isInitialized) tzdata.initializeTimeZones();
++    final location = tz.timeZoneDatabase.locations[zone];
++    return location == null ? local : tz.TZDateTime.from(utc, location);
++  }
++
+   static String _appendDefaultParams(String streamUrl, EpgProgram p) {
+     final int start = p.startTime ~/ 1000;
+     final int now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+--- a/lib/features/playlists/data/xtream_client.dart
++++ b/lib/features/playlists/data/xtream_client.dart
+@@ -117,6 +117,8 @@
+   final http.Client _http;
+   final Duration _timeout;
+   Future<Map<String, dynamic>>? _accountRequest;
++  String? _panelTimeZone;
++  String? get panelTimeZone => _panelTimeZone;
+ 
+   // Partage uniquement une requête en vol sur CE compte. La consultation
+   // suivante relit les compteurs du fournisseur, y compris après un échec.
+@@ -196,6 +198,11 @@
+     // forçait `.ts` → HTTP 200 avec page vide → ÉCRAN NOIR alors que la
+     // même chaîne marche sur IBO. Si `ts` n'est PAS autorisé mais que
+     // `m3u8` l'est, on bascule les URLs live en HLS.
++    final server = data['server_info'];
++    final declaredZone = server is Map ? server['timezone'] : null;
++    _panelTimeZone = declaredZone is String && declaredZone.trim().isNotEmpty &&
++            declaredZone.trim().length <= 96
++        ? declaredZone.trim() : null;
+     final Object? formats = userInfo['allowed_output_formats'];
+     if (formats is List) {
+       final Set<String> allowed = formats
+--- a/lib/features/playlists/data/playlist_database.dart
++++ b/lib/features/playlists/data/playlist_database.dart
+@@ -35,7 +35,7 @@
+   // reconstructible au resync sans re-fetch du bouquet).
+   // v9 : identifiants de chaînes distincts par source, favoris conservés.
+   // v10 : validateurs du catalogue M3U conservés avec sa révision locale.
+-  static const int _kDbVersion = 11;
++  static const int _kDbVersion = 12;
+ 
+   Database? _db;
+   Future<Database>? _opening;
+@@ -98,6 +98,7 @@
+         xtream_server TEXT,
+         xtream_username TEXT,
+         xtream_password TEXT,
++        xtream_timezone TEXT,
+         epg_url TEXT,
+         created_at INTEGER NOT NULL,
+         last_synced_at INTEGER,
+@@ -289,6 +290,9 @@
+       await _scopeChannelIds(db);
+     }
+     if (oldVersion < 11 && newVersion >= 11) await M3uVariantIds.migrate(db);
++    if (oldVersion < 12 && newVersion >= 12) {
++      await _addColumnIfMissing(db, 'playlists', 'xtream_timezone', 'TEXT');
++    }
+   }
+ 
+   /// Les anciens favoris ne portaient pas de source : on les rattache à
+--- a/lib/features/playlists/data/playlist_repository.dart
++++ b/lib/features/playlists/data/playlist_repository.dart
+@@ -1189,6 +1189,7 @@
+         xtreamServer: serverUrl,
+         xtreamUsername: username,
+         xtreamPassword: password,
++        xtreamTimeZone: xtream.panelTimeZone,
+         epgUrl: xtreamEpgUrl(
+           serverUrl: serverUrl,
+           username: username,
+@@ -1566,6 +1567,8 @@
+             ),
+             executor: tx,
+           );
++          await tx.update('playlists', {'xtream_timezone': xtream.panelTimeZone},
++              where: 'id = ?', whereArgs: <Object>[playlist.id!]);
+           await tx.delete('channels', where: 'playlist_id = ?',
+               whereArgs: <Object>[playlist.id!]);
+           await _insertChannels(channels, executor: tx);
+--- a/lib/features/playlists/domain/playlist.dart
++++ b/lib/features/playlists/domain/playlist.dart
+@@ -30,6 +30,7 @@
+     this.xtreamServer,
+     this.xtreamUsername,
+     this.xtreamPassword,
++    this.xtreamTimeZone,
+     this.epgUrl,
+     this.lastSyncedAt,
+     this.channelCount = 0,
+@@ -61,6 +62,9 @@
+   /// Phase 5 on chiffrera avec flutter_secure_storage).
+   final String? xtreamPassword;
+ 
++  /// Fuseau explicitement annoncé par le panel lors de la dernière synchronisation.
++  final String? xtreamTimeZone;
++
+   /// URL XMLTV pour l'EPG (optionnel — pour Xtream l'EPG vient
+   /// automatiquement via xmltv.php).
+   final String? epgUrl;
+@@ -89,6 +93,7 @@
+       'xtream_server': xtreamServer,
+       'xtream_username': xtreamUsername,
+       'xtream_password': xtreamPassword,
++      'xtream_timezone': xtreamTimeZone,
+       'epg_url': epgUrl,
+       'created_at': createdAt,
+       'last_synced_at': lastSyncedAt,
+@@ -110,6 +115,7 @@
+       xtreamServer: map['xtream_server'] as String?,
+       xtreamUsername: map['xtream_username'] as String?,
+       xtreamPassword: map['xtream_password'] as String?,
++      xtreamTimeZone: map['xtream_timezone'] as String?,
+       epgUrl: map['epg_url'] as String?,
+       lastSyncedAt: map['last_synced_at'] as int?,
+       channelCount: (map['channel_count'] as int?) ?? 0,
+@@ -134,6 +140,7 @@
+       xtreamServer: xtreamServer,
+       xtreamUsername: xtreamUsername,
+       xtreamPassword: xtreamPassword ?? this.xtreamPassword,
++      xtreamTimeZone: xtreamTimeZone,
+       epgUrl: epgUrl,
+       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
+       channelCount: channelCount ?? this.channelCount,
+--- /dev/null
++++ b/test/features/epg/xtream_archive_zone_test.dart
+@@ -0,0 +1,130 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++import 'package:tv_king/features/channels/domain/channel.dart';
++import 'package:tv_king/features/epg/domain/epg_program.dart';
++import 'package:tv_king/features/epg/data/catchup_url_builder.dart';
++import 'package:tv_king/features/playlists/data/playlist_database.dart';
++import 'package:tv_king/features/playlists/data/playlist_repository.dart';
++import 'package:tv_king/features/playlists/domain/playlist.dart';
++
++void main() {
++  final repo = PlaylistRepository.instance;
++  tearDown(() => repo.debugSeedPlaylists([]));
++
++  Playlist source(int id, String? zone) => Playlist(
++      id: id,
++      name: 'LAB',
++      createdAt: 0,
++      type: PlaylistType.xtream,
++      xtreamTimeZone: zone);
++
++  Channel channel(int id,
++          {String url = 'https://lab.invalid/live/u/p/77.m3u8',
++          String? template}) =>
++      Channel(
++          id: 'xtream-77',
++          name: 'LAB',
++          category: 'LAB',
++          streamUrl: url,
++          isLive: true,
++          playlistId: id,
++          catchupSupported: true,
++          catchupSource: template);
++
++  EpgProgram item(DateTime time) => EpgProgram(
++      channelId: 'guide',
++      startTime: time.millisecondsSinceEpoch,
++      stopTime: time.add(const Duration(minutes: 10)).millisecondsSinceEpoch,
++      title: 'LAB');
++
++  Uri path(Channel c, DateTime instant) =>
++      Uri.parse(CatchupUrlBuilder.build(channel: c, program: item(instant))!);
++
++  test(
++      'a known Xtream panel carries its own IANA clock, including DST and multiple suppliers',
++      () {
++    repo.debugSeedPlaylists([
++      source(1, 'America/New_York'),
++      source(2, 'UTC'),
++      source(3, 'Asia/Kathmandu')
++    ]);
++    final winter = DateTime.utc(2026, 1, 9, 1, 2);
++    final summer = DateTime.utc(2026, 7, 9, 1, 2);
++    expect(path(channel(1), winter).pathSegments,
++        ['timeshift', 'u', 'p', '10', '2026-01-08:20-02', '77.ts']);
++    expect(path(channel(1), summer).pathSegments[4], '2026-07-08:21-02');
++    expect(path(channel(2), winter).pathSegments[4], '2026-01-09:01-02');
++    expect(path(channel(3), summer).pathSegments[4], '2026-07-09:06-47');
++    expect(path(channel(1), DateTime.utc(2026, 3, 8, 6, 59)).pathSegments[4],
++        '2026-03-08:01-59');
++    expect(path(channel(1), DateTime.utc(2026, 3, 8, 7, 0)).pathSegments[4],
++        '2026-03-08:03-00');
++  });
++
++  test(
++      'explicit offsets work, unknown or absent zone retains the existing phone wall time',
++      () {
++    final instant = DateTime.utc(2026, 10, 16, 0, 5);
++    repo.debugSeedPlaylists([
++      source(1, 'UTC-03:30'),
++      source(2, null),
++      source(3, 'Unknown/Test'),
++      source(4, '+06:45')
++    ]);
++    expect(path(channel(1), instant).pathSegments[4], '2026-10-15:20-35');
++    expect(path(channel(4), instant).pathSegments[4], '2026-10-16:06-50');
++    final local = instant.toLocal();
++    final expected =
++        '${local.year}-${local.month.toString().padLeft(2, "0")}-${local.day.toString().padLeft(2, "0")}:${local.hour.toString().padLeft(2, "0")}-${local.minute.toString().padLeft(2, "0")}';
++    expect(path(channel(2), instant).pathSegments[4], expected);
++    expect(path(channel(3), instant).pathSegments[4], expected);
++  });
++
++  test(
++      'prefixes, quoted credentials, explicit M3U archive and fallback epoch stay independent',
++      () {
++    repo.debugSeedPlaylists([source(1, 'UTC+04:00')]);
++    final t = DateTime.utc(2026, 4, 2, 11, 0);
++    final c =
++        channel(1, url: 'https://lab.invalid/panel/live/u%40a/p%2Fx/77.ts');
++    expect(path(c, t).pathSegments, [
++      'panel',
++      'timeshift',
++      'u@a',
++      'p/x',
++      '10',
++      '2026-04-02:15-00',
++      '77.ts'
++    ]);
++    final e =
++        channel(1, template: r'https://lab.invalid/archive/${Y}/${H}/${utc}');
++    expect(path(e, t).path,
++        '/archive/2026/11/${t.millisecondsSinceEpoch ~/ 1000}');
++    final d = channel(2, url: 'https://lab.invalid/public/station.ts');
++    expect(path(d, t).queryParameters['utc'],
++        '${t.millisecondsSinceEpoch ~/ 1000}');
++  });
++
++  test(
++      'v11 playlist remains visible, explicit zone survives disk roundtrip and migration retry',
++      () async {
++    sqfliteFfiInit();
++    final db =
++        await databaseFactoryFfiNoIsolate.openDatabase(inMemoryDatabasePath);
++    addTearDown(db.close);
++    await db.execute(
++        'CREATE TABLE playlists(id INTEGER PRIMARY KEY,name TEXT,type TEXT,created_at INTEGER)');
++    await db.insert('playlists',
++        {'id': 3, 'name': 'Old', 'type': 'xtream', 'created_at': 1});
++    for (var i = 0; i < 2; i++)
++      await PlaylistDatabase.instance.debugUpgrade(db, 11, 12);
++    final old = Playlist.fromMap((await db.query('playlists')).single);
++    expect(old.id, 3);
++    expect(old.xtreamTimeZone, isNull);
++    await db.update('playlists', {'xtream_timezone': 'Europe/Paris'},
++        where: 'id=?', whereArgs: [3]);
++    final back = Playlist.fromMap((await db.query('playlists')).single);
++    expect(back.copyWith(channelCount: 7).toMap()['xtream_timezone'],
++        'Europe/Paris');
++  });
++}
+--- /dev/null
++++ b/test/features/epg/xtream_archive_persistence_test.dart
+@@ -0,0 +1,105 @@
++import 'dart:convert';
++import 'dart:io';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++import 'package:tv_king/core/flavor/flavor.dart';
++import 'package:tv_king/features/epg/data/catchup_url_builder.dart';
++import 'package:tv_king/features/epg/domain/epg_program.dart';
++import 'package:tv_king/features/playlists/data/playlist_database.dart';
++import 'package:tv_king/features/playlists/data/playlist_repository.dart';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  sqfliteFfiInit();
++  test(
++      'the ordinary add, refresh and reopen paths persist the zone and preserve it if refresh fails',
++      () async {
++    FlavorConfig.setCurrent(FlavorConfig.sevenMotion);
++    SharedPreferences.setMockInitialValues({});
++    final store = PlaylistDatabase.instance;
++    final db =
++        await databaseFactoryFfiNoIsolate.openDatabase(inMemoryDatabasePath);
++    await store.debugCreate(db);
++    store.debugUseDatabase(db);
++    addTearDown(() async {
++      store.debugUseDatabase(null);
++      await db.close();
++    });
++    final repo = PlaylistRepository.instance;
++    String? zone = 'Asia/Kathmandu';
++    bool empty = false;
++    // Only the ephemeral loopback port is contacted. No provider or external service is needed.
++    final overrides = HttpOverrides.current;
++    HttpOverrides.global = null;
++    addTearDown(() => HttpOverrides.global = overrides);
++    final panel = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
++    addTearDown(() => panel.close(force: true));
++    panel.listen((request) async {
++      if (request.uri.path == '/xmltv.php') {
++        request.response.write('<tv/>');
++      } else {
++        final action = request.uri.queryParameters['action'];
++        final Object payload = action == null
++            ? {
++                'user_info': {'auth': 1, 'status': 'Active'},
++                'server_info': {if (zone != null) 'timezone': zone}
++              }
++            : action == 'get_live_categories'
++                ? [
++                    {'category_id': '1', 'category_name': 'LAB'}
++                  ]
++                : action == 'get_live_streams' && !empty
++                    ? [
++                        {
++                          'name': 'LABA',
++                          'stream_id': 1,
++                          'category_id': '1',
++                          'tv_archive': 1
++                        }
++                      ]
++                    : [];
++        request.response.write(jsonEncode(payload));
++      }
++      await request.response.close();
++    });
++    final instant = DateTime.utc(2026, 7, 8, 12).millisecondsSinceEpoch;
++    final event = EpgProgram(
++        channelId: '1',
++        title: 'LAB',
++        startTime: instant,
++        stopTime: instant + 600000);
++    final created = await repo.addXtreamPlaylist(
++        name: 'LAB',
++        serverUrl: 'http://127.0.0.1:${panel.port}',
++        username: 'lab',
++        password: 'lab');
++    Future<void> verify(String? expected, String? minute) async {
++      final row = (await db.query('playlists')).single;
++      expect(row['xtream_timezone'], expected);
++      repo.debugSeedPlaylists([]);
++      await repo.debugEmitCurrentState();
++      final channel = (await repo.getAllChannels()).single;
++      expect(repo.currentPlaylists.single.xtreamTimeZone, expected);
++      if (minute != null)
++        expect(
++            Uri.parse(
++                    CatchupUrlBuilder.build(channel: channel, program: event)!)
++                .pathSegments[4],
++            minute);
++    }
++
++    await verify('Asia/Kathmandu', '2026-07-08:17-45');
++    zone = 'America/New_York';
++    await repo.refreshPlaylist(created);
++    await verify(zone, '2026-07-08:08-00');
++    zone = 'UTC';
++    empty = true;
++    await expectLater(repo.refreshPlaylist(created), throwsA(anything));
++    await verify('America/New_York', '2026-07-08:08-00');
++    zone = null;
++    empty = false;
++    await repo.refreshPlaylist(created);
++    await verify(null, null);
++  });
++}

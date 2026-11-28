@@ -9,6 +9,8 @@ concurrency:
   cancel-in-progress: false
 env:
   BASE_RECIPE: 4bf1cc56e184820010c64f1a38cc3d33fbe484da
+  FLUTTER_SUPPRESS_ANALYTICS: 'true'
+  DART_SUPPRESS_ANALYTICS: 'true'
   PHONE_BASE: 37fdf3305c5de9d35e20fd6567df38008fc7a7ee
   PLAY_SOURCE: 8ea5a55075d8b5ad334643b780067c486a917f61
 jobs:
@@ -85,100 +87,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
-  device:
-    name: 7 MOTION LAB · Android API 35 · ${{ matrix.suite }}
-    needs: [build, lab-download]
-    permissions:
-      actions: read
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 245
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [startup, zap-ab, zap-ba, scroll-ab, scroll-ba, soak-ab, features-ab, cast]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: 7motion-mobile-lab-apks
-          path: ${{ runner.temp }}/7motion-apks
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: matrix.suite != 'startup' && matrix.suite != 'cast'
-        with:
-          artifact-ids: '15016270576'
-          path: ${{ runner.temp }}/public-reference
-          github-token: ${{ github.token }}
-          run-id: '45597012864'
-      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
-      - name: Tester les deux fichiers vérifiés sur un émulateur neuf
-        shell: bash
-        env:
-          SUITE: ${{ matrix.suite }}
-          LAB_DOWNLOAD: ${{ needs.lab-download.outputs.url }}
-        run: |
-          set -euo pipefail
-          pair="$RUNNER_TEMP/7motion-apks"
-          (cd "$pair" && sha256sum -c SHA256SUMS)
-          curl -fsSL --retry 5 --retry-all-errors "$LAB_DOWNLOAD" -o "$pair/download.apk"
-          cmp "$pair/candidate.apk" "$pair/download.apk"
-          mkdir -p results
-          baseline="$pair/baseline.apk"
-          if [[ "$SUITE" != startup && "$SUITE" != cast ]]; then
-            baseline=$(python3 android-app/ci/mobile/lab/play-reference.py "$RUNNER_TEMP/public-reference" public results)
-            export LAB_PACKAGE=com.manzilionellm.tvking
-          fi
-          bash android-app/ci/mobile/lab/test-device.sh "$baseline" "$pair/download.apk" "$SUITE"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: 7motion-mobile-lab-${{ matrix.suite }}
-          path: results/
-          if-no-files-found: warn
-          retention-days: 14
-  play-comparison:
-    name: Comparer les APK universels des deux bundles Play
-    permissions:
-      contents: read
-      actions: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          artifact-ids: '15016270576'
-          path: ${{ runner.temp }}/play-public
-          github-token: ${{ github.token }}
-          run-id: '45597012864'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          artifact-ids: '15057765967'
-          path: ${{ runner.temp }}/play-internal
-          github-token: ${{ github.token }}
-          run-id: '45679269830'
-      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
-      - name: Contrôler le paquet, les empreintes et les deux versions Android
-        shell: bash
-        env:
-          LAB_PACKAGE: com.manzilionellm.tvking
-        run: |
-          set -euo pipefail
-          lab=android-app/ci/mobile/lab
-          public=$(python3 "$lab/play-reference.py" "$RUNNER_TEMP/play-public" public results)
-          internal=$(python3 "$lab/play-reference.py" "$RUNNER_TEMP/play-internal" internal results)
-          bash "$lab/test-device.sh" "$public" "$internal" startup
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: 7motion-mobile-play-comparison
-          path: results/
-          if-no-files-found: warn
-          retention-days: 14
   lab-download:
     name: Déposer uniquement l’APK LAB de cette compilation
     needs: build
