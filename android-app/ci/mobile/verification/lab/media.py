@@ -16,7 +16,7 @@ from pathlib import Path
 from PIL import Image
 
 from audio_probe import AudioProbe
-from labui import open_fixture_group,hit_visible,clear_playback_intros,choose,set_field,fields, enter, postpone_optimizer, permit_cellular
+from labui import activate_fixture_control, open_fixture_group,hit_visible,clear_playback_intros,choose,set_field,fields, enter, postpone_optimizer, permit_cellular
 from screen_audit import snapshot,forensic_state
 from labui import safe_screen, PACKAGE, adb, isolate_app, launch, locate, press, tap, tree
 from media_fixture import BASE, PORT, Fixture, witness
@@ -113,7 +113,7 @@ def optical(expected, t, timeout=7):
 
 def open_first():
     target=import_list(8)
-    start=now(); hit_visible(target,dock=True)
+    start=now(); activate_fixture_control(target)
     allowed=clear_playback_intros(3.0)
     emit("cellular-dialog",shown=allowed)
     obs=optical("A",start,25); emit("first-live",**obs,engine=engine(),tone_at_output=sound.first("A",start))
