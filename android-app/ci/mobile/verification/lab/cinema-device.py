@@ -149,8 +149,18 @@ def rotate_resume():
 
 
 def episodes():
-    home();button(r"^(Movies|Films|Cin.ma)$",25);button(r"^(TV Series|Series|Séries TV|Séries)$",20)
-    tap(find(r"LABSERIES"))
+    home();tap(candidate(r"(?im)^(Movies|Films|Cin.ma)$",28));tap(candidate(r"(?im)^\s*(TV Series|Series|Séries TV|Séries)\b",25))
+    try:tile=candidate(r"LABSERIES",12)
+    except TimeoutError:
+        if not any(e["resource"]=="get_series" for e in source.events):raise
+        w,h=dimensions();tile=None
+        for n in tree().iter("node"):
+            v=list(map(int,re.findall(r'-?\d+',n.get('bounds',''))))
+            if n.get('package')==PACKAGE and n.get('clickable')=='true' and len(v)==4 and v[1]>.26*h and v[3]-v[1]>.18*h and v[2]-v[0]>.14*w:
+                tile=n;break
+        if tile is None:raise
+        log.emit("series-poster",method="sole series fixture and real rendered card")
+    tap(tile)
     first=find(r"LABEP1");t=now();tap(first);first_frame=observe("A",18)
     log.emit("episode1",duration_ms=round((first_frame['observed_at']-t)*1000),server_match=resource_seen("episode1",t))
     # Natural end and auto-next are separate from manually choosing episode 2.
@@ -196,17 +206,27 @@ def replay():
     if ime_shown():
         try:adb('shell','input','keyevent','KEYCODE_BACK',timeout=8)
         except subprocess.TimeoutExpired:pass
-    limit=now()+22;row=None
+    limit=now()+32;row=None;seen_suggestions=0
     while now()<limit and row is None:
         rs=[n for n in tree().iter('node') if n.get('package')==PACKAGE and n.get('class')!='android.widget.EditText' and re.search(r'\bLABLIVE\b',label(n),re.I)]
-        row=next((n for n in rs if n.get('long-clickable')=='true'),None)
-        if row is None:row=next((n for n in rs if n.get('clickable')=='true'),None)
-        if row is None:time.sleep(.35)
-    log.emit("search-replay-row",found=row is not None,ui=curated_state())
-    if row is None:raise TimeoutError("global Search did not show the channel")
-    if not accessibility(row,"long"):
+        long_rows=[n for n in rs if n.get('long-clickable')=='true']
+        # Initial, three-column suggestions share the same names as the eventual results.
+        # Actual SearchResultCard has long-press and displays this source's LIVE metadata.
+        row=next(iter(long_rows),None)
+        if row is None:
+            row=next((n for n in rs if n.get('clickable')=='true' and re.search(r'(?im)^LIVE$|\bOthers\b',label(n))),None)
+        if row is None:
+            seen_suggestions+=len(rs);time.sleep(.35)
+    log.emit("search-replay-row",found=row is not None,skipped_suggestion_observations=seen_suggestions,ui=curated_state())
+    if row is None:raise TimeoutError("normal search results never replaced matching suggestion")
+    held=accessibility(row,"long")
+    def physical_hold():
         x1,y1,x2,y2=map(int,re.findall(r'-?\d+',row.get('bounds')));x=(x1+x2)//2;y=(y1+y2)//2
-        adb("shell","input","swipe",str(x),str(y),str(x),str(y),"1050")
+        adb("shell","input","swipe",str(x),str(y),str(x),str(y),"1090")
+    if not held:physical_hold()
+    if held:
+        try:candidate(r"programmes.*Replay|programs.*Replay",4)
+        except TimeoutError:physical_hold()
     button(r"programmes.*Replay|programs.*Replay",19)
     log.emit("replay-list",ui=curated_state())
     anchor=engine_anchor();t=now();button(r"LABREPLAY",25)
