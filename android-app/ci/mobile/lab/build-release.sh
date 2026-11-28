@@ -9,7 +9,7 @@ delivered="$GITHUB_WORKSPACE/delivered"
 version_code=$((1795900000 + 2 * GITHUB_RUN_NUMBER))
 case "$variant" in
     baseline) expected_sha=$BASE_RECIPE; version=0.4.4-lab-base ;;
-    candidate) expected_sha=$GITHUB_SHA; version=0.4.6-lab; version_code=$((version_code + 1)) ;;
+    candidate) expected_sha=$GITHUB_SHA; version=0.4.7-lab; version_code=$((version_code + 1)) ;;
     *) exit 2 ;;
 esac
 test "$(git -C "$recipe_root" rev-parse HEAD)" = "$expected_sha"

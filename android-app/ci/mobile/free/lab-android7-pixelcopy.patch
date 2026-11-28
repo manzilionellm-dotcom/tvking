@@ -1,0 +1,46 @@
+--- a/packages/novatube_video/android/src/main/kotlin/com/manzilionellm/novatube_video/NativeVideoView.kt
++++ b/packages/novatube_video/android/src/main/kotlin/com/manzilionellm/novatube_video/NativeVideoView.kt
+@@ -2789,11 +2789,12 @@
+         val w = surfaceView.width
+         val h = surfaceView.height
+         if (w < 16 || h < 16) return
+-        val rw = minOf(w, 1280)
+-        val rh = minOf(h, 720)
+-        val left = (w - rw) / 2
+-        val top = (h - rh) / 2
+-        val rect = Rect(left, top, left + rw, top + rh)
++        // Android 7 can copy the whole SurfaceView. Its overload with a source
++        // rectangle was added in Android 8. Preserve the full-frame aspect on 7.
++        val supportsCrop = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
++        val scale = minOf(1.0, 1280.0 / w, 720.0 / h)
++        val rw = if (supportsCrop) minOf(w, 1280) else maxOf(1, (w * scale).toInt())
++        val rh = if (supportsCrop) minOf(h, 720) else maxOf(1, (h * scale).toInt())
+         val bmp = Bitmap.createBitmap(rw, rh, Bitmap.Config.RGB_565)
+         val ticket = frameCopies.begin(sessions.generation, currentUrl)
+         if (ticket == null) {
+@@ -2802,7 +2803,7 @@
+         }
+         lastCopyAt = now
+         try {
+-            PixelCopy.request(surfaceView, rect, bmp, { code ->
++            val onCopied = PixelCopy.OnPixelCopyFinishedListener { code ->
+                 val completion = frameCopies.finish(
+                     ticket, sessions.generation, currentUrl, canCopyCurrentFrame(),
+                 )
+@@ -2821,7 +2822,15 @@
+                     lastCopyAt = 0L
+                     handler.post { maybeCopyFrame(force = true) }
+                 }
+-            }, frameCopyHandler)
++            }
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++                val left = (w - rw) / 2
++                val top = (h - rh) / 2
++                val rect = Rect(left, top, left + rw, top + rh)
++                PixelCopy.request(surfaceView, rect, bmp, onCopied, frameCopyHandler)
++            } else {
++                PixelCopy.request(surfaceView, bmp, onCopied, frameCopyHandler)
++            }
+         } catch (_: RuntimeException) {
+             frameCopies.finish(ticket, sessions.generation, currentUrl, false)
+             if (!bmp.isRecycled) bmp.recycle()
