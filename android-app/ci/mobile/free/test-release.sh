@@ -29,6 +29,7 @@ flutter test --no-pub --reporter expanded --dart-define=PLAY_BUILD=true \
   test/features/player/hls_playback_test.dart \
   test/features/player/local_stream_relay_wave2_test.dart \
   test/features/player/one_connection_zapping_test.dart \
+  test/features/recordings/data/gallery_access_test.dart \
   test/features/recordings/data/recording_safety_test.dart \
   test/features/player/remembered_cast_route_test.dart \
   test/features/player/phone_surface_handoff_test.dart \

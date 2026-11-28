@@ -1,0 +1,224 @@
+--- a/android_overlay/google_cast/GalleryExporter.kt
++++ b/android_overlay/google_cast/GalleryExporter.kt
+@@ -69,6 +69,7 @@
+ class GalleryExporter(
+     messenger: BinaryMessenger,
+     private val context: Context,
++    private val requestLegacyAccess: (Boolean, (Boolean) -> Unit) -> Unit,
+ ) : MethodChannel.MethodCallHandler {
+ 
+     companion object {
+@@ -111,6 +112,9 @@
+ 
+     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+         when (call.method) {
++            "prepareGalleryAccess" -> requestLegacyAccess(call.argument<Boolean>("explicitExport") == true) {
++                result.success(it)
++            }
+             "exportVideo" -> {
+                 @Suppress("UNCHECKED_CAST")
+                 val args = call.arguments as? Map<String, Any?> ?: emptyMap()
+--- /dev/null
++++ b/android_overlay/google_cast/LegacyGalleryPermission.kt
+@@ -0,0 +1,53 @@
++package com.manzilionellm.tvking
++
++import android.Manifest
++import android.app.Activity
++import android.content.Context
++import android.content.pm.PackageManager
++import android.os.Build
++
++/** Only explicit REC/export gestures may open Android's legacy write-permission dialog. */
++internal class LegacyGalleryPermission(private val activity: Activity) {
++    companion object {
++        private const val REQUEST_CODE = 0x5347
++        private const val WRITE = Manifest.permission.WRITE_EXTERNAL_STORAGE
++    }
++
++    private val waiting = mutableListOf<(Boolean) -> Unit>()
++
++    fun request(explicitExport: Boolean, result: (Boolean) -> Unit) {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ||
++            activity.checkSelfPermission(WRITE) == PackageManager.PERMISSION_GRANTED) {
++            result(true)
++            return
++        }
++        if (waiting.isNotEmpty()) {
++            waiting.add(result)
++            return
++        }
++        val prefs = activity.getSharedPreferences("seven.gallery.permission", Context.MODE_PRIVATE)
++        if ((!explicitExport && prefs.getBoolean("asked", false)) || activity.isFinishing || activity.isDestroyed) {
++            result(false)
++            return
++        }
++        waiting.add(result)
++        try {
++            activity.requestPermissions(arrayOf(WRITE), REQUEST_CODE)
++            prefs.edit().putBoolean("asked", true).apply()
++        } catch (_: RuntimeException) {
++            finish(false)
++        }
++    }
++
++    fun onResult(code: Int): Boolean {
++        if (code != REQUEST_CODE) return false
++        finish(activity.checkSelfPermission(WRITE) == PackageManager.PERMISSION_GRANTED)
++        return true
++    }
++
++    fun finish(allowed: Boolean) {
++        val callbacks = waiting.toList()
++        waiting.clear()
++        callbacks.forEach { it(allowed) }
++    }
++}
+--- a/android_overlay/google_cast/MainActivity.kt
++++ b/android_overlay/google_cast/MainActivity.kt
+@@ -53,6 +53,7 @@
+ 
+     private var castApi: GoogleCastApi? = null
+     private var galleryExporter: GalleryExporter? = null
++    private val legacyGalleryAccess by lazy { LegacyGalleryPermission(this) }
+     private var recordingService: RecordingServiceBridge? = null
+     private var multicastLock: MulticastLockBridge? = null
+     private var pipChannel: MethodChannel? = null
+@@ -171,6 +172,7 @@
+             galleryExporter = GalleryExporter(
+                 messenger = messenger,
+                 context = applicationContext,
++                requestLegacyAccess = legacyGalleryAccess::request,
+             )
+             Log.i(TAG, "  ✓ Gallery channel wired")
+         } catch (e: Throwable) {
+@@ -362,7 +364,14 @@
+         return out
+     }
+ 
++    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
++        if (!legacyGalleryAccess.onResult(requestCode)) {
++            super.onRequestPermissionsResult(requestCode, permissions, grantResults)
++        }
++    }
++
+     override fun onDestroy() {
++        legacyGalleryAccess.finish(false)
+         try {
+             pipControlReceiver?.let { unregisterReceiver(it) }
+         } catch (_: Throwable) {
+--- a/android_overlay/google_cast/apply_cast_patch.sh
++++ b/android_overlay/google_cast/apply_cast_patch.sh
+@@ -98,7 +98,7 @@
+ # ne sont jamais bound.
+ mkdir -p "$ANDROID_PKG_PATH"
+ for kt_file in MainActivity.kt GoogleCastApi.kt CastOptionsProviderImpl.kt \
+-               GalleryExporter.kt RecordingForegroundService.kt \
++               GalleryExporter.kt LegacyGalleryPermission.kt RecordingForegroundService.kt \
+                RecordingServiceBridge.kt MulticastLockBridge.kt \
+                PlaybackForegroundService.kt; do
+   src="$OVERLAY/$kt_file"
+--- a/lib/features/player/presentation/video_player_screen.dart
++++ b/lib/features/player/presentation/video_player_screen.dart
+@@ -59,6 +59,7 @@
+ import '../../playlists/data/xtream_url_format_store.dart';
+ // Préfixé : media_kit exporte aussi un type `Playlist` (ambiguïté).
+ import '../../playlists/domain/playlist.dart' as pl;
++import '../../recordings/data/gallery_exporter.dart';
+ import '../../recordings/data/recording_repository.dart';
+ import '../../recordings/data/recording_service.dart';
+ import '../../recordings/data/recording_storage_policy.dart';
+@@ -2107,6 +2108,9 @@
+         if (mounted) _toast(context.l10n.recStartFailed);
+         return;
+       }
++      // Le refus porte exclusivement sur la copie publique : le REC privé continue.
++      await GalleryExporter.prepareGalleryAccess();
++      if (!mounted || channel.id != _currentChannel.id) return;
+       path = await RecordingRepository.instance.createFilePath(
+           channelName: channel.cleanName, programTitle: widget.overrideTitle);
+       if (!mounted || channel.id != _currentChannel.id) return;
+--- a/lib/features/recordings/data/gallery_exporter.dart
++++ b/lib/features/recordings/data/gallery_exporter.dart
+@@ -32,6 +32,20 @@
+ 
+   static const MethodChannel _channel =
+       MethodChannel('com.manzilionellm.tvking/gallery');
++
++  /// Une permission Galerie est facultative pour le REC privé sur Android 7–9.
++  /// Le code natif renvoie immédiatement true si MediaStore permet l’export sans permission.
++  static Future<bool> prepareGalleryAccess({bool explicitExport = false}) async {
++    if (defaultTargetPlatform != TargetPlatform.android) return true;
++    try {
++      return await _channel.invokeMethod<bool>('prepareGalleryAccess',
++          <String, bool>{'explicitExport': explicitExport}) ?? false;
++    } on PlatformException {
++      return false;
++    } on MissingPluginException {
++      return false;
++    }
++  }
+ 
+   /// Résultat de l'export. Contient un flag de succès et, en cas
+   /// d'échec, le code + message d'erreur côté natif pour qu'on puisse
+--- a/lib/features/recordings/presentation/recordings_screen.dart
++++ b/lib/features/recordings/presentation/recordings_screen.dart
+@@ -448,6 +448,10 @@
+     setState(() => _exporting = true);
+     final String fileName = recording.filePath.split('/').last;
+     final String displayName = fileName.replaceAll('.ts', '.mp4');
++    // Une demande explicite d’export permet de reconsidérer un premier refus.
++    // L’appel normal à exportVideo conserve son message localisé et sa copie privée en cas de refus.
++    await GalleryExporter.prepareGalleryAccess(explicitExport: true);
++    if (!mounted) return;
+     final GalleryExportResult res = await GalleryExporter.exportVideo(
+       srcPath: recording.filePath,
+       displayName: displayName,
+--- /dev/null
++++ b/test/features/recordings/data/gallery_access_test.dart
+@@ -0,0 +1,45 @@
++import 'package:flutter/foundation.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:tv_king/features/recordings/data/gallery_exporter.dart';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  const channel = MethodChannel('com.manzilionellm.tvking/gallery');
++  final messenger =
++      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
++
++  setUp(() => debugDefaultTargetPlatformOverride = TargetPlatform.android);
++  tearDown(() {
++    messenger.setMockMethodCallHandler(channel, null);
++    debugDefaultTargetPlatformOverride = null;
++  });
++
++  test('private recording can continue with an unavailable or null permission result', () async {
++    expect(await GalleryExporter.prepareGalleryAccess(), isFalse);
++    messenger.setMockMethodCallHandler(channel, (_) async => null);
++    expect(await GalleryExporter.prepareGalleryAccess(), isFalse);
++    messenger.setMockMethodCallHandler(channel, (_) async {
++      throw PlatformException(code: 'UNAVAILABLE');
++    });
++    expect(await GalleryExporter.prepareGalleryAccess(), isFalse);
++  });
++
++  test('a later manual export is distinct from the denied automatic request', () async {
++    final calls = <bool>[];
++    messenger.setMockMethodCallHandler(channel, (call) async {
++      expect(call.method, 'prepareGalleryAccess');
++      final explicit = call.arguments['explicitExport'] as bool;
++      calls.add(explicit);
++      return explicit;
++    });
++    expect(await GalleryExporter.prepareGalleryAccess(), isFalse);
++    expect(await GalleryExporter.prepareGalleryAccess(explicitExport: true), isTrue);
++    expect(calls, <bool>[false, true]);
++  });
++
++  test('platforms without Android storage permissions continue directly', () async {
++    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
++    expect(await GalleryExporter.prepareGalleryAccess(), isTrue);
++  });
++}

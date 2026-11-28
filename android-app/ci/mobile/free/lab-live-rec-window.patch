@@ -1,0 +1,41 @@
+--- a/android_overlay/google_cast/RecordingForegroundService.kt
++++ b/android_overlay/google_cast/RecordingForegroundService.kt
+@@ -360,6 +360,7 @@
+     private fun runHlsLoop(playlistUrl: String, out: java.io.FileOutputStream) {
+         val seen = HashSet<String>()
+         var consecutiveErrors = 0
++        var firstMediaWindow = true
+         // URL de la media playlist effective (resolue depuis la master
+         // au 1er tour). On la re-resout si jamais la variante pointe
+         // encore vers une master (cas tres rare de master imbriquee).
+@@ -399,6 +400,13 @@
+                 }
+ 
+                 val segments = parseSegments(body, mediaUrl)
++                val ended = body.contains("#EXT-X-ENDLIST")
++                if (firstMediaWindow && segments.isNotEmpty()) {
++                    // The last published complete segment is the current live edge.
++                    // Older segments in this first window precede the REC gesture.
++                    if (liveStream && !ended) seen.addAll(segments.dropLast(1))
++                    firstMediaWindow = false
++                }
+                 var newCount = 0
+                 for (seg in segments) {
+                     if (!running()) break
+@@ -411,10 +419,12 @@
+                 // Garder uniquement les segments encore dans la fenêtre.
+                 seen.retainAll(segments.toSet())
+                 consecutiveErrors = 0
+-                if (body.contains("#EXT-X-ENDLIST")) return
+-                // Re-poll au ~demi target-duration (3s si on rattrape, 5s
+-                // si rien de neuf), comme ffmpeg/TiviMate.
+-                Thread.sleep(if (newCount > 0) 3000L else 5000L)
++                if (ended) return
++                val targetSeconds = body.lineSequence()
++                    .firstOrNull { it.startsWith("#EXT-X-TARGETDURATION:") }
++                    ?.substringAfter(':')?.trim()?.toLongOrNull() ?: 6L
++                val targetMs = targetSeconds.coerceIn(1L, 60L) * 1000L
++                Thread.sleep(if (newCount > 0) targetMs else targetMs / 2)
+             } catch (e: StorageFailure) {
+                 throw e
+             } catch (e: UnsupportedOperationException) {

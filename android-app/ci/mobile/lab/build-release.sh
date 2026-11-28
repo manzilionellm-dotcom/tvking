@@ -6,10 +6,9 @@ recipe_root=$(realpath "${3:?recette de construction}")
 recipe="$recipe_root/android-app/ci/mobile"
 runner_scripts="$GITHUB_WORKSPACE/candidate-recipe/android-app/ci/mobile/lab"
 delivered="$GITHUB_WORKSPACE/delivered"
-version_code=$((1795900000 + 2 * GITHUB_RUN_NUMBER))
 case "$variant" in
-    baseline) expected_sha=$BASE_RECIPE; version=0.4.4-lab-base ;;
-    candidate) expected_sha=$GITHUB_SHA; version=0.4.7-lab; version_code=$((version_code + 1)) ;;
+    baseline) expected_sha=$BASE_RECIPE; version=0.4.4-lab-base; version_code=1795900010 ;;
+    candidate) expected_sha=$GITHUB_SHA; version=0.4.8-lab; version_code=1795900011 ;;
     *) exit 2 ;;
 esac
 test "$(git -C "$recipe_root" rev-parse HEAD)" = "$expected_sha"
