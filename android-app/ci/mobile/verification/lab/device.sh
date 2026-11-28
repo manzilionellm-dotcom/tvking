@@ -7,7 +7,7 @@ lab=$(cd "$(dirname "$0")" && pwd)
 out="$GITHUB_WORKSPACE/results"
 mkdir -p "$out"
 sudo apt-get -qq update
-sudo apt-get -qq install -y ffmpeg python3-pil fonts-dejavu-core libsqlite3-dev pulseaudio pulseaudio-utils
+sudo apt-get -qq install -y ffmpeg tesseract-ocr python3-pil fonts-dejavu-core libsqlite3-dev pulseaudio pulseaudio-utils
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 export ANDROID_AVD_HOME="$RUNNER_TEMP/7motion-lab-avd"
 mkdir -p "$ANDROID_AVD_HOME"
@@ -57,6 +57,13 @@ if [[ "$suite" == "startup-fast" ]]; then
   python3 "$lab/startup.py" "$base" "$candidate" "$out"
 elif [[ "$suite" == "cast" ]]; then
   /usr/bin/python3 "$lab/cast-device.py" "$candidate" "$out"
+elif [[ "$suite" == "catalog" ]]; then
+  cc -O2 -static "$lab/catalog-read.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/seven-catalog-read"
+  adb push "$RUNNER_TEMP/seven-catalog-read" /data/local/tmp/seven-catalog-read
+  adb shell chmod 755 /data/local/tmp/seven-catalog-read
+  /usr/bin/python3 "$lab/catalog-device.py" "$candidate" "$out"
+elif [[ "$suite" == "cinema" || "$suite" == "rec-failures" ]]; then
+  /usr/bin/python3 "$lab/$suite-device.py" "$candidate" "$out"
 elif [[ "$suite" == "keyboard" ]]; then
   /usr/bin/python3 "$lab/keyboard-device.py" "$candidate" "$out"
 elif [[ "$suite" == "inspection" ]]; then

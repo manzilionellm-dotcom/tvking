@@ -1,0 +1,180 @@
+"""Exercise REC under Android permission denial, low space and a process death during save.
+Requires an isolated rooted x86-64 AVD. All application actions use the ordinary UI.
+"""
+import hashlib
+import os
+import selectors
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from audio_probe import AudioProbe
+from extended_ui import *
+from labui import PACKAGE,adb,launch,press,tap,locate,isolate_app
+from media_fixture import PORT,BASE,Fixture
+
+apk,out=map(Path,sys.argv[1:]);out.mkdir(parents=True,exist_ok=True);log=Log(out/"recording-failures.jsonl")
+here=Path(__file__).resolve().parent
+
+
+def video_ids():
+    text=adb("shell","content","query","--uri","content://media/external/video/media","--projection","_id:mime_type")
+    return {int(i) for i in re.findall(r"_id=(\d+), mime_type=video/mp4",text)}
+
+
+def assert_phone():
+    tap(find(r"LABGROUP000"));tap(locate(r"LAB00000A"));observe("A",20)
+
+
+def new_list():
+    press(r"Add an M3U list|Ajouter une liste M3U",35)
+    tap(cells()[0]);adb("shell","input","text",BASE+"/catalog/8.m3u");adb("shell","input","keyevent","KEYCODE_BACK")
+    tap(find(r"Load my channels|Charger mes cha"));time.sleep(1.5);assert_phone()
+
+
+def start_rec():
+    tap(controls(r"^REC$"));time.sleep(.5)
+    controls(r"^STOP$|^Arrêter$")
+
+
+def stop_rec():
+    tap(controls(r"^STOP$|^Arrêter$"))
+
+
+def await_file(before,timeout=60):
+    t=now()
+    while now()-t<timeout:
+        created=video_ids()-before
+        if created:return created
+        time.sleep(.7)
+    return set()
+
+
+def prove_file(index):
+    path=work/f"rec-{index}.mp4"
+    uri=f"content://media/external/video/media/{index}"
+    with path.open("wb") as f:
+        subprocess.run(["adb","exec-out","content","read","--uri",uri],stdout=f,check=True,timeout=60)
+    with path.open("rb") as f:sha=hashlib.file_digest(f,"sha256").hexdigest()
+    meta=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_format","-show_streams","-of","json",str(path)]))
+    streams={s['codec_type']:s for s in meta['streams']}
+    checks=[]
+    for instant in (.25,1.4):
+        raw=subprocess.check_output(["ffmpeg","-v","error","-ss",str(instant),"-i",str(path),"-frames:v","1",
+                                     "-c:v","png","-threads","1","-f","image2pipe","pipe:1"])
+        checks.append(witness(raw))
+    pcm=subprocess.check_output(["ffmpeg","-v","error","-ss","1","-i",str(path),"-map","0:a:0","-t","0.2",
+                                 "-ar","16000","-ac","1","-f","s16le","pipe:1"])
+    audio=AudioProbe.classify(pcm)
+    result=dict(hash=sha,seconds=float(meta['format']['duration']),video=streams.get('video',{}).get('codec_name'),
+                audio=streams.get('audio',{}).get('codec_name'),first_pts_av_s={s:streams[s].get('start_time') for s in streams},
+                optical=checks,tone=audio,moving=all(checks) and checks[0]!=checks[1],valid_mp4='mp4' in meta['format']['format_name'])
+    return result
+
+
+def denied_notifications():
+    before=video_ids()
+    state=adb("shell","dumpsys","package",PACKAGE)
+    denied=bool(re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=false',state))
+    start_rec();time.sleep(10);stop_rec()
+    new=await_file(before)
+    results=[prove_file(i) for i in sorted(new)]
+    log.emit("API35-notification-denied",denied=denied,public_mp4=len(new),files=results,
+             storage_permission="MediaStore insertion by owner on API 35 requires no storage permission")
+    if len(new)==1: saved.update({next(iter(new)):results[0]['hash']})
+
+
+def low_storage():
+    before=video_ids()
+    avail=int(adb("shell","df","-k","/data").splitlines()[-1].split()[-3])*1024
+    target=420*1024**2
+    release=avail-target
+    if release<=0 or release>3000*1024**2 or shutil.disk_usage(work).free<release+512*1024**2:
+        log.emit("low-storage",blocked="safe reservation unavailable",available=avail);return
+    # Entirely disposable AVD and scoped temporary file, never a user device.
+    reserve=adb("shell","mktemp","/data/local/tmp/seven-lab-space.XXXXXX")
+    if not re.fullmatch(r"/data/local/tmp/seven-lab-space\.[a-zA-Z0-9]+",reserve):raise RuntimeError("unexpected reservation path")
+    try:
+        adb("shell","fallocate","-l",str(release),reserve,timeout=45)
+        actual=int(adb("shell","df","-k","/data").splitlines()[-1].split()[-3])*1024
+        if actual>=500*1024**2:raise RuntimeError("low-space condition not reached")
+        tap(controls(r"^REC$"));time.sleep(1)
+        stayed=False
+        try:controls(r"^REC$");stayed=True
+        except TimeoutError:pass
+        log.emit("low-space-REC",remaining_bytes=actual,REC_still_available=stayed,new_mp4=len(video_ids()-before))
+    finally:
+        adb("shell","rm","-f",reserve)
+    intact=bool(saved) and all(i in video_ids() and prove_file(i)['hash']==h for i,h in saved.items())
+    log.emit("older-files-after-low-space",verified=len(saved),byte_identical=intact)
+
+
+def interrupt_save():
+    before=video_ids(); start_rec();time.sleep(14)
+    binary=work/"seven-rec-interrupt"
+    subprocess.run(["cc","-Os","-s","-static",str(here/"interruption.c"),"-o",str(binary)],check=True)
+    adb("push",str(binary),"/data/local/tmp/seven-rec-interrupt")
+    adb("shell","chmod","755","/data/local/tmp/seven-rec-interrupt")
+    folder=f"/storage/emulated/0/Android/data/{PACKAGE}/files/Recordings"
+    pid=adb("shell","pidof",PACKAGE).split()[0]
+    proc=subprocess.Popen(["adb","shell","/data/local/tmp/seven-rec-interrupt",pid,folder],
+                          text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=1)
+    try:
+        with selectors.DefaultSelector() as poll:
+            poll.register(proc.stdout,selectors.EVENT_READ)
+            if not poll.select(8) or proc.stdout.readline().strip()!="armed":raise RuntimeError("staging watcher could not arm")
+        stop_rec()
+        line=proc.communicate(timeout=36)[0].strip()
+        if line!="interrupted-on-staging-create":
+            log.emit("interruption",injected=False,reason="No observed staging-file creation");return
+        log.emit("interruption",injected=True,trigger="inotify IN_CREATE on private FFmpeg partial, verified LAB PID")
+        launch();new=await_file(before)
+        results=[prove_file(i) for i in sorted(new)]
+        log.emit("interrupted-save-recovery",public_mp4=len(new),files=results)
+        if len(new)==1:saved.update({next(iter(new)):results[0]['hash']})
+    finally:
+        if proc.poll() is None:proc.terminate()
+        subprocess.run(["adb","shell","pkill","-x","seven-rec-inter"],capture_output=True)
+
+
+def reboot_review():
+    before=video_ids()
+    adb("shell","am","force-stop",PACKAGE);adb("shell","svc","wifi","disable");adb("shell","svc","data","disable")
+    adb("reboot")
+    adb("wait-for-device",timeout=120)
+    for _ in range(90):
+        if adb("shell","getprop","sys.boot_completed")=="1":break
+        time.sleep(2)
+    else:raise TimeoutError("AVD reboot did not complete")
+    adb("root");adb("wait-for-device");isolate_app()
+    adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
+    adb("shell","input","keyevent","KEYCODE_WAKEUP");adb("shell","wm","dismiss-keyguard")
+    adb("shell","svc","wifi","enable")
+    launch();time.sleep(7)
+    again=video_ids()
+    verified={i:prove_file(i)['hash']==h for i,h in saved.items() if i in again}
+    log.emit("reboot-proof",preexisting_verified=len(saved),surviving_byte_identical=sum(verified.values()),
+             duplicates_after_restart=len(again-before))
+    if saved:
+        index=next(iter(saved))
+        adb("shell","am","start","-a","android.intent.action.VIEW","-d",
+            f"content://media/external/video/media/{index}","-t","video/mp4","--grant-read-uri-permission")
+        try:
+            result=observe("A",12);log.emit("android-external-replay",pixels=result["frame"],ok=True)
+        except TimeoutError:
+            log.emit("android-external-replay",ok=False,reason="no confirmed advancing counter from viewer")
+
+
+saved={}
+with tempfile.TemporaryDirectory() as tmp:
+    work=Path(tmp)
+    log.emit("apk",sha256=prepare_apk(apk))
+    adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
+    with Fixture(work):
+        if log.try_stage("UI-import-and-play",new_list):
+            log.try_stage("notification-refusal",denied_notifications)
+            log.try_stage("low-storage-trigger",low_storage)
+            log.try_stage("interrupt-trigger",interrupt_save)
+            log.try_stage("reboot-and-replay",reboot_review)

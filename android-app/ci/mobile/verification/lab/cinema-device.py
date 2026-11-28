@@ -1,0 +1,149 @@
+"""Film, restart/resume, track selection, rotation, series and server-provided replay."""
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from xml.etree import ElementTree as ET
+from cinema_source import BASE, PORT, CinemaSource
+from audio_probe import AudioProbe
+from extended_ui import *
+from labui import PACKAGE,adb,tap,press,launch,tree,locate,label
+
+apk,out=map(Path,sys.argv[1:]);out.mkdir(parents=True,exist_ok=True);log=Log(out/"cinema.jsonl")
+
+
+def import_xtream():
+    press(r"^Xtream Codes$",35)
+    # The real form will extract all three elements from this standard personal test URL.
+    edit=cells()[0];tap(edit)
+    # adb's remote shell would interpret '&', so enter the three independently.
+    adb("shell","input","text",BASE)
+    adb("shell","input","keyevent","KEYCODE_BACK")
+    for i,value in ((1,"lab"),(2,"lab")):
+        edits=cells()
+        if len(edits)<=i:gesture(.8,.45);edits=cells()
+        tap(edits[i]);adb("shell","input","text",value);adb("shell","input","keyevent","KEYCODE_BACK")
+    tap(find(r"Load my channels|Charger mes cha",3)); locate(r"^Movies$|^Films$",60)
+    log.emit("import-xtream",ok=True)
+
+
+def movie_detail():
+    home();tap(find(r"^Movies$|^Films$"));tap(find(r"LABMOVIE"))
+    return find(r"^Watch$|^Resume$|^Regarder$|^Reprendre$")
+
+
+def resource_seen(name,since):
+    return any(e["resource"]==name and e["t"]>=since for e in source.events)
+
+
+def first_movie():
+    button=movie_detail();t=now();tap(button);frame=observe("A",25)
+    if not resource_seen("movie",t):raise RuntimeError("movie HTTP was not observed")
+    log.emit("film-first",touch_to_advancing_ms=round(1000*(frame["observed_at"]-t)),counter=frame["frame"],
+             desired_tone_ms=audio.first("A",t),cellular_prompt=frame["cellular_dialog"])
+
+
+def tracks():
+    tap(controls(r"^Tracks$|^Pistes$"))
+    fr=locate(r"French|Français|Französisch|\bfra\b",8)
+    t=now();tap(fr)
+    time.sleep(1)
+    # Some UI builds close the sheet after a choice. Only press Back if the sheet is still open.
+    try:locate(r"^AUDIO$",2);adb("shell","input","keyevent","KEYCODE_BACK")
+    except TimeoutError:pass
+    frame=observe("A")
+    tone=audio.first("B",t)
+    log.emit("second-audio",counter=frame["frame"],tone_880_ms=tone,
+             verified=tone is not None)
+    tap(controls(r"^Tracks$|^Pistes$"))
+    candidates=[n for n in tree().iter("node") if re.search(r"English|Anglais|\beng\b",label(n),re.I)]
+    if not candidates:raise TimeoutError("English subtitle row unavailable")
+    tap(candidates[-1]);time.sleep(.5)
+    try:locate(r"^AUDIO$",2);adb("shell","input","keyevent","KEYCODE_BACK")
+    except TimeoutError:pass
+    shown=False
+    # Subtitle rendering is checked separately from selecting its menu item.
+    if shutil.which("tesseract"):
+        for _ in range(6):
+            raw=snapshot()
+            chars=subprocess.run(["tesseract","stdin","stdout","--psm","11"],input=raw,capture_output=True,timeout=10).stdout.decode(errors="replace")
+            if re.search(r"LAB\s*SUB\s*(ONE|TWO)",chars,re.I):shown=True;break
+    log.emit("subtitle",choice_tapped=True,render_visible=shown)
+
+
+def rotate_resume():
+    before=observe("A")
+    for axis in ("1","0"):
+        adb("shell","settings","put","system","accelerometer_rotation","0")
+        adb("shell","settings","put","system","user_rotation",axis);time.sleep(.7)
+        frame=observe("A",14);log.emit("rotation",screen=dimensions(),frame=frame["frame"],
+                                       previous=before["frame"]);before=frame
+    # Actually play past 60 seconds, the product's minimum for a saved movie position.
+    deadline=now()+90
+    while before["frame"]/2<68 and now()<deadline:
+        time.sleep(1.8);before=observe("A",8)
+    if before["frame"]/2<65:raise TimeoutError("60s movie resume threshold not reached")
+    original=before["frame"]/2
+    adb("shell","input","keyevent","KEYCODE_BACK")
+    locate(r"^Resume$|^Reprendre$",12)
+    button=movie_detail()
+    documented="resum" in label(button).lower() or "repren" in label(button).lower()
+    t=now();tap(button)
+    # mpv may first render the beginning before a persisted seek is applied.
+    observations=[];deadline=now()+12
+    while now()<deadline:
+        frame=observe("A",7);value=frame["frame"]/2;observations.append(value)
+        if abs(value-original)<6:break
+    log.emit("film-resume",before_s=original,after_samples_s=observations,button_resume=documented,
+             first_match_ms=round((now()-t)*1000) if abs(observations[-1]-original)<6 else None)
+
+
+def episodes():
+    home();tap(find(r"^Series$|^Séries$"))
+    tap(find(r"LABSERIES"))
+    first=find(r"LABEP1");t=now();tap(first);first_frame=observe("A",18)
+    log.emit("episode1",duration_ms=round((first_frame['observed_at']-t)*1000),server_match=resource_seen("episode1",t))
+    # Natural end and auto-next are separate from manually choosing episode 2.
+    deadline=now()+155;second=None
+    while now()<deadline:
+        snap=witness(snapshot())
+        if snap and snap[0]=="B":
+            second=observe("B",8);break
+        time.sleep(1.5)
+    log.emit("next-episode",automatic=bool(second),source_requested=resource_seen("episode2",t),
+             frame=second["frame"] if second else None)
+    if not second:
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        tap(find(r"LABEP2"));second=observe("B",16)
+        log.emit("manual-episode2",frame=second["frame"])
+
+
+def replay():
+    home();tap(find(r"^Search$|^Recherche$|^Rechercher$"));edit=cells()[0]
+    tap(edit);adb("shell","input","text","LABLIVE");adb("shell","input","keyevent","KEYCODE_BACK")
+    result=find(r"LABLIVE")
+    x1,y1,x2,y2=map(int,re.findall(r'\d+',result.attrib['bounds']));x=(x1+x2)//2;y=(y1+y2)//2
+    adb("shell","input","swipe",str(x),str(y),str(x),str(y),"850")
+    tap(find(r"programmes.*Replay|programmes.*replay|programs.*Replay"))
+    tap(find(r"LABREPLAY"));t=now()
+    try:frame=observe("B",12)
+    except TimeoutError:
+        tap(find(r"^Replay$|^Revoir$"));frame=observe("B",18)
+    requested=any(e["resource"]=="replay" for e in source.events)
+    log.emit("server-replay",frame=frame['frame'],source_timeshift_requested=requested,ok=requested)
+
+
+with tempfile.TemporaryDirectory() as tmp,CinemaSource(tmp) as source,AudioProbe() as audio:
+    adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
+    log.emit("input",sha256=prepare_apk(apk),fixture="124 s MP4, H.264 1920x1080, frame clock 2 Hz, AAC eng 440 Hz/fra 880 Hz, mov_text")
+    if log.try_stage("personal-Xtream",import_xtream):
+        if log.try_stage("first-film",first_movie):
+            log.try_stage("tracks",tracks)
+            log.try_stage("rotation-resume",rotate_resume)
+        log.try_stage("series",episodes)
+        log.try_stage("replay",replay)
+    (out/"cinema-endpoints.json").write_text(json.dumps(source.events))

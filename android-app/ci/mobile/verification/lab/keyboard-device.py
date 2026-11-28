@@ -7,6 +7,7 @@ import http.server
 import json
 from pathlib import Path
 import re
+import struct
 import subprocess
 import threading
 import time
@@ -98,6 +99,14 @@ def home():
     until(lambda r: find(r, LAB, M3U), 45)
 
 
+def screen_dimensions():
+    # Read only the PNG header to measure the real orientation. No pixels are saved.
+    png = subprocess.check_output(['adb','exec-out','screencap','-p'], timeout=20)
+    if png[:8] != b'\x89PNG\r\n\x1a\n':
+        raise Blocked('Android did not produce a display capture')
+    return struct.unpack('>II', png[16:24])
+
+
 def keyboard_box(root, ime):
     keys = [rect(n) for n in nodes(root, ime)
             if re.fullmatch(r'[a-zA-Z]', (n.get('text') or n.get('content-desc') or '').strip())]
@@ -109,6 +118,16 @@ def keyboard_box(root, ime):
              if re.search(KEY_VIEW, n.get('resource-id', ''), re.I)]
     if views:
         return min(views, key=lambda box: (box[2]-box[0])*(box[3]-box[1]))
+    # Some AOSP keyboards draw every key in a single inaccessible view. A
+    # visible IME inset witnesses a docked keyboard only. Identical full-width
+    # geometry after a requested float will never pass the floating assertion.
+    windows = adb('shell', 'dumpsys', 'window', 'displays')
+    for line in windows.splitlines():
+        if not re.search(r'\b(?:type=ime|ITYPE_IME)\b', line, re.I) or 'visible=true' not in line:
+            continue
+        bounds = re.search(r'(?:frame|mFrame)=\[(\d+),\s*(\d+)\]\[(\d+),\s*(\d+)\]', line)
+        if bounds and int(bounds[4]) > int(bounds[2]):
+            return tuple(map(int, bounds.groups()))
     raise Blocked('the installed IME does not expose measurable key geometry')
 
 
@@ -121,7 +140,13 @@ def select_float(ime):
         if menu is None:
             raise Blocked('installed IME has no accessible floating-keyboard menu')
         tap(menu)
-        float_button = find(ui(), ime, FLOAT)
+        menu_tree = ui()
+        float_button = find(menu_tree, ime, FLOAT)
+        if float_button is None:
+            modes = find(menu_tree, ime, r'^(keyboard )?modes?$|modes? du clavier')
+            if modes is not None:
+                tap(modes)
+                float_button = find(ui(), ime, FLOAT)
     if float_button is None:
         raise Blocked('floating mode not offered by the installed IME')
     tap(float_button)
@@ -141,7 +166,13 @@ def return_docked(ime):
         if menu is None:
             return
         tap(menu)
-        ctrl = find(ui(), ime, FLOAT)
+        menu_tree = ui()
+        ctrl = find(menu_tree, ime, FLOAT)
+        if ctrl is None:
+            modes = find(menu_tree, ime, r'^(keyboard )?modes?$|modes? du clavier')
+            if modes is not None:
+                tap(modes)
+                ctrl = find(ui(), ime, r'^standard(?: keyboard)?$|clavier standard')
     if ctrl is not None:
         tap(ctrl)
 
@@ -151,8 +182,18 @@ def ime_next(ime):
     current = ui()
     key = find(current, ime, IME_NEXT, ids=True)
     if key is None:
-        raise Blocked('real IME Next action key unavailable to UI Automator')
-    tap(key)
+        # AOSP LatinIME can render all keys in a single canvas. Touching the
+        # action key is valid only when Android independently reports NEXT.
+        dump = adb('shell', 'dumpsys', 'input_method')
+        match = re.search(r'\bmCurAttribute[^\n]*?imeOptions=(0x[0-9a-f]+|[0-9]+)', dump, re.I)
+        if not match:
+            raise Blocked('no accessible Next key or current Android editor attributes')
+        if int(match[1], 0) & 0xff != 5:
+            raise AssertionError('Android editor does not request IME_ACTION_NEXT')
+        l, t, r, b = keyboard_box(current, ime)
+        adb('shell','input','tap',str(int(r-(r-l)*.062)),str(int(b-(b-t)*.1)))
+    else:
+        tap(key)
     old = (before.get('text'), before.get('hint'), before.get('password'), rect(before))
     after = until(lambda root: (n if (n := focused(root)) is not None and
         (n.get('text'), n.get('hint'), n.get('password'), rect(n)) != old else None))
@@ -226,10 +267,9 @@ def fill(form, floating, ime, example):
             retained = 'http://127.0.0.1:9'
             text(retained)
         rotate(1)
-        landscape = until(lambda root: next((n for n in edits(root) if n.get('text') == retained), None))
-        # WindowManager rotation is an independent witness even on a square/letterboxed surface.
-        orientation = adb('shell','dumpsys','input')
-        if not re.search(r'(?:SurfaceOrientation:\s*1\b|orientation=1\b|rotation=ROTATION_90)', orientation):
+        until(lambda root: next((n for n in edits(root) if n.get('text') == retained), None))
+        w, h = screen_dimensions()
+        if w <= h:
             raise Blocked('landscape rotation was not confirmed by the device')
         rotate(0)
         again = until(lambda root: next((n for n in edits(root) if n.get('text') == retained), None))
@@ -329,9 +369,19 @@ def main():
             restore.callback(adb,'shell','settings',*(['delete',scope,key] if prior=='null' else ['put',scope,key,prior]))
             adb('shell','settings','put',scope,key,value)
         run('support and Android Back',support)
+        current_component = adb('shell','settings','get','secure','default_input_method')
+        enabled = adb('shell','ime','list','-s').splitlines()
+        float_ime = next((comp for comp in enabled if comp.startswith(('com.google.android.inputmethod.latin/', 'com.samsung.android.honeyboard/'))), current_component)
         for floating in (False,True):
+            tested = ime
+            if floating and float_ime != current_component:
+                # Use a real preinstalled, enabled keyboard; never install third-party IMEs.
+                adb('shell','ime','set',float_ime)
+                restore.callback(adb,'shell','ime','set',current_component)
+                tested = float_ime.split('/')[0]
+            result['floating_ime' if floating else 'docked_ime'] = tested
             for form in ('m3u','xtream'):
-                run(f"{form}.{'floating' if floating else 'docked'}",lambda f=form,k=floating:fill(f,k,ime,width))
+                run(f"{form}.{'floating' if floating else 'docked'}",lambda f=form,k=floating:fill(f,k,tested,width))
         run('personal import during panel outage',manual_during_outage)
     codes={row['status'] for row in result['cases']}
     return 1 if 'FAIL' in codes else 2 if 'BLOCKED' in codes else 0
