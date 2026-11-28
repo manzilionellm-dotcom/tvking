@@ -21,6 +21,7 @@ def tree():
         for _ in range(3):
             try:
                 with socket.create_connection(("127.0.0.1",18431),2) as sock:
+                    sock.settimeout(6)
                     sock.sendall(b"SNAPSHOT\n")
                     with sock.makefile("rb") as raw:
                         return ET.parse(raw).getroot()

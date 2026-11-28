@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from audio_probe import AudioProbe
 from extended_ui import *
-from labui import PACKAGE,adb,launch,press,tap,locate,isolate_app
+from labui import PACKAGE,adb,launch,press,tap,locate,isolate_app,open_fixture_group,hit_visible,clear_playback_intros
 from media_fixture import PORT,BASE
 from recording_probe import fixture, checkpoints
 
@@ -37,13 +37,12 @@ def video_ids():
 
 
 def assert_phone():
-    tap(find(r"LABGROUP000"));tap(locate(r"LAB00000A"));observe("A",20)
+    row=open_fixture_group(r"LABGROUP000",r"LAB00000A");hit_visible(row,dock=True);clear_playback_intros(3);observe("A",20)
 
 
 def new_list():
-    press(r"Add an M3U list|Ajouter une liste M3U",35)
-    write_field(cells()[0],BASE+"/catalog/8.m3u")
-    tap(find(r"Load my channels|Charger mes cha"));dismiss_calibration(12);assert_phone()
+    source_form(r"Add an M3U list|Ajouter une liste M3U",[BASE+"/catalog/8.m3u"])
+    dismiss_calibration(7);assert_phone()
 
 
 def start_rec():

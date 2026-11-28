@@ -12,6 +12,7 @@ from pathlib import Path
 from PIL import Image
 from cast_renderer import BASE, PORT, Renderer
 from labui import fields, enter, postpone_optimizer, PACKAGE, adb, isolate_app, launch, locate, press, tap, tree
+from extended_ui import cast_fixture_phone, observe
 from media_fixture import witness
 from labui import permit_cellular
 from screen_audit import snapshot
@@ -57,13 +58,9 @@ def find_group(pattern):
 
 
 def optical(channel,timeout=20):
-    prior=None;t=now()
-    while now()-t<timeout:
-        obs=witness(capture())
-        if obs and obs[0]==channel:
-            if prior and prior!=obs: return [prior[1],obs[1]]
-            prior=obs
-    raise TimeoutError("No advancing phone counter")
+    observed=observe(channel, timeout)
+    return [observed["previous"], observed["frame"]]
+
 
 
 def network_uid():
@@ -78,12 +75,10 @@ def source_and_phone():
     installed=adb("shell","pm","path",PACKAGE).splitlines()[0].removeprefix("package:")
     assert adb("shell","sha256sum",installed).split()[0]==expected
     emit("installed",sha256=expected)
-    launch(); press(r"Add an M3U list|Ajouter une liste M3U",35)
-    enter(fields()[0],BASE+"/catalog.m3u")
-    tap(find_group(r"Load my channels|Charger mes cha"))
-    tap(find_group(r"LABGROUP")); tap(locate(r"\bLABA\b"))
-    permit_cellular(1.0)
-    emit("phone-before-picker",frames=optical("A"),receiver="no software renderer advertised")
+    launch()
+    frame=cast_fixture_phone(BASE+"/catalog.m3u")
+    emit("phone-before-picker",frames=[frame["previous"], frame["frame"]],receiver="no software renderer advertised")
+
 
 
 def cast_button():

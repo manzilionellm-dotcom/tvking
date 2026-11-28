@@ -12,10 +12,12 @@ import subprocess
 import tempfile
 import threading
 import time
+from xml.etree import ElementTree as ET
 
 from labui import PACKAGE, adb, label, tree
 from catalog_view import CHANNEL, category_header, dock_top, vertical_rows
 from media_fixture import witness
+from native_capture import AndroidCapture,MissingCapture
 from scroll import latency
 
 SHELVES = {'chains': CHANNEL,
@@ -35,8 +37,15 @@ def box(n):
     return tuple(map(int, numbers)) if len(numbers) == 4 else (0,0,0,0)
 
 
+def view_tree():
+    for attempt in range(3):
+        try:return tree()
+        except (ET.ParseError,OSError,subprocess.SubprocessError):
+            if attempt==2:raise RuntimeError('Android UI tree did not stabilize')
+            time.sleep(.18)
+
 def viewport(shelf):
-    root = tree()
+    root = view_tree()
     pattern = SHELVES[shelf]
     if shelf=='chains' and not category_header(root,PACKAGE,r'LABGROUP\d{3}'):
         raise RuntimeError('channel category header missing')
@@ -79,13 +88,24 @@ def swipe(bounds, direction):
 
 
 def rewind(shelf):
-    bounds,ids=viewport(shelf)
+    expected={'categories':'LABGROUP000','chains':'LAB00000A','movie-posters':'LAB FILM 0000'}[shelf]
     previous=None
     for _ in range(20):
-        if ids==previous: return bounds,ids
+        try:
+            bounds,ids=viewport(shelf)
+        except RuntimeError:
+            # On Home the first category may be partly visible below the horizontal rails.
+            if shelf!='categories':raise
+            root=view_tree()
+            rects=[box(n) for n in root.iter('node') if n.get('package')==PACKAGE and box(n)[2]>box(n)[0]]
+            if not rects:time.sleep(.2);continue
+            height=max(x[3]for x in rects);bottom=dock_top(root,PACKAGE) or height
+            left=min(x[0]for x in rects);right=max(x[2]for x in rects)
+            swipe((left,round(bottom*.35),right,bottom-12),1)
+            time.sleep(.2);continue
+        if expected in ids or ids==previous:return bounds,ids
         previous=ids
-        swipe(bounds,-1)
-        bounds,ids=viewport(shelf)
+        swipe(bounds,-1);time.sleep(.15)
     raise RuntimeError('same catalogue start not established')
 
 
@@ -181,8 +201,7 @@ def phase(value):
 
 
 def marker():
-    data=subprocess.check_output(['adb','exec-out','screencap','-p'],timeout=12)
-    return witness(data)
+    return witness(AndroidCapture(lambda *a,**kw:None).sample())
 
 
 def visible_playback():
@@ -293,7 +312,7 @@ def measure(shelf,emit,fixture,out):
         records,errors,windows,slips={},[],[],[]
         stop=threading.Event()
         worker=threading.Thread(target=sf_sample,args=(layer,stop,records,errors),daemon=True) if layer else None
-        points=[sig]; seen=[]; identity_events=[]; trial_error=None
+        points=[sig]; seen=[]; lost_optical=0; identity_events=[]; trial_error=None
         try:
             time.sleep(1.4)
             if tracer.poll() is not None: raise RuntimeError('device did not start FrameTimeline capture')
@@ -309,7 +328,8 @@ def measure(shelf,emit,fixture,out):
                     swipe(viewport_bounds,direction*(1 if (i//2)%2==0 else -1))
                     windows.append((before,time.monotonic_ns()));slips.append(round(before/1e6-scheduled*1000,1))
                 wait(start+12*block+8.6)
-                playback=visible_playback()
+                try:playback=visible_playback()
+                except MissingCapture:playback=None;lost_optical+=1
                 if playback: seen.append(playback)
                 try:
                     _,ids=viewport(shelf)
@@ -343,9 +363,9 @@ def measure(shelf,emit,fixture,out):
              'seconds':round(end-start,3),'schedule_lag_ms':summary(slips),
              'clock_mapping_uncertainty_ms':round(clock.error/1e6,3),'clock_rate_guest_to_host':clock.slope,
              'distinct_viewports':len(set(points)),'viewport_changes':changes,'fixture_rows_at_checkpoints':points,
-             'optical_player':seen,'media_requests':requests,'visible_fixture_selection_after_exit':identity_events,
+             'optical_player':seen,'missing_optical_checks':lost_optical,'media_requests':requests,'visible_fixture_selection_after_exit':identity_events,
              'trial_error':trial_error,**data}
-        rec['valid_60s_swipe_trial']=bool(not trial_error and len(windows)==50 and changes==5 and
+        rec['valid_60s_swipe_trial']=bool(not trial_error and not lost_optical and len(windows)==50 and changes==5 and
             59.9<=end-start<=61 and max(slips)<500 and not any(p['advancing'] for p in seen))
         (out/(prefix+'.json')).write_text(json.dumps(rec,indent=2)+'\n')
         emit('scroll-frametimeline',**rec)

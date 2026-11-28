@@ -51,7 +51,11 @@ def ui():
     import os
     if os.environ.get("SEVEN_ACCESSIBILITY")=="1":
         from labui import tree
-        return tree()
+        for _ in range(3):
+            try:
+                return tree()
+            except (ET.ParseError, OSError, subprocess.SubprocessError):
+                time.sleep(.16)
     remote = '/data/local/tmp/7motion-lab-keyboard.xml'
     for _ in range(3):
         adb('shell', 'rm', '-f', remote)
@@ -79,9 +83,13 @@ def find(root, package, regex, *, ids=False):
 def until(fn, seconds=20):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
-        result = fn(ui())
-        if result is not None:
-            return result
+        try:
+            result = fn(ui())
+            if result is not None:
+                return result
+        except (Blocked, ET.ParseError, OSError, subprocess.SubprocessError):
+            pass
+        time.sleep(.14)
     raise AssertionError('expected UI state did not appear')
 
 
@@ -246,8 +254,16 @@ def fill(form, floating, ime, example):
         n = until(lambda root: find(root, LAB, CODE.pattern))
         code = CODE.search(label(n)).group()
         tap(n)
-    click_visible(M3U if form == 'm3u' else XTREAM)
-    first = until(lambda root: next(iter(edits(root)), None))
+    from labui import accessibility,hit_visible
+    route=M3U if form == 'm3u' else XTREAM
+    opener=until(lambda root: find(root,LAB,route))
+    hit_visible(opener)
+    try:
+        first=until(lambda root:next(iter(edits(root)),None),8)
+    except AssertionError:
+        opener=until(lambda root:find(root,LAB,route),4)
+        if not accessibility(opener,"click"): hit_visible(opener)
+        first=until(lambda root:next(iter(edits(root)),None),16)
     tap(first)
     until(focused)
     if 'mInputShown=true' not in adb('shell','dumpsys','input_method'):
@@ -360,6 +376,9 @@ def main():
     if installed_hash != apk_hash: raise ValueError('installed bytes differ from the supplied APK')
     # The dedicated emulator is already rooted by the LAB runner.
     isolate_app()
+    # Keyboard geometry is measured without a notification-permission sheet.
+    subprocess.run(['adb','shell','pm','grant',LAB,'android.permission.POST_NOTIFICATIONS'],capture_output=True)
+    adb('shell', 'settings', 'put', 'secure', 'immersive_mode_confirmations', 'confirmed')
     ime = adb('shell','settings','get','secure','default_input_method').split('/')[0]
     width = int(re.findall(r'(\d+)x\d+',adb('shell','wm','size'))[-1])
     changes = [('system','accelerometer_rotation','0'),('system','user_rotation','0'),
@@ -373,6 +392,11 @@ def main():
         except Blocked as e: row.update(status='BLOCKED',reason=str(e))
         except Exception as e:
             row.update(status='FAIL',reason=str(e) if isinstance(e,AssertionError) else type(e).__name__)
+        if row['status']!='PASS':
+            from screen_audit import snapshot,forensic_state
+            row['public_ui']=snapshot()
+            try: row['windows']=forensic_state()
+            except (ET.ParseError,OSError,subprocess.SubprocessError): pass
         result['cases'].append(row)
         report.write_text(json.dumps(result,indent=2)+'\n')
         print(name,row['status'],flush=True)

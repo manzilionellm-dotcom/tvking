@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 from PIL import Image
-from labui import open_fixture_group, clear_playback_intros, PACKAGE, adb, isolate_app, label, launch, locate, press, tap, tree
+from labui import accessibility, choose, fields, hit_visible, open_fixture_group, set_field, clear_playback_intros, PACKAGE, adb, isolate_app, label, launch, locate, press, tap, tree
 from media_fixture import witness
 
 now=time.monotonic
@@ -55,6 +55,59 @@ def cells(minimum=1):
         raise TimeoutError("Editable fields unavailable")
 
 
+def source_form(pattern, values):
+    """Require the edit sheet before sending any text or pressing submit."""
+    opened = False
+    for strategy in ("touch", "accessibility", "touch"):
+        button = locate(pattern, 45 if strategy == "touch" and not opened else 4)
+        if strategy != "accessibility" or not accessibility(button, "click"):
+            hit_visible(button)
+        try:
+            fields(1, timeout=9)
+            opened = True
+            break
+        except TimeoutError:
+            # A confirmation/error belongs to the failed attempt; do not type into Home.
+            continue
+    if not opened:
+        raise TimeoutError("Personal source sheet did not expose an Android edit field")
+    for index, value in enumerate(values):
+        field = fields(index + 1, timeout=15)[index]
+        set_field(field, value)
+    choose(r"Load my channels|Charger mes cha", 12)
+
+
+def cast_fixture_phone(url, first=True):
+    if first:
+        source_form(r"Add an M3U list|Ajouter une liste M3U", [url])
+        dismiss_calibration(10)
+    row = open_fixture_group(r"LABGROUP000", r"LAB00000A")
+    hit_visible(row, dock=True)
+    clear_playback_intros(4)
+    return observe("A", 35)
+
+
+def engine_anchor():
+    import uuid
+    token = uuid.uuid4().hex
+    adb("shell", "log", "-t", "SevenLabCut", token)
+    return token
+
+
+def player_at(anchor):
+    """Report only engine labels produced by the app PID after the route action."""
+    pid = adb("shell", "pidof", PACKAGE).split()
+    lines = adb("logcat", "-d", "-v", "threadtime", "SevenLabCut:I", "flutter:I", "ExoPlayerImpl:I", "*:S").splitlines()
+    index = next((i for i, line in enumerate(lines) if anchor in line), None)
+    if not pid or index is None: return None
+    lines = [line for line in lines[index + 1:] if len(line.split()) > 5 and line.split()[2] in pid]
+    new = [m[1] for line in lines if (m := re.search(r"Moteur créé\s*:\s*(Media3|mpv)", line))]
+    versions = [m[1] for line in lines if "ExoPlayerImpl" in line and "Init " in line and
+                (m := re.search(r"AndroidXMedia3/([0-9.]+)", line))]
+    if new or versions: return dict(engine=new[-1] if new else "Media3", media3=versions[-1] if versions else None)
+    return None
+
+
 def write_field(node,value):
     try:
         from labui import enter
@@ -89,14 +142,25 @@ def grant_cellular_dialog():
 def observe(expected,timeout=12):
     start=now();old=None;first=None;handled=False;dialog=False
     while now()-start<timeout:
-        found=witness(snapshot())
+        try:
+            found=witness(snapshot())
+        except (subprocess.SubprocessError, OSError):
+            found=None
         if found and found[0]==expected:
             if first is None:first=now()
             if old and old!=found:
                 return dict(channel=expected,frame=found[1],previous=old[1],observed_at=now(),first=first,cellular_dialog=dialog)
             old=found
         if not found and not handled and now()-start>2:
-            dialog=grant_cellular_dialog(); handled=True
+            dialog=bool(clear_playback_intros(2)); handled=True
+    from native_capture import AndroidCapture
+    readback = AndroidCapture(lambda *args, **kwargs: None).recorder(witness)
+    prev = None
+    for mark in readback.get("markers", []):
+        if mark and mark[0] == expected and prev and mark[1] != prev[1]:
+            return dict(channel=expected,frame=mark[1],previous=prev[1],observed_at=now(),
+                        first=first,cellular_dialog=dialog,method="composed-display-video")
+        prev = mark if mark and mark[0] == expected else None
     raise TimeoutError("advancing controlled optical marker unavailable")
 
 

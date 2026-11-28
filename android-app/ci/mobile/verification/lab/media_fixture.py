@@ -3,6 +3,8 @@ import http.server
 import io
 import datetime
 import json
+import itertools
+from zap_identity import hls_index,variant,segments
 import re
 import subprocess
 import threading
@@ -44,7 +46,7 @@ def make_clip(root, letter):
 
 def witness(png):
     """Return the decoded channel/frame pair, only if both fiducials and colours agree."""
-    screen = Image.open(io.BytesIO(png)).convert("RGB")
+    screen = (png if isinstance(png,Image.Image) else Image.open(io.BytesIO(png))).convert("RGB")
     screen.thumbnail((680, 680))
     w, h = screen.size
     pix = screen.load()
@@ -76,6 +78,8 @@ class Fixture:
     def __init__(self, root):
         self.root = Path(root)
         self.events = []
+        self.tag_playback = False
+        self.opens = itertools.count(1)
         self.deny_until = 0.0
         self.procs = []
         self.server = None
@@ -104,8 +108,13 @@ class Fixture:
                     self.serve(True)
 
                 def serve(self, send_body):
-                    path = urlsplit(self.path).path
-                    cat = re.fullmatch(r"/catalog/(8|5000|6000|20000)\.m3u",path)
+                    started=time.monotonic()
+                    parsed=urlsplit(self.path);path=parsed.path
+                    query=parse_qs(parsed.query);entry=hls_index(query)
+                    ticket_value=query.get('ticket',[''])[0]
+                    ticket=int(ticket_value) if ticket_value.isdecimal() else None
+                    resource=None;sequence=None
+                    cat = re.fullmatch(r"/catalog/(2|8|5000|6000|20000)\.m3u",path)
                     media = re.fullmatch(r"/([AB])/(live\.m3u8|[0-9]{9}\.ts)",path)
                     if cat:
                         count = int(cat[1])
@@ -144,11 +153,17 @@ class Fixture:
                             status = 200
                         except FileNotFoundError:
                             data, status = b"", 404
+                        resource='variant' if media[2]=='live.m3u8' else 'segment'
+                        if owner.tag_playback and status==200 and entry in (0,1):
+                            if media[2]=='live.m3u8' and ticket is None:
+                                ticket=next(owner.opens);resource='master';data=variant(media[1],entry,ticket)
+                            elif media[2]=='live.m3u8':
+                                data=segments(data,entry,ticket)
+                            else:sequence=int(media[2].split('.')[0])
                         if time.monotonic() < owner.deny_until:
                             data, status = b"", 503
                     else:
                         self.send_error(404); return
-                    started = time.monotonic()
                     self.send_response(status); self.send_header("Content-Type", kind)
                     self.send_header("Content-Length", len(data)); self.end_headers()
                     try:
@@ -156,11 +171,9 @@ class Fixture:
                     except (BrokenPipeError, ConnectionResetError):
                         return
                     # Catalogue fixture identifiers only. Never retain raw query strings.
-                    query=parse_qs(urlsplit(self.path).query)
-                    index=query.get("entry",[""])[0]
-                    event_meta={}
-                    if index.isdigit() and 0<=int(index)<6000:
-                        event_meta["lab_entry"]=int(index)
+                    event_meta={'method':'GET' if send_body else 'HEAD'}
+                    if entry is not None:event_meta['lab_entry']=entry
+                    if resource:event_meta.update(resource=resource,session=ticket,sequence=sequence)
                     if name=="logo":
                         event_meta["lab_logo_index"]=int(path.rsplit("/",1)[-1].split(".")[0])
                     owner.events.append({**event_meta,"t":started,"end":time.monotonic(),"source":name,"status":status,

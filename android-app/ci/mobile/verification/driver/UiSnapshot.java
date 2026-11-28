@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.util.Xml;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.OutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
 import java.io.BufferedReader;
 import org.json.JSONObject;
@@ -47,31 +48,41 @@ public final class UiSnapshot extends Instrumentation {
                         reply.flush();
                         continue;
                     }
-                    AccessibilityNodeInfo root = automation.getRootInActiveWindow();
-                    try (OutputStream stream = client.getOutputStream()) {
-                        XmlSerializer xml = Xml.newSerializer();
-                        xml.setOutput(stream, StandardCharsets.UTF_8.name());
-                        xml.startDocument("UTF-8",true);
-                        xml.startTag(null,"hierarchy");
-                        int active=-1;
-                        if(root!=null) {
-                            active=root.getWindowId();
-                            writeNode(xml,root);
-                            root.recycle();
+                    try (OutputStream stream=client.getOutputStream()) {
+                        stream.write("<hierarchy>".getBytes(StandardCharsets.UTF_8));
+                        AccessibilityNodeInfo active=automation.getRootInActiveWindow();
+                        int activeId=active==null?-1:active.getWindowId();
+                        writeCompleteWindow(stream,active);
+                        try {
+                            for (AccessibilityWindowInfo window : automation.getWindows()) {
+                                if (window.getId()!=activeId) writeCompleteWindow(stream,window.getRoot());
+                            }
+                        } catch (RuntimeException transition) {
+                            // A transient overlay can disappear after the active window was captured.
                         }
-                        for(AccessibilityWindowInfo w: automation.getWindows()) {
-                            if(w.getId()==active) continue;
-                            AccessibilityNodeInfo node=w.getRoot();
-                            if(node!=null) { writeNode(xml,node); node.recycle(); }
-                        }
-                        xml.endTag(null,"hierarchy");
-                        xml.endDocument();
+                        stream.write("</hierarchy>".getBytes(StandardCharsets.UTF_8));
+                        stream.flush();
                     }
                 } catch (Exception interruptedSnapshot) {
                     // Window transitions may invalidate a single accessibility node.
                 }
             }
         } catch (Exception stop) { finish(1,new Bundle()); }
+    }
+
+    private static void writeCompleteWindow(OutputStream out,AccessibilityNodeInfo node) throws java.io.IOException {
+        if(node==null)return;
+        ByteArrayOutputStream block=new ByteArrayOutputStream();
+        try {
+            XmlSerializer xml=Xml.newSerializer();
+            xml.setOutput(block,StandardCharsets.UTF_8.name());
+            writeNode(xml,node);xml.flush();
+        } catch (Exception staleWindow) {
+            return;
+        } finally {
+            node.recycle();
+        }
+        block.writeTo(out);
     }
 
     private static boolean act(AccessibilityNodeInfo n, JSONObject request) throws Exception {

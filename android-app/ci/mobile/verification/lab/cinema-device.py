@@ -17,11 +17,7 @@ apk,out=map(Path,sys.argv[1:]);out.mkdir(parents=True,exist_ok=True);log=Log(out
 
 
 def import_xtream():
-    press(r"^Xtream Codes$",35)
-    for i,value in enumerate((BASE,"lab","lab")):
-        edits=cells(i+1)
-        write_field(edits[i],value)
-    tap(find(r"Load my channels|Charger mes cha",3))
+    source_form(r"^(?:Xtream Codes|Codes Xtream)$", [BASE, "lab", "lab"])
     calibration=dismiss_calibration(12)
     locate(r"^Movies$|^Films$",60)
     log.emit("source-added-sheet",dismissed=calibration)
@@ -38,9 +34,9 @@ def resource_seen(name,since):
 
 
 def first_movie():
-    button=movie_detail();t=now();tap(button);frame=observe("A",25)
+    button=movie_detail();anchor=engine_anchor();t=now();tap(button);frame=observe("A",30)
     if not resource_seen("movie",t):raise RuntimeError("movie HTTP was not observed")
-    log.emit("film-first",touch_to_advancing_ms=round(1000*(frame["observed_at"]-t)),counter=frame["frame"],
+    log.emit("film-first",touch_to_advancing_ms=round(1000*(frame["observed_at"]-t)),counter=frame["frame"],engine=player_at(anchor),
              desired_tone_ms=audio.first("A",t),cellular_prompt=frame["cellular_dialog"])
 
 
@@ -135,12 +131,12 @@ def replay():
     x1,y1,x2,y2=map(int,re.findall(r'\d+',result.attrib['bounds']));x=(x1+x2)//2;y=(y1+y2)//2
     adb("shell","input","swipe",str(x),str(y),str(x),str(y),"850")
     tap(find(r"programmes.*Replay|programmes.*replay|programs.*Replay"))
-    t=now();tap(find(r"LABREPLAY"))
+    anchor=engine_anchor();t=now();tap(find(r"LABREPLAY"))
     try:frame=observe("B",12)
     except TimeoutError:
         tap(find(r"^Replay$|^Revoir$"));frame=observe("B",18)
     requested=resource_seen("replay",t)
-    log.emit("server-replay",frame=frame['frame'],source_timeshift_requested=requested,ok=requested,
+    log.emit("server-replay",frame=frame['frame'],engine=player_at(anchor),source_timeshift_requested=requested,ok=requested,
              touch_to_advancing_ms=round(1000*(frame["observed_at"]-t)),
              matching_archive_minutes=(source.programs[0][1]-source.programs[0][0])//60)
 

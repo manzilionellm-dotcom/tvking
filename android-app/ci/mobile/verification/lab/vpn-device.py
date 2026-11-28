@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from cast_renderer import BASE, PORT, Renderer
-from extended_ui import Log, assess, cells, controls, find, grant_cellular_dialog, home, observe, prepare_apk, dismiss_calibration, write_field
+from extended_ui import cast_fixture_phone, Log, assess, cells, controls, find, grant_cellular_dialog, home, observe, prepare_apk, dismiss_calibration, write_field
 from labui import PACKAGE, adb, launch, locate, press, tap, tree, label
 
 apk, out = map(Path,sys.argv[1:])
@@ -42,13 +42,7 @@ def mode(name):
 
 
 def local_play(first):
-    if first:
-        press(r"Add an M3U list|Ajouter une liste M3U",35)
-        write_field(cells()[0],BASE+"/catalog.m3u")
-        tap(find(r"Load my channels|Charger mes cha"))
-        dismiss_calibration(12)
-    tap(find(r"LABGROUP"));tap(locate(r"\bLABA\b"))
-    obs=observe("A",22)
+    obs=cast_fixture_phone(BASE+"/catalog.m3u",first)
     return [obs["previous"],obs["frame"]]
 
 

@@ -6,15 +6,26 @@ suite=$3
 lab=$(cd "$(dirname "$0")" && pwd)
 out="$GITHUB_WORKSPACE/results"
 mkdir -p "$out"
-sudo apt-get -qq update
-sudo apt-get -qq install -y ffmpeg tesseract-ocr python3-pil fonts-dejavu-core libsqlite3-dev pulseaudio pulseaudio-utils
+packages=(ffmpeg python3-pil fonts-dejavu-core libsqlite3-dev pulseaudio pulseaudio-utils)
+[[ "$suite" == *cinema* ]] && packages+=(tesseract-ocr)
+absent=()
+for package in "${packages[@]}"; do
+  if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -qx 'install ok installed'; then absent+=("$package"); fi
+done
+if ((${#absent[@]})); then
+  sudo apt-get -qq update
+  sudo apt-get -qq install -y --no-install-recommends "${absent[@]}"
+fi
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 export ANDROID_AVD_HOME="$RUNNER_TEMP/7motion-lab-avd"
 mkdir -p "$ANDROID_AVD_HOME"
 sudo setfacl -m "u:$(id -un):rw" /dev/kvm
 image="system-images;android-35;google_apis;x86_64"
 if [[ "${SEVEN_API:-35}" == 25 ]]; then image='system-images;android-25;google_apis;x86_64'; fi
-sdkmanager emulator "$image" >/dev/null
+package_dir=${image//;/\/}
+if [[ ! -x "$ANDROID_HOME/emulator/emulator" || ! -f "$ANDROID_HOME/$package_dir/system.img" ]]; then
+  sdkmanager emulator "$image" >/dev/null
+fi
 avdmanager create avd -f -n sevenlab -k "$image" -d pixel_2 <<< no
 audio=(-noaudio)
 if [[ "$suite" != startup-fast && "$suite" != inspection ]]; then
@@ -58,6 +69,9 @@ if [[ "${SEVEN_SEED_VIDEO:-0}" == 1 ]]; then
   cc -Os -static "$lab/seed-video.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/seed-video"
   adb push "$RUNNER_TEMP/seed-video" /data/local/tmp/seven-seed-video
   adb shell chmod 755 /data/local/tmp/seven-seed-video
+  cc -Os -static "$lab/catalog-read.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/catalog-read"
+  adb push "$RUNNER_TEMP/catalog-read" /data/local/tmp/seven-catalog-read
+  adb shell chmod 755 /data/local/tmp/seven-catalog-read
 fi
 adb shell settings put secure show_ime_with_hard_keyboard 0
 adb shell settings put secure immersive_mode_confirmations confirmed

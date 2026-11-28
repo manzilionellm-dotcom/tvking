@@ -7,7 +7,7 @@ int main(int argc,char **argv) {
     if(argc!=3) return 2;
     if(strcmp(argv[1],"/data/user/0/com.manzilionellm.tvking/app_flutter/tv_king.db") &&
        strcmp(argv[1],"/data/user/0/com.manzilionellm.tvking.lab/app_flutter/tv_king.db")) return 3;
-    int count=atoi(argv[2]); if(count!=8 && count!=6000) return 4;
+    int count=atoi(argv[2]); if(count!=2 && count!=8 && count!=6000) return 4;
     sqlite3 *db=0;
     if(sqlite3_open_v2(argv[1],&db,SQLITE_OPEN_READWRITE,0)!=SQLITE_OK) return 5;
     sqlite3_busy_timeout(db,5000);
