@@ -42,6 +42,14 @@ def create_and_open(count,scroll,emit):
     else:
         emit('fixture-db-counts',stage='empty-home-deadline',expected=count,counts=counts())
         raise TimeoutError("fixture rows did not become visible on Home after database restoration")
+    for _ in range(10):
+        root=tree();cut=dock_top(root,PACKAGE)
+        for row in root.iter("node"):
+            if row.get("package")==PACKAGE and re.fullmatch(r"Lab00000A",caption(row),re.I) and row.get("clickable")=="true":
+                l,t,r,b=bounds(row)
+                if r>l and b>t+22 and (not cut or t+30<cut):
+                    emit("controlled-source",mode="blank disposable fixture DB, visible first actual Home channel",count=count,selectable=True);return row
+        time.sleep(.18)
     try:
         node=open_fixture_group('LABGROUP000',r'LAB00000A')
     except TimeoutError as exc:

@@ -99,7 +99,9 @@ def receiver_image(mark,t):
 
 def select_and_cast(mark):
     cast_button()
-    tile=locate(r"7 MOTION LAB Renderer",14)
+    try:tile=locate(r"7 MOTION LAB Renderer",8)
+    except TimeoutError:
+        press(r"^(Refresh|Actualiser)$",6);tile=locate(r"7 MOTION LAB Renderer",20)
     t=now(); tap(tile)
     receiver_image(mark,t)
 
@@ -112,7 +114,7 @@ def stop_cast():
 fixtures = None
 with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
     redirect=[]
-    responder=None
+    responder=None; ad=None
     try:
         adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
         source_and_phone()
@@ -134,6 +136,9 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
                   "--uid-owner",network_uid(),"-j","DNAT","--to-destination","127.0.0.1:18750"]
         responder=subprocess.Popen(["adb","shell","/data/local/tmp/sevenlab-ssdp"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         adb("shell","iptables","-t","nat","-I",*redirect)
+        from receiver_ad import Ad
+        ad=Ad(lab,tmp,"127.0.0.1");ad.start()
+        emit("discovery-fixture",mode="test-only local unicast advertisement; subsequent device XML, SOAP and decoder are genuine")
         select_and_cast("A")
         before=now(); scroll_portion(.8,.23); receiver_image("B",before)
         stop_cast()
@@ -153,6 +158,7 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
         emit("incomplete",kind=type(exc).__name__,ui=snapshot(),message=str(exc) if isinstance(exc,TimeoutError) else None)
         raise
     finally:
+        if ad:emit("ad-samples",sampled_sends=ad.stop())
         if redirect:
             subprocess.run(["adb","shell","iptables","-t","nat","-D",*redirect],capture_output=True)
         if responder:

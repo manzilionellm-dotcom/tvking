@@ -101,12 +101,15 @@ with tempfile.TemporaryDirectory() as tmp, Renderer(Path(tmp)) as renderer:
               "-j","DNAT","--to-destination","127.0.0.1:18750"]
     allow=["OUTPUT","-p","tcp","-d","10.0.2.2","--dport",str(PORT),"-m","owner","--uid-owner",uid,"-j","ACCEPT"]
     responder=subprocess.Popen(["adb","shell","/data/local/tmp/vpn-ssdp-lab"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    from receiver_ad import Ad
+    ad=Ad(here,work,"10.0.2.2");ad.start()
     try:
         adb("shell","iptables","-I",*allow);adb("shell","iptables","-t","nat","-I",*redirect)
         # Isolated last to separate its dropped requests from the two permitted modes.
         for i,name in enumerate(("off","allow","isolate")):
             log.try_stage("scenario-"+name,lambda:trial(name,i==0))
     finally:
+        log.emit("ad-samples",sampled_sends=ad.stop(),method="test-only unicast SSDP")
         adb("shell","am","force-stop",vpn)
         subprocess.run(["adb","shell","iptables","-D",*allow],capture_output=True)
         subprocess.run(["adb","shell","iptables","-t","nat","-D",*redirect],capture_output=True)

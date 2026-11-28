@@ -117,13 +117,17 @@ def source_form(pattern, values):
 def cast_fixture_phone(url, first=True):
     if first and os.environ.get("SEVEN_ROUTE_PRESET")=="1":
         from seeded_video import create_and_open
-        row=create_and_open(8,False,lambda *args,**kwargs:None)
+        try:row=create_and_open(8,False,lambda *args,**kwargs:None)
+        except TimeoutError:
+            try:return observe("A",8)
+            except TimeoutError:home();row=locate(r"(?im)^Lab00000A$",20)
     else:
         if first:
             source_form(r"Add an M3U list|Ajouter une liste M3U", [url])
             dismiss_calibration(10)
-        row = open_fixture_group(r"LABGROUP000", r"LAB00000A")
-    hit_visible(row, dock=True)
+        try:row=locate(r"(?im)^Lab00000A$",20)
+        except TimeoutError:row=open_fixture_group(r"LABGROUP000", r"LAB00000A")
+    if not accessibility(row,"click"):hit_visible(row, dock=True)
     clear_playback_intros(4)
     return observe("A", 35)
 
