@@ -1,7 +1,7 @@
-name: 7 MOTION LAB · Zaps AB BA, geste long, état initial optique et touche de chaîne
+name: 7 MOTION LAB · Source, Media3, image assombrie et son sur la 0.4.10
 'on':
   push:
-    branches: [qa/7motion-mobile-final-video-0410-20261128]
+    branches: [qa/7motion-mobile-av-gap-0410-20261128]
 permissions:
   actions: read
   contents: read
@@ -15,11 +15,6 @@ jobs:
       matrix:
         include:
           - {api: 35, suite: input-comparison}
-          - {api: 35, suite: soak}
-          - {api: 35, suite: pair-soak-ab}
-          - {api: 35, suite: pair-soak-ba}
-          - {api: 35, suite: pair-zap-ab}
-          - {api: 35, suite: pair-zap-ba}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
