@@ -5,8 +5,10 @@ import re
 import selectors
 import subprocess
 import time
+import tempfile
+from pathlib import Path
 
-def installed_digest(package):
+def _hash_once(package):
     if package not in ('com.manzilionellm.tvking','com.manzilionellm.tvking.lab'):
         raise ValueError('unexpected Android package')
     locations=subprocess.check_output(['adb','shell','pm','path',package],timeout=12,text=True).splitlines()
@@ -30,4 +32,28 @@ def installed_digest(package):
         finally:
             if process.poll() is None:process.kill();process.wait(timeout=5)
     if rc or not size:raise RuntimeError('installed APK stream incomplete')
-    return digest.hexdigest()
+    return path,size,digest.hexdigest()
+
+
+def installed_digest(package,expected=None,expected_size=None):
+    observed=[]
+    for attempt in range(2):
+        try:
+            path,size,digest=_hash_once(package)
+            observed.append((size,digest))
+            guest_bytes=int(subprocess.check_output(['adb','shell','stat','-c','%s',path],text=True,timeout=8).strip())
+            if size==guest_bytes and (expected_size is None or size==expected_size) and (expected is None or digest==expected):
+                return digest
+            # ADB's sync protocol performs an independent fetch of the same installed path.
+            with tempfile.TemporaryDirectory() as stage:
+                target=Path(stage)/'installed-base.apk'
+                subprocess.run(['adb','pull',path,str(target)],check=True,capture_output=True,timeout=180)
+                length=target.stat().st_size
+                with target.open('rb') as handle:second=hashlib.file_digest(handle,'sha256').hexdigest()
+                observed.append((length,second))
+                if length==guest_bytes and (expected_size is None or length==expected_size) and (expected is None or second==expected):
+                    return second
+        except (OSError,ValueError,subprocess.SubprocessError,TimeoutError) as exc:
+            observed.append(type(exc).__name__)
+        time.sleep(.6)
+    raise RuntimeError('Installed hash/length verification failed: '+str(observed))

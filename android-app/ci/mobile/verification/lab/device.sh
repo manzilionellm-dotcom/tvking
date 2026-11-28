@@ -27,6 +27,15 @@ if [[ ! -x "$ANDROID_HOME/emulator/emulator" || ! -f "$ANDROID_HOME/$package_dir
   sdkmanager emulator "$image" >/dev/null
 fi
 avdmanager create avd -f -n sevenlab -k "$image" -d pixel_2 <<< no
+if [[ "${SEVEN_API:-35}" == 25 && "$suite" == smoke ]]; then
+  python3 - "$ANDROID_AVD_HOME/sevenlab.avd/config.ini" <<'PYTHON'
+import sys
+from pathlib import Path
+p=Path(sys.argv[1]);wanted={'hw.lcd.width':'480','hw.lcd.height':'720','hw.lcd.density':'200','skin.name':'480x720','skin.dynamic':'yes','skin.path':'_no_skin','showDeviceFrame':'no'}
+rows=[r for r in p.read_text().splitlines() if r.split('=',1)[0].strip() not in wanted]
+p.write_text('\n'.join(rows+[f'{k}={v}' for k,v in wanted.items()])+'\n')
+PYTHON
+fi
 audio=(-noaudio)
 if [[ "$suite" != startup-fast && "$suite" != inspection ]]; then
   pulseaudio --start --exit-idle-time=-1
@@ -52,22 +61,37 @@ adb shell settings put secure immersive_mode_confirmations confirmed
 adb shell input keyevent 224
 adb shell wm dismiss-keyguard || true
 if [[ "$suite" == smoke && "${SEVEN_API:-35}" == 25 ]]; then
-  adb shell wm size 480x720
-  adb shell wm density 200
+  echo "API25 smoke uses the boot-time display configuration"
 else
   adb shell wm size 1080x1920
   adb shell wm density 420
 fi
+record_diag() {
+  for attempt in 1 2 3; do
+    if timeout 10 adb "$@"; then return 0; fi
+    timeout 12 adb wait-for-device || true
+    sleep 1
+  done
+  echo "Diagnostic unavailable: $*"
+}
 {
-  adb shell getprop ro.build.fingerprint
-  adb shell getprop ro.product.cpu.abilist
-  adb shell wm size
-  adb shell wm density
-  adb shell cat /proc/meminfo | head -5 || true
-  adb shell dumpsys display | sed -n '/mActiveModeId/p;/mActiveRenderFrameRate/p;/refreshRate=/p' | head -6 || true
+  record_diag shell getprop ro.build.fingerprint
+  record_diag shell getprop ro.product.cpu.abilist
+  record_diag shell wm size
+  record_diag shell wm density
+  record_diag shell cat /proc/meminfo | head -5 || true
+  record_diag shell dumpsys display | sed -n '/mActiveModeId/p;/mActiveRenderFrameRate/p;/refreshRate=/p' | head -6 || true
 } > "$out/device.txt"
+timeout 40 adb wait-for-device
 # L'application ne démarre qu'une fois son UID limité à la boucle locale.
-adb install "$base"
+for attempt in 1 2 3; do
+  if timeout 145 adb install -r "$base"; then break; fi
+  if [[ "$attempt" == 3 ]]; then
+    tail -n 35 "$RUNNER_TEMP/emulator7.log"
+    exit 1
+  fi
+  timeout 30 adb wait-for-device || true
+done
 export PYTHONPATH="$lab"
 python3 -c 'from labui import isolate_app; isolate_app()'
 if [[ "${SEVEN_SEED_VIDEO:-0}" == 1 ]]; then
@@ -117,6 +141,7 @@ elif [[ "$suite" == pair-* ]]; then
       apk="$base"
     fi
     mkdir -p "$out/$edition"
+    python3 "$lab/edition_guard.py" "$LAB_PACKAGE" "$out/$edition/edition-isolation.json"
     adb install -r "$apk"
     python3 -c 'from labui import isolate_app;isolate_app()'
     if [[ "$kind" == catalog || "$kind" == cinema ]]; then
