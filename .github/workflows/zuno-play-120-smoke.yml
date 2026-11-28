@@ -85,7 +85,17 @@ jobs:
           for series in 1 2; do
             python3 "$kit/visible_launch.py" "$proof/series-$series" --package "$PKG"
             for phase in ouverture reouverture; do
-              jq -e 'last | .foreground and (.page=="add_source" or ((.labels | index("m3u")) != null and (.labels | index("xtream")) != null))' "$proof/series-$series/$phase.json" >/dev/null
+              # L’édition Play peut arriver sur l’accueil, attesté par quatre catégories visibles.
+              jq -e 'def contains_label($names): .labels as $labels | any($names[]; . as $name | ($labels | index($name)) != null);
+                last | .foreground == true and (
+                  .page == "add_source"
+                  or (.evidence == "ocr_pixels" and (
+                    (contains_label(["m3u"]) and contains_label(["xtream"]))
+                    or (.page == "home" and contains_label(["live", "direct"])
+                        and contains_label(["movies", "films"]) and contains_label(["series"])
+                        and contains_label(["settings", "réglages", "server", "serveur"]))
+                  ))
+                )' "$proof/series-$series/$phase.json" >/dev/null
             done
           done
           test "$apk_sha" = "$(adb shell sha256sum "$path" | awk '{print $1}')"
