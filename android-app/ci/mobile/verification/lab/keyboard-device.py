@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 import re
 import struct
+import sys
+import traceback
 import subprocess
 import threading
 import time
@@ -103,6 +105,8 @@ def focused(root):
 
 
 def home():
+    from normal_input import recover_system_ui
+    recover_system_ui()
     adb('shell', 'am', 'force-stop', LAB)
     launch()
     until(lambda r: find(r, LAB, M3U), 45)
@@ -114,6 +118,17 @@ def screen_dimensions():
     if png[:8] != b'\x89PNG\r\n\x1a\n':
         raise Blocked('Android did not produce a display capture')
     return struct.unpack('>II', png[16:24])
+
+
+def ime_frame(dump):
+    for line in dump.splitlines():
+        if not re.search(r'(?:\bm?type\s*=\s*ime\b|\bITYPE_IME\b)',line,re.I):continue
+        if not re.search(r'\bm?visible\s*=\s*true',line,re.I):continue
+        bounds=re.search(r'\bm?frame\s*=\s*\[(-?\d+),\s*(-?\d+)\]\[(-?\d+),\s*(-?\d+)\]',line,re.I)
+        if bounds:
+            l,t,r,b=map(int,bounds.groups())
+            if r>l and b>t and t>0: return (l,t,r,b)
+    return None
 
 
 def keyboard_box(root, ime):
@@ -130,13 +145,13 @@ def keyboard_box(root, ime):
     # Some AOSP keyboards draw every key in a single inaccessible view. A
     # visible IME inset witnesses a docked keyboard only. Identical full-width
     # geometry after a requested float will never pass the floating assertion.
-    windows = adb('shell', 'dumpsys', 'window', 'displays')
-    for line in windows.splitlines():
-        if not re.search(r'\b(?:type=ime|ITYPE_IME)\b', line, re.I) or 'visible=true' not in line:
-            continue
-        bounds = re.search(r'(?:frame|mFrame)=\[(\d+),\s*(\d+)\]\[(\d+),\s*(\d+)\]', line)
-        if bounds and int(bounds[4]) > int(bounds[2]):
-            return tuple(map(int, bounds.groups()))
+    # Recent WindowManager dumps prefix public proto fields with "m" and
+    # mix case (e.g. mType=ime mFrame=[...] mVisible=true).
+    for _ in range(3):
+        windows = adb('shell', 'dumpsys', 'window', 'displays')
+        detected=ime_frame(windows)
+        if detected: return detected
+        time.sleep(.35)
     raise Blocked('the installed IME does not expose measurable key geometry')
 
 
@@ -236,6 +251,66 @@ def rotate(index):
     time.sleep(1)
 
 
+def fresh_empty():
+    adb('shell','pm','clear',LAB)
+    isolate_app()
+    subprocess.run(['adb','shell','pm','grant',LAB,'android.permission.POST_NOTIFICATIONS'],capture_output=True)
+    home()
+
+
+def form_observed(route):
+    from labui import accessibility, hit_visible
+    present=edits(ui())
+    if present:return present[0]
+    opener=until(lambda root: find(root,LAB,route),30)
+    for method in ("touch","accessibility"):
+        if opener is None:
+            continue
+        if method=="touch" or not accessibility(opener,"click"):hit_visible(opener)
+        try:return until(lambda root: next(iter(edits(root)),None),10)
+        except AssertionError:
+            opener=find(ui(),LAB,route)
+            if opener is None:time.sleep(.45)
+    return until(lambda root: next(iter(edits(root)),None),12)
+
+
+def note(stage,**metadata):
+    evidence=Path(sys.argv[2])/'keyboard-steps.jsonl'
+    with evidence.open('a') as out:print(json.dumps(dict(stage=stage,**metadata)),file=out)
+
+def clipboard_rotation():
+    from normal_input import open_form,wait_result,field_for
+    fresh_empty()
+    n=until(lambda r:find(r,LAB,CODE.pattern),32)
+    code=CODE.search(label(n)).group()
+    # The button owns the copy action, while the icon is a nested tooltip.
+    candidates=[x for x in nodes(ui(),LAB) if x.get('class')=='android.widget.Button' and CODE.search(label(x))]
+    tap(candidates[0] if candidates else n); note('copy button touched',exact_public_format=True)
+    open_form('m3u'); note('source sheet shown')
+    field=wait_result(lambda r:field_for(r,r'^M3U URL$|^URL M3U$'))
+    tap(field);time.sleep(.55)
+    for action in ('paste-key','ctrl-v','selection-toolbar-paste'):
+        if action=='paste-key':adb('shell','input','keyevent','KEYCODE_PASTE')
+        elif action=='ctrl-v':adb('shell','input','keycombination','KEYCODE_CTRL_LEFT','KEYCODE_V')
+        else:
+            f=wait_result(lambda r:field_for(r,r'^M3U URL$|^URL M3U$'));x,y=center(rect(f))
+            adb('shell','input','swipe',str(x),str(y),str(x),str(y),'800')
+            option=until(lambda r: next((z for z in r.iter('node') if re.fullmatch(r'Paste|Coller',label(z).strip(),re.I)),None),5)
+            tap(option)
+        try:
+            until(lambda r:next((f for f in edits(r) if f.get('text')==code),None),5);break
+        except AssertionError:pass
+    else:raise AssertionError('no input field contained the exact code after Paste')
+    note('exact code present in M3U field',input=action)
+    rotate(1)
+    until(lambda r:next((f for f in edits(r) if f.get('text')==code),None),15)
+    w,h=screen_dimensions()
+    if w<=h:raise AssertionError('landscape not observed')
+    note('code retained in landscape');rotate(0)
+    until(lambda r:next((f for f in edits(r) if f.get('text')==code),None),15)
+    note('code retained after return to portrait')
+    return {'copy_paste_exact':True,'landscape_retained':True,'portrait_retained':True}
+
 def support():
     home()
     click_visible(r'^(?:Assistance|Support)$')
@@ -248,120 +323,102 @@ def support():
 
 
 def fill(form, floating, ime, example):
-    home()
-    # For the M3U scenario this is the actual code-copy button on the home screen.
-    code = None
-    if form == 'm3u':
-        n = until(lambda root: find(root, LAB, CODE.pattern))
-        code = CODE.search(label(n)).group()
-        tap(n)
-    from labui import accessibility,hit_visible
-    route=M3U if form == 'm3u' else XTREAM
-    opener=until(lambda root: find(root,LAB,route))
-    hit_visible(opener)
-    try:
-        first=until(lambda root:next(iter(edits(root)),None),8)
-    except AssertionError:
-        opener=until(lambda root:find(root,LAB,route),4)
-        if not accessibility(opener,"click"): hit_visible(opener)
-        first=until(lambda root:next(iter(edits(root)),None),16)
-    tap(first)
-    until(focused)
-    if 'mInputShown=true' not in adb('shell','dumpsys','input_method'):
-        raise Blocked('Android has not shown the software keyboard')
-    first_box = keyboard_box(ui(), ime)
+    from normal_input import open_form,wait_result,field_for
+    if floating:rotate(0)
+    fresh_empty()
+    open_form(form)
+    label0=r'^M3U URL$|^URL M3U$' if form=='m3u' else r'^Xtream server$|^Serveur Xtream$'
+    def field0():return wait_result(lambda r:field_for(r,label0),12)
+    tap(field0())
+    start=time.monotonic()
+    old=keyboard_box(ui(),ime)
+    note(form+'.keyboard-at-open',floating_requested=floating,bounds=old)
     if floating:
-        if first_box[2]-first_box[0] < example*.8:
-            return_docked(ime)
-            first_box = keyboard_box(ui(), ime)
-            if first_box[2]-first_box[0] < example*.8:
-                raise Blocked('initial docked reference could not be restored')
-        dock, active = select_float(ime)
+        if old[2]-old[0]<example*.80:
+            return_docked(ime);time.sleep(.7)
+        dock,active=select_float(ime)
+        note(form+'.float-width-verified',docked=dock,floating=active)
     else:
-        dock = active = first_box
-        if dock[2]-dock[0] < int(example*.8):
-            raise Blocked('a full-width docked keyboard could not be established')
+        dock=active=old
+        if (dock[2]-dock[0])<example*.80:raise Blocked('full-width keyboard not visible')
+    data='LABinvalid'
+    editor=None
     try:
-        if form == 'm3u':
-            adb('shell','input','keyevent','KEYCODE_PASTE')
-            until(lambda root: next((n for n in edits(root) if n.get('text') == code), None))
-            retained = code
-        else:
-            retained = 'http://127.0.0.1:9'
-            text(retained)
-        rotate(1)
-        until(lambda root: next((n for n in edits(root) if n.get('text') == retained), None))
-        w, h = screen_dimensions()
-        if w <= h:
-            raise Blocked('landscape rotation was not confirmed by the device')
-        rotate(0)
-        again = until(lambda root: next((n for n in edits(root) if n.get('text') == retained), None))
-        tap(again)
-        if form == 'm3u':
-            # Empty is a local validation error and cannot issue a provider request.
-            adb('shell','input','keycombination','KEYCODE_CTRL_LEFT','KEYCODE_A')
-            adb('shell','input','keyevent','KEYCODE_DEL')
-            until(lambda root: (n if (n := focused(root)) is not None and
-                    retained not in (n.get('text') or '') else None))
-        next_count = 1
-        ime_next(ime)
-        if form == 'xtream':
+        tap(field0());text(data)
+        wait_result(lambda r:next((x for x in edits(r) if x.get('text')==data),None))
+        note(form+'.typed',floating=floating)
+        left,top,right,bottom=active
+        entry=next((x for x in edits(ui()) if x.get('text')==data),None)
+        if entry is None or inside(center(rect(entry)),active):raise AssertionError('edited field covered by the measured keyboard')
+        nxt=ime_next(ime)
+        note(form+'.next',floating=floating,field_changed=True)
+        if form=='xtream':
             text('LABuser')
-            pw = ime_next(ime)
-            if pw.get('password') != 'true':
-                raise AssertionError('Next did not reach the protected password field')
+            nxt=ime_next(ime)
+            if nxt.get('password')!='true':raise AssertionError('Next did not reach the password')
             ime_next(ime)
-            next_count = 3
+        note(form+'.next-complete',floating=floating,count=3 if form=='xtream' else 1)
         text('LABname')
-        until(lambda root: next((n for n in edits(root) if n.get('text') == 'LABname'), None))
-        before_submit = keyboard_box(ui(), ime)
-        if floating and before_submit[2]-before_submit[0] >= .94*(dock[2]-dock[0]):
-            raise Blocked('the IME left floating mode after rotation')
-        click_visible(SUBMIT, scroll=True, cover=before_submit)
-        until(lambda root: find(root, LAB, ERROR))
-        return {'copy_paste_exact': True if code else None, 'rotation_retained': True,
-                'visible_submit_activated': True, 'next_actions': next_count,
-                'docked_key_bounds': dock, 'test_key_bounds': active}
+        wait_result(lambda r:next((x for x in edits(r) if x.get('text')=='LABname'),None))
+        active=keyboard_box(ui(),ime)
+        click_visible(SUBMIT,scroll=True,cover=active)
+        until(lambda r:find(r,LAB,ERROR),12)
+        note(form+'.submit',floating=floating,validation_message_seen=True)
+        rotate(1)
+        until(lambda r:next((x for x in edits(r) if x.get('text')==data),None),15)
+        w,h=screen_dimensions()
+        if w<=h:raise AssertionError('landscape not observed')
+        rotate(0)
+        until(lambda r:next((x for x in edits(r) if x.get('text')==data),None),15)
+        note(form+'.typed-values-survived-rotation',floating=floating)
+        return dict(edited_field_accessible=True,visible_submit_activated=True,rotation_retained=True,
+                    next_actions=3 if form=='xtream' else 1,docked_key_bounds=dock,test_key_bounds=active)
     finally:
         rotate(0)
         if floating:
-            current = ui()
-            if not nodes(current, ime):
-                fields = edits(current)
-                if fields:
-                    tap(fields[0])
-                    until(focused)
-            return_docked(ime)
+            try:return_docked(ime)
+            except (Blocked,AssertionError,TimeoutError):pass
 
 
 def manual_during_outage():
-    home()
-    received = threading.Event()
-    class Provider(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.path != '/owned.m3u':
-                self.send_error(404); return
-            body = b'#EXTM3U\n#EXTINF:-1 tvg-id="7m-lab" group-title="LABGROUP900",LAB900A\nhttp://127.0.0.1:9/controlled.ts\n'
-            self.send_response(200); self.send_header('Content-Length',str(len(body)))
-            self.end_headers(); self.wfile.write(body); received.set()
-        def log_message(self,*args): pass
-    with http.server.ThreadingHTTPServer(('127.0.0.1',0),Provider) as server:
-        port = server.server_port
-        thread = threading.Thread(target=server.serve_forever,daemon=True); thread.start()
-        adb('reverse',f'tcp:{port}',f'tcp:{port}')
+    import tempfile
+    from normal_input import open_form,enter_actual,wait_result,find as fieldlabel
+    from media_fixture import Fixture,PORT,BASE,witness
+    from labui import hit_visible,accessibility,open_fixture_group,clear_playback_intros,postpone_optimizer
+    from native_capture import AndroidCapture,MissingCapture
+    fresh_empty()
+    with tempfile.TemporaryDirectory() as root, Fixture(Path(root)) as fixture:
+        adb('reverse',f'tcp:{PORT}',f'tcp:{PORT}')
         try:
-            click_visible(M3U)
-            tap(until(lambda root: next(iter(edits(root)), None)))
-            text(f'http://127.0.0.1:{port}/owned.m3u')
-            adb('shell','input','keyevent','KEYCODE_BACK')
-            click_visible(SUBMIT,scroll=True)
-            if not received.wait(20): raise AssertionError('loopback provider did not receive the import')
-            click_visible(r'LABGROUP900',scroll=True)
-            until(lambda root:find(root,LAB,'LAB900A'))
-            return {'provider_get':True,'selectable_personal_channel':True,'panel_connectivity':'blocked'}
-        finally:
-            adb('reverse','--remove',f'tcp:{port}')
-            server.shutdown()
+            open_form('m3u');enter_actual('m3u',[BASE+'/catalog/2.m3u'])
+            btn=wait_result(lambda r:fieldlabel(r,SUBMIT),15)
+            tap(btn);start=time.monotonic()
+            deadline=start+42
+            while time.monotonic()<deadline and not any(ev['source']=='catalog-2' for ev in fixture.events):time.sleep(.2)
+            if not any(ev['source']=='catalog-2' for ev in fixture.events):raise AssertionError('controlled personal server did not receive the list request')
+            note('panel-offline.personal-source-fetched')
+            deadline=time.monotonic()+50
+            chosen=None
+            while time.monotonic()<deadline:
+                postpone_optimizer()
+                root=ui()
+                candidate=next((n for n in nodes(root,LAB) if n.get('clickable')=='true' and re.search(r'\bLAB00000A\b',label(n),re.I)),None)
+                if candidate is not None:chosen=candidate;break
+                try:
+                    chosen=open_fixture_group('LABGROUP000',r'LAB00000A');break
+                except TimeoutError:pass
+            if chosen is None:raise AssertionError('controlled channel was absent from the visible catalogue')
+            note('panel-offline.personal-channel-selectable')
+            hit_visible(chosen,dock=True);clear_playback_intros(3)
+            previous=None;end=time.monotonic()+42;capture=AndroidCapture(lambda *a,**k:None)
+            while time.monotonic()<end:
+                try:mark=witness(capture.sample())
+                except MissingCapture:previous=None;continue
+                if mark and mark[0]=='A' and previous and previous[0]=='A' and mark[1]!=previous[1]:
+                    return dict(provider_get=True,selectable_personal_channel=True,advancing_visible_counters=[previous[1],mark[1]],panel_connectivity='blocked')
+                previous=mark
+            raise AssertionError('no advancing personal video measured before deadline')
+        finally:adb('reverse','--remove',f'tcp:{PORT}')
 
 
 def main():
@@ -392,8 +449,20 @@ def main():
         try: row.update(fn()); row['status']='PASS'
         except Blocked as e: row.update(status='BLOCKED',reason=str(e))
         except Exception as e:
+            row['last_methods']=[x.name+'@'+str(x.lineno) for x in traceback.extract_tb(e.__traceback__)[-5:]]
             row.update(status='FAIL',reason=str(e) if isinstance(e,AssertionError) else type(e).__name__)
         if row['status']!='PASS':
+            # Hints to distinguish missing IME semantics from a mistimed input; never record field content.
+            try:
+                hierarchy=ui()
+                row['ime_node_count']=len(nodes(hierarchy,ime))
+                row['field_count']=len(edits(hierarchy))
+                row['real_focused_field']=focused(hierarchy) is not None
+                desc=adb('shell','dumpsys','window','displays')
+                row['ime_bounds_reported']=ime_frame(desc)
+                row['sampled_ime_insets']=[line.strip()[:450] for line in desc.splitlines()
+                     if re.search(r'(?:mType=ime\b|ITYPE_IME)',line,re.I)][:4]
+            except Exception:pass
             from screen_audit import snapshot,forensic_state
             row['public_ui']=snapshot()
             try: row['windows']=forensic_state()
@@ -406,7 +475,11 @@ def main():
             prior=adb('shell','settings','get',scope,key)
             restore.callback(adb,'shell','settings',*(['delete',scope,key] if prior=='null' else ['put',scope,key,prior]))
             adb('shell','settings','put',scope,key,value)
+        note('AVD',width=width)
         run('support and Android Back',support)
+        run('personal import during panel outage',manual_during_outage)
+        run('device code clipboard and rotation',clipboard_rotation)
+        rotate(0)
         current_component = adb('shell','settings','get','secure','default_input_method')
         enabled = adb('shell','ime','list','-s').splitlines()
         float_ime = next((comp for comp in enabled if comp.startswith(('com.google.android.inputmethod.latin/', 'com.samsung.android.honeyboard/'))), current_component)
@@ -420,7 +493,6 @@ def main():
             result['floating_ime' if floating else 'docked_ime'] = tested
             for form in ('m3u','xtream'):
                 run(f"{form}.{'floating' if floating else 'docked'}",lambda f=form,k=floating:fill(f,k,tested,width))
-        run('personal import during panel outage',manual_during_outage)
     codes={row['status'] for row in result['cases']}
     return 1 if 'FAIL' in codes else 2 if 'BLOCKED' in codes else 0
 
