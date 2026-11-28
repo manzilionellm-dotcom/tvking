@@ -1,7 +1,7 @@
-name: 7 MOTION LAB · essais du fichier signé 0.4.7
+name: 7 MOTION LAB · navigation, Direct 90 min et REC du fichier signé 0.4.7
 'on':
   push:
-    branches: [qa/7motion-mobile-verdict-20261128]
+    branches: [qa/7motion-mobile-navigation-047-20261128]
 permissions:
   actions: read
   contents: read
@@ -14,25 +14,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {api: 35, suite: smoke}
-          - {api: 25, suite: smoke}
-          - {api: 35, suite: startup-fresh}
-          - {api: 35, suite: startup-upgrade}
-          - {api: 35, suite: startup-adverse}
-          - {api: 35, suite: pair-soak-ab}
           - {api: 35, suite: soak}
           - {api: 35, suite: pair-zap-ab}
           - {api: 35, suite: pair-zap-ba}
+          - {api: 35, suite: rec}
           - {api: 35, suite: pair-scroll-ab}
           - {api: 35, suite: pair-scroll-ba}
-          - {api: 35, suite: pair-catalog-ab}
-          - {api: 35, suite: pair-cinema-ba}
-          - {api: 35, suite: rec-failures}
-          - {api: 35, suite: rec}
-          - {api: 35, suite: cycles}
-          - {api: 35, suite: keyboard}
-          - {api: 35, suite: cast}
-          - {api: 35, suite: vpn}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -86,11 +73,54 @@ jobs:
           case "$SUITE" in
             smoke|cycles|rec|soak|pair-soak-*|pair-zap-*|pair-scroll-*) export SEVEN_SEED_VIDEO=1;;
           esac
-          bash "$usb/lab/device.sh" "$before" "$apk" "$SUITE"
+          export PYTHONUNBUFFERED=1
+          nohup bash -c 'bash "$1" "$2" "$3" "$4"; rc=$?; echo "$rc" > "$RUNNER_TEMP/7m.complete"' _ "$usb/lab/device.sh" "$before" "$apk" "$SUITE" > "$RUNNER_TEMP/7m-console.log" 2>&1 < /dev/null &
+          mkdir -p milestone
+          for delay in {1..300}; do
+            if [[ -f "$RUNNER_TEMP/7m.complete" ]]; then break; fi
+            if [[ "$SUITE" == soak ]]; then
+              if grep -rqs '"task": "soak-sample"' results; then break; fi
+            elif grep -rqsE '"task": "(first-live|scroll-frametimeline|failure)"' results; then break; fi
+            sleep 3
+          done
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import json,shutil
+          base=Path('results')
+          for p in base.rglob('*'):
+              if p.is_file() and p.suffix in ('.jsonl','.json','.txt','.sha256'):
+                  target=Path('milestone')/p.relative_to(base)
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  if p.suffix=='.jsonl':
+                      with target.open('w') as out:
+                          for line in p.open():
+                              try:row=json.loads(line)
+                              except ValueError:continue
+                              print(json.dumps(row),file=out)
+                  else:shutil.copyfile(p,target)
+          PYTHON
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: 7motion-047-api${{ matrix.api }}-${{ matrix.suite }}
+          name: seven-nav047-first-${{ matrix.suite }}
+          path: milestone/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Terminer les mesures dans le même AVD
+        shell: bash
+        run: |
+          for tick in {1..2900}; do
+            if [[ -f "$RUNNER_TEMP/7m.complete" ]]; then
+              tail -n 30 "$RUNNER_TEMP/7m-console.log"
+              exit "$(cat "$RUNNER_TEMP/7m.complete")"
+            fi
+            sleep 4
+          done
+          exit 2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-nav047-api${{ matrix.api }}-${{ matrix.suite }}
           path: results/
           if-no-files-found: warn
           retention-days: 21

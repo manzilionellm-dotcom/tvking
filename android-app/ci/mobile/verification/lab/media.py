@@ -18,6 +18,8 @@ from PIL import Image
 from audio_probe import AudioProbe
 from labui import open_fixture_group,hit_visible,clear_playback_intros,choose,set_field,fields, enter, postpone_optimizer, permit_cellular
 from screen_audit import snapshot,forensic_state
+from catalog_view import caption
+from labui import accessibility
 from labui import safe_screen, PACKAGE, adb, isolate_app, launch, locate, press, tap, tree
 from media_fixture import BASE, PORT, Fixture, witness
 
@@ -112,16 +114,27 @@ def optical(expected, t, timeout=7):
 
 
 def open_first():
+    global start_index
     target=import_list(8)
+    match=re.search(r'\bLAB(\d{5})A\b',caption(target),re.I)
+    if not match:raise RuntimeError("controlled channel identity absent from selected row")
+    start_index=int(match[1])
     start=now(); hit_visible(target,dock=True)
     allowed=clear_playback_intros(3.0)
     emit("cellular-dialog",shown=allowed)
     obs=optical("A",start,25); emit("first-live",**obs,engine=engine(),tone_at_output=sound.first("A",start))
-    if not obs["ok"]: raise RuntimeError("first channel has no verified moving picture")
+    if not obs["ok"]:
+        # Retry the same selection only if a fresh tree still contains that exact button.
+        candidates=[n for n in tree().iter("node") if n.get("package")==PACKAGE and n.get("clickable")=="true" and
+                    re.search(r"\bLAB%05dA\b"%start_index,caption(n),re.I)]
+        if candidates and accessibility(candidates[0],"click"):
+            start=now(); clear_playback_intros(3)
+            obs=optical("A",start,20);emit("first-live-retry",method="same-channel-accessibility-click",**obs)
+        if not obs["ok"]:raise RuntimeError("first channel has no verified moving picture")
 
 
 def zap_trials():
-    index=0
+    index=start_index
     for orientation in ("portrait","landscape"):
         adb("shell","settings","put","system","accelerometer_rotation","0")
         adb("shell","settings","put","system","user_rotation","0" if orientation=="portrait" else "1")
@@ -243,7 +256,7 @@ def endurance():
     open_first(); probes=[]; stop=threading.Event()
     worker=threading.Thread(target=independent,args=(stop,probes),daemon=True); worker.start()
     try:
-        start=prior=now(); last=None; outage=None; longest=0
+        start=prior=now(); emit("soak-start",required_seconds=5400,first_channel="A",independent_probe_started=worker.is_alive()); last=None; outage=None; longest=0
         while now()-start<5400:
             frame=witness(screenshot()); observed=now()
             if frame and frame[0]=="A" and frame!=last:

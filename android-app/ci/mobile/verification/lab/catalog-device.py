@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
 from labui import open_fixture_group,choose,set_field,fields, enter, postpone_optimizer, PACKAGE,adb,isolate_app,launch,locate,press,tap,tree
 from screen_audit import snapshot
+from catalog_view import bounds, dock_top
 clock=time.monotonic
 port=18773
 host=f'http://127.0.0.1:{port}'
@@ -18,31 +19,58 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         start=clock()
         path=urlsplit(self.path)
-        action=(parse_qs(path.query).get('action') or ['auth'])[0]
+        query=parse_qs(path.query)
+        action=(query.get('action') or ['auth'])[0]
+        # Snapshot the attempt at receipt, even if the write completes after the timeout.
+        trial=self.server.trial
         if path.path=='/list.m3u':
             kind='m3u'; mime='application/vnd.apple.mpegurl'
+            if query.get('trial')!=[trial['id']]:
+                self.send_error(404);return
             data=self.server.playlist
         elif path.path=='/player_api.php':
             kind=action; mime='application/json'
+            if query.get('username')!=[trial['user']] or query.get('password')!=[trial['password']]:
+                trial['denied']+=1
+                self.send_error(401);return
             if action=='get_live_streams':data=self.server.streams
             elif action=='get_live_categories':data=b'[{"category_id":"1","category_name":"LABGROUP000"}]'
             elif action=='auth':data=b'{"user_info":{"auth":1,"status":"Active","max_connections":"1"},"server_info":{}}'
             else:data=b'[]'
         else:
             self.send_error(404);return
+        event=[kind,start,None,len(data)]
+        trial['calls'].append(event)
         self.send_response(200); self.send_header('Content-Type',mime);self.send_header('Content-Length',str(len(data)));self.end_headers()
         try:self.wfile.write(data)
         except (BrokenPipeError,ConnectionResetError):return
-        self.server.events.append((kind,start,clock(),len(data)))
+        event[2]=clock()
 
 def entries(server,n):
-    server.events=[]
     server.playlist=('#EXTM3U\n'+''.join(f'#EXTINF:-1 tvg-id="lab{i}" group-title="LABGROUP000",LAB{i:05}A\n{host}/media/{i}.ts\n' for i in range(n))).encode()
     server.streams=json.dumps([dict(stream_id=i+1,name=f'LAB{i:05}A',category_id='1',num=i+1,stream_type='live',stream_icon='',epg_channel_id=f'lab{i}') for i in range(n)],separators=(',',':')).encode()
-def change_field(node,value):
-    tap(node);adb('shell','input','text',value);adb('shell','input','keyevent','KEYCODE_BACK')
 def scroll():
-    adb('shell','input','swipe','550','1500','550','560','220')
+    # Only drag the exposed app window. The old absolute 550,1500 is invalid after rotation.
+    root=tree()
+    app=[bounds(n) for n in root.iter('node') if n.get('package')==PACKAGE]
+    if not app:return
+    l=min(x[0] for x in app);t=min(x[1] for x in app)
+    r=max(x[2] for x in app);b=max(x[3] for x in app)
+    cut=dock_top(root,PACKAGE)
+    if cut is not None:b=min(b,cut-12)
+    if r-l>40 and b-t>110:
+        adb('shell','input','swipe',str((l+r)//2),str(t+(b-t)*73//100),str((l+r)//2),str(t+(b-t)*35//100),'300')
+
+def observed(trial):
+    calls=trial['calls'];start=trial.get('start')
+    primary=next((ev for ev in calls if ev[0] in ('m3u','get_live_streams')),None)
+    return dict(stage=trial['stage'],source_start_ms=duration(start,primary[1]) if primary else None,
+        provider_response_ms=duration(primary[1],primary[2]) if primary else None,
+        provider_bytes=primary[3] if primary and primary[2] is not None else None,
+        xtream_auth_accepted=any(ev[0]=='auth' for ev in calls) if trial['mode']=='xtream' else None,
+        fixture_auth_denied=trial['denied'],full_count_visible_in_sqlite_ms=duration(start,trial.get('commit')),
+        first_selectable_ms=duration(start,trial.get('select')),restart_selectable_ms=duration(trial.get('restart'),trial.get('reopen')))
+
 def find_group():
     for move in range(7):
         postpone_optimizer()
@@ -51,44 +79,51 @@ def find_group():
     return locate('LABGROUP000',4)
 
 def sample(mode,n,k,server):
+    trial_id=f'{mode}{n}r{k}'
+    trial=server.trial=dict(stage='clean-install-state',mode=mode,id=trial_id,user='user'+trial_id,password='pass'+trial_id,calls=[],denied=0)
     entries(server,n);adb('shell','pm','clear',PACKAGE);isolate_app()
     adb('shell','pm','set-permission-flags',PACKAGE,'android.permission.POST_NOTIFICATIONS','user-set','user-fixed')
-    launch();choose(r'Add an M3U list|Ajouter une liste M3U',50)
-    if mode=='xtream':choose('^Xtream$',12)
-    for i,value in enumerate(([host+'/list.m3u'] if mode=='m3u' else [host,'fixture','fixture'])):
-        set_field(fields(i+1)[i],value)
+    trial['stage']='open-form'
+    launch()
+    choose(r'^(?:Xtream Codes|Codes Xtream)$' if mode=='xtream' else r'Add an M3U list|Ajouter une liste M3U',50)
+    trial['stage']='fill-form'
+    values=[host+'/list.m3u?trial='+trial_id] if mode=='m3u' else [host,trial['user'],trial['password']]
+    for i,value in enumerate(values):
+        set_field(fields(i+1,timeout=20)[i],value)
     button=locate(r"Load my channels|Charger mes cha",8)
-    start=clock();choose(r"Load my channels|Charger mes cha",8)
-    done=threading.Event();obs={}
+    start=trial['start']=clock();trial['stage']='submit-form';choose(r"Load my channels|Charger mes cha",8)
+    done=threading.Event()
     def observe():
         while not done.is_set():
             try:
                 val=adb('shell','/data/local/tmp/seven-catalog-read',f'/data/user/0/{PACKAGE}/app_flutter/tv_king.db')
                 a,b=map(int,val.split(','))
                 if a==n and b==n:
-                    obs['commit']=clock();break
+                    trial['commit']=clock();break
             except (ValueError,subprocess.SubprocessError):pass
             done.wait(.18)
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         watcher=pool.submit(observe)
         try:
+            trial['stage']='provider-request'
             deadline=start+100
-            while clock()<deadline and not any(r[0] in ('m3u','get_live_streams') for r in server.events):time.sleep(.07)
+            while clock()<deadline and not any(r[0] in ('m3u','get_live_streams') for r in trial['calls']):time.sleep(.07)
             if clock()>=deadline:raise TimeoutError("controlled provider received no catalogue request")
+            trial['stage']='find-imported-category'
             while clock()<deadline:
                 try:group=find_group();break
                 except TimeoutError:pass
             else:raise TimeoutError("imported category invisible")
-            open_fixture_group('LABGROUP000',r'LAB00000A');select=clock()
+            trial['stage']='first-selectable'
+            open_fixture_group('LABGROUP000',r'LAB00000A');trial['select']=clock()
             try:watcher.result(timeout=8)
             except concurrent.futures.TimeoutError:pass
         finally:done.set()
     adb('shell','am','force-stop',PACKAGE)
-    restart=clock();launch();open_fixture_group('LABGROUP000',r'LAB00000A');reopened=clock()
-    primary=next(e for e in server.events if e[0] in ('m3u','get_live_streams'))
-    emit('import',mode=mode,count=n,repeat=k,outcome='ok',source_start_ms=duration(start,primary[1]),
-        provider_response_ms=duration(primary[1],primary[2]),provider_bytes=primary[3],
-        full_count_visible_in_sqlite_ms=duration(start,obs.get('commit')),first_selectable_ms=duration(start,select),restart_selectable_ms=duration(restart,reopened))
+    trial['stage']='restart-selectable';trial['restart']=clock()
+    launch();open_fixture_group('LABGROUP000',r'LAB00000A');trial['reopen']=clock()
+    trial['stage']='complete'
+    emit('import',mode=mode,count=n,repeat=k,outcome='ok',**observed(trial))
 installed=adb("shell","pm","path",PACKAGE).splitlines()[0].removeprefix("package:")
 with apk.open('rb') as fileobj:digest=hashlib.file_digest(fileobj,'sha256').hexdigest()
 assert adb('shell','sha256sum',installed).split()[0]==digest
@@ -102,5 +137,5 @@ with http.server.ThreadingHTTPServer(('127.0.0.1',port),Handler) as server:
                 for mode in (['m3u','xtream'] if k==0 else ['xtream','m3u']):
                     try:sample(mode,n,k,server)
                     except Exception as e:
-                        emit('import',mode=mode,count=n,repeat=k,outcome='failed',reason=str(e) if type(e) in (TimeoutError,RuntimeError) else type(e).__name__,ui=snapshot())
+                        emit('import',mode=mode,count=n,repeat=k,outcome='failed',reason=str(e) if type(e) in (TimeoutError,RuntimeError) else type(e).__name__,ui=snapshot(),**observed(server.trial))
     finally:server.shutdown()

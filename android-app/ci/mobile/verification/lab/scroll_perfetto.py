@@ -14,11 +14,12 @@ import threading
 import time
 
 from labui import PACKAGE, adb, label, tree
+from catalog_view import CHANNEL, category_header, dock_top, vertical_rows
 from media_fixture import witness
 from scroll import latency
 
-SHELVES = {'chains': re.compile(r'\bLAB\d{5}[AB]\b'),
-           'categories': re.compile(r'\bLABGROUP\d{3}\b'),
+SHELVES = {'chains': CHANNEL,
+           'categories': re.compile(r'\bLABGROUP\d{3}\b',re.I),
            'movie-posters': re.compile(r'\bLab Film \d{4}\b', re.I)}
 CONFIG = '''buffers { size_kb: 8192 fill_policy: RING_BUFFER }
 data_sources { config { name: "android.surfaceflinger.frametimeline" } }
@@ -37,28 +38,34 @@ def box(n):
 def viewport(shelf):
     root = tree()
     pattern = SHELVES[shelf]
-    rows = []
+    if shelf=='chains' and not category_header(root,PACKAGE,r'LABGROUP\d{3}'):
+        raise RuntimeError('channel category header missing')
+    rows=[]
+    cut=dock_top(root,PACKAGE)
     for n in root.iter('node'):
-        hits = pattern.findall(label(n))
-        if n.get('package') == PACKAGE and hits and box(n)[2] > box(n)[0]:
-            rows.append((set(hits),box(n)))
-    if len(set().union(*(values for values,_ in rows))) < 2:
-        raise RuntimeError('expected catalogue rows unavailable')
-    def contained(inner, outer):
-        l,t,r,b = inner
-        return outer[0] <= (l+r)//2 < outer[2] and outer[1] <= (t+b)//2 < outer[3]
+        hits=pattern.findall(label(n))
+        l,t,r,b=box(n)
+        if cut is not None:b=min(b,cut-12)
+        if n.get('package')==PACKAGE and len(hits)==1 and l<r and t+8<b:
+            rows.append((hits[0].upper(),(l,t,r,b)))
+    if not vertical_rows(rows):
+        raise RuntimeError('expected at least two distinct vertical catalogue rows above navigation')
+    def inside(b,outer):
+        l,t,r,bottom=b
+        return outer[0]<=(l+r)//2<outer[2] and outer[1]<=(t+bottom)//2<outer[3]
     candidates=[]
     for n in root.iter('node'):
-        if n.get('package') != PACKAGE or n.get('scrollable') != 'true': continue
+        if n.get('package')!=PACKAGE or n.get('scrollable')!='true':continue
         bounds=box(n)
-        ids=set().union(*(v for v,b in rows if contained(b,bounds)))
-        if len(ids)>=2: candidates.append((len(ids),-(bounds[2]-bounds[0])*(bounds[3]-bounds[1]),bounds,ids))
-    if candidates:
-        _,_,bounds,ids=max(candidates,key=lambda c:c[:2])
-    else:
-        bounds=(min(b[0] for _,b in rows),min(b[1] for _,b in rows),
-                max(b[2] for _,b in rows),max(b[3] for _,b in rows))
-        ids=set().union(*(v for v,_ in rows))
+        members=[(v,b) for v,b in rows if inside(b,bounds)]
+        if vertical_rows(members):
+            area=(bounds[2]-bounds[0])*(bounds[3]-bounds[1])
+            candidates.append((len(set(v for v,b in members)),-area,members))
+    if candidates: rows=max(candidates,key=lambda c:c[:2])[2]
+    ids={v for v,b in rows}
+    # Use the exposed extent of the actual items. A scroll container can include the dock.
+    bounds=(min(b[0] for v,b in rows),min(b[1] for v,b in rows),
+            max(b[2] for v,b in rows),max(b[3] for v,b in rows))
     if bounds[2]-bounds[0]<40 or bounds[3]-bounds[1]<110:
         raise RuntimeError('visible catalogue rows do not define a usable swipe area')
     return bounds, tuple(sorted(ids))

@@ -6,6 +6,7 @@ import json
 import subprocess
 import time
 from xml.etree import ElementTree as ET
+from catalog_view import CHANNEL, bounds as rect, caption, category_header, channel_visible, dock_top
 
 PACKAGE = os.environ.get("LAB_PACKAGE", "com.manzilionellm.tvking.lab")
 assert PACKAGE in {"com.manzilionellm.tvking.lab", "com.manzilionellm.tvking"}
@@ -196,27 +197,57 @@ def hit_visible(node, dock=False):
     left,top,right,bottom=map(int,re.findall(r"-?\d+",node.get("bounds")))
     if dock:
         try:
-            bars=[n for n in tree().iter("node") if n.get('package')==PACKAGE and
-                  re.fullmatch(r"(?:Sport|Search|Favorites|Favoris|Rechercher)",label(n).strip(),re.I)]
-            for bar in bars:
-                l,y,r,b=map(int,re.findall(r"-?\d+",bar.get("bounds")))
-                if b>y and b-y<350 and y>0 and bottom>y: bottom=min(bottom,y-12)
+            cut=dock_top(tree(),PACKAGE)
+            if cut is not None: bottom=min(bottom,cut-12)
         except ET.ParseError:pass
     if bottom<=top+8:raise ValueError("tile fully occluded by navigation")
     # Use an exposed part of the tile; the translucent bottom dock can cover its midpoint.
     adb("shell","input","tap",str(left+max(8,(right-left)//3)),str(top+max(5,(bottom-top)//3)))
 
 def open_fixture_group(group,channel):
-    last=None
+    def visible(wait):
+        end=time.monotonic()+wait
+        while time.monotonic()<end:
+            try:
+                n=channel_visible(tree(),PACKAGE,channel,group)
+                if n is not None: return n
+            except ET.ParseError:pass
+            time.sleep(.09)
+        raise TimeoutError("target channel absent from vertical category list")
+    history=[]
     for attempt in range(7):
-        try:return locate(channel,.5)
-        except TimeoutError:pass
         try:
-            node=locate(group,2)
-            hit_visible(node,dock=True)
-            return locate(channel,2.8)
-        except (TimeoutError,ValueError,ET.ParseError) as e:last=e
-        # Swipe within the catalogue, above both the dock and the keyboard.
-        adb("shell","input","swipe","350","1390","350","710","370")
-        time.sleep(.55)
-    raise TimeoutError("fixture category opened without a selectable first channel") from last
+            root=tree()
+            current=channel_visible(root,PACKAGE,channel,group)
+            if current is not None:return current
+            page=category_header(root,PACKAGE,group)
+            rows=sum(bool(CHANNEL.search(caption(n))) for n in root.iter('node') if n.get('package')==PACKAGE)
+            phase='category-header' if page else 'outside-channel-list'
+            if not page:
+                button=next((n for n in root.iter('node') if n.get('package')==PACKAGE and
+                    n.get('enabled')=='true' and n.get('clickable')=='true' and
+                    re.search(group,caption(n),re.I)),None)
+                if button is not None:
+                    if accessibility(button,"click"): phase='semantic-category-click'
+                    else:
+                        hit_visible(button,dock=True)
+                        phase='exposed-category-tap'
+                    history.append((phase,rows))
+                    try:return visible(4)
+                    except TimeoutError:continue
+            history.append((phase,rows))
+            # Revealing the category scrolls down on Home. Inside its vertical list
+            # seek the first row by scrolling back up, without tapping its back header.
+            nodes=[rect(n) for n in root.iter('node') if n.get('package')==PACKAGE]
+            if nodes:
+                l,t,r,b=min(v[0] for v in nodes),min(v[1] for v in nodes),max(v[2] for v in nodes),max(v[3] for v in nodes)
+                cut=dock_top(root,PACKAGE)
+                if cut is not None:b=min(b,cut-12)
+                if b>t+110:
+                    y1,y2=t+(b-t)*72//100,t+(b-t)*41//100
+                    if page:y1,y2=y2,y1
+                    adb('shell','input','swipe',str((l+r)//2),str(y1),str((l+r)//2),str(y2),'370')
+            time.sleep(.45)
+        except (ET.ParseError,ValueError,subprocess.SubprocessError) as ex:
+            history.append((type(ex).__name__,0));time.sleep(.22)
+    raise TimeoutError("fixture first channel unavailable; category navigation: "+str(history))
