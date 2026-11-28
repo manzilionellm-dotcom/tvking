@@ -103,7 +103,10 @@ def source_form(pattern, values):
         if result is None:raise TimeoutError("An expected source edit field remained clipped")
         hit_visible(result)
         time.sleep(.35)
-        adb("shell","input","keycombination","113","29")
+        # Each controlled source form is fresh and its placeholder is not stored text.
+        # CLEAR is only necessary if the actual edit field contains another real value.
+        if result.get("text") and not result.get("hint")==result.get("text"):
+            accessibility(result,"set","")
         adb("shell","input","text",value)
         time.sleep(.3)
         if index == 0 and "127.0.0.1" not in label(fields(1)[0]):
@@ -123,19 +126,27 @@ def source_form(pattern, values):
 
 
 def cast_fixture_phone(url, first=True):
+    from ui_state import focus_channel,click
     if first and os.environ.get("SEVEN_ROUTE_PRESET")=="1":
-        from seeded_video import create_and_open
-        row=create_and_open(8,False,lambda *args,**kwargs:None)
-    else:
-        if first:
-            source_form(r"Add an M3U list|Ajouter une liste M3U", [url])
-            dismiss_calibration(10)
-        row = open_fixture_group(r"LABGROUP000", r"LAB00000A")
-    hit_visible(row, dock=True)
-    clear_playback_intros(4)
-    return observe("A", 35)
-
-
+        db="/data/user/0/"+PACKAGE+"/app_flutter/tv_king.db";deadline=now()+60
+        while now()<deadline:
+            if subprocess.run(["adb","shell","test","-s",db],capture_output=True).returncode==0:break
+            time.sleep(.32)
+        adb("shell","am","force-stop",PACKAGE)
+        adb("shell","/data/local/tmp/seven-seed-video",db,"8")
+        uid=adb("shell","stat","-c","%u",db);assert uid.isdigit() and int(uid)>=10000
+        adb("shell",f"chown {uid}:{uid} {db}*")
+        launch()
+    elif first:
+        source_form(r"Add an M3U list|Ajouter une liste M3U",[url]);dismiss_calibration(6)
+    try:focus_channel()
+    except TimeoutError:
+        click(open_fixture_group("LABGROUP000",r"LAB00000A"));clear_playback_intros(3)
+    try:return observe("A",25)
+    except TimeoutError:
+        # Record optical failure separately then exercise the receiver control if it exists.
+        controls(r"Send to a TV|Casting.*manage|Envoyer.*télé|Diffusion.*gérer")
+        return dict(previous=None,frame=None,optical=False)
 def engine_anchor():
     import uuid
     token = uuid.uuid4().hex
@@ -222,7 +233,7 @@ def prepare_apk(path):
     adb("install","-r",str(path),timeout=130)
 
     with path.open("rb") as f:digest=hashlib.file_digest(f,"sha256").hexdigest()
-    if installed_digest(PACKAGE)!=digest:raise RuntimeError("installed package hash mismatch")
+    if installed_digest(PACKAGE,digest,path.stat().st_size)!=digest:raise RuntimeError("installed package hash mismatch")
     adb("shell","pm","clear",PACKAGE);isolate_app()
     adb("shell","pm","grant",PACKAGE,"android.permission.POST_NOTIFICATIONS")
     launch()

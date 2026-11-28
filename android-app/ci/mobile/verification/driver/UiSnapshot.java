@@ -95,6 +95,7 @@ public final class UiSnapshot extends Instrumentation {
         if(same && request.optString("label").length()==0)
             same=b.contains(request.getInt("x"),request.getInt("y"));
         if(same) {
+            if (op.equals("long")) return n.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK);
             if (op.equals("set")) {
                 Bundle args=new Bundle();
                 args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,request.getString("content"));
@@ -126,6 +127,7 @@ public final class UiSnapshot extends Instrumentation {
         xml.attribute(null,"resource-id",value(node.getViewIdResourceName()));
         xml.attribute(null,"password",Boolean.toString(node.isPassword()));
         xml.attribute(null,"enabled",Boolean.toString(node.isEnabled()));
+        xml.attribute(null,"long-clickable",Boolean.toString(n.isLongClickable()));
         xml.attribute(null,"clickable",Boolean.toString(node.isClickable()));
         xml.attribute(null,"focused",Boolean.toString(node.isFocused()));
         xml.attribute(null,"scrollable",Boolean.toString(node.isScrollable()));

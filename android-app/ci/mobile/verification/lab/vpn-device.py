@@ -72,7 +72,11 @@ def trial(name,first):
         log.emit("isolated",guidance=guidance,no_receiver_visible=not seen,receiver_description_reached=descriptor,
                  tunnel_receiver_requests_dropped=dropped,phone_frames=[continued["previous"],continued["frame"]])
         return
-    device=locate(r"7 MOTION LAB Renderer",18);touch=time.monotonic();tap(device)
+    from ui_state import click
+    try:device=locate(r"7 MOTION LAB Renderer",10)
+    except TimeoutError:
+        press(r"^(Refresh|Actualiser)$",6);device=locate(r"7 MOTION LAB Renderer",18)
+    touch=time.monotonic();click(device)
     deadline=touch+40;obs=None
     while time.monotonic()<deadline:
         found=[e for e in renderer.events if e["event"]=="receiver-frame" and e["t"]>=touch and e["letter"]=="A"]
@@ -92,6 +96,8 @@ with tempfile.TemporaryDirectory() as tmp, Renderer(Path(tmp)) as renderer:
     adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
     subprocess.run(["bash",str(here/"vpn/build.sh"),str(work/"companion.apk")],check=True)
     adb("install",str(work/"companion.apk"))
+    subprocess.run(["adb","shell","cmd","appops","set",vpn,"ACTIVATE_VPN","allow"],capture_output=True)
+    log.emit("vpn-system-consent",method="allowlisted test companion in disposable Android; verify each TUN in the kernel")
     binary=work/"vpn-ssdp-lab"
     subprocess.run(["cc","-O2","-static","-s",str(here/"vpn/ssdp.c"),"-o",str(binary)],check=True)
     adb("push",str(binary),"/data/local/tmp/vpn-ssdp-lab");adb("shell","chmod","0755","/data/local/tmp/vpn-ssdp-lab")
@@ -101,12 +107,15 @@ with tempfile.TemporaryDirectory() as tmp, Renderer(Path(tmp)) as renderer:
               "-j","DNAT","--to-destination","127.0.0.1:18750"]
     allow=["OUTPUT","-p","tcp","-d","10.0.2.2","--dport",str(PORT),"-m","owner","--uid-owner",uid,"-j","ACCEPT"]
     responder=subprocess.Popen(["adb","shell","/data/local/tmp/vpn-ssdp-lab"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    from receiver_ad import Ad
+    ad=Ad(here,work,"10.0.2.2");ad.start()
     try:
         adb("shell","iptables","-I",*allow);adb("shell","iptables","-t","nat","-I",*redirect)
         # Isolated last to separate its dropped requests from the two permitted modes.
         for i,name in enumerate(("off","allow","isolate")):
             log.try_stage("scenario-"+name,lambda:trial(name,i==0))
     finally:
+        log.emit("ad-samples",sampled_sends=ad.stop(),method="test-only unicast SSDP")
         adb("shell","am","force-stop",vpn)
         subprocess.run(["adb","shell","iptables","-D",*allow],capture_output=True)
         subprocess.run(["adb","shell","iptables","-t","nat","-D",*redirect],capture_output=True)

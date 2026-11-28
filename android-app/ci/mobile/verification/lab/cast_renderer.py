@@ -48,11 +48,28 @@ class Renderer:
         self.state = "STOPPED"
         self.last = None
 
+    def test_uri(self, uri):
+        from urllib.parse import urlsplit
+        if re.fullmatch(re.escape(BASE)+r"/[AB]\.(?:ts|mp4)",uri):
+            self.emit("accepted-source",path="direct-fixture")
+            return uri
+        parsed=urlsplit(uri)
+        if parsed.scheme!="http" or not parsed.port or parsed.port<1024 or parsed.username or parsed.password or parsed.query:
+            return None
+        # The device's own HTTP relay is also a legitimate DLNA strategy. Keep its token private;
+        # restrict the mapping to the actual lab emulator and its real public relay route.
+        ips=subprocess.check_output(["adb","shell","ip","-o","-4","addr","show"],text=True)
+        if parsed.hostname not in re.findall(r"\binet (\d+\.\d+\.\d+\.\d+)/",ips):return None
+        if not re.fullmatch(r"/(?:relay/[0-9a-zA-Z_-]{1,140}\.(?:mp4|ts|mkv)|hls/[0-9a-zA-Z_-]{1,140}\.m3u8)",parsed.path):return None
+        port=subprocess.check_output(["adb","forward","tcp:0","tcp:"+str(parsed.port)],text=True).strip()
+        if not port.isdigit():return None
+        self.emit("accepted-source",path="emulator-phone-relay")
+        return "http://127.0.0.1:"+port+parsed.path
+
     def play(self):
         self.stop()
         # Test-only allowlist: the renderer never fetches a URL outside its own fixture.
-        match = re.fullmatch(re.escape(BASE)+r"/([AB])\.(?:mp4|ts)", self.uri)
-        if not match: return False
+        if not self.uri:return False
         proc = subprocess.Popen(["ffmpeg","-nostdin","-v","error","-probesize","75000","-analyzeduration","300000",
                                  "-re","-user_agent","SevenMotionReceiver",
                                  "-i",self.uri,"-map","0:v:0","-vf","fps=4,scale=512:288","-threads","1",
@@ -93,7 +110,7 @@ class Renderer:
                 path=urllib.parse.urlsplit(self.path).path
                 if path=="/device.xml": owner.emit("description"); return self.reply(DESC.encode())
                 if path=="/catalog.m3u":
-                    text="#EXTM3U\n"+''.join(f'#EXTINF:-1 group-title="LABGROUP000",LAB{i:05}{c}\n{BASE}/{c}.ts\n' for i,c in enumerate("AB"))
+                    text="#EXTM3U\n"+''.join(f'#EXTINF:-1 group-title="LABGROUP",LAB{c}\n{BASE}/{c}.ts\n' for c in "AB")
                     text += f'#EXTINF:-1 group-title="Films",LABMOVIE\n{BASE}/A.mp4\n'
                     return self.reply(text.encode(),"application/vnd.apple.mpegurl")
                 match=re.fullmatch(r"/([AB])\.(ts|mp4)",path)
@@ -150,9 +167,10 @@ class Renderer:
                 fields=""
                 if action=="SetAVTransportURI":
                     uri=next((n.text or "" for n in ET.fromstring(data).iter() if n.tag.split('}')[-1]=="CurrentURI"),"")
-                    if not re.fullmatch(re.escape(BASE)+r"/[AB]\.(?:mp4|ts)",uri):
+                    local=owner.test_uri(uri)
+                    if not local:
                         owner.emit("unsupported-fixture-uri"); return self.send_error(500)
-                    owner.uri=uri
+                    owner.uri=local
                 elif action=="Stop": owner.stop()
                 elif action=="Play":
                     if not owner.play(): return self.send_error(500)

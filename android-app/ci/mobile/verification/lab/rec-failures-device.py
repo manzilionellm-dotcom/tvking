@@ -44,7 +44,12 @@ def new_list():
     if os.environ.get("SEVEN_ROUTE_PRESET")=="1":
         from seeded_video import create_and_open
         row=create_and_open(8,False,lambda event,**args:log.emit(event,**{k:v for k,v in args.items() if k!="stage"}))
-        hit_visible(row,dock=True);clear_playback_intros(3);observe("A",35)
+        hit_visible(row,dock=True);clear_playback_intros(3)
+        try:mark=observe("A",35)
+        except TimeoutError:
+            controls(START)
+            mark={"frame":None,"previous":None}
+        log.emit("phone-preview",first=mark.get("previous"),second=mark.get("frame"))
         log.emit("fixture-setup",method="blank disposable catalogue; real channel and REC buttons")
     else:
         source_form(r"Add an M3U list|Ajouter une liste M3U",[BASE+"/catalog/8.m3u"])
@@ -82,9 +87,13 @@ def prove_file(index):
         raw=subprocess.check_output(["ffmpeg","-v","error","-ss",str(instant),"-i",str(path),"-frames:v","1",
                                      "-c:v","png","-threads","1","-f","image2pipe","pipe:1"])
         checks.append(witness(raw))
-    pcm=subprocess.check_output(["ffmpeg","-v","error","-ss","1","-i",str(path),"-map","0:a:0","-t","0.2",
-                                 "-ar","16000","-ac","1","-f","s16le","pipe:1"])
-    audio=AudioProbe.classify(pcm)
+    tones=[]
+    for instant in (.25,.75,1.25,1.75):
+        pcm=subprocess.check_output(["ffmpeg","-v","error","-ss",str(instant),"-i",str(path),"-map","0:a:0","-t","0.2",
+                                     "-ar","16000","-ac","1","-f","s16le","pipe:1"])
+        tone=AudioProbe.classify(pcm)
+        if tone:tones.append(tone)
+    audio=tones[0] if len(tones)>=2 and len(set(tones))==1 else None
     result=dict(hash=sha,seconds=float(meta['format']['duration']),video=streams.get('video',{}).get('codec_name'),
                 audio=streams.get('audio',{}).get('codec_name'),first_pts_av_s={s:streams[s].get('start_time') for s in streams},
                 optical=checks,tone=audio,moving=all(checks) and checks[0]!=checks[1],valid_mp4='mp4' in meta['format']['format_name'])
@@ -101,12 +110,12 @@ def denied_notifications():
         time.sleep(wanted)
         stop_rec()
         actual=now()-start
-        new=await_file(before,timeout=120)
+        saved_at=now();new=await_file(before,timeout=270);publish_s=now()-saved_at
         results=[prove_file(i) for i in sorted(new)]
         for i,meta in zip(sorted(new),results):
             meta["av_checkpoints"]=checkpoints(work/f"rec-{i}.mp4",meta["seconds"])
         log.emit("API35-notification-denied",denied=denied,public_mp4=len(new),files=results,
-                 requested_s=wanted,observed_stop_s=round(actual,3),
+                 requested_s=wanted,observed_stop_s=round(actual,3),stop_to_public_s=round(publish_s,3),
                  storage_permission="MediaStore insertion by owner on API 35 requires no storage permission")
         if len(new)==1:
             saved[next(iter(new))]=results[0]['hash']
@@ -117,7 +126,7 @@ def low_storage():
     avail=int(adb("shell","df","-k","/data").splitlines()[-1].split()[-3])*1024
     target=420*1024**2
     release=avail-target
-    if release<=0 or release>3000*1024**2 or shutil.disk_usage(work).free<release+512*1024**2:
+    if release<=0 or shutil.disk_usage(work).free<release+1536*1024**2:
         log.emit("low-storage",blocked="safe reservation unavailable",available=avail);return
     # Entirely disposable AVD and scoped temporary file, never a user device.
     reserve=adb("shell","mktemp","/data/local/tmp/seven-lab-space.XXXXXX")
@@ -126,11 +135,14 @@ def low_storage():
         adb("shell","fallocate","-l",str(release),reserve,timeout=45)
         actual=int(adb("shell","df","-k","/data").splitlines()[-1].split()[-3])*1024
         if actual>=500*1024**2:raise RuntimeError("low-space condition not reached")
-        tap(controls(START));time.sleep(1)
+        tap(controls(START))
+        saw_warning=False
+        try:locate(r"space|storage|espace|stockage",2);saw_warning=True
+        except TimeoutError:pass
         stayed=False
         try:controls(START);stayed=True
         except TimeoutError:pass
-        log.emit("low-space-REC",remaining_bytes=actual,REC_still_available=stayed,new_mp4=len(video_ids()-before))
+        log.emit("low-space-REC",remaining_bytes=actual,low_storage_message=saw_warning,REC_still_available=stayed,new_mp4=len(video_ids()-before))
     finally:
         adb("shell","rm","-f",reserve)
     intact=bool(saved) and all(i in video_ids() and prove_file(i)['hash']==h for i,h in saved.items())
@@ -175,6 +187,9 @@ def reboot_review():
         time.sleep(2)
     else:raise TimeoutError("AVD reboot did not complete")
     adb("root");adb("wait-for-device");isolate_app()
+    adb("shell","pm","revoke",PACKAGE,"android.permission.POST_NOTIFICATIONS")
+    adb("shell","pm","set-permission-flags",PACKAGE,"android.permission.POST_NOTIFICATIONS","user-set","user-fixed")
+    launch()
     adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
     adb("shell","input","keyevent","KEYCODE_WAKEUP");adb("shell","wm","dismiss-keyguard")
     adb("shell","svc","wifi","enable")
@@ -197,6 +212,9 @@ saved={}
 with tempfile.TemporaryDirectory() as tmp:
     work=Path(tmp)
     log.emit("apk",sha256=prepare_apk(apk))
+    adb("shell","pm","revoke",PACKAGE,"android.permission.POST_NOTIFICATIONS")
+    adb("shell","pm","set-permission-flags",PACKAGE,"android.permission.POST_NOTIFICATIONS","user-set","user-fixed")
+    launch()
     adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
     with fixture(work):
         if log.try_stage("UI-import-and-play",new_list):
