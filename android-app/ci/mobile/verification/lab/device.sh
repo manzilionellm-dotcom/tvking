@@ -55,8 +55,8 @@ if [[ "$suite" == smoke && "${SEVEN_API:-35}" == 25 ]]; then
   adb shell wm size 480x720
   adb shell wm density 200
 else
-  adb shell wm size 1080x1920
-  adb shell wm density 420
+  adb shell wm size 720x1280
+  adb shell wm density 280
 fi
 {
   adb shell getprop ro.build.fingerprint
@@ -78,7 +78,7 @@ if [[ "${SEVEN_SEED_VIDEO:-0}" == 1 ]]; then
   adb push "$RUNNER_TEMP/catalog-read" /data/local/tmp/seven-catalog-read
   adb shell chmod 755 /data/local/tmp/seven-catalog-read
 fi
-adb shell settings put secure show_ime_with_hard_keyboard 0
+adb shell settings put secure show_ime_with_hard_keyboard 1
 adb shell settings put secure immersive_mode_confirmations confirmed
 bash "$lab/../driver/start.sh"
 export SEVEN_ACCESSIBILITY=1
