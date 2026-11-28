@@ -1,7 +1,7 @@
-name: 7 MOTION LAB · navigation, Direct 90 min et REC du fichier signé 0.4.9
+name: 7 MOTION LAB · réessai Android 7 du fichier 0.4.9
 'on':
   push:
-    branches: [qa/7motion-mobile-navigation-049-20261128]
+    branches: [qa/7motion-mobile-android7-049-20261128]
 permissions:
   actions: read
   contents: read
@@ -14,26 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {api: 35, suite: smoke}
           - {api: 25, suite: smoke}
-          - {api: 35, suite: startup-fresh}
-          - {api: 35, suite: startup-upgrade}
-          - {api: 35, suite: startup-adverse}
-          - {api: 35, suite: pair-soak-ab}
-          - {api: 35, suite: soak}
-          - {api: 35, suite: pair-zap-ab}
-          - {api: 35, suite: pair-zap-ba}
-          - {api: 35, suite: pair-scroll-ab}
-          - {api: 35, suite: pair-scroll-ba}
-          - {api: 35, suite: pair-catalog-ab}
-          - {api: 35, suite: pair-cinema-ba}
-          - {api: 35, suite: rec-failures}
-          - {api: 35, suite: rec}
-          - {api: 35, suite: cycles}
-          - {api: 35, suite: lifecycle}
-          - {api: 35, suite: keyboard}
-          - {api: 35, suite: cast}
-          - {api: 35, suite: vpn}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
