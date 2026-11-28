@@ -474,6 +474,10 @@ with tempfile.TemporaryDirectory() as tmp:
             sys.exit(0)
         if len(sys.argv)>3 and sys.argv[3]=="scroll":
             import scroll_perfetto as scroll
+            if os.environ.get("SEVEN_FRAME_PROBE")=="1":
+                import_list(6000)
+                scroll.measure("chains",emit,fixture,out)
+                sys.exit(0)
             def shelves():
                 import_list(6000)
                 results=[]
