@@ -2,7 +2,7 @@
 import concurrent.futures,hashlib,http.server,json,math,re,statistics,subprocess,sys,threading,time
 from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
-from labui import PACKAGE,adb,isolate_app,launch,locate,press,tap,tree
+from labui import fields, enter, PACKAGE,adb,isolate_app,launch,locate,press,tap,tree
 from screen_audit import snapshot
 clock=time.monotonic
 port=18773
@@ -55,9 +55,7 @@ def sample(mode,n,k,server):
     launch();press(r'Add an M3U list|Ajouter une liste M3U',35)
     if mode=='xtream':press('^Xtream$',6)
     for i,value in enumerate(([host+'/list.m3u'] if mode=='m3u' else [host,'fixture','fixture'])):
-        fields=[node for node in tree().iter('node') if node.get('class')=='android.widget.EditText' and node.get('package')==PACKAGE]
-        if i>=len(fields):raise RuntimeError("source field inaccessible")
-        change_field(fields[i],value)
+        enter(fields(i+1)[i],value)
     button=locate(r"Load my channels|Charger mes cha",8)
     start=clock();tap(button)
     done=threading.Event();obs={}

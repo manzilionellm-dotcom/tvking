@@ -112,3 +112,27 @@ def permit_cellular(timeout=.65):
             return True
         time.sleep(.08)
     return False
+
+def fields(minimum=1, timeout=8):
+    deadline = time.monotonic()+timeout
+    old=None
+    while time.monotonic()<deadline:
+        try:
+            result=[n for n in tree().iter("node") if n.get("package")==PACKAGE and n.get("class")=="android.widget.EditText"]
+        except (ET.ParseError,subprocess.SubprocessError):
+            result=[]
+        signature=[n.get("bounds") for n in result]
+        if len(result)>=minimum and signature==old: return result
+        old=signature
+        time.sleep(.14)
+    raise TimeoutError("Source fields unavailable")
+
+def enter(node, text):
+    tap(node)
+    stop=time.monotonic()+3
+    while time.monotonic()<stop:
+        if any(n.get("focused")=="true" for n in fields()):break
+    adb("shell","input","text",text)
+    time.sleep(.18)
+    adb("shell","input","keyevent","KEYCODE_BACK")
+    time.sleep(.32)

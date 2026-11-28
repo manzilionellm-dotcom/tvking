@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 from PIL import Image
-from labui import PACKAGE, adb, isolate_app, label, launch, locate, press, tap, tree
+from labui import fields, enter, PACKAGE, adb, isolate_app, label, launch, locate, press, tap, tree
 from media_fixture import witness
 
 now=time.monotonic
@@ -43,7 +43,7 @@ def controls(pattern):
 
 
 def cells():
-    return [n for n in tree().iter("node") if n.get("class")=="android.widget.EditText"]
+    return fields()
 
 
 def grant_cellular_dialog():
@@ -95,3 +95,21 @@ class Log:
             self.emit(stage,ok=False,error=type(exc).__name__,ui=safe_tree(),
                       detail=str(exc) if isinstance(exc,TimeoutError) else None)
             return False
+
+
+def assess(log, conditions):
+    """Keep a missing observation distinct from a measured failure, and fail the CI job for either."""
+    records = [json.loads(line) for line in log.path.read_text().splitlines() if line]
+    verdict = {}
+    for name, (stage, predicate) in conditions.items():
+        events = [record for record in records if record["stage"] == stage]
+        if not events:
+            verdict[name] = "unmeasured"
+        else:
+            try:
+                verdict[name] = "passed" if predicate(events) else "failed"
+            except (KeyError, IndexError, TypeError):
+                verdict[name] = "unmeasured"
+    (log.path.parent/(log.path.stem+"-summary.json")).write_text(json.dumps(verdict, indent=2)+"\n")
+    if any(value != "passed" for value in verdict.values()):
+        raise SystemExit(1)

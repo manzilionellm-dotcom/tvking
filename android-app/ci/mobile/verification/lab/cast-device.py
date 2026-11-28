@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image
 from cast_renderer import BASE, PORT, Renderer
-from labui import PACKAGE, adb, isolate_app, launch, locate, press, tap, tree
+from labui import fields, enter, PACKAGE, adb, isolate_app, launch, locate, press, tap, tree
 from media_fixture import witness
 from labui import permit_cellular
 from screen_audit import snapshot
@@ -78,8 +78,7 @@ def source_and_phone():
     assert adb("shell","sha256sum",installed).split()[0]==expected
     emit("installed",sha256=expected)
     launch(); press(r"Add an M3U list|Ajouter une liste M3U",35)
-    edit=next(n for n in tree().iter("node") if n.get("class")=="android.widget.EditText")
-    tap(edit); adb("shell","input","text",BASE+"/catalog.m3u"); adb("shell","input","keyevent","KEYCODE_BACK")
+    enter(fields()[0],BASE+"/catalog.m3u")
     tap(find_group(r"Load my channels|Charger mes cha"))
     tap(find_group(r"LABGROUP")); tap(locate(r"\bLABA\b"))
     permit_cellular(1.0)

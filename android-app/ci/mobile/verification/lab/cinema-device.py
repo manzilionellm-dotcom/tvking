@@ -147,3 +147,16 @@ with tempfile.TemporaryDirectory() as tmp,CinemaSource(tmp) as source,AudioProbe
         log.try_stage("series",episodes)
         log.try_stage("replay",replay)
     (out/"cinema-endpoints.json").write_text(json.dumps(source.events))
+
+assess(log, {
+    "personal_xtream": ("import-xtream", lambda e: e[-1]["ok"]),
+    "film_advancing": ("film-first", lambda e: e[-1]["touch_to_advancing_ms"] > 0),
+    "film_audio": ("film-first", lambda e: e[-1]["desired_tone_ms"] is not None),
+    "second_audio_track": ("second-audio", lambda e: e[-1]["verified"]),
+    "subtitles_rendered": ("subtitle", lambda e: e[-1]["render_visible"]),
+    "orientation": ("rotation", lambda e: len(e)==2 and e[0]["screen"] == list(reversed(e[1]["screen"]))),
+    "resume_after_relaunch": ("film-resume", lambda e: e[-1]["button_resume"] and e[-1]["first_match_ms"] is not None),
+    "first_episode": ("episode1", lambda e: e[-1]["server_match"]),
+    "next_episode": ("next-episode", lambda e: e[-1]["automatic"] and e[-1]["source_requested"]),
+    "replay": ("server-replay", lambda e: e[-1]["ok"]),
+})

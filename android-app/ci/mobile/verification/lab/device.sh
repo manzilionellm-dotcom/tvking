@@ -28,8 +28,12 @@ trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
 timeout 150 adb wait-for-device
 for ((i=0; i<100; i++)); do [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] && break; sleep 3; done
 [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
-adb root
-adb wait-for-device
+for attempt in {1..8}; do
+  if [[ "$(adb shell id -u 2>/dev/null | tr -d '\r')" == 0 ]]; then break; fi
+  adb root || true
+  timeout 25 adb wait-for-device || true
+  sleep 2
+done
 [[ "$(adb shell id -u | tr -d '\r')" == 0 ]]
 adb shell svc power stayon true
 adb shell input keyevent 224

@@ -178,3 +178,22 @@ with tempfile.TemporaryDirectory() as tmp:
             log.try_stage("low-storage-trigger",low_storage)
             log.try_stage("interrupt-trigger",interrupt_save)
             log.try_stage("reboot-and-replay",reboot_review)
+
+
+def one_valid_public_recording(events):
+    info=events[-1]
+    if info["public_mp4"]!=1:
+        return False
+    f=info["files"][0]
+    return f["valid_mp4"] and f["moving"] and f["tone"]=="A" and f["video"] and f["audio"]
+
+
+assess(log, {
+    "notification_denied": ("API35-notification-denied", lambda e: e[-1]["denied"] and one_valid_public_recording(e)),
+    "low_space_refusal": ("low-space-REC",lambda e: e[-1]["new_mp4"]==0 and e[-1]["REC_still_available"]),
+    "older_files_intact": ("older-files-after-low-space",lambda e: e[-1]["verified"]>0 and e[-1]["byte_identical"]),
+    "interruption_injected": ("interruption",lambda e: e[-1]["injected"]),
+    "recovered_once": ("interrupted-save-recovery",one_valid_public_recording),
+    "survived_reboot": ("reboot-proof",lambda e: e[-1]["preexisting_verified"]>0 and e[-1]["preexisting_verified"]==e[-1]["surviving_byte_identical"] and e[-1]["duplicates_after_restart"]==0),
+    "viewed_in_android": ("android-external-replay",lambda e:e[-1]["ok"]),
+})

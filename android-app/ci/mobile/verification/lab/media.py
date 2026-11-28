@@ -15,7 +15,7 @@ from pathlib import Path
 from PIL import Image
 
 from audio_probe import AudioProbe
-from labui import permit_cellular
+from labui import fields, enter, permit_cellular
 from screen_audit import snapshot
 from labui import safe_screen, PACKAGE, adb, isolate_app, launch, locate, press, tap, tree
 from media_fixture import BASE, PORT, Fixture, witness
@@ -65,11 +65,7 @@ def reset():
 def import_list(count):
     reset()
     press(r"Add an M3U list|Ajouter une liste M3U",35)
-    edits = [n for n in tree().iter("node") if n.get("class")=="android.widget.EditText"]
-    if not edits: raise RuntimeError("M3U URL field missing")
-    tap(edits[0])
-    adb("shell","input","text",f"{BASE}/catalog/{count}.m3u")
-    adb("shell","input","keyevent","KEYCODE_BACK")
+    enter(fields()[0],f"{BASE}/catalog/{count}.m3u")
     button = scroll_find(r"Load my channels|Charger mes cha", 3)
     t = now(); tap(button)
     # Wait for the download before scrolling the home view, or a swipe can dismiss the dialog.
@@ -256,7 +252,7 @@ def endurance():
                 emit("freeze-observed",t_since_start_s=round(observed-start,2),last_frame=last,
                      independent=probes[-1] if probes else None,
                      last_source_event={k:events[-1][k] for k in ("status","kind","source","t")} if events else None,
-                     sound=None,**state())
+                     sound_last_2s_ms=sound.first("A",observed-2),**state())
             emit("soak-sample",elapsed_s=round(observed-start,2),optical=frame,gap_s=round(gap,2),
                  independent=probes[-1] if probes else None)
             time.sleep(2.3)
@@ -317,6 +313,12 @@ with tempfile.TemporaryDirectory() as tmp:
          optical_clock="host ADB command to receipt of second distinct on-screen counter; upper bound")
     adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
     with Fixture(source_dir) as fixture, AudioProbe() as sound:
+        if sys.argv[3]=="rec":
+            if not run_task("recordings",recordings): sys.exit(1)
+            sys.exit(0)
+        if sys.argv[3]=="cycles":
+            if not run_task("player-cycles",player_cycles): sys.exit(1)
+            sys.exit(0)
         if sys.argv[3]=="smoke":
             if not run_task("phone-play",open_first): sys.exit(1)
             d=size(); start=now(); swipe(1,d)
