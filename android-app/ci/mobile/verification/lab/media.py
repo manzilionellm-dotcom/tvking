@@ -444,8 +444,8 @@ with tempfile.TemporaryDirectory() as tmp:
     source_dir=Path(tmp)
     adb("install","-r",str(apk),timeout=120); isolate_app()
 
-    installed_sha=installed_digest(PACKAGE)
     with apk.open("rb") as f: expected=hashlib.file_digest(f,"sha256").hexdigest()
+    installed_sha=installed_digest(PACKAGE,expected,apk.stat().st_size)
     if installed_sha != expected: raise RuntimeError("Installed APK file hash mismatch")
     emit("apk",sha256=installed_sha,source="self-authored 1080p16 HLS, A=440 Hz, B=880 Hz",
          optical_clock="host ADB command to receipt of second distinct on-screen counter; upper bound")
