@@ -116,6 +116,17 @@ def screen_dimensions():
     return struct.unpack('>II', png[16:24])
 
 
+def ime_frame(dump):
+    for line in dump.splitlines():
+        if not re.search(r'(?:\bm?type\s*=\s*ime\b|\bITYPE_IME\b)',line,re.I):continue
+        if not re.search(r'\bm?visible\s*=\s*true',line,re.I):continue
+        bounds=re.search(r'\bm?frame\s*=\s*\[(-?\d+),\s*(-?\d+)\]\[(-?\d+),\s*(-?\d+)\]',line,re.I)
+        if bounds:
+            l,t,r,b=map(int,bounds.groups())
+            if r>l and b>t and t>0: return (l,t,r,b)
+    return None
+
+
 def keyboard_box(root, ime):
     keys = [rect(n) for n in nodes(root, ime)
             if re.fullmatch(r'[a-zA-Z]', (n.get('text') or n.get('content-desc') or '').strip())]
@@ -130,13 +141,13 @@ def keyboard_box(root, ime):
     # Some AOSP keyboards draw every key in a single inaccessible view. A
     # visible IME inset witnesses a docked keyboard only. Identical full-width
     # geometry after a requested float will never pass the floating assertion.
-    windows = adb('shell', 'dumpsys', 'window', 'displays')
-    for line in windows.splitlines():
-        if not re.search(r'\b(?:type=ime|ITYPE_IME)\b', line, re.I) or 'visible=true' not in line:
-            continue
-        bounds = re.search(r'(?:frame|mFrame)=\[(\d+),\s*(\d+)\]\[(\d+),\s*(\d+)\]', line)
-        if bounds and int(bounds[4]) > int(bounds[2]):
-            return tuple(map(int, bounds.groups()))
+    # Recent WindowManager dumps prefix public proto fields with "m" and
+    # mix case (e.g. mType=ime mFrame=[...] mVisible=true).
+    for _ in range(3):
+        windows = adb('shell', 'dumpsys', 'window', 'displays')
+        detected=ime_frame(windows)
+        if detected: return detected
+        time.sleep(.35)
     raise Blocked('the installed IME does not expose measurable key geometry')
 
 
@@ -236,6 +247,49 @@ def rotate(index):
     time.sleep(1)
 
 
+def fresh_empty():
+    adb('shell','pm','clear',LAB)
+    isolate_app()
+    subprocess.run(['adb','shell','pm','grant',LAB,'android.permission.POST_NOTIFICATIONS'],capture_output=True)
+    home()
+
+
+def form_observed(route):
+    from labui import accessibility, hit_visible
+    present=edits(ui())
+    if present:return present[0]
+    opener=until(lambda root: find(root,LAB,route),30)
+    for method in ("touch","accessibility"):
+        if opener is None:
+            continue
+        if method=="touch" or not accessibility(opener,"click"):hit_visible(opener)
+        try:return until(lambda root: next(iter(edits(root)),None),10)
+        except AssertionError:
+            opener=find(ui(),LAB,route)
+            if opener is None:time.sleep(.45)
+    return until(lambda root: next(iter(edits(root)),None),12)
+
+
+def clipboard_rotation():
+    fresh_empty()
+    n=until(lambda r:find(r,LAB,CODE.pattern),30)
+    code=CODE.search(label(n)).group()
+    tap(n)
+    field=form_observed(M3U)
+    tap(field)
+    until(lambda r: focused(r))
+    adb('shell','input','keyevent','KEYCODE_PASTE')
+    until(lambda r: next((n for n in edits(r) if n.get("text")==code),None),12)
+    rotate(1)
+    until(lambda r: next((n for n in edits(r) if n.get("text")==code),None),16)
+    wide=screen_dimensions()
+    rotate(0)
+    until(lambda r: next((n for n in edits(r) if n.get("text")==code),None),16)
+    tall=screen_dimensions()
+    return {"copy_paste_exact": True, "format": "MK plus five hexadecimal byte pairs",
+            "text_retained":True, "rotation_observed":wide[0]>wide[1] and tall[1]>tall[0]}
+
+
 def support():
     home()
     click_visible(r'^(?:Assistance|Support)$')
@@ -248,23 +302,14 @@ def support():
 
 
 def fill(form, floating, ime, example):
-    home()
+    fresh_empty()
     # For the M3U scenario this is the actual code-copy button on the home screen.
     code = None
     if form == 'm3u':
         n = until(lambda root: find(root, LAB, CODE.pattern))
         code = CODE.search(label(n)).group()
         tap(n)
-    from labui import accessibility,hit_visible
-    route=M3U if form == 'm3u' else XTREAM
-    opener=until(lambda root: find(root,LAB,route))
-    hit_visible(opener)
-    try:
-        first=until(lambda root:next(iter(edits(root)),None),8)
-    except AssertionError:
-        opener=until(lambda root:find(root,LAB,route),4)
-        if not accessibility(opener,"click"): hit_visible(opener)
-        first=until(lambda root:next(iter(edits(root)),None),16)
+    first=form_observed(M3U if form=="m3u" else XTREAM)
     tap(first)
     until(focused)
     if 'mInputShown=true' not in adb('shell','dumpsys','input_method'):
@@ -335,7 +380,7 @@ def fill(form, floating, ime, example):
 
 
 def manual_during_outage():
-    home()
+    fresh_empty()
     received = threading.Event()
     class Provider(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -350,8 +395,7 @@ def manual_during_outage():
         thread = threading.Thread(target=server.serve_forever,daemon=True); thread.start()
         adb('reverse',f'tcp:{port}',f'tcp:{port}')
         try:
-            click_visible(M3U)
-            tap(until(lambda root: next(iter(edits(root)), None)))
+            tap(form_observed(M3U))
             text(f'http://127.0.0.1:{port}/owned.m3u')
             adb('shell','input','keyevent','KEYCODE_BACK')
             click_visible(SUBMIT,scroll=True)
@@ -394,6 +438,18 @@ def main():
         except Exception as e:
             row.update(status='FAIL',reason=str(e) if isinstance(e,AssertionError) else type(e).__name__)
         if row['status']!='PASS':
+            # Hints to distinguish missing IME semantics from a mistimed input; never record field content.
+            import traceback
+            try:
+                hierarchy=ui()
+                row['ime_node_count']=len(nodes(hierarchy,ime))
+                row['field_count']=len(edits(hierarchy))
+                row['real_focused_field']=focused(hierarchy) is not None
+                desc=adb('shell','dumpsys','window','displays')
+                row['ime_bounds_reported']=ime_frame(desc)
+                row['sampled_ime_insets']=[line.strip()[:450] for line in desc.splitlines()
+                     if re.search(r'(?:mType=ime\b|ITYPE_IME)',line,re.I)][:4]
+            except Exception:pass
             from screen_audit import snapshot,forensic_state
             row['public_ui']=snapshot()
             try: row['windows']=forensic_state()
@@ -407,6 +463,7 @@ def main():
             restore.callback(adb,'shell','settings',*(['delete',scope,key] if prior=='null' else ['put',scope,key,prior]))
             adb('shell','settings','put',scope,key,value)
         run('support and Android Back',support)
+        run('device code clipboard and rotation',clipboard_rotation)
         current_component = adb('shell','settings','get','secure','default_input_method')
         enabled = adb('shell','ime','list','-s').splitlines()
         float_ime = next((comp for comp in enabled if comp.startswith(('com.google.android.inputmethod.latin/', 'com.samsung.android.honeyboard/'))), current_component)
