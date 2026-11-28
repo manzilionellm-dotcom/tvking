@@ -206,17 +206,73 @@ def hit_visible(node, dock=False):
     # Use an exposed part of the tile; the translucent bottom dock can cover its midpoint.
     adb("shell","input","tap",str(left+max(8,(right-left)//3)),str(top+max(5,(bottom-top)//3)))
 
-def open_fixture_group(group,channel):
-    last=None
-    for attempt in range(7):
-        try:return locate(channel,.5)
-        except TimeoutError:pass
+def _fixture_button(pattern):
+    """Match a complete label on an actionable node owned by the tested app."""
+    for node in tree().iter("node"):
+        if (node.get("package") != PACKAGE or node.get("enabled") != "true"
+                or node.get("clickable") != "true"):
+            continue
+        labels = (node.get("text", "") + "\n" + node.get("content-desc", "")).splitlines()
+        if any(re.fullmatch(pattern, item.strip(), re.I) for item in labels):
+            return node
+    return None
+
+
+def activate_fixture_control(node):
+    # A semantic click cannot land on the animated dock or an adjacent tile.
+    if not accessibility(node, "click"):
+        hit_visible(node, dock=True)
+
+
+def _wait_fixture_button(pattern, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         try:
-            node=locate(group,2)
-            hit_visible(node,dock=True)
-            return locate(channel,2.8)
-        except (TimeoutError,ValueError,ET.ParseError) as e:last=e
-        # Swipe within the catalogue, above both the dock and the keyboard.
-        adb("shell","input","swipe","350","1390","350","710","370")
-        time.sleep(.55)
-    raise TimeoutError("fixture category opened without a selectable first channel") from last
+            node = _fixture_button(pattern)
+            if node is not None:
+                return node
+        except (ET.ParseError, subprocess.SubprocessError):
+            pass
+        time.sleep(.12)
+    return None
+
+
+def _scroll_fixture_list(up):
+    # Stay in the catalogue viewport, above the bottom navigation.
+    y1, y2 = ("710", "1370") if up else ("1370", "710")
+    adb("shell", "input", "swipe", "350", y1, "350", y2, "370")
+
+
+def open_fixture_group(group, channel):
+    group_pattern = re.escape(group) + r"(?:\s+\d+\s+(?:channels?|chaînes?))?"
+    # Prefer the category route: a Home preview may omit or reorder channels.
+    for _ in range(7):
+        node = _wait_fixture_button(group_pattern, 2)
+        if node is not None:
+            break
+        _scroll_fixture_list(up=False)
+    else:
+        raise TimeoutError(f"Fixture category unavailable: {group}")
+
+    activate_fixture_control(node)
+    target = _wait_fixture_button(channel, 4)
+    if target is not None:
+        return target
+
+    # Retry by position only if the original category button is still visible:
+    # an acknowledged accessibility click does not prove navigation happened.
+    still_on_catalogue = _wait_fixture_button(group_pattern, .75)
+    if still_on_catalogue is not None:
+        hit_visible(still_on_catalogue, dock=True)
+        target = _wait_fixture_button(channel, 4)
+        if target is not None:
+            return target
+
+    # The first channel may be above the fold when a list restores its offset.
+    # Do not substitute a different fixture: the optical test expects A then B.
+    for _ in range(4):
+        _scroll_fixture_list(up=True)
+        target = _wait_fixture_button(channel, 2)
+        if target is not None:
+            return target
+    raise TimeoutError(f"Fixture category {group} did not expose channel {channel}")
