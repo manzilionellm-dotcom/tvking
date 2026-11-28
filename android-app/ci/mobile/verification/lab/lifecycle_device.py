@@ -51,11 +51,39 @@ def run(open_first, optical, emit, sound):
             emit('lifecycle-reset',reason='prior intervention did not return advancing video')
             open_first()
 
-    open_first()
+    try:open_first()
+    except (TimeoutError,RuntimeError) as initial:
+        emit('lifecycle-setup-retry',error=type(initial).__name__)
+        open_first()
+    def free_memory():
+        info=adb('shell','cat','/proc/meminfo',timeout=7)
+        return {name:int(value) for name,value in re.findall(r'^(MemTotal|MemAvailable):\s*(\d+) kB',info,re.M)}
+    mem=free_memory()
+    held=int(max(0,min(320,(mem.get('MemAvailable',0)//1024)-330)))
+    if held>=64:
+        load=subprocess.Popen(['adb','shell','/data/local/tmp/seven-pressure',str(held)],
+                              stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        try:
+            time.sleep(3)
+            rd=free_memory()
+            press_pid=adb('shell','pidof','seven-pressure',timeout=5)
+            result=subprocess.run(['adb','shell','am','send-trim-memory',PACKAGE,'RUNNING_CRITICAL'],
+                                  text=True,capture_output=True,timeout=12)
+            elapsed=time.monotonic()
+            response=optical('A',elapsed,36)
+            emit('android-memory-pressure',requested_hold_mib=held,allocation_process_alive=bool(press_pid),
+                 before_kib=mem,during_kib=rd,trim_returncode=result.returncode,
+                 trim_accepted=result.returncode==0 and 'Error' not in result.stdout+result.stderr,**response)
+        finally:
+            subprocess.run(['adb','shell','pkill','-x','seven-pressure'],capture_output=True,timeout=8)
+            if load.poll() is None:load.terminate()
+            load.wait(timeout=8)
+        ensure_playing(response['ok'])
+    else:emit('android-memory-pressure-skipped',before_kib=mem,reason='insufficient reserve for a bounded allocation')
     pid=adb('shell','pidof',PACKAGE)
     adb('shell','input','keyevent','KEYCODE_HOME')
     time.sleep(4)
-    focus=adb('shell','dumpsys','window','windows')
+    focus=adb('shell','dumpsys','window','displays')
     focused=re.search(r'mCurrentFocus=([^\n]+)',focus)
     backgrounded=bool(focused and PACKAGE not in focused[1])
     t=time.monotonic()

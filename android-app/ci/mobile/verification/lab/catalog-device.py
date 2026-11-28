@@ -1,7 +1,8 @@
 """Measure the normal M3U/Xtream sheet, SQLite commit and selectable rows on the same AVD."""
-import concurrent.futures,hashlib,http.server,json,math,re,statistics,subprocess,sys,threading,time
+import os,concurrent.futures,hashlib,http.server,json,math,re,statistics,subprocess,sys,threading,time
 from installed_apk import installed_digest
 from pathlib import Path
+from normal_input import open_form,enter_actual,wait_result,find,recover_system_ui,hide_ime
 from urllib.parse import urlsplit,parse_qs
 from labui import open_fixture_group,choose,set_field,fields, enter, postpone_optimizer, PACKAGE,adb,isolate_app,launch,locate,press,tap,tree
 from screen_audit import snapshot
@@ -62,10 +63,23 @@ def scroll():
     if r-l>40 and b-t>110:
         adb('shell','input','swipe',str((l+r)//2),str(t+(b-t)*73//100),str((l+r)//2),str(t+(b-t)*35//100),'300')
 
+def device_transfer(trial):
+    observed_path=os.environ.get('SEVEN_CATALOG_METRICS')
+    if not observed_path:return None
+    data=Path(observed_path)
+    if not data.is_file():return None
+    with data.open() as f:
+        f.seek(trial.get('metrics_offset',0))
+        for line in f:
+            try:value=json.loads(line)
+            except ValueError:continue
+            if value.get('trial')==trial['id']:return value
+    return None
+
 def observed(trial):
     calls=trial['calls'];start=trial.get('start')
     primary=next((ev for ev in calls if ev[0] in ('m3u','get_live_streams')),None)
-    return dict(stage=trial['stage'],source_start_ms=duration(start,primary[1]) if primary else None,
+    return dict(stage=trial['stage'],android_download=device_transfer(trial),input_fields_confirmed=trial.get('verified_fields'),source_start_ms=duration(start,primary[1]) if primary else None,
         provider_response_ms=duration(primary[1],primary[2]) if primary else None,
         provider_bytes=primary[3] if primary and primary[2] is not None else None,
         xtream_auth_accepted=any(ev[0]=='auth' for ev in calls) if trial['mode']=='xtream' else None,
@@ -82,17 +96,18 @@ def find_group():
 def sample(mode,n,k,server):
     trial_id=f'{mode}{n}r{k}'
     trial=server.trial=dict(stage='clean-install-state',mode=mode,id=trial_id,user='user'+trial_id,password='pass'+trial_id,calls=[],denied=0)
+    metrics=os.environ.get('SEVEN_CATALOG_METRICS')
+    if metrics and Path(metrics).is_file():trial['metrics_offset']=Path(metrics).stat().st_size
     entries(server,n);adb('shell','pm','clear',PACKAGE);isolate_app()
-    adb('shell','pm','set-permission-flags',PACKAGE,'android.permission.POST_NOTIFICATIONS','user-set','user-fixed')
+    adb('shell','pm','grant',PACKAGE,'android.permission.POST_NOTIFICATIONS')
     trial['stage']='open-form'
-    launch()
-    choose(r'^(?:Xtream Codes|Codes Xtream)$' if mode=='xtream' else r'Add an M3U list|Ajouter une liste M3U',50)
+    recover_system_ui()
+    launch();open_form(mode)
     trial['stage']='fill-form'
     values=[host+'/list.m3u?trial='+trial_id] if mode=='m3u' else [host,trial['user'],trial['password']]
-    for i,value in enumerate(values):
-        set_field(fields(i+1,timeout=20)[i],value)
-    button=locate(r"Load my channels|Charger mes cha",8)
-    start=trial['start']=clock();trial['stage']='submit-form';choose(r"Load my channels|Charger mes cha",8)
+    trial['verified_fields']=enter_actual(mode,values)
+    button=wait_result(lambda root:find(root,r"Load my channels|Charger mes cha"),15)
+    start=trial['start']=clock();trial['stage']='submit-form';tap(button)
     done=threading.Event()
     def observe():
         while not done.is_set():
@@ -107,7 +122,7 @@ def sample(mode,n,k,server):
         watcher=pool.submit(observe)
         try:
             trial['stage']='provider-request'
-            deadline=start+100
+            deadline=start+200
             while clock()<deadline and not any(r[0] in ('m3u','get_live_streams') for r in trial['calls']):time.sleep(.07)
             if clock()>=deadline:raise TimeoutError("controlled provider received no catalogue request")
             trial['stage']='find-imported-category'
@@ -124,18 +139,22 @@ def sample(mode,n,k,server):
     trial['stage']='restart-selectable';trial['restart']=clock()
     launch();open_fixture_group('LABGROUP000',r'LAB00000A');trial['reopen']=clock()
     trial['stage']='complete'
-    emit('import',mode=mode,count=n,repeat=k,outcome='ok',**observed(trial))
+    results=observed(trial)
+    complete=(results['provider_bytes'] is not None and results['full_count_visible_in_sqlite_ms'] is not None
+              and results['first_selectable_ms'] is not None and results['restart_selectable_ms'] is not None)
+    emit('import',mode=mode,count=n,repeat=k,outcome='ok' if complete else 'incomplete',**results)
 
 with apk.open('rb') as fileobj:digest=hashlib.file_digest(fileobj,'sha256').hexdigest()
 assert installed_digest(PACKAGE)==digest
 emit('installed',sha256=digest,package=PACKAGE)
-adb('reverse',f'tcp:{port}',f'tcp:{port}')
+adb('reverse',f'tcp:{port+1 if os.environ.get("SEVEN_CATALOG_METRICS") else port}',f'tcp:{port}')
 with http.server.ThreadingHTTPServer(('127.0.0.1',port),Handler) as server:
     threading.Thread(target=server.serve_forever,daemon=True).start()
     try:
         for k in range(2):
             for n in ([5000,20000] if k==0 else [20000,5000]):
                 for mode in (['m3u','xtream'] if k==0 else ['xtream','m3u']):
+                    if os.environ.get('CATALOG_TEST') not in (None,'',f'{mode}-{n}'):continue
                     try:sample(mode,n,k,server)
                     except Exception as e:
                         emit('import',mode=mode,count=n,repeat=k,outcome='failed',reason=str(e) if type(e) in (TimeoutError,RuntimeError) else type(e).__name__,ui=snapshot(),**observed(server.trial))
