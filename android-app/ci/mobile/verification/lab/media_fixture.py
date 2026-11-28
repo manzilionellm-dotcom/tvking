@@ -3,6 +3,9 @@ import http.server
 import io
 import datetime
 import json
+import os
+import shutil
+import hashlib
 import itertools
 from zap_identity import hls_index,variant,segments
 import re
@@ -20,6 +23,12 @@ FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 
 def make_clip(root, letter):
+    out=root/f"{letter}.mp4"
+    cache_dir=os.environ.get("SEVEN_FIXTURE_CACHE")
+    cached=Path(cache_dir)/out.name if cache_dir else None
+    if cached is not None and cached.is_file() and cached.stat().st_size:
+        shutil.copyfile(cached,out)
+        return out
     frame = "red" if letter == "A" else "blue"
     tone = 440 if letter == "A" else 880
     filters = [
@@ -41,8 +50,21 @@ def make_clip(root, letter):
                     "-preset", "ultrafast", "-tune", "zerolatency", "-g", "16", "-keyint_min", "16",
                     "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k",
                     "-movflags", "+faststart", str(out)], check=True)
+    if cached is not None:
+        cached.parent.mkdir(parents=True,exist_ok=True)
+        tmp=cached.with_suffix(f".{os.getpid()}.tmp")
+        shutil.copyfile(out,tmp);os.replace(tmp,cached)
     return out
 
+def fixture_reference(root):
+    reference={}
+    for channel in "AB":
+        p=root/f"{channel}.mp4"
+        with p.open('rb') as f:digest=hashlib.file_digest(f,'sha256').hexdigest()
+        result=subprocess.check_output(['ffprobe','-v','error','-show_entries',
+            'stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels','-of','json',str(p)],timeout=8)
+        reference[channel]={'sha256':digest,'streams':json.loads(result)['streams']}
+    return reference
 
 def witness(png):
     """Return the decoded channel/frame pair, only if both fiducials and colours agree."""

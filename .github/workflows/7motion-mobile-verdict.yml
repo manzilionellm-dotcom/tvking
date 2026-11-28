@@ -84,7 +84,7 @@ jobs:
           case "$SUITE" in
             smoke|lifecycle|cycles|rec|soak|pair-soak-*|pair-zap-*|pair-scroll-*) export SEVEN_SEED_VIDEO=1;;
           esac
-          export PYTHONUNBUFFERED=1
+          export PYTHONUNBUFFERED=1 SEVEN_FIXTURE_CACHE="$RUNNER_TEMP/7motion-shared-clips"
           case "$SUITE" in
             *soak*|*zap*|*scroll*|rec|smoke|cycles) ;;
             *) bash "$usb/lab/device.sh" "$before" "$apk" "$SUITE"; exit 0;;

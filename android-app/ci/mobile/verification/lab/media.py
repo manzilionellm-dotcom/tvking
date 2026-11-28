@@ -26,7 +26,7 @@ from screen_audit import snapshot,forensic_state
 from catalog_view import caption
 from labui import accessibility
 from labui import safe_screen, PACKAGE, adb, isolate_app, launch, locate, press, tap, tree
-from media_fixture import BASE, PORT, Fixture, witness
+from media_fixture import BASE, PORT, Fixture, witness, fixture_reference
 
 now = time.monotonic
 apk, out = map(Path, sys.argv[1:3])
@@ -444,6 +444,7 @@ with tempfile.TemporaryDirectory() as tmp:
     adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
     with Fixture(source_dir) as fixture, AudioProbe() as sound:
         fixture.tag_playback=(sys.argv[3]=="zap")
+        emit("fixture-reference",programmes=fixture_reference(source_dir),hls_segment_seconds=1)
         if sys.argv[3]=="lifecycle":
             import lifecycle_device
             if not run_task("android-lifecycle",lambda:lifecycle_device.run(open_first,optical,emit,sound)):sys.exit(1)
