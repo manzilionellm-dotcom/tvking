@@ -127,7 +127,7 @@ public final class UiSnapshot extends Instrumentation {
         xml.attribute(null,"resource-id",value(node.getViewIdResourceName()));
         xml.attribute(null,"password",Boolean.toString(node.isPassword()));
         xml.attribute(null,"enabled",Boolean.toString(node.isEnabled()));
-        xml.attribute(null,"long-clickable",Boolean.toString(n.isLongClickable()));
+        xml.attribute(null,"long-clickable",Boolean.toString(node.isLongClickable()));
         xml.attribute(null,"clickable",Boolean.toString(node.isClickable()));
         xml.attribute(null,"focused",Boolean.toString(node.isFocused()));
         xml.attribute(null,"scrollable",Boolean.toString(node.isScrollable()));

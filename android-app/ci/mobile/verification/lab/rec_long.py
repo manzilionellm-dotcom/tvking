@@ -112,9 +112,22 @@ def run(env):
         adb('shell','input','keyevent','KEYCODE_WAKEUP');adb('shell','wm','dismiss-keyguard')
         for row,(expected,requested) in created.items():
             uri=f'content://media/external/video/media/{row}'
-            p=subprocess.Popen(['adb','exec-out','content','read','--uri',uri],stdout=subprocess.PIPE)
-            with p.stdout as stream:digest=hashlib.file_digest(stream,'sha256').hexdigest()
-            p.wait(timeout=25)
+            # First unlock can precede MediaStore's readiness. Check row, stat, read twice if needed.
+            digest=None;length=0;attempts=[];limit=now()+65
+            while now()<limit:
+                try:
+                    rowinfo=cmd('content','query','--uri',uri,'--projection','_size')
+                    qs=re.search(r'_size=(\d+)',rowinfo)
+                    if not qs:time.sleep(.7);continue
+                    expected_bytes=int(qs[1])
+                    p=subprocess.Popen(['adb','exec-out','content','read','--uri',uri],stdout=subprocess.PIPE)
+                    h=hashlib.sha256();length=0
+                    with p.stdout as stream:
+                        while chunk:=stream.read(262144):h.update(chunk);length+=len(chunk)
+                    rc=p.wait(timeout=25);digest=h.hexdigest();attempts.append([length,expected_bytes,rc])
+                    if rc==0 and length==expected_bytes and digest==expected:break
+                except (ValueError,OSError,subprocess.SubprocessError):pass
+                time.sleep(.65)
             adb('shell','am','start','-a','android.intent.action.VIEW','-d',uri,'-t','video/mp4','-f','1')
             optical=env['optical']('A',now(),27)
-            emit('device-reboot-play',row=row,requested_s=requested,sha256=digest,matched=digest==expected,viewer_advancing=optical)
+            emit('device-reboot-play',row=row,requested_s=requested,sha256=digest,matched=digest==expected,read_checks=attempts,viewer_advancing=optical)
