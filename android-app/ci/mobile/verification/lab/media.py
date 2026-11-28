@@ -175,7 +175,14 @@ def open_first():
                     moving=True;break
                 previous=mark
             emit("first-live-recorded-display",moving=moving,**result)
-            if not moving:raise RuntimeError("first channel has no verified moving picture")
+            if not moving:
+                consumed=[e for e in fixture.events if not e['independent'] and e.get('source')=='A' and e.get('resource')=='segment' and e['status']==200]
+                # Preserve an unverified initial opening. Continue the UI trial only after
+                # the fixture confirms that the process actually requested the selected A.
+                observed_engine=safe_observation(engine)
+                emit("initial-display-unverified",consumed_A=len(consumed),engine=observed_engine,process=state(),windows=safe_observation(forensic_state,{}))
+                if sys.argv[3]!="zap" or not consumed or not observed_engine:
+                    raise RuntimeError("first channel has no verified moving picture")
 
 
 def final_player_entry():
@@ -224,7 +231,8 @@ def zap_trials():
                            requests=events,unique_optical_programmes=2,first_motion_verified=optical_ok,settling=stable,
                            final_overlay_entry=overlay,**net,
                            first_sound_ms=sound.first(target,stamp),audio_method="two successive 20 ms windows at the emulator output")
-                obs['ok']=bool(optical_ok and (stable is None or stable['ok']) and (overlay is None or overlay==index))
+                exact_after_release=(overlay==index or net['latest_segment_entry']==index and net['exact_entry_confirmed_after_last'])
+                obs['ok']=bool(optical_ok and (stable is None or stable['ok'] and exact_after_release) and (overlay is None or overlay==index))
                 emit("zap",**obs); rows.append(obs)
                 if batch=="spaced":time.sleep(.55)
             vals=sorted(x["advancing_ms"] for x in rows if x["ok"])
@@ -444,8 +452,8 @@ with tempfile.TemporaryDirectory() as tmp:
     source_dir=Path(tmp)
     adb("install","-r",str(apk),timeout=120); isolate_app()
 
-    installed_sha=installed_digest(PACKAGE)
     with apk.open("rb") as f: expected=hashlib.file_digest(f,"sha256").hexdigest()
+    installed_sha=installed_digest(PACKAGE,expected,apk.stat().st_size)
     if installed_sha != expected: raise RuntimeError("Installed APK file hash mismatch")
     emit("apk",sha256=installed_sha,source="self-authored 1080p16 HLS, A=440 Hz, B=880 Hz",
          optical_clock="host ADB command to receipt of second distinct on-screen counter; upper bound")

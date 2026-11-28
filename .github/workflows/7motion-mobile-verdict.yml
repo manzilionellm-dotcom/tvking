@@ -1,7 +1,7 @@
-name: 7 MOTION LAB · navigation, Direct 90 min et REC du fichier signé 0.4.9
+name: 7 MOTION LAB · Direct 90 min et zaps .4.9 puis témoin, contrôle PID et fenêtres
 'on':
   push:
-    branches: [qa/7motion-mobile-navigation-049-20261128]
+    branches: [qa/7motion-mobile-exclusive049-20261128]
 permissions:
   actions: read
   contents: read
@@ -14,26 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {api: 35, suite: smoke}
-          - {api: 25, suite: smoke}
-          - {api: 35, suite: startup-fresh}
-          - {api: 35, suite: startup-upgrade}
-          - {api: 35, suite: startup-adverse}
-          - {api: 35, suite: pair-soak-ab}
-          - {api: 35, suite: soak}
-          - {api: 35, suite: pair-zap-ab}
+          - {api: 35, suite: pair-soak-ba}
           - {api: 35, suite: pair-zap-ba}
-          - {api: 35, suite: pair-scroll-ab}
-          - {api: 35, suite: pair-scroll-ba}
-          - {api: 35, suite: pair-catalog-ab}
-          - {api: 35, suite: pair-cinema-ba}
-          - {api: 35, suite: rec-failures}
-          - {api: 35, suite: rec}
-          - {api: 35, suite: cycles}
-          - {api: 35, suite: lifecycle}
-          - {api: 35, suite: keyboard}
-          - {api: 35, suite: cast}
-          - {api: 35, suite: vpn}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -121,6 +103,23 @@ jobs:
           path: milestone/
           if-no-files-found: warn
           retention-days: 7
+      - name: Attendre la bascule entre les éditions
+        if: success()
+        shell: bash
+        run: |
+          for tick in {1..1600}; do
+            if [[ -f "$RUNNER_TEMP/7m.complete" || -f results/public/edition-isolation.json ]]; then break; fi
+            sleep 4
+          done
+          mkdir -p first-edition
+          cp -a results/lab/. first-edition/ || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: seven-049-isolated-first-edition-${{ matrix.suite }}
+          path: first-edition/
+          if-no-files-found: warn
+          retention-days: 14
       - name: Terminer les mesures dans le même AVD
         if: success() && (contains(matrix.suite,'soak') || contains(matrix.suite,'zap') || contains(matrix.suite,'scroll') || matrix.suite == 'rec' || matrix.suite == 'smoke' || matrix.suite == 'cycles')
         shell: bash
