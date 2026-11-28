@@ -42,7 +42,7 @@ def make_clip(root, letter):
             f"drawbox=x={222+bit*8}:y=98:w=8:h=10:color=white:t=fill:enable='gte(mod(floor(n/{2**bit}),2),1)'",
         ]
     # Fixed bands sit near the centre so that the test can also read a cropped portrait image.
-    filters += ["scale=1920:1080:flags=neighbor"]
+    filters += ["scale=640:360:flags=neighbor"]
     out = root / f"{letter}.mp4"
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
                     f"color={frame}:s=512x288:r=16", "-f", "lavfi", "-i", f"sine=f={tone}:sample_rate=48000",
