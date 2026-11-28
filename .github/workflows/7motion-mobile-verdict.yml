@@ -65,7 +65,7 @@ jobs:
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/7MOTION-LAB.apk"
           apk="$RUNNER_TEMP/exact.apk"
           digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name=="7MOTION-LAB.apk") | .digest')
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$digest" == "sha256:917f973551aca4ccad325c4795680b537dc0646227c27318581a5625e09908e2" ]]
           curl --fail --location --silent --show-error --retry 5 --retry-all-errors "$url" -o "$apk"
           echo "${digest#sha256:}  $apk" | sha256sum --check
           echo "${digest#sha256:}  7MOTION-LAB.apk" > results/download.sha256

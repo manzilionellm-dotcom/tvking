@@ -269,7 +269,9 @@ def media_file(id_, expected_duration):
                                      "-frames:v","1","-c:v","png","-f","image2pipe","pipe:1"],timeout=15)
         markers.append(witness(frame))
     with local.open("rb") as f: digest=hashlib.file_digest(f,"sha256").hexdigest()
-    return dict(duration_s=secs,requested_s=expected_duration,container=meta['format']['format_name'],
+    from recording_probe import checkpoints
+    checked=checkpoints(local,secs) if sys.argv[3]=='rec' else []
+    return dict(duration_s=secs,requested_s=expected_duration,av_checkpoints=checked,container=meta['format']['format_name'],
                 video=video.get('codec_name'),audio=audio.get('codec_name'),markers=markers,sha256=digest,
                 video_start_s=video.get('start_time'),audio_start_s=audio.get('start_time'))
 
@@ -277,7 +279,7 @@ def media_file(id_, expected_duration):
 def recordings():
     open_first()
     existing=public_mp4()
-    created=[]
+    created=[];saved={}
     for duration in (8,12,600):
         try:
             stop=r"(?im)^\s*(?:STOP|Arrêter|REC\s*·\s*(?:tap to stop|appuie pour arrêter))\s*$"
@@ -294,6 +296,7 @@ def recordings():
             evidence=[media_file(i,duration) for i in sorted(added)]
             emit("REC",requested_s=duration,public_items=len(added),files=evidence)
             created += list(added)
+            saved.update({row:(meta['sha256'],duration) for row,meta in zip(sorted(added),evidence)})
         except Exception as exc:
             emit("REC",requested_s=duration,error=type(exc).__name__,ui=safe_observation(snapshot,[]),
                  command=exc.cmd[:3] if isinstance(exc,subprocess.TimeoutExpired) and isinstance(exc.cmd,list) and exc.cmd[:2]==["adb","exec-out"] else None,
@@ -306,6 +309,9 @@ def recordings():
                 except TimeoutError:pass
     adb("shell","am","force-stop",PACKAGE); launch()
     emit("REC-after-app-restart",total_created=len(created),present=sum(i in public_mp4() for i in created))
+    if saved and sys.argv[3]=='rec':
+        from recording_reopen import after_reboot
+        after_reboot(saved,adb,public_mp4,media_file,optical,sound,emit)
 
 
 def independent(stop, records):
@@ -444,7 +450,10 @@ with tempfile.TemporaryDirectory() as tmp:
     emit("apk",sha256=installed_sha,source="self-authored 1080p16 HLS, A=440 Hz, B=880 Hz",
          optical_clock="host ADB command to receipt of second distinct on-screen counter; upper bound")
     adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
-    with Fixture(source_dir) as fixture, AudioProbe() as sound:
+    fixture_factory=Fixture
+    if sys.argv[3]=="rec":
+        from recording_probe import fixture as fixture_factory
+    with fixture_factory(source_dir) as fixture, AudioProbe() as sound:
         fixture.tag_playback=(sys.argv[3]=="zap")
         emit("fixture-reference",programmes=fixture_reference(source_dir),hls_segment_seconds=1)
         if sys.argv[3]=="lifecycle":
