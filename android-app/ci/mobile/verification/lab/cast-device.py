@@ -1,4 +1,5 @@
 """Explicit Cast to a loopback-confined software DLNA renderer, on the installed LAB APK."""
+from installed_apk import installed_digest
 import hashlib
 import io
 import json
@@ -72,8 +73,8 @@ def source_and_phone():
     adb("shell","pm","clear",PACKAGE); isolate_app()
     adb("shell","pm","set-permission-flags",PACKAGE,"android.permission.POST_NOTIFICATIONS","user-set","user-fixed")
     expected=hashlib.sha256(apk.read_bytes()).hexdigest()
-    installed=adb("shell","pm","path",PACKAGE).splitlines()[0].removeprefix("package:")
-    assert adb("shell","sha256sum",installed).split()[0]==expected
+
+    assert installed_digest(PACKAGE)==expected
     emit("installed",sha256=expected)
     launch()
     frame=cast_fixture_phone(BASE+"/catalog.m3u")

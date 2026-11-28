@@ -1,4 +1,5 @@
 import traceback,time,json,hashlib,subprocess,sys
+from installed_apk import installed_digest
 from pathlib import Path
 from labui import adb,PACKAGE,launch,press,locate,tap,tree
 from screen_audit import snapshot
@@ -6,10 +7,10 @@ apk,dest=map(Path,sys.argv[1:3])
 report=dest/'fresh-UI.jsonl'
 def stage(name,**kw):
     with report.open('a') as f:f.write(json.dumps(dict(stage=name,t=time.monotonic(),**kw))+'\n')
-installed=adb("shell","pm","path",PACKAGE).splitlines()[0].removeprefix("package:")
+
 with apk.open('rb') as handle:
     digest=hashlib.file_digest(handle,'sha256').hexdigest()
-assert adb("shell","sha256sum",installed).split()[0]==digest
+assert installed_digest(PACKAGE)==digest
 stage('installed',sha256=digest)
 adb("shell","pm","set-permission-flags",PACKAGE,"android.permission.POST_NOTIFICATIONS","user-set","user-fixed")
 adb("logcat","-c");launch()

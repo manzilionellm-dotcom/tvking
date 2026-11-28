@@ -1,4 +1,5 @@
 """Test the installed release through the real UI and a controlled 1080p source."""
+from installed_apk import installed_digest
 import hashlib
 import io
 import json
@@ -436,8 +437,8 @@ def run_task(name,fn):
 with tempfile.TemporaryDirectory() as tmp:
     source_dir=Path(tmp)
     adb("install","-r",str(apk),timeout=120); isolate_app()
-    installed=adb("shell","pm","path",PACKAGE).splitlines()[0].removeprefix("package:")
-    installed_sha=adb("shell","sha256sum",installed).split()[0]
+
+    installed_sha=installed_digest(PACKAGE)
     with apk.open("rb") as f: expected=hashlib.file_digest(f,"sha256").hexdigest()
     if installed_sha != expected: raise RuntimeError("Installed APK file hash mismatch")
     emit("apk",sha256=installed_sha,source="self-authored 1080p16 HLS, A=440 Hz, B=880 Hz",

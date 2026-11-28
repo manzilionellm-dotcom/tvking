@@ -28,6 +28,7 @@ def network_observation(events,first,last,end,expected,released=None):
     exact=[e for e in media if e['lab_entry']==expected and e['t']>=last]
     request=min(exact,key=lambda e:e['t'],default=None)
     response=min(exact,key=lambda e:e['end'],default=None)
+    headers=min((e['headers_sent'] for e in exact if 'headers_sent' in e),default=None)
     body=[e for e in after if e.get('resource')=='segment']
     body.sort(key=lambda e:e['end'])
     tickets={}
@@ -51,4 +52,6 @@ def network_observation(events,first,last,end,expected,released=None):
         distinct_master_requests=len({e.get('session') for e in media if e.get('resource')=='master'}),
         overlapping_consuming_sessions=overlap,duplicate_ui_open=None,
         host_input_to_first_source_request_ms=round((request['t']-last)*1000) if request else None,
-        first_source_response_complete_ms=round((response['end']-last)*1000) if response else None)
+        first_source_response_headers_ms=round((headers-last)*1000) if headers is not None else None,
+        first_source_response_complete_ms=round((response['end']-last)*1000) if response else None,
+        response_clock='controlled server, receipt of request / headers written / body written')

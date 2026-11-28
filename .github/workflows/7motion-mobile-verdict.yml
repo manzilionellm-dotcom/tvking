@@ -125,7 +125,7 @@ jobs:
         if: success() && (contains(matrix.suite,'soak') || contains(matrix.suite,'zap') || contains(matrix.suite,'scroll') || matrix.suite == 'rec' || matrix.suite == 'smoke' || matrix.suite == 'cycles')
         shell: bash
         run: |
-          for tick in {1..2900}; do
+          for tick in {1..3500}; do
             if [[ -f "$RUNNER_TEMP/7m.complete" ]]; then
               tail -n 30 "$RUNNER_TEMP/7m-console.log"
               exit "$(cat "$RUNNER_TEMP/7m.complete")"

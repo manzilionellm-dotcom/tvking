@@ -1,4 +1,5 @@
 """Shared external instrumentation for the already-running, isolated Android LAB emulator."""
+from installed_apk import installed_digest
 import hashlib
 import io
 import json
@@ -171,9 +172,9 @@ def home():
 def prepare_apk(path):
     if "1" not in (adb("shell","getprop","ro.kernel.qemu"), adb("shell","getprop","ro.boot.qemu")): raise RuntimeError("test requires an ephemeral Android emulator")
     adb("install","-r",str(path),timeout=130)
-    installed=adb("shell","pm","path",PACKAGE).splitlines()[0].removeprefix("package:")
+
     with path.open("rb") as f:digest=hashlib.file_digest(f,"sha256").hexdigest()
-    if adb("shell","sha256sum",installed).split()[0]!=digest:raise RuntimeError("installed package hash mismatch")
+    if installed_digest(PACKAGE)!=digest:raise RuntimeError("installed package hash mismatch")
     adb("shell","pm","clear",PACKAGE);isolate_app()
     adb("shell","pm","set-permission-flags",PACKAGE,"android.permission.POST_NOTIFICATIONS","user-set","user-fixed")
     launch()

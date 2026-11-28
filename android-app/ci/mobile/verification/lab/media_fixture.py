@@ -188,6 +188,7 @@ class Fixture:
                         self.send_error(404); return
                     self.send_response(status); self.send_header("Content-Type", kind)
                     self.send_header("Content-Length", len(data)); self.end_headers()
+                    headers_sent=time.monotonic()
                     try:
                         if send_body: self.wfile.write(data)
                     except (BrokenPipeError, ConnectionResetError):
@@ -198,7 +199,7 @@ class Fixture:
                     if resource:event_meta.update(resource=resource,session=ticket,sequence=sequence)
                     if name=="logo":
                         event_meta["lab_logo_index"]=int(path.rsplit("/",1)[-1].split(".")[0])
-                    owner.events.append({**event_meta,"t":started,"end":time.monotonic(),"source":name,"status":status,
+                    owner.events.append({**event_meta,"t":started,"headers_sent":headers_sent,"end":time.monotonic(),"source":name,"status":status,
                                          "kind":"playlist" if kind.endswith("mpegurl") else "segment",
                                          "independent":self.headers.get("User-Agent","").startswith("Independent7Motion")})
             self.server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT),Handler)

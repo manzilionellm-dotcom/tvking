@@ -2,6 +2,7 @@
 """Measure cold and warm home-to-touch responses of the installed Android binary."""
 import argparse
 import collections
+from installed_apk import installed_digest
 import hashlib
 import json
 import math
@@ -193,7 +194,7 @@ def install(path,package,*,fresh):
         subprocess.run(['adb','shell','pm',*command],capture_output=True,timeout=12)
     paths=adb('shell','pm','path',package).splitlines()
     if len(paths)!=1:raise RuntimeError('Expected a single installed APK')
-    digest=adb('shell','sha256sum',paths[0].removeprefix('package:')).split()[0]
+    digest=installed_digest(package)
     with path.open('rb') as f:source=hashlib.file_digest(f,'sha256').hexdigest()
     if digest!=source:raise RuntimeError('Installed and supplied APK SHA-256 differ')
     d=adb('shell','dumpsys','package',package)

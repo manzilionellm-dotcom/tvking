@@ -51,8 +51,13 @@ adb shell svc power stayon true
 adb shell settings put secure immersive_mode_confirmations confirmed
 adb shell input keyevent 224
 adb shell wm dismiss-keyguard || true
-adb shell wm size 1080x1920
-adb shell wm density 420
+if [[ "$suite" == smoke && "${SEVEN_API:-35}" == 25 ]]; then
+  adb shell wm size 480x720
+  adb shell wm density 200
+else
+  adb shell wm size 1080x1920
+  adb shell wm density 420
+fi
 {
   adb shell getprop ro.build.fingerprint
   adb shell getprop ro.product.cpu.abilist

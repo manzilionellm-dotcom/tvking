@@ -1,5 +1,6 @@
 """Measure the normal M3U/Xtream sheet, SQLite commit and selectable rows on the same AVD."""
 import concurrent.futures,hashlib,http.server,json,math,re,statistics,subprocess,sys,threading,time
+from installed_apk import installed_digest
 from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
 from labui import open_fixture_group,choose,set_field,fields, enter, postpone_optimizer, PACKAGE,adb,isolate_app,launch,locate,press,tap,tree
@@ -124,9 +125,9 @@ def sample(mode,n,k,server):
     launch();open_fixture_group('LABGROUP000',r'LAB00000A');trial['reopen']=clock()
     trial['stage']='complete'
     emit('import',mode=mode,count=n,repeat=k,outcome='ok',**observed(trial))
-installed=adb("shell","pm","path",PACKAGE).splitlines()[0].removeprefix("package:")
+
 with apk.open('rb') as fileobj:digest=hashlib.file_digest(fileobj,'sha256').hexdigest()
-assert adb('shell','sha256sum',installed).split()[0]==digest
+assert installed_digest(PACKAGE)==digest
 emit('installed',sha256=digest,package=PACKAGE)
 adb('reverse',f'tcp:{port}',f'tcp:{port}')
 with http.server.ThreadingHTTPServer(('127.0.0.1',port),Handler) as server:

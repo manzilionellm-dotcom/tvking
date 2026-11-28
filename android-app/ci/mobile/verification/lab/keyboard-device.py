@@ -2,6 +2,7 @@
 """Retest an installed 7 MOTION LAB APK through Android accessibility and its installed IME."""
 import argparse
 import contextlib
+from installed_apk import installed_digest
 import hashlib
 import http.server
 import json
@@ -372,7 +373,7 @@ def main():
     apk_hash = hashlib.sha256(args.apk.read_bytes()).hexdigest()
     paths = adb('shell','pm','path',LAB).splitlines()
     if len(paths) != 1: raise ValueError('The installed LAB must be the single delivered APK')
-    installed_hash = adb('shell','sha256sum',paths[0].removeprefix('package:')).split()[0]
+    installed_hash = installed_digest(LAB)
     if installed_hash != apk_hash: raise ValueError('installed bytes differ from the supplied APK')
     # The dedicated emulator is already rooted by the LAB runner.
     isolate_app()
