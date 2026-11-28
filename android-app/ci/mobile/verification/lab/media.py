@@ -143,7 +143,7 @@ def optical(expected, t, timeout=7):
 
 def open_first():
     global start_index,ready_pid
-    target=import_list(2 if sys.argv[3]=="zap" else 8)
+    target=import_list(2 if sys.argv[3] in ("zap","gesture-evidence") else 8)
     ready_pid=safe_observation(lambda:adb("shell","pidof",PACKAGE,timeout=4))
     match=re.search(r'\bLAB(\d{5})A\b',caption(target),re.I)
     if not match:raise RuntimeError("controlled channel identity absent from selected row")
@@ -444,8 +444,8 @@ with tempfile.TemporaryDirectory() as tmp:
     source_dir=Path(tmp)
     adb("install","-r",str(apk),timeout=120); isolate_app()
 
-    installed_sha=installed_digest(PACKAGE)
     with apk.open("rb") as f: expected=hashlib.file_digest(f,"sha256").hexdigest()
+    installed_sha=installed_digest(PACKAGE,expected,apk.stat().st_size)
     if installed_sha != expected: raise RuntimeError("Installed APK file hash mismatch")
     emit("apk",sha256=installed_sha,source="self-authored 1080p16 HLS, A=440 Hz, B=880 Hz",
          optical_clock="host ADB command to receipt of second distinct on-screen counter; upper bound")
@@ -454,8 +454,12 @@ with tempfile.TemporaryDirectory() as tmp:
     if sys.argv[3]=="rec":
         from recording_probe import fixture as fixture_factory
     with fixture_factory(source_dir) as fixture, AudioProbe() as sound:
-        fixture.tag_playback=(sys.argv[3]=="zap")
+        fixture.tag_playback=(sys.argv[3] in ("zap","gesture-evidence"))
         emit("fixture-reference",programmes=fixture_reference(source_dir),hls_segment_seconds=1)
+        if sys.argv[3]=="gesture-evidence":
+            from gesture_probe import run
+            if not run_task("gesture-evidence",lambda:run(open_first,screenshot,fixture,emit,sound,source_dir)):sys.exit(1)
+            sys.exit(0)
         if sys.argv[3]=="lifecycle":
             import lifecycle_device
             if not run_task("android-lifecycle",lambda:lifecycle_device.run(open_first,optical,emit,sound)):sys.exit(1)
