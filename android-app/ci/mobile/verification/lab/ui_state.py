@@ -1,7 +1,9 @@
 import re,subprocess,time
+from xml.etree import ElementTree as ET
 from labui import PACKAGE,adb,accessibility,label,tree,locate,launch,tap
 def attach():
-    root=tree()
+    try:root=tree()
+    except (ET.ParseError,OSError,subprocess.SubprocessError):return []
     return [n for n in root.iter('node') if n.get('package')==PACKAGE]
 def click(n):
     if accessibility(n,'click'):return
@@ -30,3 +32,16 @@ def focus_channel():
         try:click(candidate(pattern,8));clear_playback_intros(2);return
         except TimeoutError:pass
     raise TimeoutError('no known fixture channel in the foreground catalogue')
+
+def wait_for_schema(db):
+    if not db.startswith('/data/user/0/com.manzilionellm.tvking.lab/'):
+        raise ValueError('LAB schema only')
+    deadline=time.monotonic()+75
+    while time.monotonic()<deadline:
+        result=subprocess.run(['adb','shell','/data/local/tmp/seven-catalog-read',db],
+                              capture_output=True,text=True,timeout=8)
+        if result.returncode==0 and re.fullmatch(r'\d+,\d+',result.stdout.strip()):
+            time.sleep(.8)
+            return
+        time.sleep(.4)
+    raise TimeoutError('catalogue schema not ready')

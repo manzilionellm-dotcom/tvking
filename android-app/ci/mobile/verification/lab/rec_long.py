@@ -39,16 +39,17 @@ def run(env):
     # capture is allowed to fail without concealing the observed REC state or the public MP4.
     dbpath='/data/user/0/'+pkg+'/app_flutter/tv_king.db'
     env['reset']()
-    deadline=now()+65
-    while now()<deadline and not cmd('sh','-c',"'test -s "+dbpath+" && echo yes'"):time.sleep(.2)
-    time.sleep(1);adb('shell','am','force-stop',pkg);adb('shell','/data/local/tmp/seven-seed-video',dbpath,'8')
+    from ui_state import wait_for_schema
+    wait_for_schema(dbpath)
+    adb('shell','am','force-stop',pkg);adb('shell','/data/local/tmp/seven-seed-video',dbpath,'8')
     uid=adb('shell','stat','-c','%u',dbpath);assert uid.isdigit() and int(uid)>=10000
     adb('shell',f'chown {uid}:{uid} {dbpath}*');launch()
     try:focus_channel()
     except TimeoutError:
         from labui import open_fixture_group
         click(open_fixture_group('LABGROUP000',r'LAB00000A'))
-    clear_playback_intros(4)
+    from labui import permit_cellular
+    clear_playback_intros(4);permit_cellular(.7)
     try:first=env['optical']('A',now(),12)
     except Exception as ex:first={'observed':False,'error':type(ex).__name__}
     emit('rec-independent-phone',optical=first)
@@ -62,6 +63,14 @@ def run(env):
                     x=candidate(r'(?im)^Lab00000A$',1);click(x)
                 except TimeoutError:pass
         emit('rec-controls-missing',ui=curated_state())
+        if pattern != stop and not any(record[2]=='0' for record in rows()):
+            # Some Homes leave a partially occluded horizontal card. Re-enter via the
+            # vertically presented category and pass the normal player guidance.
+            adb('shell','am','force-stop',pkg);launch();time.sleep(1)
+            from labui import open_fixture_group,hit_visible
+            channel=open_fixture_group("LABGROUP000",r"LAB00000A");hit_visible(channel,dock=True)
+            clear_playback_intros(5)
+            return control(pattern)
         raise TimeoutError('REC control unavailable after user route')
 
     before=public();created={}
@@ -90,7 +99,9 @@ def run(env):
         before|=added
         for row in sorted(added):
             m=env['media_file'](row,requested);created[row]=(m['sha256'],requested)
-            emit('public-file-analysis',row=row,**m)
+            from aac_proof import cyclic_source
+            comparison=cyclic_source(env['source_dir']/'A.mp4',env['source_dir']/f'saved-{row}.mp4')
+            emit('public-file-analysis',row=row,aac_packet_proof=comparison,**m)
         if not added:emit('diagnostic-log-counts',counters=log_signatures())
     if created:
         import recording_reopen
@@ -104,9 +115,22 @@ def run(env):
         adb('shell','input','keyevent','KEYCODE_WAKEUP');adb('shell','wm','dismiss-keyguard')
         for row,(expected,requested) in created.items():
             uri=f'content://media/external/video/media/{row}'
-            p=subprocess.Popen(['adb','exec-out','content','read','--uri',uri],stdout=subprocess.PIPE)
-            with p.stdout as stream:digest=hashlib.file_digest(stream,'sha256').hexdigest()
-            p.wait(timeout=25)
+            # First unlock can precede MediaStore's readiness. Check row, stat, read twice if needed.
+            digest=None;length=0;attempts=[];limit=now()+65
+            while now()<limit:
+                try:
+                    rowinfo=cmd('content','query','--uri',uri,'--projection','_size')
+                    qs=re.search(r'_size=(\d+)',rowinfo)
+                    if not qs:time.sleep(.7);continue
+                    expected_bytes=int(qs[1])
+                    p=subprocess.Popen(['adb','exec-out','content','read','--uri',uri],stdout=subprocess.PIPE)
+                    h=hashlib.sha256();length=0
+                    with p.stdout as stream:
+                        while chunk:=stream.read(262144):h.update(chunk);length+=len(chunk)
+                    rc=p.wait(timeout=25);digest=h.hexdigest();attempts.append([length,expected_bytes,rc])
+                    if rc==0 and length==expected_bytes and digest==expected:break
+                except (ValueError,OSError,subprocess.SubprocessError):pass
+                time.sleep(.65)
             adb('shell','am','start','-a','android.intent.action.VIEW','-d',uri,'-t','video/mp4','-f','1')
             optical=env['optical']('A',now(),27)
-            emit('device-reboot-play',row=row,requested_s=requested,sha256=digest,matched=digest==expected,viewer_advancing=optical)
+            emit('device-reboot-play',row=row,requested_s=requested,sha256=digest,matched=digest==expected,read_checks=attempts,viewer_advancing=optical)
