@@ -2,6 +2,7 @@
 from installed_apk import installed_digest
 import hashlib
 import io
+import os
 import json
 import re
 import subprocess
@@ -57,32 +58,71 @@ def cells(minimum=1):
 
 
 def source_form(pattern, values):
-    """Require the edit sheet before sending any text or pressing submit."""
-    opened = False
-    for strategy in ("touch", "accessibility", "touch"):
-        button = locate(pattern, 45 if strategy == "touch" and not opened else 4)
-        if strategy != "accessibility" or not accessibility(button, "click"):
-            hit_visible(button)
+    """Treat an open source sheet as the next state even when the IME hides its fields."""
+    is_form = re.compile(r"My own source|Ma source personnelle|Ma propre source|Load my channels|Charger mes cha|M3U URL|URL M3U|Xtream server|Serveur Xtream", re.I)
+    w,h=dimensions()
+    limit=now()+70;last_open=0;opened=False
+    while now()<limit:
+        try: nodes=list(tree().iter("node"))
+        except (ET.ParseError,subprocess.SubprocessError,OSError):
+            nodes=[]
+        local=[n for n in nodes if n.get("package")==PACKAGE]
+        edit=[n for n in local if n.get("class")=="android.widget.EditText"]
+        # This QA AVD is single-purpose. Only dismiss an Android notification request.
+        sysnodes=[n for n in nodes if "permissioncontroller" in (n.get("package") or "")]
+        if any(re.search("notifications?",label(n),re.I) for n in sysnodes):
+            deny=next((n for n in sysnodes if (n.get("resource-id") or "").endswith("permission_deny_button") or
+                      re.fullmatch(r"Don.t allow|Deny|Refuser|Ne pas autoriser",label(n),re.I)), None)
+            if deny is not None:tap(deny);time.sleep(.5);continue
+        if edit:
+            opened=True;break
+        if any(is_form.search(label(n)) for n in local):
+            opened=True
+            # The historic failure screen exposed the heading and mode tabs only at the bottom.
+            # Swipe inside the sheet, away from the transparent backdrop.
+            adb("shell","input","swipe",str(w//2),str(int(.93*h)),str(w//2),str(int(.38*h)),"430")
+            time.sleep(.35);continue
+        if not opened and now()-last_open>3:
+            for n in local:
+                if re.search(pattern,label(n),re.I) and n.get('enabled')=='true':
+                    if not accessibility(n,'click'):hit_visible(n)
+                    last_open=now();break
+        time.sleep(.2)
+    if not opened:raise TimeoutError("Personal source form was never visible")
+    for index,value in enumerate(values):
+        result=None
+        for attempt in range(5):
+            try:
+                result=fields(index+1,timeout=2.5)[index];break
+            except TimeoutError:
+                # Hiding a shown IME reduces clipping without dismissing the sheet.
+                from labui import ime_shown
+                if ime_shown():adb("shell","input","keyevent","KEYCODE_BACK")
+                else:adb("shell","input","swipe",str(w//2),str(int(.90*h)),str(w//2),str(int(.46*h)),"350")
+                time.sleep(.3)
+        if result is None:raise TimeoutError("An expected source edit field remained clipped")
+        set_field(result,value)
+    for attempt in range(6):
         try:
-            fields(1, timeout=9)
-            opened = True
-            break
+            target=locate(r"Load my channels|Charger mes cha",2)
+            if not accessibility(target,"click"):hit_visible(target)
+            return
         except TimeoutError:
-            # A confirmation/error belongs to the failed attempt; do not type into Home.
-            continue
-    if not opened:
-        raise TimeoutError("Personal source sheet did not expose an Android edit field")
-    for index, value in enumerate(values):
-        field = fields(index + 1, timeout=15)[index]
-        set_field(field, value)
-    choose(r"Load my channels|Charger mes cha", 12)
+            from labui import ime_shown
+            if ime_shown():adb("shell","input","keyevent","KEYCODE_BACK")
+            else:adb("shell","input","swipe",str(w//2),str(int(.91*h)),str(w//2),str(int(.35*h)),"400")
+    raise TimeoutError("Personal source validation button remained clipped")
 
 
 def cast_fixture_phone(url, first=True):
-    if first:
-        source_form(r"Add an M3U list|Ajouter une liste M3U", [url])
-        dismiss_calibration(10)
-    row = open_fixture_group(r"LABGROUP000", r"LAB00000A")
+    if first and os.environ.get("SEVEN_ROUTE_PRESET")=="1":
+        from seeded_video import create_and_open
+        row=create_and_open(8,False,lambda *args,**kwargs:None)
+    else:
+        if first:
+            source_form(r"Add an M3U list|Ajouter une liste M3U", [url])
+            dismiss_calibration(10)
+        row = open_fixture_group(r"LABGROUP000", r"LAB00000A")
     hit_visible(row, dock=True)
     clear_playback_intros(4)
     return observe("A", 35)

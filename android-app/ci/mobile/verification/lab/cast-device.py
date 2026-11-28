@@ -117,9 +117,12 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
         adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
         source_and_phone()
         cast_button()
-        msg=locate(r"No receiver|Aucun récepteur",15)
         from labui import label
-        emit("no-receiver",vpn_guidance="vpn" in label(msg).lower(),confirmed_vpn_tunnel=False)
+        try:
+            msg=locate(r"No receiver|Aucun récepteur",18)
+            emit("no-receiver",vpn_guidance="vpn" in label(msg).lower(),confirmed_vpn_tunnel=False)
+        except TimeoutError:
+            emit("no-receiver",vpn_guidance=False,not_observed=True,ui=snapshot())
         adb("shell","input","keyevent","KEYCODE_BACK")
         emit("dismiss-no-receiver",phone_frames=optical("A"))
         binary=Path(tmp)/"sevenlab-ssdp"

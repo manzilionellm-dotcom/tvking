@@ -26,18 +26,27 @@ def mode(name):
         adb("shell","am","start","-n",vpn+"/.Consent","--es","mode",name)
         try: press(r"(?im)^\s*(?:OK|Allow|Autoriser)\s*$",3)
         except TimeoutError: pass
-    deadline=time.monotonic()+10
+    deadline=time.monotonic()+12
+    tunnel_name=None; route=False; isolated=False; transport=False
     while time.monotonic()<deadline:
-        conn=adb("shell","dumpsys","connectivity")
-        state=re.search(r'Transports?:[^\]\n]*\bVPN\b',conn,re.I) is not None
-        # Android versions can omit VPN contents from the network agent block, so require the route.
-        route="198.18.77.1/32" in conn
-        if ((name=="off" and not state) or (name!="off" and state and route)):break
-        time.sleep(.4)
-    isolated="10.0.2.2/32" in conn
-    verified=(not state if name=="off" else state and route and isolated==(name=="isolate"))
-    log.emit("android-vpn-state",mode=name,android_vpn_transport=state,fixture_route=route,
-             receiver_route=isolated,verified=verified)
+        # dumpsys connectivity includes historical and pending network *requests* for VPN.
+        # The companion owns this exact TUN IPv4 address, established solely by Android VpnService.
+        link=adb("shell","ip","-o","-4","addr","show")
+        found=re.search(r"^\d+:\s+(\S+)\s+inet\s+198\.18\.77\.2/32\b",link,re.M)
+        tunnel_name=found[1].split("@")[0] if found else None
+        route=isolated=transport=False
+        if tunnel_name:
+            routes=adb("shell","ip","-4","route","show","table","all")
+            def on_tun(addr):
+                return bool(re.search(r"^"+re.escape(addr)+r"(?:/32)?\s+[^\n]*\bdev "+re.escape(tunnel_name)+r"\b",routes,re.M))
+            route=on_tun("198.18.77.1");isolated=on_tun("10.0.2.2")
+            service=adb("shell","dumpsys","activity","services",vpn)
+            transport=(vpn in service and "Tunnel" in service and route)
+        if (name=="off" and tunnel_name is None) or (name!="off" and transport and isolated==(name=="isolate")):break
+        time.sleep(.35)
+    verified=(tunnel_name is None if name=="off" else transport and route and isolated==(name=="isolate"))
+    log.emit("android-vpn-state",mode=name,android_vpn_transport=transport,fixture_route=route,
+             receiver_route=isolated,verified=verified,scope="isolated AVD, companion TUN address plus kernel interface and IPv4 routes")
     if not verified:raise RuntimeError("Android VPN state or fixture routes unconfirmed")
 
 

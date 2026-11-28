@@ -1,0 +1,50 @@
+name: 7 MOTION LAB 0.4.9 · reprise Cast, VPN et défauts REC
+'on':
+  push:
+    branches: [qa/7motion-mobile-cinema049-supplement-20261128]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  paths:
+    name: Android 35 · ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [cast, vpn, rec-failures]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Rouvrir le même APK et exercer les commandes visibles
+        env:
+          SUITE: ${{ matrix.suite }}
+          SEVEN_API: '35'
+          SEVEN_SEED_VIDEO: '1'
+          SEVEN_ROUTE_PRESET: '1'
+          LAB_PACKAGE: com.manzilionellm.tvking.lab
+        run: |
+          set -euo pipefail
+          root=android-app/ci/mobile/verification
+          cp -n android-app/ci/mobile/lab/*.* "$root/lab/"
+          mkdir -p results
+          apk="$RUNNER_TEMP/7motion-exact.apk"
+          url="https://github.com/manzilionellm-dotcom/tvking/releases/download/7motion-mobile-lab-46191776180-1/7MOTION-LAB.apk"
+          curl -fsSL --retry 4 --retry-all-errors "$url" -o "$apk"
+          echo "917f973551aca4ccad325c4795680b537dc0646227c27318581a5625e09908e2  $apk" | sha256sum --check
+          echo "$url" > results/release-url.txt
+          sha256sum "$apk" | awk '{print $1}' > results/download.sha256
+          if [[ "$SUITE" == cast || "$SUITE" == vpn ]]; then cp "$root/lab/seed-cast.c" "$root/lab/seed-video.c"; fi
+          bash "$root/lab/device.sh" "$apk" "$apk" "$SUITE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: seven-049-resumed-${{ matrix.suite }}
+          path: results/

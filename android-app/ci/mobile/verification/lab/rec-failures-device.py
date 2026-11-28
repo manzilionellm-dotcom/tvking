@@ -41,8 +41,14 @@ def assert_phone():
 
 
 def new_list():
-    source_form(r"Add an M3U list|Ajouter une liste M3U",[BASE+"/catalog/8.m3u"])
-    dismiss_calibration(7);assert_phone()
+    if os.environ.get("SEVEN_ROUTE_PRESET")=="1":
+        from seeded_video import create_and_open
+        row=create_and_open(8,False,lambda event,**args:log.emit(event,**{k:v for k,v in args.items() if k!="stage"}))
+        hit_visible(row,dock=True);clear_playback_intros(3);observe("A",35)
+        log.emit("fixture-setup",method="blank disposable catalogue; real channel and REC buttons")
+    else:
+        source_form(r"Add an M3U list|Ajouter une liste M3U",[BASE+"/catalog/8.m3u"])
+        dismiss_calibration(7);assert_phone()
 
 
 def start_rec():
