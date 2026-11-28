@@ -27,10 +27,16 @@ def import_xtream():
 
 
 def movie_detail():
-    home();button(r"^(Movies|Films|Cin.ma)$",35)
-    deadline=now()+35;tile=None
+    home();tap(candidate(r"^(Movies|Films|Cin.ma)$",35));time.sleep(.5)
+    deadline=now()+42;tile=None;last_retry=now()
     while now()<deadline:
-        ns=list(tree().iter("node"))
+        try:ns=list(tree().iter("node"))
+        except (ET.ParseError,subprocess.SubprocessError,TimeoutError):
+            time.sleep(.3);continue
+        still_home=any(re.search(r"From your channels|Your television|This device's address|Votre télévision",label(n),re.I) for n in ns)
+        if still_home and now()-last_retry>=4:
+            movie_tab=next((n for n in ns if n.get('package')==PACKAGE and re.fullmatch(r'Movies|Films|Cin.ma',label(n),re.I)),None)
+            if movie_tab is not None:tap(movie_tab);last_retry=now();time.sleep(.55);continue
         hits=[n for n in ns if "labmovie" in label(n).lower()]
         if hits:tile=next((n for n in hits if n.get("clickable")=="true"),hits[0]);break
         # Sole synthetic film present in the API's response. Use its real poster tile.
@@ -44,7 +50,7 @@ def movie_detail():
         time.sleep(.25)
     log.emit("movie-navigation",ui=curated_state(),poster=tile is not None)
     if tile is None:raise TimeoutError("No actual synthetic poster on Movies")
-    click(tile)
+    tap(tile)
     return candidate(r"^(Watch( now)?|Play( now)?|Resume|Regarder|Lire|Reprendre)$",18)
 
 
@@ -53,7 +59,7 @@ def resource_seen(name,since):
 
 
 def first_movie():
-    play=movie_detail();anchor=engine_anchor();t=now();click(play)
+    play=movie_detail();anchor=engine_anchor();t=now();tap(play)
     try:frame=observe("A",30)
     finally:log.emit("film-runtime",engine=player_at(anchor),movie_http=resource_seen("movie",t))
     if not resource_seen("movie",t):raise RuntimeError("movie HTTP was not observed")
@@ -62,41 +68,67 @@ def first_movie():
 
 
 def tracks():
-    tap(controls(r"^Tracks$|^Pistes$"))
-    fr=locate(r"French|Français|Französisch|\bfra\b",8)
-    t=now();tap(fr)
-    time.sleep(1)
-    # Some UI builds close the sheet after a choice. Only press Back if the sheet is still open.
-    try:locate(r"^AUDIO$",2);adb("shell","input","keyevent","KEYCODE_BACK")
-    except TimeoutError:pass
-    frame=observe("A")
-    tone=audio.first("B",t)
-    log.emit("second-audio",counter=frame["frame"],tone_880_ms=tone,
-             verified=tone is not None)
-    tap(controls(r"^Tracks$|^Pistes$"))
-    candidates=[n for n in tree().iter("node") if re.search(r"English|Anglais|\beng\b",label(n),re.I)]
-    if not candidates:raise TimeoutError("English subtitle row unavailable")
-    tap(candidates[-1]);time.sleep(.5)
-    try:locate(r"^AUDIO$",2);adb("shell","input","keyevent","KEYCODE_BACK")
-    except TimeoutError:pass
-    shown=False
-    # Subtitle rendering is checked separately from selecting its menu item.
-    if shutil.which("tesseract"):
-        for _ in range(6):
-            raw=snapshot()
-            chars=subprocess.run(["tesseract","stdin","stdout","--psm","11"],input=raw,capture_output=True,timeout=10).stdout.decode(errors="replace")
-            if re.search(r"LAB\s*SUB\s*(ONE|TWO)",chars,re.I):shown=True;break
-    log.emit("subtitle",choice_tapped=True,render_visible=shown)
+    click(controls(r"^Tracks$|^Pistes$"))
+    french=candidate(r"French|Français|Französisch|\bfra\b",12)
+    t=now();click(french)
+    # The mobile track tile changes the stream but keeps the sheet open (onTap only
+    # sets AudioTrack). Close it explicitly before measuring the outgoing device PCM.
+    adb("shell","input","keyevent","KEYCODE_BACK");time.sleep(.3)
+    frame=observe("A",18);tone=audio.first("B",t)
+    log.emit("second-audio",counter=frame["frame"],tone_880_ms=tone,verified=tone is not None)
+    click(controls(r"^Tracks$|^Pistes$"))
+    selected=None
+    for _ in range(8):
+        nodes=list(tree().iter("node"))
+        def box(n):return list(map(int,re.findall(r'-?\d+',n.get('bounds',''))))
+        heads=[box(n) for n in nodes if re.search(r"(?i)subtitles|sous.titres",label(n)) and n.get('package')==PACKAGE]
+        if heads:
+            min_y=min(v[1] for v in heads if len(v)==4)
+            rows=[n for n in nodes if n.get('package')==PACKAGE and n.get('enabled')=='true'
+                  and re.search(r"English|Anglais|\beng\b",label(n),re.I) and len(box(n))==4 and box(n)[1]>=min_y]
+            if rows:selected=next((n for n in rows if n.get('clickable')=='true'),rows[0]);break
+        w,h=dimensions()
+        try:adb('shell','input','swipe',str(w//2),str(int(h*.83)),str(w//2),str(int(h*.44)),'380',timeout=8)
+        except subprocess.TimeoutExpired:pass
+        time.sleep(.3)
+    if selected is None:raise TimeoutError("eligible English subtitle in the subtitle portion of the sheet unavailable")
+    click(selected);adb('shell','input','keyevent','KEYCODE_BACK');time.sleep(.5)
+    shown=False;accessible=False
+    from PIL import Image,ImageOps
+    import io
+    for _ in range(8):
+        try:accessible |= any(re.search(r"LAB\s*SUB\s*(ONE|TWO)",label(n),re.I)for n in tree().iter('node'))
+        except Exception:pass
+        if shutil.which('tesseract'):
+            im=Image.open(io.BytesIO(snapshot())).convert('RGB')
+            w,h=im.size;im=im.crop((0,int(h*.30),w,h));img=io.BytesIO();im.save(img,format='PNG')
+            try:chars=subprocess.run(['tesseract','stdin','stdout','--psm','11'],input=img.getvalue(),capture_output=True,timeout=8).stdout.decode(errors='replace')
+            except subprocess.TimeoutExpired:continue
+            if re.search(r'LAB\s*SUB\s*(ONE|TWO)',chars,re.I):shown=True;break
+    log.emit("subtitle",choice_tapped=True,render_visible=shown,android_semantic_caption=accessible)
 
 
 def rotate_resume():
-    before=observe("A")
+    try:before=observe("A",5)
+    except TimeoutError:
+        play=movie_detail();click(play);before=observe("A",18)
+
     for axis in ("1","0"):
         adb("shell","settings","put","system","accelerometer_rotation","0")
         adb("shell","settings","put","system","user_rotation",axis);time.sleep(.7)
         frame=observe("A",14);log.emit("rotation",screen=dimensions(),frame=frame["frame"],
                                        previous=before["frame"]);before=frame
     # Actually play past 60 seconds, the product's minimum for a saved movie position.
+    if before["frame"]/2<55:
+        try:
+            w,h=dimensions();adb('shell','input','tap',str(w//2),str(h//2))
+            slider=next((n for n in tree().iter('node') if n.get('package')==PACKAGE and n.get('class')=='android.widget.SeekBar'),None)
+            if slider is not None:
+                l,t,r,b=map(int,re.findall(r'-?\d+',slider.get('bounds')))
+                adb('shell','input','tap',str(int(l+(r-l)*.55)),str((t+b)//2))
+                time.sleep(.7);before=observe('A',9)
+                log.emit('visible-seek',frame=before['frame'],at_s=before['frame']/2)
+        except (TimeoutError,subprocess.SubprocessError):pass
     deadline=now()+90
     while before["frame"]/2<68 and now()<deadline:
         time.sleep(1.8);before=observe("A",8)
@@ -140,19 +172,20 @@ def replay():
     # In the actual simple mobile Home, channel cards launch playback. SearchScreen's
     # channel result explicitly supports a long-press and opens the programmes sheet.
     home()
-    search=candidate(r"^(Search|Recherche|Rechercher)$",35);click(search)
+    search=candidate(r"^(Search|Recherche|Rechercher)$",35);tap(search)
     from labui import ime_shown
-    deadline=now()+27;edit=None;retry=False;typed=False
+    deadline=now()+48;edit=None;last_touch=now();typed=False
     while now()<deadline:
-        ns=list(tree().iter('node'))
+        try:ns=list(tree().iter('node'))
+        except (ET.ParseError,subprocess.SubprocessError,TimeoutError):time.sleep(.3);continue
         edit=next((n for n in ns if n.get("package")==PACKAGE and n.get('class')=='android.widget.EditText'),None)
         if edit is not None or ime_shown():break
-        if not retry and now()+16>deadline:
+        if now()-last_touch>4:
             same=next((n for n in ns if n.get('package')==PACKAGE and re.fullmatch(r'Search|Recherche|Rechercher',label(n),re.I)),None)
             if same is not None:
                 try:tap(same)
                 except subprocess.TimeoutExpired:pass
-            retry=True
+            last_touch=now()
         time.sleep(.35)
     if edit is not None:typed=accessibility(edit,'set','LABLIVE')
     if not typed and (edit is not None or ime_shown()):
@@ -177,9 +210,12 @@ def replay():
     button(r"programmes.*Replay|programs.*Replay",19)
     log.emit("replay-list",ui=curated_state())
     anchor=engine_anchor();t=now();button(r"LABREPLAY",25)
-    try:frame=observe("B",12)
-    except TimeoutError:
-        tap(find(r"^Replay$|^Revoir$"));frame=observe("B",18)
+    try:
+        try:frame=observe("B",12)
+        except TimeoutError:
+            tap(find(r"^Replay$|^Revoir$"));frame=observe("B",18)
+    finally:
+        log.emit("replay-runtime",engine=player_at(anchor),source_timeshift_requested=resource_seen("replay",t))
     requested=resource_seen("replay",t)
     log.emit("server-replay",frame=frame['frame'],engine=player_at(anchor),source_timeshift_requested=requested,ok=requested,
              touch_to_advancing_ms=round(1000*(frame["observed_at"]-t)),
@@ -188,7 +224,18 @@ def replay():
 
 with tempfile.TemporaryDirectory() as tmp,CinemaSource(tmp) as source,AudioProbe() as audio:
     # The panel advertises UTC. The generated URL is checked against the actual archived item's UTC minute.
-    adb("shell","setprop","persist.sys.timezone","UTC")
+    # The historical item must be in "today" on the phone. Around UTC midnight,
+    # use a fixed UTC−6 client while the synthetic provider keeps its declared UTC.
+    # This changes only the disposable AVD display zone, never either clock.
+    zone="Etc/GMT+6" if (time.gmtime().tm_hour<3 or time.gmtime().tm_hour>=21) else "UTC"
+    adb("shell","settings","put","global","auto_time_zone","0")
+    subprocess.run(["adb","shell","cmd","alarm","set-timezone",zone],capture_output=True)
+    adb("shell","setprop","persist.sys.timezone",zone)
+    log.emit("archive-clocks",provider_zone="UTC",avd_zone=adb("shell","getprop","persist.sys.timezone"),
+             avd_utc_epoch=adb("shell","date","+%s"),programme_utc_epoch=source.programs[0][0])
+    subprocess.run(["adb","shell","cmd","media_session","volume","--stream","3","--set","12"],capture_output=True)
+    vol=subprocess.run(["adb","shell","cmd","media_session","volume","--stream","3","--get"],capture_output=True,text=True)
+    log.emit("android-media-volume",observed=re.findall(r"volume is (\d+)",vol.stdout,re.I))
     adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
     log.emit("input",sha256=prepare_apk(apk),fixture="124 s MP4, H.264 1920x1080, frame clock 2 Hz, AAC eng 440 Hz/fra 880 Hz, mov_text")
     imported=False
@@ -196,11 +243,8 @@ with tempfile.TemporaryDirectory() as tmp,CinemaSource(tmp) as source,AudioProbe
     def fixture_only():
         # All writes take place after reset, with a second blank-playlist guard in the fixture.
         prepare_apk(apk);db="/data/user/0/"+PACKAGE+"/app_flutter/tv_king.db"
-        until=now()+60
-        while now()<until:
-            if subprocess.run(["adb","shell","test","-s",db]).returncode==0:break
-            time.sleep(.3)
-        time.sleep(1)
+        from ui_state import wait_for_schema
+        wait_for_schema(db)
         adb("shell","am","force-stop",PACKAGE)
         adb("shell","/data/local/tmp/seven-seed-cinema",db,str(source.programs[0][0]),str(source.programs[0][1]))
         uid=adb("shell","stat","-c","%u",db)

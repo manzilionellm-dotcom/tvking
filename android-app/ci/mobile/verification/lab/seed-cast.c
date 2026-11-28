@@ -8,7 +8,7 @@ int main(int argc, char **argv) {
     sqlite3 *db = NULL; sqlite3_stmt *guard = NULL;
     if (sqlite3_open_v2(argv[1], &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) return 3;
     sqlite3_busy_timeout(db, 4000);
-    if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM playlists", -1, &guard, NULL) != SQLITE_OK || sqlite3_step(guard) != SQLITE_ROW || sqlite3_column_int(guard,0) != 0) return 4;
+    if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM channels", -1, &guard, NULL) != SQLITE_OK || sqlite3_step(guard) != SQLITE_ROW || sqlite3_column_int(guard,0) != 0) return 4;
     sqlite3_finalize(guard);
     const char *sql =
         "BEGIN IMMEDIATE;"

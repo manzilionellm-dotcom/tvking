@@ -1,5 +1,6 @@
 """Shared external instrumentation for the already-running, isolated Android LAB emulator."""
 from installed_apk import installed_digest
+from xml.etree import ElementTree as ET
 import hashlib
 import io
 import os
@@ -128,10 +129,9 @@ def source_form(pattern, values):
 def cast_fixture_phone(url, first=True):
     from ui_state import focus_channel,click
     if first and os.environ.get("SEVEN_ROUTE_PRESET")=="1":
-        db="/data/user/0/"+PACKAGE+"/app_flutter/tv_king.db";deadline=now()+60
-        while now()<deadline:
-            if subprocess.run(["adb","shell","test","-s",db],capture_output=True).returncode==0:break
-            time.sleep(.32)
+        from ui_state import wait_for_schema
+        db="/data/user/0/"+PACKAGE+"/app_flutter/tv_king.db"
+        wait_for_schema(db)
         adb("shell","am","force-stop",PACKAGE)
         adb("shell","/data/local/tmp/seven-seed-video",db,"8")
         uid=adb("shell","stat","-c","%u",db);assert uid.isdigit() and int(uid)>=10000

@@ -18,6 +18,15 @@ def packet():
     return struct.pack('!HHHHHH',0,0x8400,0,4,0,0)+record(service,12,name(device))+record(device,33,struct.pack('!HHH',0,0,18756)+name(host))+record(device,16,txt)+record(host,1,b'\x7f\0\0\1')
 with tempfile.TemporaryDirectory() as stage,Renderer(Path(stage))as server:
     tmp=Path(stage);adb('reverse',f'tcp:{PORT}',f'tcp:{PORT}')
+    # The delegated native sender may run inside Google Play services as well as the
+    # app. Neither process may leave this synthetic emulator's loopback for the test.
+    gms=adb('shell','cmd','package','list','packages','-U','com.google.android.gms')
+    found=re.search(r'^package:com\.google\.android\.gms uid:(\d+)$',gms,re.M)
+    if found:
+        for table in ('iptables','ip6tables'):
+            rule=['OUTPUT','!','-o','lo','-m','owner','--uid-owner',found[1],'-j','REJECT']
+            adb('shell',table,'-I',*rule);adb('shell',table,'-C',*rule)
+    emit('delegated-service-isolation',google_play_services_present=bool(found),external_allowed=False)
     emit('installed',sha256=prepare_apk(apk),physical_google_receiver=False,fixture='mDNS announcement only, no authenticated Cast receiver')
     try:
         phone=cast_fixture_phone(BASE+'/catalog.m3u');emit('phone-before',previous=phone.get('previous'),frame=phone.get('frame'))
@@ -62,3 +71,5 @@ with tempfile.TemporaryDirectory() as stage,Renderer(Path(stage))as server:
     except Exception as ex:
         import traceback
         emit('incomplete',error=type(ex).__name__,stack=[(Path(f.filename).name,f.name,f.lineno) for f in traceback.extract_tb(ex.__traceback__)[-4:]],ui=curated_state())
+
+if not any(record.get("stage")=="native-picker" and record.get("views") for record in map(json.loads,path.read_text().splitlines())):raise SystemExit(1)
