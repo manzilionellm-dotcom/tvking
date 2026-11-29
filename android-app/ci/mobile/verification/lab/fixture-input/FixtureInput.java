@@ -20,6 +20,11 @@ public final class FixtureInput extends InputMethodService {
                 setResultData("no-focused-LAB-input"); return;
             }
             String op=intent.getStringExtra("op");
+            if ("hide".equals(op)) {
+                requestHideSelf(0);
+                setResultData("hidden-by-ime");
+                return;
+            }
             if ("next".equals(op)) {
                 setResultData(input.performEditorAction(EditorInfo.IME_ACTION_NEXT)?"advanced":"next-rejected");
                 return;

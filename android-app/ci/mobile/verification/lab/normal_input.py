@@ -137,13 +137,18 @@ def send_editor(op,value=None):
     args=['shell','am','broadcast','-p','seven.motion.fixtureinput','-a','seven.motion.fixtureinput.FIXTURE','--es','op',op]
     if value is not None:args+=['--es','value',value]
     result=adb(*args,timeout=12)
-    return ('fixture-committed' if op=='commit' else 'advanced') in result
+    expected={'commit':'fixture-committed','next':'advanced','hide':'hidden-by-ime'}
+    return expected[op] in result
 
 def enter_actual(mode,values):
-    if hide_ime():
-        adb('shell','input','keyevent','KEYCODE_BACK')
-    time.sleep(.8)
-    x,y=visible_placeholder(mode)
+    # A system Back can pop the Android sheet when the keyboard has gone.
+    send_editor('hide')
+    time.sleep(.7)
+    try:
+        x,y=visible_placeholder(mode,12)
+    except TimeoutError:
+        open_form(mode)
+        x,y=visible_placeholder(mode,18)
     adb('shell','input','tap',str(x),str(y))
     time.sleep(.8)
     verified=[]
@@ -159,7 +164,6 @@ def enter_actual(mode,values):
             time.sleep(.5)
         if not ok:raise RuntimeError('No input connection belonging to the LAB form accepted the fixture value')
         verified.append(True)
-    if hide_ime():
-        adb('shell','input','keyevent','KEYCODE_BACK')
-        time.sleep(.9)
+    send_editor('hide')
+    time.sleep(.8)
     return verified

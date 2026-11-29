@@ -1,4 +1,4 @@
-name: 7 MOTION LAB · catalogues par le vrai champ Android et un clavier de test
+name: 7 MOTION LAB · import normal sans fermer la fiche lors du retrait du clavier
 'on':
   push:
     branches:
@@ -50,11 +50,15 @@ jobs:
         path: ${{ runner.temp }}/verified-pair
     - name: Vérifier les octets, le manifeste et la signature
       shell: bash
-      run: |
-        set -euo pipefail
+      run: 'set -euo pipefail
+
         path=android-app/ci/mobile/verification/lab/verify-candidate-device.sh
-        gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$path?ref=d17d38d06796b3f50c050dfe0facf9072041ad4c" > "$RUNNER_TEMP/verify-candidate-device.sh"
+
+        gh api -H ''Accept: application/vnd.github.raw+json'' "repos/$GITHUB_REPOSITORY/contents/$path?ref=d17d38d06796b3f50c050dfe0facf9072041ad4c" > "$RUNNER_TEMP/verify-candidate-device.sh"
+
         bash "$RUNNER_TEMP/verify-candidate-device.sh"
+
+        '
       env:
         GH_TOKEN: ${{ github.token }}
     - name: Mesurer les deux éditions depuis le formulaire normal
@@ -71,23 +75,20 @@ jobs:
         '))\nSEVEN_DEVICE\nPYTHONUNBUFFERED=1 bash \"$r/lab/device.sh\" \"$RUNNER_TEMP/verified-pair/baseline.apk\" \"$RUNNER_TEMP/verified-pair/candidate.apk\" \"\
         pair-catalog-$SEVEN_ORDER\""
     - name: Exiger au moins une relecture du candidat installé
-      run: |
-        test -s results/candidate-installed-identities.jsonl
+      run: 'test -s results/candidate-installed-identities.jsonl
+
+        '
     - name: Vérifier que le serveur a reçu la demande et que la base contient le catalogue
       shell: bash
-      run: |-
-        python3 - <<'PYROWS'
-        import json
-        from pathlib import Path
-        rows=[json.loads(line) for line in Path('results/apres/catalog-ui.jsonl').read_text().splitlines()]
-        target=[x for x in rows if x['task']=='import']
-        for x in target: print(x.get('count'),x.get('mode'),x.get('outcome'),x.get('stage'),x.get('input_fields_confirmed'),x.get('source_start_ms'))
-        if len(target)!=4 or any(x.get('outcome')!='ok' or x.get('source_start_ms') is None for x in target):
-            raise SystemExit('Au moins un geste de formulaire ou un import manque de preuve')
-        PYROWS
+      run: "python3 - <<'PYROWS'\nimport json\nfrom pathlib import Path\nrows=[json.loads(line) for line in Path('results/apres/catalog-ui.jsonl').read_text().splitlines()]\n\
+        target=[x for x in rows if x['task']=='import']\nfor x in target: print(x.get('count'),x.get('mode'),x.get('outcome'),x.get('stage'),x.get('input_fields_confirmed'),x.get('source_start_ms'))\n\
+        if len(target)!=4 or any(x.get('outcome')!='ok' or x.get('source_start_ms') is None for x in target):\n    raise SystemExit('Au moins un geste de formulaire\
+        \ ou un import manque de preuve')\nPYROWS"
     - if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: 7motion-0416-imports-ime-${{ matrix.order }}
-        path: results/
+        name: 7motion-0416-imports-clavier-${{ matrix.order }}
+        path: 'results/
+
+          !results/**/*.png'
         retention-days: 21
