@@ -1,0 +1,139 @@
+name: 7 MOTION LAB · surfaces Android 7.1 · essai isolé 0.4.12
+'on':
+  push:
+    branches:
+    - lab/7motion-api25-video-plane-20261129
+permissions:
+  contents: read
+  actions: read
+env:
+  BASE_RECIPE: 3bafcbfd279efcdca39dc1abc1f58206c0db89ca
+  FLUTTER_SUPPRESS_ANALYTICS: 'true'
+  DART_SUPPRESS_ANALYTICS: 'true'
+  PHONE_BASE: 37fdf3305c5de9d35e20fd6567df38008fc7a7ee
+  PLAY_SOURCE: 8ea5a55075d8b5ad334643b780067c486a917f61
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: candidate-recipe
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: baseline-recipe
+        ref: ${{ env.BASE_RECIPE }}
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: production-source
+        ref: ${{ env.PLAY_SOURCE }}
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: phone
+        ref: ${{ env.PHONE_BASE }}
+        persist-credentials: false
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+      with:
+        flutter-version: 3.47.7
+        channel: stable
+        cache: true
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Préparer la clé de cette paire LAB et les dépendances
+      shell: bash
+      run: |
+        set -euo pipefail
+        umask 077
+        keytool -genkeypair -alias androiddebugkey -keyalg RSA -keysize 3072 -validity 3650 \
+          -keystore "$RUNNER_TEMP/7motion-qa.jks" -storetype JKS -storepass android \
+          -keypass android -dname 'CN=7 MOTION LAB, O=7 MOTION'
+        python3 -m venv "$RUNNER_TEMP/mobile-lab-python"
+        "$RUNNER_TEMP/mobile-lab-python/bin/pip" install --disable-pip-version-check PyYAML==6.0.2 numpy==2.2.6
+        mkdir -p "$HOME/.gradle/init.d" delivered
+        cp candidate-recipe/android-app/ci/mobile/lab/central.gradle "$HOME/.gradle/init.d/mobile-lab-central.gradle"
+        echo "$RUNNER_TEMP/mobile-lab-python/bin" >> "$GITHUB_PATH"
+        echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+    - name: Compiler et contrôler le témoin
+      shell: bash
+      run: bash candidate-recipe/android-app/ci/mobile/lab/build-release.sh baseline phone baseline-recipe
+    - name: Compiler et contrôler le candidat
+      shell: bash
+      run: |
+        set -euo pipefail
+        mv phone "$RUNNER_TEMP/seven-baseline-checkout"
+        git init --quiet phone
+        git -C phone fetch --quiet --depth=1 "$RUNNER_TEMP/seven-baseline-checkout" "$PHONE_BASE"
+        git -C phone checkout --quiet --detach FETCH_HEAD
+        bash candidate-recipe/android-app/ci/mobile/lab/build-release.sh candidate phone candidate-recipe
+    - name: Vérifier la paire destinée au test de mise à jour
+      working-directory: delivered
+      shell: bash
+      run: |
+        set -euo pipefail
+        cmp baseline-cert.der candidate-cert.der
+        sha256sum baseline.apk candidate.apk | tee SHA256SUMS
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: 7motion-private-surface25-pair
+        path: delivered/
+        if-no-files-found: error
+        retention-days: 7
+        compression-level: 0
+  pixels:
+    name: Android 7.1 · images du lecteur et contrôles
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: fb9d655ce77388296e341dae6321a07d26f6913a
+        persist-credentials: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: 7motion-private-surface25-pair
+        path: ${{ runner.temp }}/pair
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Installer le candidat signé et comparer pixels, couches et son
+      shell: bash
+      env:
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        SEVEN_API: '25'
+        SEVEN_SEED_VIDEO: '1'
+        PYTHONUNBUFFERED: '1'
+      run: |
+        set -euo pipefail
+        usb=android-app/ci/mobile/verification
+        cp -n android-app/ci/mobile/lab/*.* "$usb/lab/"
+        pair="$RUNNER_TEMP/pair"
+        (cd "$pair" && sha256sum --check SHA256SUMS && cmp candidate-cert.der baseline-cert.der)
+        bash "$usb/lab/device.sh" "$pair/candidate.apk" "$pair/candidate.apk" decoder-gap
+        python3 - <<'PYRESULT'
+        from pathlib import Path
+        import json
+        rows = [json.loads(l) for l in Path('results/media-trials.jsonl').read_text().splitlines()]
+        phases = {r['phase']:r for r in rows if r['task']=='api25-phase'}
+        assert 'A' in phases['pre']['first_consecutive_advance'], 'first channel not moving'
+        assert 'B' in phases['post-swipe']['first_consecutive_advance'], 'destination not moving'
+        assert 'B' in phases['neutral-tap']['first_consecutive_advance'], 'controls prevent viewing'
+        audio = next(r['audio'] for r in rows if r['task']=='api25-native-av')
+        assert audio['tone_pairs'].get('B',0)>=2, 'destination sound not identified'
+        PYRESULT
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-private-surface25-measures
+        path: results/
+        if-no-files-found: warn
+        retention-days: 14

@@ -1,0 +1,16 @@
+--- a/packages/novatube_video/android/src/main/kotlin/com/manzilionellm/novatube_video/NativeVideoView.kt
++++ b/packages/novatube_video/android/src/main/kotlin/com/manzilionellm/novatube_video/NativeVideoView.kt
+@@ -221,7 +221,12 @@
+ ) : PlatformView, MethodChannel.MethodCallHandler, AnalyticsListener {
+ 
+     private val appContext: Context = context
+-    private val surfaceView = SurfaceView(context)
++    private val surfaceView = SurfaceView(context).apply {
++        // On Android 7.1 the previous opaque Flutter surface can remain behind the
++        // controls. The media overlay sits above that surface and below the window
++        // containing the current player controls, held frame and Flutter subtitles.
++        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.N_MR1) setZOrderMediaOverlay(true)
++    }
+     private var contrastSurfaceBuffer: VideoSurfaceBuffer? = null
+ 
+     /**
