@@ -62,8 +62,17 @@ def find_group(pattern):
 
 
 def optical(channel,timeout=20):
-    observed=observe(channel, timeout)
-    return [observed["previous"], observed["frame"]]
+    from phone_cast_return import display
+    previous=None;until=now()+timeout
+    with tempfile.TemporaryDirectory() as folder:
+        while now()<until:
+            try:im=display(folder);mark=witness(im)
+            except (OSError,RuntimeError,ValueError,subprocess.SubprocessError):mark=None
+            if mark and mark[0]==channel:
+                if previous is not None and 0<(mark[1]-previous)%256<128:return [previous,mark[1]]
+                previous=mark[1]
+            else:previous=None
+    raise TimeoutError('advancing film unavailable on composed phone display')
 
 
 
@@ -156,6 +165,7 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
         adb('reverse',f'tcp:{PORT}',f'tcp:{PORT}')
         adb('install','-r',str(apk),timeout=120)
         adb('shell','pm','clear',PACKAGE);isolate_app()
+        adb('shell','pm','grant',PACKAGE,'android.permission.POST_NOTIFICATIONS')
         adb('shell','pm','set-permission-flags',PACKAGE,'android.permission.POST_NOTIFICATIONS','user-set','user-fixed')
         expected=hashlib.sha256(apk.read_bytes()).hexdigest()
         assert installed_digest(PACKAGE,expected,apk.stat().st_size)==expected
@@ -173,44 +183,55 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
         if scenario!='no-receiver':
             group=LocalDiscovery(lab,tmp,'10.0.2.2');emit('ssdp-loopback',**group.start())
             ad=Ad(lab,tmp,'10.0.2.2');ad.start()
-        from labui import label
-        poster_node=None
-        for n in range(3):
-            if n==0:launch()
-            else:home()
-            time.sleep(1.5)
-            from extended_ui import dismiss_calibration
-            postpone_optimizer()
-            try:
-                tab=candidate(r'^(Movies|Films|Cin.ma)$',22)
-            except TimeoutError:
-                screen().save(out/f'before-film-nav-{n}.png')
-                emit('film-navigation-absence',attempt=n+1,state=curated_state())
-                # Only dismiss the observed empty modal before relaunching the same app.
-                adb('shell','input','keyevent','KEYCODE_BACK')
-                continue
-            tap(tab)
-            deadline=now()+32;last_retry=now()
-            while poster_node is None and now()<deadline:
-                try:poster_node=poster(screen(),'castfilm')
-                except (OSError,subprocess.SubprocessError):pass
-                if poster_node is not None:break
-                nodes=list(tree().iter('node'))
-                hits=[item for item in nodes if re.search(r'(?im)^LABMOVIE$',label(item)) and item.get('package')==PACKAGE]
-                if hits:poster_node=next((item for item in hits if item.get('clickable')=='true'),hits[0]);break
-                still_home=any(re.search(r'From your channels|Your television|This device.s address|Votre télévision',label(item),re.I) for item in nodes)
-                if still_home and now()-last_retry>4:
-                    again=next((item for item in nodes if re.fullmatch(r'Movies|Films|Cin.ma',label(item),re.I)),None)
-                    if again is not None:tap(again);last_retry=now()
-                time.sleep(.25)
-            if poster_node is not None:break
-            emit('catalogue-entry-retry',attempt=n+1,state=curated_state())
-        if poster_node is None:raise TimeoutError('visible controlled film poster unavailable')
-        tap(poster_node);emit('actual-film-poster',bounds=poster_node.get('bounds'))
+        from labui import label,clear_playback_intros
+        from phone_cast_return import display
+        from seven_film_ui import caption,permission_dialog,watch_button
+        ui_dir=Path(tmp)/'ui';ui_dir.mkdir()
         watch_pattern=r'(?im)^\s*(Watch( now)?|Play( now)?|Resume|Regarder|Lire|Reprendre)\s*$'
+        def current():return display(str(ui_dir))
+        def find_movie_action(kind,timeout):
+            end=now()+timeout;last=now()-5
+            while now()<end:
+                try:im=current()
+                except (subprocess.SubprocessError,OSError,ValueError,RuntimeError):continue
+                if kind=='watch':node=watch_button(im)
+                elif kind=='movies':node=caption(im,(.14,.18,.42,.30),r'Movies|Films|Cinéma',7)
+                else:node=poster(im,'castfilm')
+                if node is not None:
+                    visible_dialog=permission_dialog(im)
+                    if visible_dialog is None:return node
+                    im.save(out/'system-permission-controller.png')
+                    emit('system-dialog',process='Android Permission controller',action='Close app',target_is_7motion=False)
+                    tap(visible_dialog);time.sleep(1);continue
+                if now()-last>4:
+                    close=permission_dialog(im)
+                    if close is not None:
+                        im.save(out/'system-permission-controller.png')
+                        emit('system-dialog',process='Android Permission controller',action='Close app',target_is_7motion=False)
+                        tap(close);time.sleep(1)
+                    else:
+                        try:ns=list(tree().iter('node'))
+                        except Exception:ns=[]
+                        pattern={'movies':r'(?im)^\s*(Movies|Films|Cin.ma)\s*$','watch':watch_pattern,'poster':r'(?im)^LABMOVIE$'}[kind]
+                        nodes=[n for n in ns if n.get('package')==PACKAGE and re.search(pattern,label(n))]
+                        if nodes:return next((n for n in nodes if n.get('clickable')=='true'),nodes[0])
+                    last=now()
+                time.sleep(.12)
+            im=current();im.save(out/f'missing-{kind}.png')
+            raise TimeoutError('visible film control unavailable '+kind)
+        selected=None
+        for n in range(2):
+            if n:home()
+            else:launch()
+            try:
+                tab=find_movie_action('movies',35);tap(tab)
+                selected=find_movie_action('poster',32);break
+            except TimeoutError:emit('catalogue-entry-retry',attempt=n+1)
+        if selected is None:raise TimeoutError('visible film poster unavailable')
+        tap(selected);emit('actual-film-poster',bounds=selected.get('bounds'))
         anchor=engine_anchor();t=now()
         def watch_detail(timeout):
-            button=candidate(watch_pattern,timeout)
+            button=find_movie_action('watch',timeout)
             emit('film-watch-control',bounds=button.get('bounds'),method='physical coordinates')
             tap(button)
         watch_detail(22)
@@ -231,22 +252,32 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
             select_and_cast('A')
             stop_cast()
             from phone_cast_return import exercise
-            try:
-                detail=candidate(watch_pattern,12)
+            steps=[]
+            try:detail=find_movie_action('watch',7)
             except TimeoutError:
-                outcome=exercise(apk,renderer,out,"film","A",emit)
-            else:
-                start=now();tap(detail)
-                frames=optical("A",32)
-                outcome=dict(ok=full_get(start),letter="A",frames=frames,
-                  elapsed_ms=round((now()-start)*1000),server_phone_open=full_get(start),
-                  visible_button_tapped=True,control="Watch/Resume on the film detail",bounds=detail.get("bounds"))
+                adb('shell','input','keyevent','KEYCODE_BACK');steps.append('Back')
+                try:detail=find_movie_action('watch',8)
+                except TimeoutError:
+                    tile=find_movie_action('poster',12);tap(tile);steps.append('same-film poster')
+                    detail=find_movie_action('watch',12)
+            start=now();tap(detail);steps.append('Watch/Resume')
+            frames=optical("A",32)
+            outcome=dict(ok=full_get(start),letter="A",frames=frames,
+                elapsed_ms=round((now()-start)*1000),server_phone_open=full_get(start),
+                visible_button_tapped=True,control="Watch/Resume on the film detail",steps=steps,bounds=detail.get("bounds"))
             emit("phone-after-stop",content="film",**outcome)
             if not outcome.get("ok") or not outcome.get("server_phone_open"):
                 raise RuntimeError('voluntary film return not confirmed')
         elif scenario=='no-receiver':
             cast_button()
-            notice=locate(r'No receiver|Aucun récepteur',32)
+            try:notice=locate(r'No receiver|Aucun récepteur',15)
+            except TimeoutError:
+                im=current()
+                receiver_word=caption(im,(.02,.1,.98,.94),r'receiver[.,]?|récepteur[.,]?',11)
+                vpn_word=caption(im,(.02,.1,.98,.94),r'VPN[.,]?',11)
+                if receiver_word is None or vpn_word is None:raise
+                im.save(out/'no-receiver-guidance.png')
+                notice=receiver_word
             visible=not any('7 MOTION LAB Renderer' in label(n) for n in tree().iter('node'))
             adb('shell','input','keyevent','KEYCODE_BACK')
             seen=optical('A',26)

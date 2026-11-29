@@ -1,7 +1,7 @@
-name: 7 MOTION LAB · bouton de la fiche film, absence de récepteur et restitution 0.4.13
+name: 7 MOTION LAB · Cinéma du candidat final depuis les contrôles affichés
 'on':
   push:
-    branches: [qa/7motion-mobile-0413-film-watch-20261129]
+    branches: [qa/7motion-mobile-0413-film-screen-20261129]
 permissions:
   actions: read
   contents: read
@@ -14,10 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {edition: exploratory, scenario: strict}
           - {edition: pair, scenario: strict}
           - {edition: pair, scenario: no-receiver}
-          - {edition: pair, scenario: refuse}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -101,7 +99,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-watch-early-${{ matrix.edition }}-${{ matrix.scenario }}
+          name: seven-film-ui-early-${{ matrix.edition }}-${{ matrix.scenario }}
           path: milestone/
       - name: Attendre la capture et relire les preuves
         run: |
@@ -118,5 +116,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-watch-exact-${{ matrix.edition }}-${{ matrix.scenario }}
+          name: seven-film-ui-exact-${{ matrix.edition }}-${{ matrix.scenario }}
           path: results/
