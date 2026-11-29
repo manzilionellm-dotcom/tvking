@@ -1,0 +1,209 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tv_king/features/player/presentation/video_player_screen.dart';
+import 'package:tv_king/l10n/generated/app_localizations.dart';
+
+void main() {
+  for (final scenario in [
+    'recover',
+    'persistent',
+    'radio',
+    'audio only mode',
+    'pause',
+    'cast',
+    'other owner',
+    'new generation',
+    'healthy',
+    'film',
+    'native reconnect',
+    'buffering',
+    'no video selected',
+    'background',
+    'resume',
+    'size without frame',
+    'late video track',
+    'native reconnect stuck',
+    'ready at position zero',
+    'repeated track changes',
+    'native reconnect not playing',
+  ]) {
+    testWidgets('Native live startup: $scenario', (t) async {
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final key = GlobalKey<QaFirstPictureState>();
+      final bus =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const name = 'novatube_video/374';
+      final commands = <MethodCall>[];
+      bus.setMockMethodCallHandler(const MethodChannel(name), (call) async {
+        commands.add(call);
+        return null;
+      });
+      addTearDown(
+        () => bus.setMockMethodCallHandler(const MethodChannel(name), null),
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: QaFirstPicture(key: key, live: scenario != 'film'),
+        ),
+      );
+      await t.pump();
+      final state = key.currentState!;
+      final opens = () => commands.where((c) => c.method == 'setUrl').toList();
+      Future<void> event(String k, Object? v) async {
+        await bus.handlePlatformMessage(
+          name,
+          const StandardMethodCodec().encodeMethodCall(MethodCall(k, v)),
+          (_) {},
+        );
+        await t.idle();
+      }
+
+      Future<void> start({
+        bool radio = false,
+        bool selectedVideo = true,
+      }) async {
+        await event('ack', opens().last.arguments['epoch']);
+        await event('tracks', [
+          {
+            'type': 'audio',
+            'group': 0,
+            'index': 0,
+            'selected': true,
+            'codec': 'audio/aac',
+          },
+          if (!radio)
+            {
+              'type': 'video',
+              'group': 1,
+              'index': 0,
+              'selected': selectedVideo,
+              'codec': 'video/avc',
+            },
+        ]);
+        await event('buffering', false);
+        await event('playing', true);
+      }
+
+      int clock = 0;
+      Future<void> tick(int seconds) async {
+        for (int i = 0; i < seconds; i++) {
+          if (scenario == 'repeated track changes' && opens().length == 1)
+            await start();
+          if (scenario != 'ready at position zero')
+            await event('position', (++clock) * 1000);
+          await t.pump(const Duration(seconds: 1));
+        }
+      }
+
+      expect(opens(), hasLength(1));
+      await start(
+        radio: scenario == 'radio' || scenario == 'late video track',
+        selectedVideo: scenario != 'no video selected',
+      );
+      if (scenario == 'audio only mode') state.setAudioOnlyMode();
+      if (scenario == 'pause' || scenario == 'resume') {
+        state.pauseCommand();
+        await event('playing', false);
+      }
+      if (scenario == 'cast') state.startCast();
+      if (scenario == 'other owner') await state.handOverOwnership();
+      if (scenario == 'new generation') state.selectDifferentGeneration();
+      if (scenario == 'native reconnect' ||
+          scenario == 'native reconnect stuck' ||
+          scenario == 'native reconnect not playing')
+        await event('reconnecting', true);
+      if (scenario == 'native reconnect not playing')
+        await event('playing', false);
+      if (scenario == 'buffering') await event('buffering', true);
+      if (scenario == 'background')
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      if (scenario == 'size without frame')
+        await event('videoSize', {'width': 1280, 'height': 720});
+      if (scenario == 'healthy') await event('firstFrame', null);
+      if (scenario == 'ready at position zero')
+        state.disableStalledClockWatchdog();
+      await tick(24);
+      expect(opens(), hasLength(1));
+      await tick(2);
+      if (scenario == 'recover' ||
+          scenario == 'persistent' ||
+          scenario == 'size without frame' ||
+          scenario == 'ready at position zero' ||
+          scenario == 'repeated track changes') {
+        expect(
+          opens(),
+          hasLength(2),
+          reason:
+              'Playing/position without a picture requires a fresh setUrl. ${state.conditions}',
+        );
+        expect(opens().first.arguments['url'], opens().last.arguments['url']);
+        expect(
+          opens().first.arguments['epoch'],
+          isNot(opens().last.arguments['epoch']),
+        );
+        expect(state.hasFrame, isFalse);
+        await event('ack', opens().first.arguments['epoch']);
+        await event('firstFrame', null);
+        expect(
+          state.hasFrame,
+          isFalse,
+          reason: 'A stale ACK cannot validate recovery',
+        );
+        await start();
+        if (scenario != 'persistent') await event('firstFrame', null);
+        await tick(29);
+        expect(state.hasFrame, scenario != 'persistent');
+        expect(state.error, scenario == 'persistent');
+        expect(state.stops, scenario == 'persistent' ? 1 : 0);
+        await tick(80);
+        expect(
+          opens(),
+          hasLength(2),
+          reason: 'An unplayable channel cannot create an infinite loop',
+        );
+      } else {
+        expect(opens(), hasLength(1));
+        expect(state.error, isFalse);
+        if (scenario == 'native reconnect stuck' ||
+            scenario == 'native reconnect not playing') {
+          await tick(26);
+          expect(state.error, isTrue);
+          expect(state.stops, 1);
+          await tick(80);
+          expect(
+            opens(),
+            hasLength(1),
+            reason: 'Do not compete with an unresolved native reconnect',
+          );
+        }
+        if (scenario == 'resume' ||
+            scenario == 'native reconnect' ||
+            scenario == 'background' ||
+            scenario == 'no video selected' ||
+            scenario == 'buffering' ||
+            scenario == 'late video track') {
+          if (scenario == 'resume') {
+            state.pauseCommand();
+            await event('playing', true);
+          }
+          if (scenario == 'native reconnect')
+            await event('reconnecting', false);
+          if (scenario == 'buffering') await event('buffering', false);
+          if (scenario == 'no video selected' || scenario == 'late video track')
+            await start();
+          if (scenario == 'background') {
+            t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+            state.didChangeAppLifecycleState(AppLifecycleState.resumed);
+          }
+          await tick(26);
+          expect(opens(), hasLength(2), reason: state.conditions);
+        }
+      }
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pump(const Duration(seconds: 15));
+    });
+  }
+}

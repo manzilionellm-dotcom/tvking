@@ -8,7 +8,7 @@ runner_scripts="$GITHUB_WORKSPACE/candidate-recipe/android-app/ci/mobile/lab"
 delivered="$GITHUB_WORKSPACE/delivered"
 case "$variant" in
     baseline) expected_sha=$BASE_RECIPE; version=0.4.11-lab; version_code=1795900017 ;;
-    candidate) expected_sha=$GITHUB_SHA; version=0.4.17-lab; version_code=1795900023 ;;
+    candidate) expected_sha=$GITHUB_SHA; version=0.4.18-lab; version_code=1795900024 ;;
     *) exit 2 ;;
 esac
 test "$(git -C "$recipe_root" rev-parse HEAD)" = "$expected_sha"
@@ -38,7 +38,10 @@ if [[ "$variant" == candidate ]]; then
     git apply "$recipe/free/lab-cast-phone-play.patch"
     git apply --check "$recipe/free/lab-cast-resume-remote-channel.patch"
     git apply "$recipe/free/lab-cast-resume-remote-channel.patch"
+    git apply --check "$recipe/free/lab-native-first-picture-timeout.patch"
+    git apply "$recipe/free/lab-native-first-picture-timeout.patch"
     python3 "$recipe/free/test-cast-phone-play.py" "$phone"
+    python3 "$recipe/free/test-cast-phone-play.py" "$phone" --first-picture
 
     flutter test --no-pub --reporter expanded --dart-define=PLAY_BUILD=true test/features/cast/session_lifecycle_test.dart
     bash "$recipe/free/test-release.sh"

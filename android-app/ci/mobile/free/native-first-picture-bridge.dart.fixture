@@ -1,0 +1,112 @@
+class QaFirstPicture extends VideoPlayerScreen {
+  const QaFirstPicture({required super.key, bool live = true})
+    : super(
+        channel: live
+            ? const Channel(
+                id: 'a',
+                name: 'A',
+                category: 'lab',
+                isLive: true,
+                streamUrl: 'http://fixture.invalid/A.m3u8',
+              )
+            : const Channel(
+                id: 'film',
+                name: 'Film',
+                category: 'lab',
+                isLive: false,
+                streamUrl: 'http://fixture.invalid/Movie.mp4',
+              ),
+      );
+  @override
+  QaFirstPictureState createState() => QaFirstPictureState();
+}
+
+class QaFallback implements StreamBlockedFallback {
+  @override
+  void stopRecovery() {}
+  @override
+  void noteFramesDecoded() {}
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+class QaFirstPictureState extends _VideoPlayerScreenState {
+  static const surfaceId = 374;
+  final otherOwner = Object();
+  int stops = 0;
+  final calls = <String>[];
+  @override
+  bool get _useNativeVideo => true;
+  void qaInit() {
+    _currentChannel = widget.channel;
+    StreamSlot.instance.resetForTest();
+    StreamSlot.instance.register(this, teardown: () async {});
+    _zapPageController = PageController();
+    _fallback = QaFallback();
+    final n = PhoneVideoPlayer(
+      vod: !widget.channel.isLive,
+      userAgent: () => 'QA',
+    );
+    _phoneVideo = n;
+    _player = Player(platformPlayer: n);
+    _attachPlayerListeners();
+    unawaited(n.attach(surfaceId).then((_) => _openMedia(_effectiveUrl)));
+    _startWatchdog();
+  }
+
+  void qaDispose() {
+    _zapPageController?.dispose();
+    StreamSlot.instance.unregister(this);
+    StreamSlot.instance.unregister(otherOwner);
+    _releaseDownloadHolds(_downloadHolds.toList());
+    _startupTimer?.cancel();
+    _watchdogTimer?.cancel();
+    _hideOverlayTimer?.cancel();
+    _bufferNoticeTimer?.cancel();
+    for (final sub in _subs) {
+      unawaited(sub.cancel());
+    }
+    unawaited(_phoneVideo!.dispose());
+  }
+
+  @override
+  Future<void> _openMediaInner(String url, int gen, Object hold) async {
+    if (_openCancelled(gen) || !_ownsPlayback) return;
+    await _recyclePlayer();
+    if (_openCancelled(gen) || !_ownsPlayback) return;
+    _playbackEvidence.bind(_player);
+    _playbackTerminated = false;
+    _armStartupTimeout();
+    calls.add(url);
+    _beginPlayerOpen();
+    await _player.open(Media(url));
+  }
+
+  @override
+  Future<void> _warmFeed() async {}
+  @override
+  Future<void> _logPlaybackMetrics(String moment) async {}
+  @override
+  void _stopTerminalPlayback() {
+    stops++;
+    super._stopTerminalPlayback();
+  }
+
+  void disableStalledClockWatchdog() => _watchdogTimer?.cancel();
+  void pauseCommand() => _togglePlayPause();
+  void selectDifferentGeneration() => _nextOpenGeneration();
+  void setAudioOnlyMode() => _audioOnly = true;
+  Future<void> handOverOwnership() async {
+    StreamSlot.instance.register(otherOwner, teardown: () async {});
+    await StreamSlot.instance.claim(otherOwner);
+  }
+
+  void startCast() => _wasCasting = true;
+  String get conditions =>
+      'life=${WidgetsBinding.instance.lifecycleState} active=$_screenActive owner=$_ownsPlayback casting=${CastManager.instance.activeTarget} userPause=$_userPaused playing=$_isPlaying buffering=$_isBuffering frame=${_phoneVideo!.firstFrame} video=${_phoneVideo!.state.track.video.id} pos=${_phoneVideo!.state.position} epoch=$_openGeneration term=$_playbackTerminated tracks=${_phoneVideo!.state.tracks.video}';
+  bool get hasFrame => _playedChannelId == _currentChannel.id;
+  bool get error => _hasError;
+  bool get playing => _isPlaying;
+  @override
+  Widget build(BuildContext context) => const SizedBox();
+}

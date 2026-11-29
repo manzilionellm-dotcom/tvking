@@ -1,0 +1,125 @@
+--- a/lib/features/player/presentation/video_player_screen.dart
++++ b/lib/features/player/presentation/video_player_screen.dart
+@@ -364,6 +364,14 @@
+   // l'erreur claire (avec « réessayer ») au lieu du spinner infini.
+   // Même philosophie que le fix TV (verrou _recovering, 2026-07-06).
+   Timer? _startupTimer;
++  bool _retriedMissingLivePicture = false;
++
++  bool get _waitingForNativeLivePicture {
++    final native = _phoneVideo;
++    return native != null && widget.overrideUrl == null &&
++        _currentChannel.isLive && !_audioOnly &&
++        !native.audioWithoutVideo && !native.firstFrame;
++  }
+ 
+   // ── Notice « connexion trop faible » (ça TOURNE trop) ──────────────
+   //  Demande client : quand la lecture CHARGE trop longtemps d'affilée, OU
+@@ -688,6 +696,14 @@
+     final Player evidenceSource = _player;
+     final native = _phoneVideo;
+     if (native != null) {
++      // Une piste vidéo peut apparaître après un premier inventaire audio seul.
++      // Les inventaires suivants ne repoussent pas l'échéance en cours.
++      _subs.add(_player.stream.tracks.listen((_) {
++        if (_ownsPlayback && !_playbackTerminated && _playbackEvidence.accepts(evidenceSource) &&
++            _waitingForNativeLivePicture && _startupTimer?.isActive != true) {
++          _armStartupTimeout();
++        }
++      }));
+       // Le premier rendu Android peut précéder la taille et la position.
+       // Retire le carton dès ce signal, en conservant les gardes de session.
+       _subs.add(native.renderedFrames.listen((_) {
+@@ -1316,6 +1332,7 @@
+   void _selectPlayerChannel(Channel next, {bool buffering = true}) {
+     setState(() {
+       _currentChannel = next;
++      _retriedMissingLivePicture = false;
+       _hasError = false;
+       _errorMessage = null;
+       _isBuffering = buffering;
+@@ -2657,6 +2674,7 @@
+   void didChangeAppLifecycleState(AppLifecycleState state) {
+     if (state != AppLifecycleState.resumed) { _clearFeed(); return; }
+     if (!_ownsPlayback) return;
++    if (_waitingForNativeLivePicture && !_userPaused) _armStartupTimeout();
+     unawaited(_warmFeed());
+     unawaited(() async {
+       try {
+@@ -2926,6 +2944,7 @@
+     } else {
+       _userPaused = false;
+       _player.play();
++      if (_waitingForNativeLivePicture) _armStartupTimeout();
+     }
+     _scheduleHideOverlay();
+   }
+@@ -3029,6 +3048,7 @@
+     final native = _phoneVideo;
+     if (native != null && !native.firstFrame && !_audioOnly &&
+         !native.audioWithoutVideo) return;
++    if (native?.firstFrame == true) _retriedMissingLivePicture = false;
+     _startupTimer?.cancel(); // le démarrage a VRAIMENT eu lieu → borne levée
+     _vodRelayFallbackTimer?.cancel(); // 1re image OK → pas de repli relais
+     // REPRISE APRÈS PAUSE LONGUE : le flux vient d'être ré-ouvert après que
+@@ -3197,6 +3217,7 @@
+   void _retry({bool userInitiated = false}) {
+     if (userInitiated && !_resumeSlotFromUser()) return;
+     if (!_screenActive) return;
++    if (userInitiated) _retriedMissingLivePicture = false;
+     _fallback.beginPlaybackAttempt(resetDiagnosis: true);
+     setState(() {
+       _hasError = false;
+@@ -3277,14 +3298,47 @@
+     return _fallback.run();
+   }
+ 
+-  /// Borne l'ATTENTE DE DÉMARRAGE d'une ouverture : si `playing` n'est
+-  /// jamais atteint dans les [_kStartupTimeout], on montre l'erreur claire
+-  /// (le watchdog, lui, ne surveille que la lecture déjà démarrée).
+-  void _armStartupTimeout() {
++  /// Borne le démarrage de l'ouverture courante, y compris le direct
++  /// Media3 dont l'audio avance sans première image vidéo.
++  void _armStartupTimeout({bool waitedForNativeRecovery = false}) {
+     _startupTimer?.cancel();
++    final int generation = _openGeneration;
+     _startupTimer = Timer(_kStartupTimeout, () {
+-      if (!_ownsPlayback || _playbackTerminated || _isPlaying || _hasError)
++      if (_openCancelled(generation) || !_ownsPlayback || _playbackTerminated ||
++          _hasError || _userPaused || _wasCasting || _castEndedIdle ||
++          CastManager.instance.activeTarget != null) return;
++      final waitingForPicture = _waitingForNativeLivePicture;
++      if (waitingForPicture &&
++          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
++      if (_isPlaying || (waitingForPicture && _phoneVideo!.recovering)) {
++        if (!waitingForPicture) return;
++        final native = _phoneVideo!;
++        final video = native.state.track.video.id;
++        if (_isBuffering || video == 'no' || video == 'auto') {
++          // La piste et l'état natif peuvent arriver après la première échéance.
++          _armStartupTimeout();
++          return;
++        }
++        if (native.recovering && !waitedForNativeRecovery) {
++          // Laisse la reconnexion native finir, sans lancer un deuxième flux.
++          _armStartupTimeout(waitedForNativeRecovery: true);
++          return;
++        }
++        if (!native.recovering && !_retriedMissingLivePicture) {
++          _retriedMissingLivePicture = true;
++          StreamDiagnostics.instance.recordEvent('player',
++              'Direct Media3 sans première image vidéo : réouverture du flux',
++              level: 'warn');
++          unawaited(_openMedia(_effectiveUrl));
++          return;
++        }
++        _stopTerminalPlayback();
++        setState(() {
++          _hasError = true;
++          _errorMessage = context.l10n.playerCantPlay;
++        });
+         return;
++      }
+       if (_playedChannelId == _currentChannel.id) {
+         setState(() {
+           _hasError = true;
