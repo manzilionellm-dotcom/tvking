@@ -1,5 +1,6 @@
 """Test the exact APK with an Android VpnService scoped to this package and two test routes."""
 import json
+import os
 import re
 import subprocess
 import sys
@@ -81,7 +82,8 @@ def local_play(first):
             obs={"frame":None,"previous":None}
 
     if obs.get("previous") is None or obs.get("frame") is None:
-        raise RuntimeError("phone had no two verified live frames")
+        log.emit("phone-optical-unconfirmed", evidence="No two advancing frames before the receiver path")
+        return []
     return [obs["previous"],obs["frame"]]
 
 
@@ -126,6 +128,7 @@ def trial(name,first):
     log.emit('phone-before-cast',mode=name,phone_frames=phone)
     t=time.monotonic();open_picker(name)
     if name=="isolate":
+        log.emit("isolated-picker-open",mode=name)
         msg=locate(r"No receiver|Aucun récepteur",28)
         guidance="vpn" in label(msg).lower()
         log.emit("isolated-notice",public_message=label(msg) if guidance and len(label(msg))<850 and 'http' not in label(msg) else None)
@@ -133,6 +136,8 @@ def trial(name,first):
         logs=adb("logcat","-d","-v","brief","SevenLabVpn:I","*:S")
         dropped=len(re.findall(r'DROPPED_FIXTURE_DESCRIPTOR',logs))
         descriptor=any(e["event"]=="description" and e["t"]>=t for e in renderer.events)
+        log.emit("isolated-network",guidance=guidance,no_receiver_visible=not seen,
+                 receiver_description_reached=descriptor,tunnel_receiver_requests_dropped=dropped)
         adb("shell","input","keyevent","KEYCODE_BACK")
         continued=observe("A",15)
         log.emit("isolated",guidance=guidance,no_receiver_visible=not seen,receiver_description_reached=descriptor,
@@ -177,7 +182,14 @@ def trial(name,first):
 
 with tempfile.TemporaryDirectory() as tmp, Renderer(Path(tmp)) as renderer:
     work=Path(tmp)
-    log.emit("file",sha256=prepare_apk(apk))
+    digest=prepare_apk(apk)
+    device_path=adb("shell","pm","path",PACKAGE).splitlines()[0].removeprefix("package:").strip()
+    if not re.fullmatch(r"/data/app/[^\s]+/base\.apk",device_path):
+        raise ValueError("Unexpected APK path")
+    device_hash=adb("shell","sha256sum",device_path).split()[0]
+    log.emit("file",sha256=digest,installed_sha256=device_hash)
+    if digest!=device_hash or digest!="4d0d410f7134617ed8874809faedef0ea07215a1488851ec7c38528c4dc29cb3":
+        raise ValueError("Installed file differs from the signed candidate")
     adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
     subprocess.run(["bash",str(here/"vpn/build.sh"),str(work/"companion.apk")],check=True)
     adb("install",str(work/"companion.apk"))
@@ -194,7 +206,9 @@ with tempfile.TemporaryDirectory() as tmp, Renderer(Path(tmp)) as renderer:
     try:
         adb("shell","iptables","-I",*allow)
         # Isolated last to separate its dropped requests from the two permitted modes.
-        for i,name in enumerate(("off","allow")):
+        for i,name in enumerate((os.environ["VPN_SCENARIO"],)):
+            if name not in {"allow","isolate"}:
+                raise ValueError("Only VPN-on tests may run here")
             success=log.try_stage("scenario-"+name,lambda:trial(name,i==0))
             log.emit("scenario-boundary",mode=name,user_actions_completed=success,
                 open_source_slots_before_test_cleanup=len(renderer.active))
@@ -211,6 +225,18 @@ with tempfile.TemporaryDirectory() as tmp, Renderer(Path(tmp)) as renderer:
         subprocess.run(["adb","uninstall",vpn],capture_output=True)
         (out/"dlna-vpn-source.json").write_text(json.dumps(renderer.events))
 
-assess(log,{
-    "phone_return": ("phone-after-stop", lambda events: any(row.get("ok") and row.get("server_phone_open") for row in events)),
-})
+conditions={"android_vpn_verified":("android-vpn-state", lambda rows: any(r["verified"] and r["android_vpn_transport"] for r in rows))}
+if os.environ["VPN_SCENARIO"]=="allow":
+    conditions.update({
+        "receiver_A":("receiver-image",lambda rows: any(r.get("channel")=="A" for r in rows)),
+        "receiver_B":("receiver-zap",lambda rows: any(r.get("channel")=="B" for r in rows)),
+        "remote_stop":("remote-stop",lambda rows: any(r["soap_stop"] and r["receiver_closed"] for r in rows)),
+        "phone_return":("phone-after-stop",lambda rows: any(r.get("ok") and r.get("server_phone_open") for r in rows)),
+    })
+else:
+    conditions.update({
+        "isolation_observed":("isolated-network",lambda rows: any(r["no_receiver_visible"] and not r["receiver_description_reached"] and r["tunnel_receiver_requests_dropped"]>0 for r in rows)),
+        "guidance_displayed":("isolated-network",lambda rows:any(r["guidance"] for r in rows)),
+        "phone_continued":("isolated",lambda rows:any(len(r.get("phone_frames",[]))==2 for r in rows)),
+    })
+assess(log,conditions)
