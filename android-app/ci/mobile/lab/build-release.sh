@@ -8,7 +8,7 @@ runner_scripts="$GITHUB_WORKSPACE/candidate-recipe/android-app/ci/mobile/lab"
 delivered="$GITHUB_WORKSPACE/delivered"
 case "$variant" in
     baseline) expected_sha=$BASE_RECIPE; version=0.4.11-lab; version_code=1795900017 ;;
-    candidate) expected_sha=$GITHUB_SHA; version=0.4.12-lab; version_code=1795900018 ;;
+    candidate) expected_sha=$GITHUB_SHA; version=0.4.13-lab; version_code=1795900019 ;;
     *) exit 2 ;;
 esac
 test "$(git -C "$recipe_root" rev-parse HEAD)" = "$expected_sha"
@@ -28,6 +28,9 @@ replace_exact('android/app/src/main/AndroidManifest.xml', 'android:label="7 MOTI
 PY
 
 if [[ "$variant" == candidate ]]; then
+    git apply --check "$recipe/free/lab-cinema-dlna-handoff.patch"
+    git apply "$recipe/free/lab-cinema-dlna-handoff.patch"
+    flutter test --no-pub --reporter expanded --dart-define=PLAY_BUILD=true test/features/cast/session_lifecycle_test.dart
     bash "$recipe/free/test-release.sh"
 fi
 flutter build apk --release --no-pub --no-tree-shake-icons \

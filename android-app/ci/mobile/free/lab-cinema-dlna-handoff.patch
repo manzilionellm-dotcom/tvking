@@ -1,0 +1,313 @@
+diff --git a/lib/features/cast/data/cast_manager.dart b/lib/features/cast/data/cast_manager.dart
+index 910bca0..5c2a6b2 100644
+--- a/lib/features/cast/data/cast_manager.dart
++++ b/lib/features/cast/data/cast_manager.dart
+@@ -609,18 +609,19 @@ class CastManager extends ChangeNotifier {
+     String? channelName,
+     String? channelGenre,
+     String? imageUrl,
++    Future<void> Function()? releasePhoneStream,
+   }) async {
+     final int mySeq = ++_sessionSeq;
+     final Duration timeout = _testTimeout ?? (device.kind == CastDeviceKind.dlna ? kCastTotalTimeoutDlna : kCastTotalTimeout);
+     try {
+       await _castToInner(device, mySeq: mySeq, streamUrl: streamUrl,
+           title: title, channelName: channelName, channelGenre: channelGenre,
+-          imageUrl: imageUrl).timeout(timeout);
++          imageUrl: imageUrl, releasePhoneStream: releasePhoneStream).timeout(timeout);
+     } on TimeoutException {
+       // Le timeout appartient à CET appel. Un ancien délai ne doit jamais
+       // interrompre une nouvelle session qui fonctionne déjà.
+       if (mySeq != _sessionSeq) return;
+-      await disconnect();
++      await _disconnect(notifyIdle: false);
+       if (_sessionSeq != mySeq + 1) return;
+       _state = CastState.error;
+       _errorMessage = l10nNow.castErrorTimeout;
+@@ -776,6 +777,7 @@ class CastManager extends ChangeNotifier {
+     String? channelName,
+     String? channelGenre,
+     String? imageUrl,
++    Future<void> Function()? releasePhoneStream,
+   }) async {
+     stopDiscovery();
+     // Coupe une éventuelle surveillance DLNA de la session précédente
+@@ -894,7 +896,24 @@ class CastManager extends ChangeNotifier {
+ 
+       // (1) Pré-vol : on vérifie l'URL avant de la pousser au récepteur.
+       _checkCancelled(mySeq);
+-      StreamProbeResult probe = await (_testProbe?.call(streamUrl) ?? StreamProbe.instance.probe(streamUrl));
++      if (releasePhoneStream != null) {
++        await releasePhoneStream();
++        _checkCancelled(mySeq);
++      }
++      Future<StreamProbeResult> probeSource() =>
++          _testProbe?.call(streamUrl) ?? StreamProbe.instance.probe(streamUrl);
++      StreamProbeResult probe = await probeSource();
++      // The native stop can complete before a one-connection HTTP server
++      // observes FIN. Retry only a slot refusal during a local handoff.
++      if (releasePhoneStream != null) {
++        for (final delay in const [Duration(milliseconds: 350), Duration(milliseconds: 900)]) {
++          if (probe.errorCode != 429 || probe.success) break;
++          _checkCancelled(mySeq);
++          await Future<void>.delayed(delay);
++          _checkCancelled(mySeq);
++          probe = await probeSource();
++        }
++      }
+       // CASCADE DE SECOURS (terrain 2026-07-10, panel « /live/ requis ») :
+       // certains panels Xtream repondent 404 (page HTML) sur la forme
+       // brute `host/U/P/ID.ts` mais servent `host/live/U/P/ID.ts` — le
+@@ -2129,7 +2148,9 @@ class CastManager extends ChangeNotifier {
+     unawaited(PipService.instance.stopBackgroundAudio());
+   }
+ 
+-  Future<void> disconnect() async {
++  Future<void> disconnect() => _disconnect(notifyIdle: true);
++
++  Future<void> _disconnect({required bool notifyIdle}) async {
+     ++_sessionSeq;
+     final CastTransport? previous = _transport;
+     final String? relay = _currentRelayUrl;
+@@ -2144,8 +2165,10 @@ class CastManager extends ChangeNotifier {
+     _currentTitle = null;
+     _castPlaylist = null;
+     _castIndex = -1;
+-    _state = CastState.idle;
+-    _setProgress(CastProgress.idle);
++    if (notifyIdle) {
++      _state = CastState.idle;
++      _setProgress(CastProgress.idle);
++    }
+     if (relay != null) LocalCastServer.instance.clearRelay(relay);
+     try {
+       await previous?.stop().timeout(const Duration(seconds: 5));
+diff --git a/lib/features/cast/presentation/cast_picker_sheet.dart b/lib/features/cast/presentation/cast_picker_sheet.dart
+index 88b3516..7ef385d 100644
+--- a/lib/features/cast/presentation/cast_picker_sheet.dart
++++ b/lib/features/cast/presentation/cast_picker_sheet.dart
+@@ -36,6 +36,7 @@ Future<void> showCastPicker(
+   required String streamUrl,
+   required String title,
+   String? imageUrl,
++  Future<void> Function()? releasePhoneStream,
+ }) {
+   return showModalBottomSheet<void>(
+     context: context,
+@@ -46,6 +47,7 @@ Future<void> showCastPicker(
+       streamUrl: streamUrl,
+       title: title,
+       imageUrl: imageUrl,
++      releasePhoneStream: releasePhoneStream,
+     ),
+   );
+ }
+@@ -68,6 +70,7 @@ class CastPickerSheet extends StatefulWidget {
+     this.streamUrl,
+     this.title,
+     this.imageUrl,
++    this.releasePhoneStream,
+     super.key,
+   });
+ 
+@@ -79,6 +82,7 @@ class CastPickerSheet extends StatefulWidget {
+   /// Logo de la chaine — sera affiche sur le recepteur (idle +
+   /// overlay) via les metadonnees Cast. Phase 1+/G1.
+   final String? imageUrl;
++  final Future<void> Function()? releasePhoneStream;
+ 
+   @override
+   State<CastPickerSheet> createState() => _CastPickerSheetState();
+@@ -138,6 +142,7 @@ class _CastPickerSheetState extends State<CastPickerSheet> {
+         streamUrl: widget.streamUrl!,
+         title: widget.title ?? context.l10n.castPlayDefault,
+         imageUrl: widget.imageUrl,
++        releasePhoneStream: widget.releasePhoneStream,
+       );
+       if (!mounted) return;
+       // Même précaution : capture avant pop (context désactivé après).
+diff --git a/lib/features/player/presentation/video_player_screen.dart b/lib/features/player/presentation/video_player_screen.dart
+index ca70966..c6be6da 100644
+--- a/lib/features/player/presentation/video_player_screen.dart
++++ b/lib/features/player/presentation/video_player_screen.dart
+@@ -164,6 +164,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
+   bool _openedViaStreamRelay = false;
+ 
+   void _beginPlayerOpen({bool viaStreamRelay = false}) {
++    _castSourceRelease = null;
+     _openedViaStreamRelay = viaStreamRelay;
+     _playbackStop.reset();
+     _playerOpenedOnce = true;
+@@ -258,6 +259,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
+   /// c'est ce qui rouvrait une 2e connexion et cassait la stabilité).
+   /// Le prochain appui sur Lecture relance la chaîne sur le téléphone.
+   bool _castEndedIdle = false;
++  Future<void>? _castSourceRelease;
+ 
+   // Pour le zapping : la chaîne courante (peut changer dans la session
+   // sans recréer l'écran) et l'index dans la zapPlaylist.
+@@ -2506,6 +2508,36 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
+   /// On reagit aux transitions "cast engage" <-> "cast non engage" :
+   ///   - engage   = connecting | casting | paused (un device est pris)
+   ///   - non engage = idle | error | discovering
++  Future<void> _releasePhoneForCast() =>
++      _castSourceRelease ??= _closePhoneForCast();
++
++  Future<void> _closePhoneForCast() async {
++    if (!_ownsPlayback) throw StateError('Playback ownership changed');
++    _nextOpenGeneration();
++    _playbackTerminated = true;
++    _playbackEvidence.revoke();
++    _fallback.stopRecovery();
++    _clearFeed();
++    await Future.wait<void>([
++      _stopCurrentPlayer(),
++      LocalStreamRelay.instance.closeOtherPlaybacks(''),
++      _openChain,
++    ]);
++  }
++
++  Future<void> _resumeFailedCast() async {
++    final int generation = _openGeneration;
++    try {
++      await _castSourceRelease;
++    } catch (_) {
++      // A failed stop is already reported by CastManager. Serialize recovery.
++    }
++    if (_ownsPlayback && generation == _openGeneration &&
++        CastManager.instance.state == CastState.error) {
++      await _openMedia(_effectiveUrl);
++    }
++  }
++
+   void _onCastStateChanged() {
+     if (!_screenActive) return;
+     final CastState st = CastManager.instance.state;
+@@ -2520,7 +2552,11 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
+       // La TV prend le relais → on LIBERE la connexion du telephone
+       // (stop, pas pause) pour ne pas bloquer le slot IPTV unique.
+       _castEndedIdle = false;
+-      _player.stop();
++      if (_ownsPlayback) {
++        // The picker passes this same Future to CastManager, which must await
++        // the network handoff. Other Cast entry points still stop local playback.
++        unawaited(_releasePhoneForCast().catchError((Object _) {}));
++      }
+       // VAGUE B — on partage la playlist de zap avec le CastManager :
+       // la mini-barre globale et l'overlay peuvent alors zapper la TV
+       // par le meme chemin que le lecteur (source de verite unique).
+@@ -2535,7 +2571,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
+       // téléphone juste avant : on la lui REND (une seule connexion —
+       // la session de cast ratée est nettoyée par le CastManager).
+       _castEndedIdle = false;
+-      _openMedia(_effectiveUrl);
++      unawaited(_resumeFailedCast());
+     } else {
+       // VAGUE B — Cast termine proprement (fin/deconnexion volontaire)
+       // → le telephone RESTE en mode telecommande/idle. AVANT : on
+@@ -3390,6 +3426,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen>
+       streamUrl: url,
+       title: title,
+       imageUrl: imageUrl,
++      releasePhoneStream: _releasePhoneForCast,
+     );
+     _scheduleHideOverlay();
+   }
+diff --git a/test/features/cast/session_lifecycle_test.dart b/test/features/cast/session_lifecycle_test.dart
+index e62af3a..01e0f55 100644
+--- a/test/features/cast/session_lifecycle_test.dart
++++ b/test/features/cast/session_lifecycle_test.dart
+@@ -43,6 +43,93 @@ void main() {
+   tearDown(() async { await manager.disconnect(); manager.dispose(); });
+   Future<void> cast(String id) => manager.castTo(_device(id), streamUrl: 'http://stream.invalid/live.ts', title: id);
+ 
++  test('le prévol attend la libération réseau du téléphone', () async {
++    final reached = Completer<void>();
++    final released = Completer<void>();
++    final events = <String>[];
++    final testManager = CastManager.forTesting(
++      transportFactory: (_) => first,
++      probe: (url) async {
++        events.add('probe');
++        return StreamProbeResult(originalUrl: url, finalUrl: url, success: true);
++      },
++    );
++    addTearDown(() async { await testManager.disconnect(); testManager.dispose(); });
++    final pending = testManager.castTo(_device('first'),
++      streamUrl: 'http://stream.invalid/film.mp4', title: 'Film',
++      releasePhoneStream: () async {
++        events.add('stop');
++        reached.complete();
++        await released.future;
++      },
++    );
++    await reached.future;
++    expect(events, ['stop']);
++    expect(first.playing.isCompleted, isFalse);
++    released.complete();
++    await pending;
++    expect(events, ['stop', 'probe']);
++    expect(first.playing.isCompleted, isTrue);
++  });
++
++  test('annuler pendant la fermeture bloque toute sonde et ouverture', () async {
++    final reached = Completer<void>();
++    final released = Completer<void>();
++    var probes = 0;
++    final testManager = CastManager.forTesting(
++      transportFactory: (_) => first,
++      probe: (url) async {
++        probes++;
++        return StreamProbeResult(originalUrl: url, finalUrl: url, success: true);
++      },
++    );
++    addTearDown(() async { await testManager.disconnect(); testManager.dispose(); });
++    final pending = testManager.castTo(_device('first'),
++      streamUrl: 'http://stream.invalid/film.mp4', title: 'Film',
++      releasePhoneStream: () { reached.complete(); return released.future; },
++    );
++    await reached.future;
++    await testManager.disconnect();
++    released.complete();
++    await pending;
++    expect(probes, isZero);
++    expect(first.playing.isCompleted, isFalse);
++    expect(testManager.state, CastState.idle);
++  });
++
++  test('un refus 429 transitoire réessaie seulement la sonde', () async {
++    var probes = 0;
++    var releases = 0;
++    final testManager = CastManager.forTesting(
++      transportFactory: (_) => first,
++      probe: (url) async {
++        probes++;
++        return StreamProbeResult(originalUrl: url, finalUrl: url,
++          success: probes > 1, errorCode: probes == 1 ? 429 : null);
++      },
++    );
++    addTearDown(() async { await testManager.disconnect(); testManager.dispose(); });
++    await testManager.castTo(_device('first'),
++      streamUrl: 'http://stream.invalid/film.mp4', title: 'Film',
++      releasePhoneStream: () async { releases++; },
++    );
++    expect(releases, 1);
++    expect(probes, 2);
++    expect(first.playing.isCompleted, isTrue);
++  });
++
++  test('une expiration publie une erreur sans arrêt volontaire intermédiaire', () async {
++    final states = <CastState>[];
++    manager.addListener(() { states.add(manager.state); });
++    first.playGate = Completer<void>();
++    final pending = cast('first');
++    await first.playing.future;
++    await expectLater(pending, throwsA(isA<TimeoutException>()));
++    expect(states, isNot(contains(CastState.idle)));
++    expect(states.last, CastState.error);
++    first.playGate!.complete();
++  });
++
+   test('timeout ancien ne stoppe jamais une nouvelle session', () async {
+     first.playGate = Completer<void>();
+     final Future<void> old = cast('first');
