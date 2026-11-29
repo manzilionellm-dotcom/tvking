@@ -1,0 +1,74 @@
+name: 7 MOTION LAB 0.4.14 · 90 minutes sur Android 7.1
+'on':
+  push:
+    branches:
+    - qa/7motion-endurance25-0414-20261129
+    paths:
+    - .github/workflows/7motion-endurance25-exacte.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 145
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        path: stable-device
+        ref: 63af9a863ba763daef69f3a9f499d25917cfe984
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier la paire .14 depuis le build et attendre une image A qui avance
+      shell: bash
+      env:
+        SEVEN_API: '25'
+        SEVEN_SEED_VIDEO: '1'
+        PYTHONUNBUFFERED: '1'
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        GH_TOKEN: ${{ github.token }}
+      run: "set -euo pipefail\npython3 android-app/ci/mobile/verification/lab/paired-inputs.py\
+        \ \"$RUNNER_TEMP/exact\" results\napk=\"$RUNNER_TEMP/exact/after.apk\"\nsource=stable-device/android-app/ci/mobile\n\
+        usb=\"$source/verification\"\ncp -n \"$source/lab/\"*.* \"$usb/lab/\"\nnohup\
+        \ bash -c 'bash \"$1\" \"$2\" \"$2\" soak-clock25; rc=$?; echo \"$rc\" > \"\
+        $RUNNER_TEMP/7m-done\"' _ \"$usb/lab/device.sh\" \"$apk\" > \"$RUNNER_TEMP/7m-log\"\
+        \ 2>&1 < /dev/null &\nfor step in {1..200}; do\n  [[ -f \"$RUNNER_TEMP/7m-done\"\
+        \ ]] && break\n  grep -qs '\"task\": \"soak-start\"' results/media-trials.jsonl\
+        \ && break\n  sleep 3\ndone\nif ! grep -qs '\"task\": \"soak-start\"' results/media-trials.jsonl;\
+        \ then tail -25 \"$RUNNER_TEMP/7m-log\"; exit 1; fi\n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0414-android25-endurance-depart
+        path: results/
+        retention-days: 7
+    - name: Attendre trente minutes mesurées
+      run: "set -eu\nfor i in {1..230}; do\n  [[ -f \"$RUNNER_TEMP/7m-done\" ]] &&\
+        \ break\n  if python3 -c 'from pathlib import Path;import json;rows=Path(\"\
+        results/media-trials.jsonl\").read_text().splitlines();exit(0 if any(json.loads(s).get(\"\
+        elapsed_s\",0)>=1800 for s in rows[-8:] if s.endswith(\"}\")) else 1)'; then\
+        \ break; fi\n  sleep 10\ndone\n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: success()
+      with:
+        name: 7motion-0414-android25-endurance-30min
+        path: results/
+        retention-days: 7
+    - name: Attendre les 90 minutes, les trois coupures et le signal mémoire
+      run: "set -eu\nfor i in {1..620}; do\n  if [[ -f \"$RUNNER_TEMP/7m-done\" ]];\
+        \ then tail -20 \"$RUNNER_TEMP/7m-log\"; exit \"$(cat \"$RUNNER_TEMP/7m-done\"\
+        )\"; fi\n  sleep 9\ndone\nexit 2\n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0414-android25-endurance-final
+        path: results/
+        retention-days: 14
+    if: contains(github.event.head_commit.message, '[endurance25-0414]')
