@@ -1,7 +1,7 @@
 name: 7 MOTION LAB 0.4.11 · REC, Cinéma, replay, Cast et VPN
 'on':
   push:
-    branches: [qa/7motion-mobile-filmcast411-20261129]
+    branches: [qa/7motion-mobile-dlna-film-selection-20261129]
 permissions:
   actions: read
   contents: read

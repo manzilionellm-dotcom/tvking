@@ -115,7 +115,18 @@ def select_and_cast(mark):
     except TimeoutError:
         press(r"^(Refresh|Actualiser)$",6);tile=locate(r"7 MOTION LAB Renderer",20)
     from ui_state import click
-    t=now();click(tile)
+    t=now();tap(tile)
+    emit("physical-receiver-row-touch",bounds=tile.get("bounds"))
+    until=t+14
+    while now()<until and not any(e["event"]=="soap" and e["t"]>=t for e in renderer.events):
+        time.sleep(.2)
+    if not any(e["event"]=="soap" and e["t"]>=t for e in renderer.events):
+        try:
+            same=locate(r"7 MOTION LAB Renderer",1.5)
+        except TimeoutError: same=None
+        if same is not None:
+            click(same)
+            emit("still-visible-receiver-row",method="accessibility",bounds=same.get("bounds"))
     receiver_image(mark,t)
 
 
@@ -151,8 +162,13 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
         adb('shell','/data/local/tmp/seven-seed-video',db,'8')
         uid=adb('shell','stat','-c','%u',db);assert uid.isdigit() and int(uid)>=10000
         adb('shell',f'chown {uid}:{uid} {db}*');launch()
-        group=LocalDiscovery(lab,tmp,'127.0.0.1');emit('ssdp-loopback',**group.start())
-        ad=Ad(lab,tmp,'127.0.0.1');ad.start()
+        # Le récepteur réside sur la passerelle de l'émulateur. Seul le port
+        # de notre mire y est joignable depuis cet UID, comme pour le Direct.
+        uid=network_uid()
+        rule=["OUTPUT","-p","tcp","-d","10.0.2.2","--dport",str(PORT),"-m","owner","--uid-owner",uid,"-j","ACCEPT"]
+        adb("shell","iptables","-I",*rule)
+        group=LocalDiscovery(lab,tmp,'10.0.2.2');emit('ssdp-loopback',**group.start())
+        ad=Ad(lab,tmp,'10.0.2.2');ad.start()
         home();button(r'^(Movies|Films|Cin.ma)$',40);time.sleep(.9)
         poster_node=None;deadline=now()+40
         while poster_node is None and now()<deadline:
@@ -172,10 +188,9 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
         emit('on-phone-film',frames=phone,operation_ms=round((now()-t)*1000),engine=player_at(anchor),source_mp4=any(e.get('format')=='mp4' and e.get('actor')=='phone' for e in renderer.events))
         select_and_cast('A')
         stop_cast()
-        try:fr=optical('A',12)
-        except TimeoutError:
-            click(reveal(r'^Play$|^Lecture$|^Lire$'));fr=optical('A',20)
-        emit('phone-after-stop',content='film',phone_frames=fr)
+        from phone_cast_return import exercise
+        outcome=exercise(apk,renderer,out,"film","A",emit)
+        emit("phone-after-stop",content="film",**outcome)
     except Exception as ex:
         emit('cast-film-incomplete',error=type(ex).__name__,message=str(ex) if isinstance(ex,TimeoutError) else None,ui=curated_state());raise
     finally:
