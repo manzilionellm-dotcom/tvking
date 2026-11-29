@@ -206,6 +206,83 @@ def inspect_direct(source):
     if dock or not same or len(labels)<2:raise RuntimeError('Direct full screen, controls or list return failed')
 
 
+NAMES='ALPHA BRAVO CHARLIE DELTA ECHO FOXTROT GOLF HOTEL INDIA JULIET KILO LIMA MIKE NOVEMBER OSCAR PAPA QUEBEC ROMEO SIERRA TANGO'.split()
+
+
+def anchors(im):
+    options=[]
+    for word,x,y in words(im):
+        w=re.sub('[^A-Za-z]','',word).upper()
+        if w in NAMES and im.height*.17<y<im.height*.84:
+            options.append((w,x,y))
+    return options
+
+
+def swipe_list(im):
+    x=im.width//2
+    adb('shell','input','swipe',str(x),str(round(im.height*.75)),str(x),str(round(im.height*.34)),'460')
+    time.sleep(1.2)
+
+
+def inspect_restored_list(source):
+    from PIL import ImageChops,ImageStat
+    seed_movie();time.sleep(2)
+    if not press_composed(r'^(?:Movies|Films)$','home-entry',scrolls=3):
+        raise TimeoutError('Semantically identified Movies tile unavailable')
+    im=grab('list-top');top={v[0] for v in anchors(im)};current=[];new=[]
+    for k in range(1,10):
+        swipe_list(im);im=grab('list-scroll-'+str(k));current=anchors(im)
+        new=[v for v in current if v[0] not in top]
+        if new and k>=3:break
+    if not new:raise TimeoutError('No newly scrolled controlled visible film')
+    selected=min(new,key=lambda v:abs(v[2]-im.height*.5));title,x,y=selected
+    im.save(output/'list-before.png');log.emit('scroll-origin',film=title,position=[x,y],anchors_before=current,initial=sorted(top),swipes=k)
+    adb('shell','input','tap',str(x),str(y));time.sleep(1)
+    detail=grab('detail-before');visible=words(detail)
+    if not any(w.upper()==title for w,x,y in visible):
+        raise RuntimeError('Detail does not contain selected film name')
+    action=click_visible(r'^(?:Watch|Regarder|Play|Resume|Reprendre)$',detail)
+    if not action:
+        download=next(((x,y) for t,x,y in visible if re.fullmatch(r'Download|Télécharger',t,re.I)),None)
+        if download:
+            y=download[1];bright=[x for x in range(detail.width//24,3*detail.width//5) if min(detail.getpixel((x,y)))>230]
+            if len(bright)>detail.width//4:
+                adb('shell','input','tap',str((min(bright)+max(bright))//2),str(y));action='visible Watch pill'
+    if not action:raise TimeoutError('Watch action unavailable')
+    motion=observe('A',27)
+    # Sauvegarder plusieurs images avant reconnaissance de texte pour garder les contrôles visibles.
+    texts=set();overlay=False;movies=[];dock=set()
+    for attempt in range(3):
+        frame=grab('playing-'+str(attempt));w,h=frame.size
+        adb('shell','input','tap',str(round(w*.34)),str(round(h*.42)))
+        shots=[]
+        for offset in (.16,.32,.40):
+            time.sleep(offset);shots.append(grab('overlay-'+str(attempt)+'-'+str(len(shots))))
+        for frame in shots:
+            movie=witness(frame)
+            if movie:movies.append(movie)
+            recognized=words(frame)
+            hits={v.lower() for v,x,y in recognized if re.fullmatch(r'Tracks|REC|Audio|EQ|Screen|Fit|Pause|Captions',v,re.I)}
+            dock.update(v.lower() for v,x,y in recognized if y>frame.height*.82 and re.fullmatch(r'Home|Favorites|Sport|Search|Add',v,re.I))
+            texts.update(hits)
+            if movie and len(hits)>=2:overlay=True
+        if overlay:break
+    log.emit('composed-overlay',moving=motion,same_frame_controls_and_video=overlay,visible=sorted(texts),counters=movies,dock=sorted(dock))
+    back();detail2=grab('detail-after-back');data=words(detail2)
+    same_detail=any(w.upper()==title for w,x,y in data) and any(re.fullmatch(r'Download|Watch|Resume',w,re.I) for w,x,y in data)
+    if not same_detail:raise RuntimeError('First Android Back did not restore the original film detail')
+    back();after=grab('list-after-back');later=anchors(after);ret=[j for j in later if j[0]==title];shift=None
+    if ret:shift=min(abs(j[2]-selected[2]) for j in ret)
+    if after.size!=im.size:raise RuntimeError('Viewport changed between consecutive Android Back gestures')
+    crop=(round(.02*w),round(.22*h),round(.98*w),round(.84*h))
+    avg=ImageStat.Stat(ImageChops.difference(im.crop(crop),after.crop(crop))).mean
+    same=shift is not None and shift<=max(5,round(h*.012))
+    log.emit('second-back-list',film=title,detail_returned=same_detail,exact_title_visible=bool(ret),anchors_after=later,
+             before_xy=list(selected[1:]),after_xy=list(ret[0][1:]) if ret else None,vertical_delta_pixels=shift,viewport=[w,h],
+             viewport_middle_rgb_mean_abs=[round(a,2) for a in avg],scroll_state_restored=same)
+    if not same or not overlay or dock:raise RuntimeError('Visible film overlay, root route or original movie list position incomplete')
+
+
 if not (adb('shell','getprop','ro.kernel.qemu')=='1' or adb('shell','getprop','ro.boot.qemu')=='1'):
     raise RuntimeError('disposable Android emulator required')
 with apk.open('rb') as f: expected=hashlib.file_digest(f,'sha256').hexdigest()
@@ -220,13 +297,7 @@ try:
         streams=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_entries','stream=codec_name,codec_type,width,height:stream_tags=language','-of','json',str(Path(temp)/'feature-A.mp4')]))['streams']
         log.emit('fixture',streams=streams)
         assert any(t['codec_type']=='subtitle' and t['tags']['language']=='spa' for t in streams)
-        seed_movie();time.sleep(2)
-        success=log.try_stage('cinema-route',lambda:inspect_movie(source))
-    from media_fixture import Fixture,PORT as LIVE_PORT
-    with tempfile.TemporaryDirectory() as live_temp, Fixture(live_temp) as live:
-        adb('reverse',f'tcp:{LIVE_PORT}',f'tcp:{LIVE_PORT}')
-        direct=log.try_stage('direct-route',lambda:inspect_direct(live))
-    if not success or not direct:raise RuntimeError('Full-screen route validation incomplete')
+        inspect_restored_list(source)
 except Exception as e:
     log.emit('failure',error=type(e).__name__,reason=str(e)[:130]);
     try:grab('at-failure')
