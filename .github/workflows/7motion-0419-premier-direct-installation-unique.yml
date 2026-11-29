@@ -75,7 +75,7 @@ jobs:
         test "$expected" = '0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c'
         test "$signer" = '4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b'
         test "$artifact" = 15316074174
-    - name: Mesurer les ouvertures à froid de A sur le catalogue de deux chaînes vérifié
+    - name: Vérifier le base.apk côté Android et mesurer le premier Direct sur les deux chaînes
       env:
         LAB_PACKAGE: com.manzilionellm.tvking.lab
         SEVEN_FIXTURE_SD: '1'
@@ -97,9 +97,14 @@ jobs:
         assert script.count(install)==1
         verify = r'''installed_path=$(adb shell pm path "$LAB_PACKAGE" | tr -d '\r' | sed -n 's/^package://p')
         [[ "$installed_path" == /data/app/*/base.apk && "$installed_path" != *$'\n'* ]]
-        adb exec-out cat "$installed_path" | sha256sum > "$out/first-installed.sha256"
-        read -r digest _ < "$out/first-installed.sha256"
-        test "$digest" = "$SEVEN_HLS_APK"'''
+        expected_size=$(stat -c %s "$base")
+        test "$(adb shell stat -c %s "$installed_path" | tr -d '\r')" = "$expected_size"
+        guest_digest=$(timeout 120 adb shell toybox sha256sum "$installed_path" | awk '{print $1}')
+        echo "$guest_digest  base.apk" > "$out/device-installed.sha256"
+        test "$guest_digest" = "$SEVEN_HLS_APK"
+        # Cross-check with the same verified path independently retrieved via ADB.
+        PYTHONPATH="$lab" python3 -c 'import os,sys; from installed_apk import installed_digest; print(installed_digest(os.environ["LAB_PACKAGE"],os.environ["SEVEN_HLS_APK"],int(sys.argv[1])))' "$expected_size" > "$out/first-installed.sha256"
+        test "$(cat "$out/first-installed.sha256")" = "$SEVEN_HLS_APK" '''
         p.write_text(script.replace(install,install+"\n"+verify))
         PY
         cp "navigation-ocr/$path/visible_channel.py" "$path/"

@@ -50,7 +50,7 @@ s=s[:start]+'''    global start_index,trial_frames
             counts=safe_observation(read_counts,'')
             if counts=='2,2':break
         if counts!='2,2':raise RuntimeError("Could not prepare a two-channel catalogue before any gesture")
-    digest=installed_digest(PACKAGE)
+    digest=installed_digest(PACKAGE,os.environ['SEVEN_HLS_APK'],apk.stat().st_size)
     if digest!=os.environ['SEVEN_HLS_APK']:raise RuntimeError("Wrong installed app file")
     emit("single-apk",installed=digest,rows=counts)
     calibration=calibrate_source(fixture.root)
@@ -112,4 +112,5 @@ once("            missed_open |= not observation['ok']","            measured+=1
 once('        if attempt >= 3 and missed_open:','        if measured >= 3 and missed_open:')
 once('self-authored 1080p16 HLS','self-authored 360p16 HLS')
 once('    adb("install","-r",str(apk),timeout=120); isolate_app()','    isolate_app()')
+once('    installed_sha=installed_digest(PACKAGE)\n','    installed_sha=installed_digest(PACKAGE,os.environ[\'SEVEN_HLS_APK\'],apk.stat().st_size)\n')
 p.write_text(s)
