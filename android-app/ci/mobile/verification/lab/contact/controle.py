@@ -21,18 +21,18 @@ def nodes():
 def wait_value(read,seconds):
     stop=time.monotonic()+seconds
     while time.monotonic()<stop:
-        v=read()
+        try:v=read()
+        except (TimeoutError,subprocess.SubprocessError,OSError,ValueError):v=None
         if v is not None:return v
         time.sleep(.35)
     return None
 def ordinary(pattern):
     return next((n for n in nodes() if n.get('package')==PACKAGE and pattern.search(label(n))),None)
 def clipboard_stage(mode,expected=None):
-    cmd('shell','am','force-stop','seven.motion.labcontact')
-    args=['shell','am','start','-n',helper,'--es','mode',mode]
+    args=['shell','am','start','-f','0x10008000','-n',helper,'--es','mode',mode]
     if expected:args.extend(['--es','expected',expected])
     cmd(*args)
-    statuses={'FIXTURE-READY','EXACT-MATCH','CLIPBOARD-EMPTY','DIFFERENT','CHECK-UNAVAILABLE'}
+    statuses={'FIXTURE-READY','EXACT-MATCH','CLIPBOARD-EMPTY','SENTINEL-UNCHANGED','OTHER-VALID-CODE','OTHER-FORMAT','CHECK-UNAVAILABLE'}
     def status_read():
         found=next((n.get('text') for n in nodes() if n.get('package')=='seven.motion.labcontact' and n.get('text') in statuses),None)
         if found:return found
@@ -93,6 +93,8 @@ def actual_screen():
     raw=subprocess.check_output(['adb','exec-out','screencap','-p'],timeout=12)
     with Image.open(io.BytesIO(raw)) as im:return im.size
 def visible_home():
+    ns=nodes()
+    known={match.group() for n in ns if n.get('package')==PACKAGE for match in CODE.finditer(label(n))}
     found=home_code()
     if found is not None:return found
     # No screenshots, accessibility XML, code, digest of the code or raw clipboard are logged.
@@ -101,31 +103,64 @@ def visible_home():
         m=CODE.search(word)
         if m:
             w,h=logical_dims(size)
-            return ('texte rendu sur le bouton Copier',m.group().upper(),(round(w*x),round(h*y)))
+            return ('texte sémantique et bouton localisé en pixels' if len(known)==1 else 'texte rendu sur le bouton Copier',
+                    next(iter(known)) if len(known)==1 else m.group().upper(),(round(w*x),round(h*y)))
+    return None
+def app_front():
+    rs=cmd('shell','dumpsys','activity','activities')
+    return any(PACKAGE+'/' in line for line in rs.splitlines() if 'mResumedActivity' in line or 'topResumedActivity' in line or 'ResumedActivity:' in line)
+def start_clean():
+    cmd('shell','am','force-stop',PACKAGE);launch()
+    wait_value(lambda:True if app_front() else None,16)
+def scroll_viewport(direction):
+    if not app_front():return
+    sw,sh=logical_dims(actual_screen())
+    # The empty landing page is a vertical SingleChildScrollView in the shipped app.
+    args=[round(sw*.51),round(sh*(.78 if direction=='next' else .34)),round(sw*.51),round(sh*(.34 if direction=='next' else .78)),340]
+    cmd('shell','input','swipe',*map(str,args))
+def find_with_scroll(read):
+    for idx in range(4):
+        found=wait_value(read,7 if idx==0 else 4)
+        if found is not None:return found
+        if idx<3:scroll_viewport(('next','previous','next')[idx])
     return None
 def go_home():
-    launch()
-    return wait_value(visible_home,40)
+    start_clean()
+    return find_with_scroll(visible_home)
+def exact_ui_text():
+    ns=nodes()
+    known={m.group() for n in ns if n.get('package')==PACKAGE for m in CODE.finditer(label(n))}
+    return next(iter(known)) if len(known)==1 else None
 def check_copy(rot):
     cmd('shell','settings','put','system','accelerometer_rotation','0')
     cmd('shell','settings','put','system','user_rotation',str(rot))
     if clipboard_stage('reset')!='FIXTURE-READY':
         save('copie',rotation=rot,etat='initialisation du témoin manquante');return
+    # A round trip through the real app with no Copy action isolates clipboard observer faults.
+    start_clean()
+    neutral_hash=hashlib.sha256(b'seven-motion-fixture-empty').hexdigest()
+    calibration=clipboard_stage('calibration',neutral_hash)
+    save('temoin',rotation=rot,calibration=calibration)
+    if calibration!='EXACT-MATCH':
+        save('copie',rotation=rot,etat='collage du témoin non confirmé');return
     found=go_home()
     if found is None:
         save('copie',rotation=rot,etat='code non atteint');return
     before=actual_screen()
     correct_orientation=(before[0]>before[1])==bool(rot)
     kind,code,control=found
+    semantic=exact_ui_text()
+    if semantic is not None:code=semantic
+    proof='libellé Android de l’écran' if semantic is not None or 'Android' in kind or 'parent' in kind or 'sémantique' in kind else 'OCR du code visible'
     if isinstance(control,tuple):cmd('shell','input','tap',str(control[0]),str(control[1]))
     else:tap(control)
     time.sleep(.65)
     check=clipboard_stage('compare',hashlib.sha256(code.encode()).hexdigest())
     save('copie',rotation=rot,orientation_observee='paysage' if before[0]>before[1] else 'portrait',
          orientation_conforme=correct_orientation,format_valide=True,commande_touchee=True,mode_cible=kind,
-         comparaison=check,caracteres=len(code),egalite=check=='EXACT-MATCH')
+         comparaison=check,comparateur='collage Android dans une zone locale masquée',lecture_attendue=proof,caracteres=len(code),egalite=check=='EXACT-MATCH')
 def support():
-    if go_home() is None:return save('assistance',etat='accueil non atteint')
+    start_clean()
     rx=re.compile(r'(?im)^\s*(Support|Assistance)\s*$')
     def action():
         n=clickable(nodes(),rx)
@@ -136,7 +171,7 @@ def support():
                 w,h=logical_dims(size)
                 return 'libellé rendu', (round(w*x),round(h*y))
         return None
-    found=wait_value(action,24)
+    found=find_with_scroll(action)
     if not found:return save('assistance',etat='vrai bouton Assistance non localisé')
     mode,target=found
     if isinstance(target,tuple):cmd('shell','input','tap',str(target[0]),str(target[1]))
@@ -149,9 +184,15 @@ def support():
         return True if re.search('instant messag|message instantan',txt) and re.search('phone call|appel téléphon',txt) else None
     ok=wait_value(choices,26)
     duration=round(time.monotonic()-start,3)
-    if ok:cmd('shell','input','keyevent','KEYCODE_BACK')
-    home=wait_value(visible_home,15) if ok else None
-    save('assistance',libelle_touche=True,mode_cible=mode,choix_message_et_appel=bool(ok),delai_s=duration,retour_accueil=home is not None)
+    buttons=[]
+    if ok:
+        ns=nodes()
+        for name,pattern in [('message',r'instant messag|message instantan'),('appel',r'phone call|appel téléphon')]:
+            node=clickable(ns,re.compile(pattern,re.I))
+            if node is not None:buttons.append(name)
+        cmd('shell','input','keyevent','KEYCODE_BACK')
+    home=wait_value(lambda:action() if not choices() else None,16) if ok else None
+    save('assistance',libelle_touche=True,mode_cible=mode,choix_message_et_appel=bool(ok),options_semantiques_cliquables=buttons,delai_s=duration,retour_accueil=home is not None)
 assert cmd('shell','getprop','ro.kernel.qemu')=='1'
 actual=installed_digest(PACKAGE)
 assert actual=='bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c'
