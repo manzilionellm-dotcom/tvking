@@ -23,7 +23,9 @@ import '../../panel_board/data/panel_board_flags.dart';
 import '../../time_picks/data/time_pick_flag.dart';
 import '../../player/data/clear_voice_flag.dart';
 import '../../player/data/image_prefs.dart';
+import '../../player/data/playback_network_settings.dart';
 import '../../player/domain/image_engine.dart';
+import '../../player/presentation/playback_network_screen.dart';
 import '../../subtitles/data/subtitle_flag.dart';
 import '../../tv/core/tv_dimens.dart';
 import '../../tv/core/tv_focusable.dart';
@@ -61,6 +63,11 @@ class _TvExtrasScreenState extends State<TvExtrasScreen> {
     ImagePrefs.load().then((_) {
       if (mounted) setState(() {});
     });
+    if (PlaybackNetworkSettings.isSupported) {
+      PlaybackNetworkSettings.instance.load().then((_) {
+        if (mounted) setState(() {});
+      });
+    }
     followedFlag.load().then((_) {
       if (mounted) setState(() {});
     });
@@ -158,6 +165,13 @@ class _TvExtrasScreenState extends State<TvExtrasScreen> {
     final int next = nextLead(_lead);
     await FollowedLead.set(next);
     if (mounted) setState(() => _lead = FollowedLead.value);
+  }
+
+  Future<void> _openPlaybackNetwork() async {
+    await Navigator.of(context).push<void>(MaterialPageRoute<void>(
+      builder: (_) => const PlaybackNetworkScreen(),
+    ));
+    if (mounted) setState(() {});
   }
 
   @override
@@ -294,6 +308,19 @@ class _TvExtrasScreenState extends State<TvExtrasScreen> {
                 ? context.l10n.tvHdrCompatOn
                 : context.l10n.tvHdrCompatOff,
             onSelect: _toggleHdrCompat,
+          ),
+        if (PlaybackNetworkSettings.isSupported)
+          ExtrasRow(
+            title: playbackNetworkText(context, 'title'),
+            subtitle: playbackNetworkText(
+              context,
+              PlaybackNetworkSettings.instance.loadError
+                  ? 'unreadable'
+                  : PlaybackNetworkSettings.instance.config.enabled
+                      ? 'on'
+                      : 'off',
+            ),
+            onSelect: _openPlaybackNetwork,
           ),
       ],
     );

@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import com.manzilionellm.native_video_player.ai.AiPictureEngine
 import com.manzilionellm.native_video_player.logic.AiPreflightGate
+import com.manzilionellm.native_video_player.network.PlaybackNetworkChannel
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.renderer.FlutterRenderer
 import io.flutter.embedding.engine.renderer.FlutterUiDisplayListener
@@ -19,9 +20,12 @@ class NativeVideoPlayerPlugin : FlutterPlugin {
     private var startupRenderer: FlutterRenderer? = null
     private var startupListener: FlutterUiDisplayListener? = null
     private var startupUi: AiPreflightGate.UiRegistration? = null
+    private var playbackNetwork: PlaybackNetworkChannel? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         stopObservingFirstFrame()
+        playbackNetwork?.close()
+        playbackNetwork = PlaybackNetworkChannel(binding.applicationContext, binding.binaryMessenger)
         binding
             .platformViewRegistry
             .registerViewFactory(
@@ -55,6 +59,8 @@ class NativeVideoPlayerPlugin : FlutterPlugin {
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         stopObservingFirstFrame()
+        playbackNetwork?.close()
+        playbackNetwork = null
         // Les vues gardent leur propre cycle de vie et leurs baux de lecture.
     }
 

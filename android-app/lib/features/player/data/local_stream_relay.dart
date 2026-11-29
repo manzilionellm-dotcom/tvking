@@ -54,6 +54,8 @@ import 'package:flutter/foundation.dart';
 import '../../../core/observability/structured_logger.dart';
 import 'player_settings.dart';
 import 'hls_segment_reader.dart';
+import 'playback_network_settings.dart';
+import 'playback_proxy_client.dart';
 
 /// Nombre d'échecs de reconnexion CONSÉCUTIFS tolérés avant d'abandonner
 /// l'upstream. Tant qu'une reconnexion réussit, le compteur repart à 0,
@@ -270,7 +272,12 @@ class LocalStreamRelay {
 
   _RelaySession _ensureSession(String realUrl) {
     return _sessions.putIfAbsent(
-        realUrl, () => _RelaySession(realUrl: realUrl));
+      realUrl,
+      () => _RelaySession(
+        realUrl: realUrl,
+        httpProxy: PlaybackNetworkSettings.instance.proxyForUrl(realUrl),
+      ),
+    );
   }
 
   /// Ouvre la connexion upstream de la session si elle n'est pas déjà
@@ -315,6 +322,9 @@ class LocalStreamRelay {
         // vrai flux QU'AUX signatures de lecteurs connus (sinon ils servent
         // une pub/placeholder). Modifiable dans Réglages → Lecteur.
         ..userAgent = PlayerSettings.instance.userAgent;
+      // Même route pour la lecture et REC, puis pour les segments HLS et
+      // les reconnexions de cette session. Le lecteur reste sur 127.0.0.1.
+      configurePlaybackProxy(session.client!, session.httpProxy);
 
       final HttpClientRequest cReq =
           await session.client!.getUrl(Uri.parse(url));
@@ -570,8 +580,12 @@ class _PlayerConsumer {
 
 /// État d'une chaîne tirée une seule fois et distribuée.
 class _RelaySession {
-  _RelaySession({required this.realUrl});
+  _RelaySession({required this.realUrl, Map<String, Object?>? httpProxy})
+      : httpProxy = httpProxy == null
+            ? null
+            : Map<String, Object?>.unmodifiable(httpProxy);
   final String realUrl;
+  final Map<String, Object?>? httpProxy;
 
   HttpClient? client;
   StreamSubscription<List<int>>? sub;
