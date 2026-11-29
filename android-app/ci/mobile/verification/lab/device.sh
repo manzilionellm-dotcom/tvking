@@ -22,6 +22,7 @@ mkdir -p "$ANDROID_AVD_HOME"
 sudo setfacl -m "u:$(id -un):rw" /dev/kvm
 image="system-images;android-35;google_apis;x86_64"
 if [[ "${SEVEN_API:-35}" == 25 ]]; then image='system-images;android-25;google_apis;x86_64'; fi
+if [[ "${SEVEN_API:-35}" == 28 ]]; then image='system-images;android-28;google_apis;x86_64'; fi
 package_dir=${image//;/\/}
 if [[ ! -x "$ANDROID_HOME/emulator/emulator" || ! -f "$ANDROID_HOME/$package_dir/system.img" ]]; then
   sdkmanager emulator "$image" >/dev/null
@@ -47,6 +48,8 @@ for attempt in {1..8}; do
   sleep 2
 done
 [[ "$(adb shell id -u | tr -d '\r')" == 0 ]]
+actual_api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+[[ "$actual_api" == "${SEVEN_API:-35}" ]] || { echo "Android API $actual_api mismatch"; exit 1; }
 adb shell svc power stayon true
 adb shell settings put secure immersive_mode_confirmations confirmed
 adb shell input keyevent 224
