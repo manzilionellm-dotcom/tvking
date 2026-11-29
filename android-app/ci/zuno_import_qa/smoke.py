@@ -2,6 +2,7 @@
 import hashlib
 import http.server
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -14,6 +15,8 @@ from urllib.parse import urlparse
 
 PKG = 'com.sevenmotion.tv.seven_tv.lab.imports'
 SENDER = 'test.zuno.sender/.Sender'
+PLAYLIST_PATH = '/get.php?username=qa&password=p%2Bs&type=m3u_plus&output=ts&token=Q%2F007'
+CLIPBOARD_URL = 'https://127.0.0.1:18793' + PLAYLIST_PATH
 out = Path(sys.argv[1])
 events = []
 
@@ -21,11 +24,15 @@ def adb(*args, timeout=20):
     return subprocess.check_output(['adb', *args], timeout=timeout).decode().strip()
 
 class Fixture(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        # Les vérifications ci-dessous ne publient pas de paramètres d'URL.
+        pass
+
     def do_GET(self):
-        if urlparse(self.path).path != '/fixture.m3u':
+        events.append(self.path)
+        if self.path != PLAYLIST_PATH:
             self.send_error(404)
             return
-        events.append(self.path)
         data = b'#EXTM3U\n#EXTINF:-1 group-title="QA",Fixture Zuno\nhttp://127.0.0.1:18793/stream.ts\n'
         self.send_response(200)
         self.send_header('Content-Type','application/x-mpegURL')
@@ -121,9 +128,10 @@ def has_imported_channel():
 
 def confirm_import():
     end = time.monotonic() + 45
-    while not events and time.monotonic() < end:
+    while PLAYLIST_PATH not in events and time.monotonic() < end:
         time.sleep(.25)
-    assert events, 'Aucune requête HTTP après Coller'
+    assert PLAYLIST_PATH in events, 'URL HTTP absente ou paramètres modifiés'
+    assert not any(urlparse(p).path == '/player_api.php' for p in events), 'Appel Xtream inattendu'
     print('Un appui sur le bandeau a lancé la requête HTTP.', flush=True)
     # Le marquage affiché peut être le guide, la liste ou le titre du lecteur.
     for _ in range(2):
@@ -148,7 +156,7 @@ def confirm_import():
 
 def paste():
     adb('shell', 'am', 'start', '-W', '-n', SENDER, '--es', 'm3u',
-        'https://127.0.0.1:18793/fixture.m3u')
+        shlex.quote(CLIPBOARD_URL))
     deadline = time.monotonic() + 100
     while time.monotonic() < deadline:
         root = screen()
@@ -160,6 +168,8 @@ def paste():
             x1, y1, x2, y2 = bounds
             adb('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
             confirm_import()
+            assert events.count(PLAYLIST_PATH) == 1, 'Nombre de téléchargements M3U inattendu'
+            assert not any(urlparse(p).path == '/player_api.php' for p in events), 'Appel Xtream inattendu'
             return
         time.sleep(.5)
     raise AssertionError('Bandeau presse-papiers et son bouton Coller introuvables')

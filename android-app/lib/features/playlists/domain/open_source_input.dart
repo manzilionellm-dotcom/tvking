@@ -174,7 +174,12 @@ abstract final class OpenSourceInput {
       final Uri uri = Uri.parse(address);
       if (uri.host.isEmpty || uri.port < 1 || uri.port > 65535) return null;
       final String last = uri.pathSegments.lastOrNull?.toLowerCase() ?? '';
-      if (last.endsWith('.m3u') || last.endsWith('.m3u8')) {
+      final String? type = uri.queryParameters['type']?.toLowerCase();
+      // Avec un type M3U explicite, get.php est déjà le document demandé.
+      // Conserver l'adresse complète, même lorsque l'accès à player_api.php
+      // est fermé ou qu'un jeton remplace le couple nom/mot de passe.
+      if (last.endsWith('.m3u') || last.endsWith('.m3u8') ||
+          (last != 'player_api.php' && (type == 'm3u' || type == 'm3u_plus'))) {
         return OpenSourceDraft.m3u(address);
       }
       if (last == 'get.php' || last == 'player_api.php') {
@@ -186,10 +191,6 @@ abstract final class OpenSourceInput {
           username: account.username!,
           password: account.password!,
         );
-      }
-      final String? type = uri.queryParameters['type']?.toLowerCase();
-      if (type == 'm3u' || type == 'm3u_plus') {
-        return OpenSourceDraft.m3u(address);
       }
     } on FormatException {
       // Un port ou un échappement invalide n'est pas une proposition.
