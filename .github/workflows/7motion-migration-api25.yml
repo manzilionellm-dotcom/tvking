@@ -1,0 +1,69 @@
+name: 7 MOTION LAB · mises à jour API25 et présence du processus
+'on':
+  push:
+    branches:
+    - qa/7motion-migration-api25-fiable-20261129
+    paths:
+    - .github/workflows/7motion-migration-api25.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  capture:
+    if: contains(github.event.head_commit.message, '[mesurer-migrations]')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - pair: '13'
+        - pair: '14'
+    name: Android 7.1 · mise à jour peuplée vers .${{ matrix.pair }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    env:
+      SEVEN_API: '25'
+      SEVEN_LAB_PAIR: '1'
+      SEVEN_SEED_VIDEO: '0'
+      SEVEN_SOURCE_RESOLUTION: 360p
+      SUITE: pair-upgrade-ab
+      PAIR: ${{ matrix.pair }}
+      LAB_PACKAGE: com.manzilionellm.tvking.lab
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Migrer en conservant l’identité Android et vérifier les données après
+        chaque groupe
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: 'set -euo pipefail
+
+        lab=android-app/ci/mobile/verification/lab
+
+        if [[ "$PAIR" == 13 ]]; then cp "$lab/anr-thirteen.json" "$lab/paired-run.json";
+        fi
+
+        python3 "$lab/paired-inputs.py" "$RUNNER_TEMP/exact" results
+
+        cp -n android-app/ci/mobile/lab/*.* "$lab/"
+
+        bash "$lab/device.sh" "$RUNNER_TEMP/exact/before.apk" "$RUNNER_TEMP/exact/after.apk"
+        "$SUITE"
+
+        '
+    - name: Contrôler les 60 gestes et la persistance à chaque point
+      if: always()
+      run: python3 android-app/ci/mobile/verification/lab/paired-report.py pair-upgrade-ab
+        results
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-${{ matrix.pair == '14' && '0414-' || '' }}paire-migration-api25-pair-upgrade-ab-360p
+        path: results/
+        if-no-files-found: error
+        retention-days: 21

@@ -284,11 +284,36 @@ def home_clean(package,component,action,observation,*,bring=False,seconds=17):
 
 
 def install(path,package,*,fresh):
+    if package!=LAB or adb('shell','getprop','ro.kernel.qemu')!='1':
+        raise ValueError('Only an emulated 7 MOTION LAB supports this migration test')
     labui.PACKAGE=package
-    if fresh:
-        subprocess.run(['adb','uninstall',package],capture_output=True,timeout=35)
-    result=adb('install','-r',str(path),timeout=150)
-    if 'Success' not in result: raise RuntimeError('ADB installation failed')
+    with path.open('rb') as content:digest=hashlib.file_digest(content,'sha256').hexdigest()
+    def installed():
+        return bool(adb('shell','pm','path',package,timeout=35).strip())
+    if fresh and installed():
+        response=adb('uninstall',package,timeout=90)
+        if 'Success' not in response or installed():raise RuntimeError('A fresh reference requires removal of the existing LAB')
+    target='/data/local/tmp/7motion-migration-'+digest[:16]+'.apk'
+    try:
+        try:
+            result=adb('install','-r',str(path),timeout=175)
+            if 'Success' not in result:raise RuntimeError('No Package Manager acknowledgement')
+        except (*TRANSIENT,RuntimeError):
+            # Some API 25 host install streams time out before any package is registered.
+            # A committed installation is authenticated below; otherwise use Android's local package manager.
+            matching=False
+            if installed():
+                try:matching=installed_digest(package)==digest
+                except (RuntimeError,*TRANSIENT):pass
+            if not matching:
+                adb('wait-for-device',timeout=45)
+                adb('push',str(path),target,timeout=210)
+                exact=adb('shell','toybox','sha256sum',target,timeout=150).split()
+                if not exact or exact[0]!=digest:raise ValueError('Transferred file digest is different')
+                result=adb('shell','pm','install','-r',target,timeout=210)
+                if 'Success' not in result:raise RuntimeError('No local Package Manager acknowledgement')
+    finally:
+        subprocess.run(['adb','shell','rm','-f',target],capture_output=True,timeout=14)
     labui.isolate_app()
     for command in (['clear-permission-flags',package,'android.permission.POST_NOTIFICATIONS','user-set','user-fixed'],
                     ['grant',package,'android.permission.POST_NOTIFICATIONS']):
