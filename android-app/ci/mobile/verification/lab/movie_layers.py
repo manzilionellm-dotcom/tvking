@@ -13,6 +13,7 @@ from xml.etree import ElementTree as ET
 from pathlib import Path
 
 from PIL import Image, ImageOps
+from input_space import logical_image
 from cinema_source import BASE, PORT, CinemaSource
 from extended_ui import Log, dismiss_calibration, find, home, observe, snapshot
 from installed_apk import installed_digest
@@ -30,7 +31,7 @@ clock=EmulatorDisplay(lambda task,**values:log.emit(task,**values))
 def grab(name):
     for i in range(4):
         try:
-            image=clock.sample();image.save(output/(name+'.png'));return image
+            image=clock.sample();image.save(output/(name+'.png'));return logical_image(image)
         except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as ex:
             log.emit('retry-screen',operation=name,attempt=i+1,error=type(ex).__name__)
             if i==3:raise
@@ -201,6 +202,19 @@ def enter_movies():
         if any(re.fullmatch(r'Downloaded|Downloaded movies|Series|Séries|Téléchargés',value,re.I) for value in labels) and any(re.fullmatch(r'Movies|Films',value,re.I) for value in labels):
             log.emit('catalog-visible',touches=touches)
             return
+        # Some Flutter builds group the entire tab bar in one semantics node.
+        # Read the printed home chip itself, keeping the physical input geometry.
+        w,h=image.size
+        tile=(round(.18*w),round(.20*h),round(.39*w),round(.275*h))
+        found=[(x+tile[0],y+tile[1]) for value,x,y in words(image.crop(tile),7)
+               if re.fullmatch(r'Movies|Films',value,re.I)]
+        if touches<3 and len(found)==1:
+            x,y=found[0]
+            adb('shell','input','tap',str(x),str(y))
+            touches+=1
+            log.emit('catalog-tap',control='Movies/Films',method='recognized visible word',point=[x,y],logical_size=[w,h])
+            time.sleep(2)
+            continue
         for node in nodes:
             if not re.fullmatch(r'Movies|Films',label(node).strip(),re.I):
                 continue
