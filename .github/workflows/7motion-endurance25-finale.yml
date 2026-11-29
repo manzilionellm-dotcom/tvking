@@ -1,0 +1,79 @@
+name: 7 MOTION LAB · Android 7.1 · 90 minutes du fichier livré
+'on':
+  push:
+    branches: [qa/7motion-api25-stable-0413-20261129]
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 145
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Télécharger le lien livré, installer et attendre la première image mobile
+        shell: bash
+        env:
+          SEVEN_API: '25'
+          SEVEN_SEED_VIDEO: '1'
+          PYTHONUNBUFFERED: '1'
+          LAB_PACKAGE: com.manzilionellm.tvking.lab
+        run: |
+          set -euo pipefail
+          url=https://github.com/manzilionellm-dotcom/tvking/releases/download/7motion-mobile-lab-46234028448-1/7MOTION-LAB.apk
+          digest=019b5cfd81c5a0298613631c90e7292cbd5e199e7176ae5f28db6e338501fe1d
+          mkdir -p results
+          apk="$RUNNER_TEMP/delivered.apk"
+          curl --fail --location --silent --show-error --retry 5 --retry-all-errors "$url" -o "$apk"
+          echo "$digest  $apk" | sha256sum -c
+          echo "$url" > results/release-url.txt
+          echo "$digest  7MOTION-LAB.apk" > results/download.sha256
+          usb=android-app/ci/mobile/verification
+          cp -n android-app/ci/mobile/lab/*.* "$usb/lab/"
+          nohup bash -c 'bash "$1" "$2" "$2" soak-clock25; rc=$?; echo "$rc" > "$RUNNER_TEMP/7m-done"' _ "$usb/lab/device.sh" "$apk" > "$RUNNER_TEMP/7m-log" 2>&1 < /dev/null &
+          for step in {1..200}; do
+            [[ -f "$RUNNER_TEMP/7m-done" ]] && break
+            grep -qs '"task": "soak-start"' results/media-trials.jsonl && break
+            sleep 3
+          done
+          if ! grep -qs '"task": "soak-start"' results/media-trials.jsonl; then tail -25 "$RUNNER_TEMP/7m-log"; exit 1; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-final0413-soak25-open
+          path: results/
+          retention-days: 7
+      - name: Attendre trente minutes mesurées
+        run: |
+          set -eu
+          for i in {1..230}; do
+            [[ -f "$RUNNER_TEMP/7m-done" ]] && break
+            if python3 -c 'from pathlib import Path;import json;rows=Path("results/media-trials.jsonl").read_text().splitlines();exit(0 if any(json.loads(s).get("elapsed_s",0)>=1800 for s in rows[-8:] if s.endswith("}")) else 1)'; then break; fi
+            sleep 10
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: success()
+        with:
+          name: 7motion-final0413-soak25-30min
+          path: results/
+          retention-days: 7
+      - name: Attendre les 90 minutes, les trois coupures et le signal mémoire
+        run: |
+          set -eu
+          for i in {1..620}; do
+            if [[ -f "$RUNNER_TEMP/7m-done" ]]; then tail -20 "$RUNNER_TEMP/7m-log"; exit "$(cat "$RUNNER_TEMP/7m-done")"; fi
+            sleep 9
+          done
+          exit 2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-final0413-soak25-complete
+          path: results/
+          retention-days: 14

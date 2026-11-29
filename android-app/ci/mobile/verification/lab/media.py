@@ -535,7 +535,7 @@ with tempfile.TemporaryDirectory() as tmp:
     source_dir=Path(tmp)
     # Ce banc API 25 a déjà installé le candidat exact dans device.sh.
     # Le contrôle de contenu immédiatement ci-dessous reste obligatoire.
-    if not (sys.argv[3] == "decoder-gap" and os.environ.get("SEVEN_API") == "25"):
+    if not (sys.argv[3] in ("decoder-gap", "soak-clock25") and os.environ.get("SEVEN_API") == "25"):
         adb("install", "-r", str(apk), timeout=180)
     isolate_app()
 
@@ -553,6 +553,10 @@ with tempfile.TemporaryDirectory() as tmp:
         emit("digital-audio-witness",**sound.status())
         fixture.tag_playback=False
         emit("fixture-reference",programmes=fixture_reference(source_dir),hls_segment_seconds=1)
+        if sys.argv[3]=="soak-clock25":
+            from stable_clock import run
+            if not run_task('90min plus controlled outages',lambda:run(open_for_input,optical,screenshot,independent,fixture,sound,emit,out)):sys.exit(1)
+            sys.exit(0)
         if sys.argv[3]=="decoder-gap":
             from legacy_trials import run
             if not run_task("decoder-gap",lambda:run(open_for_input,screenshot,fixture,sound,emit)):sys.exit(1)

@@ -99,10 +99,22 @@ def isolate_app():
                 "-j", "REJECT"]
         # Le service Android et ADB restent connectés, le téléphone LAB accède
         # uniquement au serveur contrôlé du banc via adb reverse.
-        test = subprocess.run(["adb", "shell", tool, "-C", *rule], capture_output=True)
-        if test.returncode:
-            adb("shell", tool, "-I", *rule)
-        adb("shell", tool, "-C", *rule)
+        for attempt in range(4):
+            test = subprocess.run(['adb','shell',tool,'-C',*rule],capture_output=True,timeout=16)
+            if test.returncode == 0:break
+            subprocess.run(['adb','shell',tool,'-I',*rule],capture_output=True,timeout=16)
+            time.sleep(.6)
+        if subprocess.run(['adb','shell',tool,'-C',*rule],capture_output=True,timeout=20).returncode:
+            # Android 7 emulator images can lack a working ip6tables owner rule.
+            # Keep access through ADB reverse only, checking both radios' routes.
+            adb('shell','settings','put','global','airplane_mode_on','1')
+            adb('shell','am','broadcast','-a','android.intent.action.AIRPLANE_MODE','--ez','state','true')
+            adb('shell','svc','wifi','disable');adb('shell','svc','data','disable')
+            for _ in range(8):
+                time.sleep(.6)
+                routes=adb('shell','ip','route','show','table','all')+'\n'+adb('shell','ip','-6','route','show','table','all')
+                if not re.search(r'^default(?: via| dev)',routes,re.M):return
+            raise RuntimeError('emulator external routes remained active')
 
 
 def safe_screen():
