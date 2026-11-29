@@ -289,7 +289,7 @@ def install(path,package,*,fresh):
     labui.PACKAGE=package
     with path.open('rb') as content:digest=hashlib.file_digest(content,'sha256').hexdigest()
     def installed():
-        return bool(adb('shell','pm','path',package,timeout=35).strip())
+        return ('package:'+package) in adb('shell','pm','list','packages',package,timeout=35).splitlines()
     if fresh and installed():
         response=adb('uninstall',package,timeout=90)
         if 'Success' not in response or installed():raise RuntimeError('A fresh reference requires removal of the existing LAB')

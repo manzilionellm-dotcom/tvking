@@ -56,7 +56,7 @@ jobs:
         "$SUITE"
 
         '
-    - name: Contrôler les 60 gestes et la persistance à chaque point
+    - name: Contrôler les 60 gestes, le registre exact des paquets et la persistance
       if: always()
       run: python3 android-app/ci/mobile/verification/lab/paired-report.py pair-upgrade-ab
         results
