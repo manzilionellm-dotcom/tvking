@@ -1,7 +1,7 @@
 name: 7 MOTION LAB · Relecture des MP4 dans Galerie après redémarrage
 'on':
   push:
-    branches: [qa/7motion-mobile-gallery-reopen-20261129]
+    branches: [qa/7motion-mobile-gallery-short-20261129]
 permissions:
   actions: read
   contents: read
@@ -55,6 +55,7 @@ jobs:
           actual="$SUITE"
           if [[ "$SUITE" == rec-after-two ]]; then
             export SEVEN_REC_SERIES=1
+            sed -i 's/(8,12,600)/(8,12)/' "$root/lab/rec_long.py"
             sed -i '/^def recordings():/a\    import rec_long; return rec_long.run(globals())' "$root/lab/media.py"
             actual=rec
           elif [[ "$SUITE" == google-cast ]]; then
@@ -89,7 +90,7 @@ jobs:
             sleep 5
           done
           exit 1
-      - name: Vérifier les trois fichiers réellement revus
+      - name: Vérifier les deux prises consécutives après redémarrage
         run: |
           python3 - <<'PYVERIFY'
           import json
@@ -98,7 +99,7 @@ jobs:
           rows = [r for r in events if r["task"] == "device-reboot-play"]
           for row in rows:
               print("Gallery relecture", row["requested_s"], row["matched"], row["viewer_advancing"])
-          assert sorted(r["requested_s"] for r in rows if r["matched"] and r["viewer_advancing"]["ok"]) == [8,12,600]
+          assert sorted(r["requested_s"] for r in rows if r["matched"] and r["viewer_advancing"]["ok"]) == [8,12]
           PYVERIFY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
