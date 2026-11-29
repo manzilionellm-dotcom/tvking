@@ -94,6 +94,10 @@ public final class UiSnapshot extends Instrumentation {
             same=value(n.getText()).equals(request.getString("label")) || value(n.getContentDescription()).equals(request.getString("label"));
         if(same && request.optString("label").length()==0)
             same=b.contains(request.getInt("x"),request.getInt("y"));
+        if (same && op.equals("click_exact")) {
+            Rect wanted = new Rect(request.getInt("left"), request.getInt("top"), request.getInt("right"), request.getInt("bottom"));
+            same = n.isClickable() && wanted.equals(b);
+        }
         if(same) {
             if (op.equals("long")) return n.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK);
             if (op.equals("set")) {
@@ -141,3 +145,4 @@ public final class UiSnapshot extends Instrumentation {
         xml.endTag(null,"node");
     }
 }
+
