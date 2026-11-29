@@ -1,0 +1,97 @@
+name: 7 MOTION LAB · trois premiers Direct .18 indépendants
+'on':
+  push:
+    branches:
+    - qa/7motion-0418-trois-premiers-directs-independants
+    paths:
+    - .github/workflows/7motion-0418-trois-invites.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  single:
+    name: Android 15 · invité ${{ matrix.guest }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: d9b5d860aa6cd83a169e009765b287ab6db85ad0
+        path: chronologie-1080
+        persist-credentials: false
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Authentifier le seul APK .18
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        zip="$RUNNER_TEMP/source.zip"
+        apk="$RUNNER_TEMP/official-018.apk"
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15313949149/zip" > "$zip"
+        echo "7fcd0256a1c4c0ef6ad168aaf8696ff3aba0544e78a211f7f4ee627c931e8055  $zip" | sha256sum -c -
+        unzip -p "$zip" candidate.apk > "$apk"
+        sha=0607bb8aec1faec852d605005fe582053f00aa0884f63ed8240d8a82f076d429
+        echo "$sha  $apk" | sha256sum -c -
+        sdk="$ANDROID_HOME/build-tools/35.0.0"
+        "$sdk/apksigner" verify --print-certs "$apk" | grep -F 'certificate SHA-256 digest: e1d93cce5be54db5dee029ba7ef7e5c4bafbeadf56d2a73730f9a9cfbf66ce06'
+        "$sdk/aapt2" dump badging "$apk" | grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900024' versionName='0.4.18-lab'"
+        echo "PAIR_B_APK=$apk" >> "$GITHUB_ENV"
+        echo "PAIR_B_SHA=$sha" >> "$GITHUB_ENV"
+    - name: Démarrer un premier Direct sur cet invité vierge
+      run: |
+        set -eu
+        root=android-app/ci/mobile
+        lab="$root/verification/lab"
+        mkdir -p results
+        cp -n "$root/lab/"*.* "$lab/"
+        cp "chronologie-1080/$lab/decoder_gap.py" "$lab/"
+        python3 "$root/verification/pair-0418/prepare_pair.py" "$lab/media.py"
+        python3 "$root/verification/unique-0418/confirm.py" "$lab/media.py"
+        export LAB_PACKAGE=com.manzilionellm.tvking.lab SEVEN_API=35 SEVEN_FIXTURE_SD=1 SEVEN_SEED_VIDEO=1 PYTHONUNBUFFERED=1
+        nohup bash -c 'bash android-app/ci/mobile/verification/lab/device.sh "$PAIR_B_APK" "$PAIR_B_APK" cycles; echo "$?" > "$RUNNER_TEMP/confirm-complete"' > "$RUNNER_TEMP/confirm.log" 2>&1 </dev/null &
+    - name: Attendre et préserver le geste avant la lecture complète
+      run: |
+        for i in {1..155}; do
+          if [[ -s results/gesture.json || -s "$RUNNER_TEMP/confirm-complete" ]]; then break; fi
+          sleep 5
+        done
+        mkdir -p checkpoint
+        if [[ -s results/gesture.json ]]; then cp results/gesture.json checkpoint/gesture.json; else echo '{"genuine_dispatch":false,"state":"no checkpoint at collection time"}' > checkpoint/gesture.json; fi
+    - if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: 7motion-0418-android15-appui-${{ matrix.guest }}
+        path: checkpoint/
+        if-no-files-found: error
+        retention-days: 14
+    - name: Achever les doubles captures et filtrer les preuves
+      if: always()
+      run: |
+        for i in {1..160}; do
+          [[ ! -s "$RUNNER_TEMP/confirm-complete" ]] || break
+          sleep 5
+        done
+        python3 android-app/ci/mobile/verification/unique-0418/receipt.py results sanitized
+    - if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: 7motion-0418-android15-premier-direct-${{ matrix.guest }}
+        path: sanitized/
+        if-no-files-found: error
+        retention-days: 14
+    - name: Exiger un essai qualifié
+      run: jq -e '.qualified_trial == true and .classification == "MOVING"' sanitized/receipt.json
+    strategy:
+      fail-fast: false
+      matrix:
+        guest:
+        - 1
+        - 2
+        - 3
