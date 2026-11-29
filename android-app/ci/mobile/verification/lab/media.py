@@ -262,6 +262,8 @@ def settle(expected,duration=2.5):
 from gesture_clock import align as align_android_clock,inject as inject_touch
 
 def zap_trials():
+    from console_audio import ConsoleAudio
+    recorder=ConsoleAudio(out)
     index=start_index
     for orientation in (os.environ["SEVEN_ZAP_ORIENTATION"],):
         dims=viewport.setup(orientation,adb,display,witness,emit)
@@ -275,6 +277,7 @@ def zap_trials():
             rows=[]
             for i in range(n):
                 # The only two rows are A=0 and B=1. All five intentional gestures alternate between them.
+                recorder.start()
                 pre=safe_observation(screenshot)
                 premark=witness(pre) if pre is not None else None
                 if pre is not None and pre.size!=dims:raise RuntimeError('Unexpected input-display geometry')
@@ -300,7 +303,7 @@ def zap_trials():
                     failure=dict(ok=False,orientation=orientation,screen=dims,gesture_fraction=round(high-low,2),mode=batch,number=i+1,
                         target="AB"[moves[-1][1]],target_entry=moves[-1][1],pre_gesture_letter=premark[0] if premark else None,
                         requests=events,error="android-input-injection",first_motion_verified=False,advancing_ms=None)
-                    emit("zap",**failure);rows.append(failure);continue
+                    recorder.abort();emit("zap",**failure);rows.append(failure);continue
                 target="AB"[index]
                 obs=optical(target,stamp,20,premark)
                 optical_ok=obs['ok']
@@ -313,6 +316,8 @@ def zap_trials():
                            pre_gesture_tone_windows_650ms=tone_before,post_last_tone_windows=sound.since(stamp),first_sound_ms=sound.first(target,stamp),audio_method="two successive 20 ms windows at the emulator output")
                 exact_after_release=(overlay==index or net['latest_segment_entry']==index and net['exact_entry_confirmed_after_last'])
                 obs['ok']=bool(premark and premark[0]!=target and optical_ok and (stable is None or stable['ok'] and exact_after_release) and (overlay is None or overlay==index))
+                audio=recorder.finish(first,stamp,target)
+                obs.update(first_sound_ms=audio.get('first_sound_ms'),audio_method='console Android API25, deux fenêtres de 20 ms, borne haute',console_audio=audio)
                 emit("zap",**obs); rows.append(obs)
                 if batch=="spaced":time.sleep(.55)
             vals=sorted(x["advancing_ms"] for x in rows if x["ok"])
