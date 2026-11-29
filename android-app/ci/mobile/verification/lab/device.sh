@@ -37,6 +37,14 @@ rows=[r for r in p.read_text().splitlines() if r.split('=',1)[0].strip() not in 
 p.write_text('\n'.join(rows+[f'{k}={v}' for k,v in wanted.items()])+'\n')
 PYTHON
 fi
+if [[ "${SEVEN_API:-35}" == 35 && ( "$suite" == *zap* || "$suite" == *soak* ) ]]; then
+  driver="$RUNNER_TEMP/scrcpy-v3.3.4"
+  mkdir -p "$driver"
+  curl -fsSL --retry 4 --retry-all-errors https://github.com/Genymobile/scrcpy/releases/download/v3.3.4/scrcpy-linux-x86_64-v3.3.4.tar.gz -o "$driver/archive.tgz"
+  echo "0305d98c06178c67e12427bbf340c436d0d58c9e2a39bf9ffbbf8f54d7ef95a5  $driver/archive.tgz" | sha256sum --check
+  tar -xzf "$driver/archive.tgz" --strip-components=1 -C "$driver"
+  export SEVEN_SCRCPY="$driver/scrcpy"
+fi
 audio=(-noaudio)
 if [[ "$suite" != startup-fast && "$suite" != inspection ]]; then
   pulseaudio --start --exit-idle-time=-1
