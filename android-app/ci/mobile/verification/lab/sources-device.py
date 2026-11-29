@@ -24,10 +24,10 @@ class H(http.server.BaseHTTPRequestHandler):
         if re.fullmatch(r'/[AB]\.m3u',path):
             s=path[1];code=503 if s=='B' and phase=='refused' else 200
             vs=['SD','HD'] if phase=='original' else ['HD','SD']
-            body=('#EXTM3U\n'+''.join(f'#EXTINF:-1 tvg-id="seven.dup" group-title="SEVENSOURCE{s}",Station Seven\n{base}/media/{s}/{v}.mp4\n' for v in vs)).encode() if code==200 else b'Test source temporarily unavailable'
+            body=('#EXTM3U\n'+''.join(f'#EXTINF:-1 tvg-id="seven.dup" group-title="SEVENSOURCE{s}",Station Seven\n{base}/media/{s}/{v}.ts\n' for v in vs)).encode() if code==200 else b'Test source temporarily unavailable'
             data['requests'].append([phase,s+'-list',code]);mime='application/vnd.apple.mpegurl'
-        elif re.fullmatch(r'/media/[AB]/(?:SD|HD)\.mp4',path):
-            code=200;body=(Path(os.environ['RUNNER_TEMP'])/'seven-sources.mp4').read_bytes();mime='video/mp4';data['requests'].append([phase,'/'.join(path.split('/')[-2:]),code])
+        elif re.fullmatch(r'/media/[AB]/(?:SD|HD)\.ts',path):
+            code=200;body=(Path(os.environ['RUNNER_TEMP'])/'seven-sources.ts').read_bytes();mime='video/mp2t';data['requests'].append([phase,'/'.join(path.split('/')[-2:]),code])
         else:self.send_error(404);return
         self.send_response(code);self.send_header('Content-Type',mime);self.send_header('Content-Length',str(len(body)));self.end_headers()
         try:self.wfile.write(body)
@@ -144,7 +144,7 @@ def play_favorite():
     if choices:tap(max(choices,key=lambda n:bounds(n)[1]))
     else:tap(exact(r'^Favorites$|^Favoris$'))
     tap(exact(r'Station Seven'))
-    wait_for(lambda:any(phase==v[0] and v[1]=='B/HD.mp4' for v in data['requests']),45)
+    wait_for(lambda:any(phase==v[0] and v[1]=='B/HD.ts' for v in data['requests']),45)
     note('favorite-selected-after-restart',rows=disk(),media_requested='B/HD')
 stage='preparation'
 adb('reverse',f'tcp:{port}',f'tcp:{port}')

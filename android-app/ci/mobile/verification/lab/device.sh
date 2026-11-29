@@ -126,7 +126,7 @@ elif [[ "$suite" == pair-* || "$suite" == sources ]]; then
     cc -Os -static "$lab/source-read.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/seven-source-read"
     adb push "$RUNNER_TEMP/seven-source-read" /data/local/tmp/seven-source-read
     adb shell chmod 0755 /data/local/tmp/seven-source-read
-    ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=16 -f lavfi -i sine=frequency=660 -t 6 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -movflags +faststart -y "$RUNNER_TEMP/seven-sources.mp4"
+    ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=16 -f lavfi -i sine=frequency=660 -t 6 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -f mpegts -y "$RUNNER_TEMP/seven-sources.ts"
   fi
   if [[ "$kind" == catalog ]]; then
     cc -Os -static "$lab/catalog-read.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/catalog-read"
