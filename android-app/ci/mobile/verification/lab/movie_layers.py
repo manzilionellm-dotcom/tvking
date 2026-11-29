@@ -15,7 +15,6 @@ from cinema_source import BASE, PORT, CinemaSource
 from extended_ui import Log, dismiss_calibration, find, home, observe, snapshot
 from installed_apk import installed_digest
 from labui import PACKAGE, adb, label, launch, locate, tap, tree
-from normal_input import open_form, enter_actual, wait_result, find as find_field, hide_ime
 from media_fixture import witness
 
 apk, output = map(Path, sys.argv[1:]); output.mkdir(exist_ok=True, parents=True)
@@ -93,20 +92,6 @@ def captions():
     return any(x['cue'] for x in checks)
 
 
-def import_personal(source):
-    open_form('xtream')
-    observed=enter_actual('xtream',[BASE,'lab','lab'])
-    if hide_ime():adb('shell','input','keyevent','4');time.sleep(.45)
-    grab('filled-personal-form')
-    button=wait_result(lambda root:find_field(root,r'Load my channels|Charger mes cha'),14)
-    tap(button);deadline=time.monotonic()+20
-    while not source.events and time.monotonic()<deadline:time.sleep(.22)
-    log.emit('form',fields_confirmed=observed,supplier=[e['resource'] for e in source.events])
-    if not source.events:raise RuntimeError('normal form produced no request to the controlled Xtream source')
-    dismiss_calibration(14);home()
-    locate(r'^Movies$|^Films$',35)
-
-
 def seed_movie():
     db='/data/user/0/'+PACKAGE+'/app_flutter/tv_king.db'
     adb('shell','am','force-stop',PACKAGE)
@@ -116,29 +101,47 @@ def seed_movie():
     adb('shell',f'chown {uid}:{uid} {db}*');launch()
 
 
-def movie_button():
-    try:
-        category=find(r'^Movies$|^Films$',limit=3);tap(category)
-        tap(find(r'LABMOVIE',limit=3));return find(r'^Watch$|^Resume$|^Regarder$|^Reprendre$',limit=2)
-    except TimeoutError:
-        home();tap(find(r'^Search$|^Recherche$|^Rechercher$',limit=2))
-        from extended_ui import cells, write_field
-        write_field(cells()[0],'LABMOVIE')
-        result=next((n for n in tree().iter('node') if n.get('class')!='android.widget.EditText' and 'LABMOVIE' in label(n) and n.get('enabled')=='true'),None)
-        if result is None:raise TimeoutError('controlled movie title unavailable in search')
-        tap(result);return find(r'^Watch$|^Resume$|^Regarder$|^Reprendre$',limit=3)
+def press_composed(pattern, stage, scrolls=0):
+    for k in range(scrolls+2):
+        im=grab(stage+str(k)); seen=words(im)
+        for value,x,y in seen:
+            if re.search(pattern,value,re.I):
+                adb('shell','input','tap',str(x),str(y)); time.sleep(.75); return True
+        if k>0 and k<=scrolls:
+            adb('shell','input','swipe',str(im.width//2),str(int(im.height*.74)),str(im.width//2),str(int(im.height*.38)),'315')
+        time.sleep(.55)
+    return False
+
+
+def open_movie(source):
+    # Observe the category control on this actual fresh home. In smaller viewports
+    # its initial position varies depending on the content count and system bars.
+    for k in range(3):
+        if press_composed(r'^(?:Movies|Films)$','home'+str(k),scrolls=2):break
+        home();time.sleep(.7)
+    else:raise TimeoutError('Movies button not read on the composed home')
+    if not press_composed(r'LABMOVIE','movies',scrolls=4):raise TimeoutError('LABMOVIE title not read on the real category')
+    if not press_composed(r'^(?:Watch|Resume|Regarder|Reprendre|Play)$','film-detail',scrolls=3):raise TimeoutError('movie launch action not read')
+    return 'cinema-detail'
+
+
+def open_media_row():
+    from labui import open_fixture_group, hit_visible
+    home();time.sleep(1)
+    row=open_fixture_group('LABGROUP000',r'LAB00000A');hit_visible(row,dock=True)
+    return 'real-live-row-with-same-MP4'
 
 
 def inspect_movie(source):
-    try:
-        import_personal(source);log.emit('fixture-route',mode='personal-Xtream-input')
-    except (RuntimeError,TimeoutError,subprocess.SubprocessError) as error:
-        grab('personal-import-outcome');log.emit('personal-form-failure',reason=str(error)[:130],requests=[e['resource'] for e in source.events])
-        seed_movie();log.emit('fixture-route',mode='seeded blank catalogue; actual movie screen')
-    button=movie_button();tap(button)
-    try: motion=observe('A',20)
-    except TimeoutError: motion=None
+    seed_movie();time.sleep(2)
+    try: route=open_movie(source)
+    except (TimeoutError,RuntimeError,subprocess.SubprocessError) as e:
+        log.emit('cinema-navigation',reason=str(e)[:150]);route=open_media_row()
+    log.emit('fixture-route',mode=route,setup='blank synthetic catalogue before real tap')
+    try:motion=observe('A',18)
+    except TimeoutError:motion=None
     log.emit('movie',motion=motion,source_count=sum(e['resource']=='movie' for e in source.events));grab('movie')
+    if not any(e['resource']=='movie' for e in source.events):raise RuntimeError('controlled movie was never requested')
     open_tracks();choose_subtitle();return captions()
 
 

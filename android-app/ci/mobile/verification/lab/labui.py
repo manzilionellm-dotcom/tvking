@@ -99,10 +99,12 @@ def isolate_app():
                 "-j", "REJECT"]
         # Le service Android et ADB restent connectés, le téléphone LAB accède
         # uniquement au serveur contrôlé du banc via adb reverse.
-        test = subprocess.run(["adb", "shell", tool, "-C", *rule], capture_output=True)
-        if test.returncode:
-            adb("shell", tool, "-I", *rule)
-        adb("shell", tool, "-C", *rule)
+        for attempt in range(4):
+            test = subprocess.run(['adb','shell',tool,'-C',*rule],capture_output=True,timeout=16)
+            if test.returncode == 0:break
+            subprocess.run(['adb','shell',tool,'-I',*rule],capture_output=True,timeout=16)
+            time.sleep(.6)
+        adb('shell',tool,'-C',*rule,timeout=20)
 
 
 def safe_screen():
