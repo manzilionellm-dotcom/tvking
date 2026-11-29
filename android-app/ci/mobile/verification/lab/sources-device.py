@@ -1,5 +1,5 @@
 """Drive a real installation through two personal lists and a refused refresh."""
-import hashlib,http.server,json,os,re,subprocess,sys,threading,time
+import hashlib,http.server,json,os,re,subprocess,sys,threading,time,traceback
 from pathlib import Path
 from urllib.parse import urlsplit
 from labui import adb,tap,tree,launch,PACKAGE,isolate_app,postpone_optimizer,accessibility,fields,ime_shown,permit_cellular
@@ -60,6 +60,7 @@ def home():
     adb('shell','am','force-stop',PACKAGE)
     launch()
     postpone_optimizer()
+    wait_result(lambda root:find(root,r'^(?:Add an M3U list|My own source|Ma source perso|Ajouter une liste M3U|Favorites|Favoris|Support|Assistance)$'),48)
 def choose_scrolling(pattern):
     for _ in range(8):
         r=tree();node=find(r,pattern)
@@ -206,7 +207,8 @@ with http.server.ThreadingHTTPServer(('127.0.0.1',port),H) as server:
             action()
             return True
         except Exception as error:
-            note('incomplete',attempt=stage,error=type(error).__name__,screen=snapshot(),activity=forensic_state(),
+            stack=[dict(file=Path(x.filename).name,line=x.lineno,method=x.name) for x in traceback.extract_tb(error.__traceback__)[-5:]]
+            note('incomplete',attempt=stage,error=type(error).__name__,stack=stack,screen=snapshot(),activity=forensic_state(),
                  process=guest_exit(adb,PACKAGE,source_pid),fixture_http=health())
             capture_masked(stage)
             return False
