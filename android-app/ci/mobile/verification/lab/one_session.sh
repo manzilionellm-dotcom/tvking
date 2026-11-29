@@ -14,6 +14,8 @@ done
 adb install -g "$RUNNER_TEMP/fossify-gallery.apk" || exit 1
 adb shell pm grant "$device_pkg" android.permission.POST_NOTIFICATIONS
 /usr/bin/python3 "$lab/one_install.py" init || exit 1
+/usr/bin/python3 "$lab/local_ts.py"
+record_phase local-ts "$?"
 /usr/bin/python3 "$lab/one_install.py" before-media || exit 1
 /usr/bin/python3 "$lab/media.py" "$apk" "$out" rec
 record_phase media "$?"

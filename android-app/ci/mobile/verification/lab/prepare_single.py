@@ -18,3 +18,11 @@ p.write_text(txt.split(pivot)[0]+pivot+'bash "$lab/one_session.sh" "$candidate" 
 # Both companion installations use one ephemeral key, including after device reboot.
 patch('../driver/start.sh','keytool -genkeypair','[[ -f "$work/key" ]] || keytool -genkeypair')
 patch('../driver/start.sh','adb install "$work/driver.apk"','adb install -r "$work/driver.apk"')
+
+# Allow ordinary unconstrained requests only on the local, pre-Cast transport-stream check.
+# The independent receiver uses the existing strict one-connection default.
+patch('cast_renderer.py','if owner.active:',"if owner.active and not getattr(owner,'allow_parallel_reads',False):")
+# The earlier TS witness creates the same two controlled rows, with their original HLS
+# URLs restored before the recording. Avoid re-seeding a nonempty installation.
+patch('seeded_video.py','    adb("shell","/data/local/tmp/seven-seed-video",db,str(count))',
+      '    if adb("shell","/data/local/tmp/seven-catalog-read",db).strip()!="2,2":\n        adb("shell","/data/local/tmp/seven-seed-video",db,str(count))')
