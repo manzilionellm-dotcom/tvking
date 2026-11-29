@@ -1,0 +1,347 @@
+name: 7 MOTION QA · PixelCopy et couches Android sur le même fichier diagnostic
+'on':
+  push:
+    branches:
+    - qa/7motion-0416-diagnostic-pixelcopy
+    paths:
+    - .github/workflows/7motion-0416-couches-structurees.yml
+permissions:
+  contents: read
+  actions: read
+env:
+  FLUTTER_SUPPRESS_ANALYTICS: 'true'
+  DART_SUPPRESS_ANALYTICS: 'true'
+  PHONE_BASE: 37fdf3305c5de9d35e20fd6567df38008fc7a7ee
+  PLAY_SOURCE: 8ea5a55075d8b5ad334643b780067c486a917f61
+jobs:
+  essai1:
+    name: Android 15 · fenêtre indépendante 1, arrêt dès reproduction
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      LAB_PACKAGE: com.manzilionellm.tvking.lab
+      SEVEN_API: '35'
+      SEVEN_FIXTURE_SD: '1'
+      SEVEN_SEED_VIDEO: '1'
+      PYTHONUNBUFFERED: '1'
+      EXPECTED_APK: 8ec7675eb5a76eb6ea0d41596d0d9f74263d53926d72fef692f0d42ff71301cb
+      EXPECTED_CERT: 4db75eae6a8153300eba80da9cd6338880a8c6d88e36e00fd09a9fd7e294a834
+      SEVEN_FRAME_WINDOW: '2'
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: 5ad6dbea71b361b7b10dd443763d252d3872cd0c
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: instrumentation
+        persist-credentials: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        path: ${{ runner.temp }}/diag
+        artifact-ids: '15314229324'
+        run-id: '46271310261'
+        github-token: ${{ github.token }}
+        merge-multiple: true
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier l’APK produit et conserver les deux affichages sur cette ouverture
+      shell: bash
+      run: 'set -euo pipefail
+
+        cd "$RUNNER_TEMP/diag"
+
+        sha256sum --check SHA256SUMS
+
+        apk="$PWD/diagnostic-pixels.apk"
+
+        echo "$EXPECTED_APK  $apk" | sha256sum -c -
+
+        echo "$EXPECTED_CERT  candidate-cert.der" | sha256sum -c -
+
+        sdk=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$sdk/apksigner" verify --print-certs "$apk" | grep -F "certificate SHA-256 digest: $EXPECTED_CERT"
+
+        "$sdk/aapt2" dump badging "$apk" | grep -F "versionName=''0.4.16-lab-diagnostic-pixels''"
+
+        cd "$GITHUB_WORKSPACE"
+
+        mkdir -p results
+
+        cp "$RUNNER_TEMP/diag"/{diagnostic-provenance.txt,SHA256SUMS,certificate.sha256,candidate-source.txt} results/
+
+        path=android-app/ci/mobile/verification/lab
+
+        cp -n android-app/ci/mobile/lab/*.* "$path/"
+
+        cp "$GITHUB_WORKSPACE/instrumentation/$path/correlate_frame_plane.py" "$path/"
+
+        python3 "$path/correlate_frame_plane.py" "$path/media.py"
+
+        cp "$GITHUB_WORKSPACE/instrumentation/$path/pixel_harness.py" "$path/"
+
+        python3 "$GITHUB_WORKSPACE/instrumentation/$path/pixel_single.py" "$path/media.py"
+
+        python3 "$path/pixel_harness.py" "$path/media.py"
+
+        cp "$GITHUB_WORKSPACE/instrumentation/$path/flinger_snapshot.py" "$path/"
+
+        python3 "$GITHUB_WORKSPACE/instrumentation/$path/adapt_layers.py" "$path/media.py"
+
+        set +e
+
+        bash "$path/device.sh" "$apk" "$apk" cycles
+
+        code=$?
+
+        set -e
+
+        echo "$code" > results/optical-exitcode.txt
+
+
+        '
+    - name: Qualifier image ou noir seulement si la chaîne complète a été mesurée
+      if: always()
+      working-directory: .
+      run: "python3 - <<'PYVERIFY'\nimport json,os\nfrom pathlib import Path\nrows=[json.loads(x) for x in Path('results/media-trials.jsonl').read_text().splitlines()]\n\
+        assert any(r.get('task')=='apk' and r.get('sha256')==os.environ['EXPECTED_APK'] for r in rows)\nfor n in [int(os.environ[\"\
+        SEVEN_FRAME_WINDOW\"])]:\n    pixel = json.loads(Path(f\"results/pixelcopy-{n}.json\").read_text())\n    assert any(r[\"\
+        e\"]==33 for r in pixel[\"events\"])\n    assert {r.get(\"mode\") for r in pixel[\"events\"] if r[\"e\"]==34} == {1,2}\n\
+        \    assert Path(f\"results/compositor-{n}.json\").is_file()\n    result=json.loads(Path(f'results/frame-plane-{n}.json').read_text())\n\
+        \    assert result['attempt']==n and result['logcat_returncode']==0 and result['events'], n\nPYVERIFY\n\npython3 instrumentation/android-app/ci/mobile/verification/lab/assess_trace.py\n"
+      id: diagnose
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-couches-et-pixelcopy-ouverture-1
+        path: results/
+        if-no-files-found: error
+        retention-days: 14
+    outputs:
+      reproduced: ${{ steps.diagnose.outputs.reproduced }}
+  essai2:
+    name: Android 15 · fenêtre indépendante 2, arrêt dès reproduction
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      LAB_PACKAGE: com.manzilionellm.tvking.lab
+      SEVEN_API: '35'
+      SEVEN_FIXTURE_SD: '1'
+      SEVEN_SEED_VIDEO: '1'
+      PYTHONUNBUFFERED: '1'
+      EXPECTED_APK: 8ec7675eb5a76eb6ea0d41596d0d9f74263d53926d72fef692f0d42ff71301cb
+      EXPECTED_CERT: 4db75eae6a8153300eba80da9cd6338880a8c6d88e36e00fd09a9fd7e294a834
+      SEVEN_FRAME_WINDOW: '2'
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: 5ad6dbea71b361b7b10dd443763d252d3872cd0c
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: instrumentation
+        persist-credentials: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        path: ${{ runner.temp }}/diag
+        artifact-ids: '15314229324'
+        run-id: '46271310261'
+        github-token: ${{ github.token }}
+        merge-multiple: true
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier l’APK produit et conserver les deux affichages sur cette ouverture
+      shell: bash
+      run: 'set -euo pipefail
+
+        cd "$RUNNER_TEMP/diag"
+
+        sha256sum --check SHA256SUMS
+
+        apk="$PWD/diagnostic-pixels.apk"
+
+        echo "$EXPECTED_APK  $apk" | sha256sum -c -
+
+        echo "$EXPECTED_CERT  candidate-cert.der" | sha256sum -c -
+
+        sdk=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$sdk/apksigner" verify --print-certs "$apk" | grep -F "certificate SHA-256 digest: $EXPECTED_CERT"
+
+        "$sdk/aapt2" dump badging "$apk" | grep -F "versionName=''0.4.16-lab-diagnostic-pixels''"
+
+        cd "$GITHUB_WORKSPACE"
+
+        mkdir -p results
+
+        cp "$RUNNER_TEMP/diag"/{diagnostic-provenance.txt,SHA256SUMS,certificate.sha256,candidate-source.txt} results/
+
+        path=android-app/ci/mobile/verification/lab
+
+        cp -n android-app/ci/mobile/lab/*.* "$path/"
+
+        cp "$GITHUB_WORKSPACE/instrumentation/$path/correlate_frame_plane.py" "$path/"
+
+        python3 "$path/correlate_frame_plane.py" "$path/media.py"
+
+        cp "$GITHUB_WORKSPACE/instrumentation/$path/pixel_harness.py" "$path/"
+
+        python3 "$GITHUB_WORKSPACE/instrumentation/$path/pixel_single.py" "$path/media.py"
+
+        python3 "$path/pixel_harness.py" "$path/media.py"
+
+        cp "$GITHUB_WORKSPACE/instrumentation/$path/flinger_snapshot.py" "$path/"
+
+        python3 "$GITHUB_WORKSPACE/instrumentation/$path/adapt_layers.py" "$path/media.py"
+
+        set +e
+
+        bash "$path/device.sh" "$apk" "$apk" cycles
+
+        code=$?
+
+        set -e
+
+        echo "$code" > results/optical-exitcode.txt
+
+
+        '
+    - name: Qualifier image ou noir seulement si la chaîne complète a été mesurée
+      if: always()
+      working-directory: .
+      run: "python3 - <<'PYVERIFY'\nimport json,os\nfrom pathlib import Path\nrows=[json.loads(x) for x in Path('results/media-trials.jsonl').read_text().splitlines()]\n\
+        assert any(r.get('task')=='apk' and r.get('sha256')==os.environ['EXPECTED_APK'] for r in rows)\nfor n in [int(os.environ[\"\
+        SEVEN_FRAME_WINDOW\"])]:\n    pixel = json.loads(Path(f\"results/pixelcopy-{n}.json\").read_text())\n    assert any(r[\"\
+        e\"]==33 for r in pixel[\"events\"])\n    assert {r.get(\"mode\") for r in pixel[\"events\"] if r[\"e\"]==34} == {1,2}\n\
+        \    assert Path(f\"results/compositor-{n}.json\").is_file()\n    result=json.loads(Path(f'results/frame-plane-{n}.json').read_text())\n\
+        \    assert result['attempt']==n and result['logcat_returncode']==0 and result['events'], n\nPYVERIFY\n\npython3 instrumentation/android-app/ci/mobile/verification/lab/assess_trace.py\n"
+      id: diagnose
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-couches-et-pixelcopy-ouverture-2
+        path: results/
+        if-no-files-found: error
+        retention-days: 14
+    outputs:
+      reproduced: ${{ steps.diagnose.outputs.reproduced }}
+    needs: essai1
+    if: ${{ always() && needs.essai1.result != 'skipped' && needs.essai1.outputs.reproduced != 'yes' }}
+  essai3:
+    name: Android 15 · fenêtre indépendante 3, arrêt dès reproduction
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      LAB_PACKAGE: com.manzilionellm.tvking.lab
+      SEVEN_API: '35'
+      SEVEN_FIXTURE_SD: '1'
+      SEVEN_SEED_VIDEO: '1'
+      PYTHONUNBUFFERED: '1'
+      EXPECTED_APK: 8ec7675eb5a76eb6ea0d41596d0d9f74263d53926d72fef692f0d42ff71301cb
+      EXPECTED_CERT: 4db75eae6a8153300eba80da9cd6338880a8c6d88e36e00fd09a9fd7e294a834
+      SEVEN_FRAME_WINDOW: '2'
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: 5ad6dbea71b361b7b10dd443763d252d3872cd0c
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: instrumentation
+        persist-credentials: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        path: ${{ runner.temp }}/diag
+        artifact-ids: '15314229324'
+        run-id: '46271310261'
+        github-token: ${{ github.token }}
+        merge-multiple: true
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier l’APK produit et conserver les deux affichages sur cette ouverture
+      shell: bash
+      run: 'set -euo pipefail
+
+        cd "$RUNNER_TEMP/diag"
+
+        sha256sum --check SHA256SUMS
+
+        apk="$PWD/diagnostic-pixels.apk"
+
+        echo "$EXPECTED_APK  $apk" | sha256sum -c -
+
+        echo "$EXPECTED_CERT  candidate-cert.der" | sha256sum -c -
+
+        sdk=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$sdk/apksigner" verify --print-certs "$apk" | grep -F "certificate SHA-256 digest: $EXPECTED_CERT"
+
+        "$sdk/aapt2" dump badging "$apk" | grep -F "versionName=''0.4.16-lab-diagnostic-pixels''"
+
+        cd "$GITHUB_WORKSPACE"
+
+        mkdir -p results
+
+        cp "$RUNNER_TEMP/diag"/{diagnostic-provenance.txt,SHA256SUMS,certificate.sha256,candidate-source.txt} results/
+
+        path=android-app/ci/mobile/verification/lab
+
+        cp -n android-app/ci/mobile/lab/*.* "$path/"
+
+        cp "$GITHUB_WORKSPACE/instrumentation/$path/correlate_frame_plane.py" "$path/"
+
+        python3 "$path/correlate_frame_plane.py" "$path/media.py"
+
+        cp "$GITHUB_WORKSPACE/instrumentation/$path/pixel_harness.py" "$path/"
+
+        python3 "$GITHUB_WORKSPACE/instrumentation/$path/pixel_single.py" "$path/media.py"
+
+        python3 "$path/pixel_harness.py" "$path/media.py"
+
+        cp "$GITHUB_WORKSPACE/instrumentation/$path/flinger_snapshot.py" "$path/"
+
+        python3 "$GITHUB_WORKSPACE/instrumentation/$path/adapt_layers.py" "$path/media.py"
+
+        set +e
+
+        bash "$path/device.sh" "$apk" "$apk" cycles
+
+        code=$?
+
+        set -e
+
+        echo "$code" > results/optical-exitcode.txt
+
+
+        '
+    - name: Qualifier image ou noir seulement si la chaîne complète a été mesurée
+      if: always()
+      working-directory: .
+      run: "python3 - <<'PYVERIFY'\nimport json,os\nfrom pathlib import Path\nrows=[json.loads(x) for x in Path('results/media-trials.jsonl').read_text().splitlines()]\n\
+        assert any(r.get('task')=='apk' and r.get('sha256')==os.environ['EXPECTED_APK'] for r in rows)\nfor n in [int(os.environ[\"\
+        SEVEN_FRAME_WINDOW\"])]:\n    pixel = json.loads(Path(f\"results/pixelcopy-{n}.json\").read_text())\n    assert any(r[\"\
+        e\"]==33 for r in pixel[\"events\"])\n    assert {r.get(\"mode\") for r in pixel[\"events\"] if r[\"e\"]==34} == {1,2}\n\
+        \    assert Path(f\"results/compositor-{n}.json\").is_file()\n    result=json.loads(Path(f'results/frame-plane-{n}.json').read_text())\n\
+        \    assert result['attempt']==n and result['logcat_returncode']==0 and result['events'], n\nPYVERIFY\n\npython3 instrumentation/android-app/ci/mobile/verification/lab/assess_trace.py\n"
+      id: diagnose
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-couches-et-pixelcopy-ouverture-3
+        path: results/
+        if-no-files-found: error
+        retention-days: 14
+    outputs:
+      reproduced: ${{ steps.diagnose.outputs.reproduced }}
+    needs: essai2
+    if: ${{ always() && needs.essai2.result != 'skipped' && needs.essai2.outputs.reproduced != 'yes' }}
