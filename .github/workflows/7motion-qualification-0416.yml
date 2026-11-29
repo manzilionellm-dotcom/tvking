@@ -3,6 +3,7 @@ name: 7 MOTION LAB 0.4.16 · imports, clavier, défilement, démarrage, Galerie 
   push:
     branches:
     - qa/7motion-0416-controles-du-fichier-46262292960
+    paths: [android-app/ci/mobile/verification/lab/lancer-qualification-0416.txt]
 permissions:
   contents: read
   actions: read
@@ -234,7 +235,7 @@ jobs:
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: always()
       with:
-        name: 7motion-final0415-soak25-open
+        name: 7motion-final0416-soak25-open
         path: results/
         retention-days: 7
     - name: Attendre trente minutes mesurées
@@ -248,7 +249,7 @@ jobs:
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: success()
       with:
-        name: 7motion-final0415-soak25-30min
+        name: 7motion-final0416-soak25-30min
         path: results/
         retention-days: 7
     - name: Attendre les 90 minutes, les trois coupures et le signal mémoire
@@ -259,13 +260,15 @@ jobs:
           sleep 9
         done
         exit 2
-    - name: Exiger au moins une relecture du candidat installé
+    - name: Vérifier le SHA du base.apk relu sur Android 7.1.1
+      shell: bash
       run: |
-        test -s results/candidate-installed-identities.jsonl
+        set -euo pipefail
+        jq -es --arg sha "$QA_APK_SHA" 'any(.[]; .task == "apk" and .sha256 == $sha)' results/media-trials.jsonl
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: always()
       with:
-        name: 7motion-final0415-soak25-complete
+        name: 7motion-final0416-soak25-complete
         path: results/
         retention-days: 14
     name: Android 7.1.1 · 90 minutes et reprises sur le candidat exact
