@@ -39,7 +39,7 @@ def prepare(root):
 
 def program_times():
     epoch=int(time.time())//60*60
-    return [(epoch-1200,epoch-600,"LABREPLAY"),(epoch-600,epoch+600,"LABNOW"),(epoch+600,epoch+1200,"LABNEXT")]
+    return [(epoch-660,epoch-60,"LABREPLAY"),(epoch-60,epoch+600,"LABNOW"),(epoch+600,epoch+1200,"LABNEXT")]
 
 
 def xtream(action, programs=None):
@@ -54,9 +54,9 @@ def xtream(action, programs=None):
         return [dict(stream_id=1,name="LABLIVE",category_id="1",stream_type="live",
                      epg_channel_id="LABLIVE",tv_archive=1,tv_archive_duration=2)]
     if action=="get_vod_streams":
-        return [dict(stream_id=101,name="LABMOVIE",stream_type="movie",category_id="1",container_extension="mp4")]
+        return [dict(stream_id=101,name="LABMOVIE",stream_type="movie",category_id="1",container_extension="mp4",stream_icon=BASE+"/cover-movie.png")]
     if action=="get_vod_info": return {"info":{"name":"LABMOVIE","plot":"LAB movie, 124 seconds","duration_secs":124}}
-    if action=="get_series": return [dict(series_id=201,name="LABSERIES",category_id="1")]
+    if action=="get_series": return [dict(series_id=201,name="LABSERIES",category_id="1",cover=BASE+"/cover-series.png")]
     if action=="get_series_info":
         return dict(info=dict(name="LABSERIES"),seasons=[dict(season_number=1)],episodes={"1":[
             dict(id=str(301+i),episode_num=i+1,title=f"LABEP{i+1}",container_extension="mp4",
@@ -87,6 +87,12 @@ class CinemaSource:
             def log_message(self,*args): pass
             def serve(self):
                 url=urlsplit(self.path); path=unquote(url.path); query=parse_qs(url.query)
+                if path in ("/cover-movie.png","/cover-series.png"):
+                    from poster_probe import cover
+                    kind=path[7:-4];data=cover(kind)
+                    self.send_response(200);self.send_header("Content-Type","image/png");self.send_header("Content-Length",str(len(data)));self.end_headers()
+                    if self.command!="HEAD":self.wfile.write(data)
+                    owner.events.append({"t":time.monotonic(),"resource":"poster-"+kind,"status":200});return
                 if path in ("/player_api.php","/xmltv.php"):
                     action=query.get("action",[""])[0]
                     if path.endswith("xmltv.php"):
