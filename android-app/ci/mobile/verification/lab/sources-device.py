@@ -4,6 +4,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from labui import adb,tap,tree,launch,PACKAGE,isolate_app,postpone_optimizer,accessibility,fields,ime_shown
 from screen_audit import snapshot,forensic_state
+from process_exit import guest_exit
+from xml.etree import ElementTree as ET
 from installed_apk import installed_digest
 from normal_input import known,open_form,enter_actual,wait_result,find
 from catalog_view import bounds
@@ -17,10 +19,13 @@ def note(k,**vals):
     data['steps'].append({'stage':k,**vals})
     file.write_text(json.dumps(data,indent=2))
 phase='original'
+source_pid=None
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def do_GET(self):
         path=urlsplit(self.path).path
+        if path=='/health':
+            self.send_response(200);self.send_header('Content-Length','2');self.end_headers();self.wfile.write(b'OK');return
         if re.fullmatch(r'/[AB]\.m3u',path):
             s=path[1];code=503 if s=='B' and phase=='refused' else 200
             vs=['SD','HD'] if phase=='original' else ['HD','SD']
@@ -71,23 +76,39 @@ def manage():
     choose_scrolling(r'(?:^|\n)(?:My playlists|Mes (?:listes|playlists))(?:$|\n)')
     exact(r'^Add a playlist$|^Ajouter une (?:liste|playlist)$')
 def write_fixture_field(index,value):
-    node=fields(2,25)[index]
-    if not accessibility(node,'set',value):
-        tap(node)
-        time.sleep(.5)
-        adb('shell','input','text',value)
-    def filled(root):
-        return next((n for n in root.iter('node') if n.get('package')==PACKAGE
-            and n.get('class')=='android.widget.EditText'
-            and value in (n.get('text'),n.get('content-desc'))),None)
-    wait_result(filled,16)
-    if ime_shown():
-        adb('shell','input','keyevent','KEYCODE_BACK')
-        time.sleep(.5)
+    def ordered(root):
+        return sorted((node for node in root.iter('node') if node.get('package')==PACKAGE
+            and node.get('class')=='android.widget.EditText' and node.get('enabled')=='true'),
+            key=lambda node:bounds(node)[1])
+    rows=wait_result(lambda root: ordered(root) if len(ordered(root))==2 else None,25)
+    tap(rows[index])
+    def targeted(root):
+        nodes=ordered(root)
+        return nodes[index] if len(nodes)==2 and nodes[index].get('focused')=='true' else None
+    wait_result(targeted,15)
+    # Utiliser le clavier Android : un changement de texte virtuel peut être
+    # visible dans les nœuds sans que le champ réellement actif soit le bon.
+    adb('shell','input','text',value)
+    def confirmed(root):
+        nodes=ordered(root)
+        return True if len(nodes)==2 and nodes[index].get('text')==value else None
+    wait_result(confirmed,16)
     return True
 
+def visible_keyboard(root):
+    return any(n.get('package') in ('com.google.android.inputmethod.latin','com.android.inputmethod.latin')
+               and bounds(n)[3]-bounds(n)[1]>120 for n in root.iter('node'))
+
+def health():
+    try:
+        result=adb('shell',"printf 'GET /health HTTP/1.0\\r\\n\\r\\n' | toybox nc -w 3 127.0.0.1 18876",timeout=9)
+        return '200 OK' in result
+    except (OSError,subprocess.SubprocessError):return False
+
 def enter(s):
+    global source_pid
     home()
+    source_pid=adb("shell","pidof",PACKAGE).strip()
     try:
         open_form('m3u')
     except TimeoutError:
@@ -98,16 +119,23 @@ def enter(s):
     rows=fields(2,25)
     if len(rows)!=2:raise RuntimeError('Nombre inattendu de champs M3U')
     note('form-'+s,editable_fields=len(rows))
-    write_fixture_field(0,base+'/'+s+'.m3u')
-    write_fixture_field(1,'Seven'+s)
+    write_fixture_field(1,'Seven'+s);note('name-'+s,verified=True)
+    write_fixture_field(0,base+'/'+s+'.m3u');note('url-'+s,verified=True)
+    if visible_keyboard(tree()):
+        adb('shell','input','keyevent','KEYCODE_BACK')
+        wait_result(lambda root: True if not visible_keyboard(root) and find(root,r'^My own source$') is not None else None,12)
+    note('preflight-'+s,fixture_http=health())
     def submit(r):
         node=find(r,r'^Load my channels$|^Charger mes cha')
         if node is None:return None
+        edits=sorted((n for n in r.iter('node') if n.get('package')==PACKAGE
+                and n.get('class')=='android.widget.EditText'),key=lambda n:bounds(n)[1])
+        if [n.get('text') for n in edits]!=[base+'/'+s+'.m3u','Seven'+s]:return None
         left,top,right,bottom=bounds(node)
         return node if right>left and bottom>top+10 else None
     btn=wait_result(submit,20)
     note('submit-'+s,values_verified=True,button_bounds=bounds(btn),ime_visible=ime_shown())
-    if not accessibility(btn,'click'):tap(btn)
+    tap(btn)
     wait_for(lambda:any(r[1]==s+'-list' and r[2]==200 for r in data['requests']),50)
     rows=wait_for(lambda: disk() if {r['variant'] for r in disk() if r['source']==s}=={'SD','HD'} else None)
     note('imported-'+s,rows=rows)
@@ -155,7 +183,8 @@ with http.server.ThreadingHTTPServer(('127.0.0.1',port),H) as server:
             action()
             return True
         except Exception as error:
-            note('incomplete',attempt=stage,error=type(error).__name__,screen=snapshot(),activity=forensic_state())
+            note('incomplete',attempt=stage,error=type(error).__name__,screen=snapshot(),activity=forensic_state(),
+                 process=guest_exit(adb,PACKAGE,source_pid),fixture_http=health())
             capture_masked(stage)
             return False
 
@@ -174,7 +203,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1',port),H) as server:
                 if 4<box[2]-box[0]<raw.width*.7 and 4<box[3]-box[1]<raw.height*.065:
                     masked.paste(raw.crop(box),box[:2])
             masked.save(out/(stage+'-masked.png'))
-        except (OSError,subprocess.SubprocessError,ValueError):pass
+        except (OSError,subprocess.SubprocessError,ValueError,ET.ParseError):pass
 
     def preservation():
         rows=disk()
