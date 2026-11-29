@@ -1,7 +1,7 @@
-name: 7 MOTION LAB · 0.4.11 signal native et composition après image ou son source identifié
+name: 7 MOTION LAB · Android 7.1 indépendant, geste 48 %, son et image sur les segments SD originaux
 'on':
   push:
-    branches: [qa/7motion-mobile-visible-0411-20261129]
+    branches: [qa/7motion-mobile-api25-composed-0411-20261129]
 permissions:
   actions: read
   contents: read
@@ -9,12 +9,12 @@ jobs:
   android:
     name: API ${{ matrix.api }} · ${{ matrix.suite }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 255
+    timeout-minutes: 48
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {api: 35, suite: decoder-gap}
+          - {api: 25, suite: decoder-gap}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -65,12 +65,6 @@ jobs:
           case "$SUITE" in
             decoder-gap|input-comparison|smoke|lifecycle|cycles|rec|soak|pair-soak-*|pair-zap-*|pair-scroll-*) export SEVEN_SEED_VIDEO=1;;
           esac
-          driver="$RUNNER_TEMP/scrcpy-v3.3.4"
-          mkdir -p "$driver"
-          curl -fsSL --retry 4 --retry-all-errors https://github.com/Genymobile/scrcpy/releases/download/v3.3.4/scrcpy-linux-x86_64-v3.3.4.tar.gz -o "$driver/archive.tgz"
-          echo "0305d98c06178c67e12427bbf340c436d0d58c9e2a39bf9ffbbf8f54d7ef95a5  $driver/archive.tgz" | sha256sum --check
-          tar -xzf "$driver/archive.tgz" --strip-components=1 -C "$driver"
-          export SEVEN_SCRCPY="$driver/scrcpy"
           export PYTHONUNBUFFERED=1 SEVEN_FIXTURE_CACHE="$RUNNER_TEMP/7motion-shared-clips"
           case "$SUITE" in
             *soak*|*zap*|*scroll*|rec|smoke|cycles) ;;
@@ -168,7 +162,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-visible-0411-api${{ matrix.api }}-${{ matrix.suite }}
+          name: seven-api25-independent-0411-api${{ matrix.api }}-${{ matrix.suite }}
           path: results/
           if-no-files-found: warn
           retention-days: 21

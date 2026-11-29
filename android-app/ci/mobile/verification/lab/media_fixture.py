@@ -24,36 +24,23 @@ FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 def make_clip(root, letter):
     out=root/f"{letter}.mp4"
-    cache_dir=os.environ.get("SEVEN_FIXTURE_CACHE")
-    cached=Path(cache_dir)/out.name if cache_dir else None
-    if cached is not None and cached.is_file() and cached.stat().st_size:
-        shutil.copyfile(cached,out)
-        return out
-    frame = "red" if letter == "A" else "blue"
-    tone = 440 if letter == "A" else 880
-    filters = [
-        f"drawtext=fontfile={FONT}:fontsize=68:fontcolor=white:x=(w-tw)/2:y=h*0.51:text='{letter} %{{n}}'",
-        "drawbox=x=216:y=98:w=4:h=10:color=lime:t=fill",
-        "drawbox=x=284:y=98:w=4:h=10:color=yellow:t=fill",
-    ]
-    for bit in range(8):
-        filters += [
-            f"drawbox=x={222+bit*8}:y=98:w=8:h=10:color=black:t=fill",
-            f"drawbox=x={222+bit*8}:y=98:w=8:h=10:color=white:t=fill:enable='gte(mod(floor(n/{2**bit}),2),1)'",
-        ]
-    # Fixed bands sit near the centre so that the test can also read a cropped portrait image.
-    filters += ["scale=1920:1080:flags=neighbor"]
-    out = root / f"{letter}.mp4"
-    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
-                    f"color={frame}:s=512x288:r=16", "-f", "lavfi", "-i", f"sine=f={tone}:sample_rate=48000",
-                    "-vf", ",".join(filters), "-t", "16", "-c:v", "libx264", "-threads", "2",
-                    "-preset", "ultrafast", "-tune", "zerolatency", "-g", "16", "-keyint_min", "16",
-                    "-sc_threshold", "0", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k",
-                    "-movflags", "+faststart", str(out)], check=True)
-    if cached is not None:
-        cached.parent.mkdir(parents=True,exist_ok=True)
-        tmp=cached.with_suffix(f".{os.getpid()}.tmp")
-        shutil.copyfile(out,tmp);os.replace(tmp,cached)
+    import tarfile
+    import tempfile
+    location=Path(__file__).resolve().parent
+    with tarfile.open(location/'controlled-sd.tar.xz',mode='r:xz') as tar:
+        manifest=json.loads((location/'source.json').read_text())
+        if len(manifest)!=32:raise RuntimeError('unexpected number of controlled segments')
+        folder=root/('original-'+letter);folder.mkdir(exist_ok=True)
+        for i in range(16):
+            name=letter+'/'+f'{i:03}.ts'
+            info=tar.getmember(name)
+            if not info.isfile() or info.size>500000:raise RuntimeError('bad controlled segment')
+            data=tar.extractfile(info).read()
+            if hashlib.sha256(data).hexdigest()!=manifest[name]:raise RuntimeError('controlled segment digest mismatch')
+            (folder/f'{i:03}.ts').write_bytes(data)
+        seed=root/(letter+'.ts')
+        seed.write_bytes(b''.join(f.read_bytes() for f in sorted(folder.glob('*.ts'))))
+    subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-i',str(seed),'-map','0:v','-map','0:a','-c','copy','-movflags','+faststart',str(out)],check=True)
     return out
 
 def fixture_reference(root):
@@ -101,6 +88,8 @@ class Fixture:
         self.root = Path(root)
         self.events = []
         self.tag_playback = False
+        self.legacy_mode="discontinuous"
+        self.clock_origin=time.monotonic()-50
         self.opens = itertools.count(1)
         self.deny_until = 0.0
         self.procs = []
@@ -175,6 +164,13 @@ class Fixture:
                             status = 200
                         except FileNotFoundError:
                             data, status = b"", 404
+                        if owner.legacy_mode=='discontinuous':
+                            if media[2]=='live.m3u8':
+                                seq=int(time.monotonic()-owner.clock_origin)-8
+                                header=f'#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{seq}\n#EXT-X-DISCONTINUITY-SEQUENCE:{max(0,(seq-1)//16)}\n'
+                                data=(header+''.join(('#EXT-X-DISCONTINUITY\n' if n%16==0 else '')+f'#EXTINF:1.000,\n{n:09}.ts\n'for n in range(seq,seq+8))).encode()
+                            else:data=(owner.root/('original-'+name)/f"{int(media[2][:-3])%16:03}.ts").read_bytes()
+                            status=200
                         resource='variant' if media[2]=='live.m3u8' else 'segment'
                         if owner.tag_playback and status==200 and entry in (0,1):
                             if media[2]=='live.m3u8' and ticket is None:

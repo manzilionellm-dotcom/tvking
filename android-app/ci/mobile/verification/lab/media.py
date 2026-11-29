@@ -176,7 +176,7 @@ def open_first():
 
 def _open_first(dialogs):
     global start_index,ready_pid
-    target=import_list(2 if sys.argv[3] in ("zap","input-comparison","decoder-gap") else 8)
+    target=import_list(2 if sys.argv[3] in ("zap","input-comparison") else 8)
     ready_pid=safe_observation(lambda:adb("shell","pidof",PACKAGE,timeout=4))
     match=re.search(r'\bLAB(\d{5})A\b',caption(target),re.I)
     if not match:raise RuntimeError("controlled channel identity absent from selected row")
@@ -538,20 +538,20 @@ with tempfile.TemporaryDirectory() as tmp:
     with apk.open("rb") as f: expected=hashlib.file_digest(f,"sha256").hexdigest()
     installed_sha=installed_digest(PACKAGE,expected,apk.stat().st_size)
     if installed_sha != expected: raise RuntimeError("Installed APK file hash mismatch")
-    emit("apk",sha256=installed_sha,source="self-authored 1080p16 HLS, A=440 Hz, B=880 Hz",
+    emit("apk",sha256=installed_sha,source="self-authored original 640x360 16 fps SD segments; A=440 Hz, B=880 Hz",
          optical_clock="host ADB command to receipt of second distinct on-screen counter; upper bound")
     adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
     fixture_factory=Fixture
     if sys.argv[3]=="rec":
         from recording_probe import fixture as fixture_factory
-    from android_sound import AndroidSound
+    from legacy_sound import LegacySound as AndroidSound
     with fixture_factory(source_dir) as fixture, AndroidSound() as sound:
         emit("digital-audio-witness",**sound.status())
-        fixture.tag_playback=(sys.argv[3] in ("zap","input-comparison","decoder-gap"))
+        fixture.tag_playback=False
         emit("fixture-reference",programmes=fixture_reference(source_dir),hls_segment_seconds=1)
         if sys.argv[3]=="decoder-gap":
-            from decoder_gap import run
-            if not run_task("decoder-gap",lambda:run(open_for_input,screenshot,optical,emit,fixture,sound)):sys.exit(1)
+            from legacy_trials import run
+            if not run_task("decoder-gap",lambda:run(open_for_input,screenshot,fixture,sound,emit)):sys.exit(1)
             sys.exit(0)
         if sys.argv[3]=="input-comparison":
             from input_compare import run

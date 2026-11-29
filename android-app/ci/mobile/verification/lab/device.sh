@@ -27,7 +27,7 @@ if [[ ! -x "$ANDROID_HOME/emulator/emulator" || ! -f "$ANDROID_HOME/$package_dir
   sdkmanager emulator "$image" >/dev/null
 fi
 avdmanager create avd -f -n sevenlab -k "$image" -d pixel_2 <<< no
-if [[ "${SEVEN_API:-35}" == 25 && "$suite" == smoke ]]; then
+if [[ "${SEVEN_API:-35}" == 25 ]]; then
   python3 - "$ANDROID_AVD_HOME/sevenlab.avd/config.ini" <<'PYTHON'
 import sys
 from pathlib import Path
@@ -44,7 +44,7 @@ if [[ "$suite" != startup-fast && "$suite" != inspection ]]; then
   export PULSE_SINK=seven_lab QEMU_AUDIO_DRV=pa
   audio=()
 fi
-"$ANDROID_HOME/emulator/emulator" -avd sevenlab -no-window "${audio[@]}" -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader -memory 3072 -cores 4 -partition-size 3072 >"$RUNNER_TEMP/emulator7.log" 2>&1 &
+"$ANDROID_HOME/emulator/emulator" -avd sevenlab -no-window "${audio[@]}" -no-boot-anim -no-snapshot -no-metrics -gpu swangle -feature -Vulkan -feature -GLDMA -feature -GLDMA2 -feature -GLDirectMem -memory 2048 -cores 4 -partition-size 3072 >"$RUNNER_TEMP/emulator7.log" 2>&1 &
 trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
 timeout 150 adb wait-for-device
 for ((i=0; i<100; i++)); do [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] && break; sleep 3; done
@@ -60,7 +60,7 @@ adb shell svc power stayon true
 adb shell settings put secure immersive_mode_confirmations confirmed
 adb shell input keyevent 224
 adb shell wm dismiss-keyguard || true
-if [[ "$suite" == smoke && "${SEVEN_API:-35}" == 25 ]]; then
+if [[ "${SEVEN_API:-35}" == 25 ]]; then
   echo "API25 smoke uses the boot-time display configuration"
 else
   adb shell wm size 1080x1920
@@ -77,6 +77,7 @@ record_diag() {
 {
   record_diag shell getprop ro.build.fingerprint
   record_diag shell getprop ro.product.cpu.abilist
+  record_diag shell dumpsys SurfaceFlinger | sed -n '/GLES:/p' | head -2 || true
   record_diag shell wm size
   record_diag shell wm density
   record_diag shell cat /proc/meminfo | head -5 || true
