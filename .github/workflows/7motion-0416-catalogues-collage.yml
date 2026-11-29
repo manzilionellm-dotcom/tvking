@@ -8,6 +8,12 @@ name: 7 MOTION LAB · catalogues 0.4.16 par collage du lien sur Android 9
 permissions:
   contents: read
   actions: read
+env:
+  QA_APK_SHA: bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c
+  QA_CERT_SHA: badddd3e989e58bde5ef51bc92a0852a6e43152ae1dcb7013ba395d4b367a4d6
+  QA_RECIPE_SHA: 6ca1f7b60f2f04a5402144f48edb7a4aedc29f24
+  QA_ARTIFACT: '15311027163'
+  QA_BUILD_RUN: '46262292960'
 jobs:
   imports:
     name: Android 9 · collage du catalogue 5k et 20k · ${{ matrix.order }}
@@ -47,7 +53,7 @@ jobs:
       run: |
         set -euo pipefail
         path=android-app/ci/mobile/verification/lab/verify-candidate-device.sh
-        gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$path?ref=$GITHUB_SHA" > "$RUNNER_TEMP/verify-candidate-device.sh"
+        gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$path?ref=d17d38d06796b3f50c050dfe0facf9072041ad4c" > "$RUNNER_TEMP/verify-candidate-device.sh"
         bash "$RUNNER_TEMP/verify-candidate-device.sh"
       env:
         GH_TOKEN: ${{ github.token }}
