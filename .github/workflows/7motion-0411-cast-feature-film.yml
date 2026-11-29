@@ -1,19 +1,20 @@
-name: 7 MOTION LAB 0.4.11 · REC, Cinéma, replay, Cast et VPN
+name: 7 MOTION LAB 0.4.11 · Cinéma DLNA, sonde Range avant transfert
 'on':
   push:
-    branches: [qa/7motion-mobile-dlna-film-selection-20261129]
+    branches: [qa/7motion-mobile-cinema-dlna-source-20261129]
 permissions:
   actions: read
   contents: read
 jobs:
   paths:
-    name: Android 35 · ${{ matrix.suite }}
+    name: Android 35 · Cinéma · ${{ matrix.policy }}
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
         suite: [cast]
+        policy: [single-all-requests, single-playback-one-byte-probe]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -26,6 +27,7 @@ jobs:
       - name: Rouvrir le même APK et exercer les commandes visibles
         env:
           SUITE: ${{ matrix.suite }}
+          SEVEN_FILM_SOURCE_POLICY: ${{ matrix.policy }}
           SEVEN_API: '35'
           SEVEN_SEED_VIDEO: '1'
           SEVEN_ROUTE_PRESET: '1'
@@ -72,7 +74,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-0411-filmcast-early-${{ matrix.suite }}
+          name: seven-film-range-early-${{ matrix.policy }}
           path: milestone/
       - name: Attendre la capture et relire les preuves
         run: |
@@ -89,5 +91,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-0411-filmcast-exact-${{ matrix.suite }}
+          name: seven-film-range-exact-${{ matrix.policy }}
           path: results/

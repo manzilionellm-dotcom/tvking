@@ -1,5 +1,6 @@
 """Loopback-only UPnP MediaRenderer. PLAYING requires two decoded counter values."""
 import html
+import os
 import http.server
 import re
 import subprocess
@@ -137,6 +138,18 @@ class Renderer:
                 if self.command=="HEAD": return self.reply(b"",kind)
                 actor="receiver" if self.headers.get("User-Agent","").startswith("SevenMotionReceiver") else "phone"
                 bounded=re.fullmatch(r"bytes=0-(\d+)",self.headers.get("Range",""))
+                if ext=='mp4':
+                    # This implements two distinct upstream policies. Only the exact one-byte
+                    # classification probe may be served in parallel in the second trial.
+                    policy=os.environ['SEVEN_FILM_SOURCE_POLICY']
+                    allowed=('single-all-requests','single-playback-one-byte-probe')
+                    if policy not in allowed:raise ValueError('unexpected fixture policy')
+                    user_agent=self.headers.get('User-Agent','')
+                    family=next((name for name in ('ExoPlayer','stagefright','Dart','SevenMotionReceiver','Lavf','VLC','Mozilla') if name.lower() in user_agent.lower()),'other')
+                    owner.emit('mp4-request',method=self.command,range_header=rng if re.fullmatch(r'bytes=\d+-\d*',rng) else ('none' if not rng else 'other'),agent=family,open_transfers=len(owner.active),policy=policy)
+                    if rng=='bytes=0-0' and policy=='single-playback-one-byte-probe':
+                        with src.open('rb') as f: sample=f.read(1)
+                        return self.reply(sample,kind,206,[('Content-Range',f'bytes 0-0/{size}'),('Accept-Ranges','bytes')])
                 if bounded and ext!='mp4':
                     cap=min(1_000_000,int(bounded[1])+1)
                     if ext=="mp4":
