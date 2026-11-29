@@ -1,0 +1,190 @@
+name: 7 MOTION LAB · endurance Android API 25
+'on':
+  workflow_call:
+    inputs:
+      candidate_sha256:
+        type: string
+        required: true
+      signer_sha256:
+        type: string
+        required: true
+      apk_artifact_id:
+        type: string
+        required: true
+      version_name:
+        type: string
+        required: true
+      version_code:
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+env:
+  QA_APK_SHA: ${{ inputs.candidate_sha256 }}
+  QA_CERT_SHA: ${{ inputs.signer_sha256 }}
+  QA_ARTIFACT: ${{ inputs.apk_artifact_id }}
+  QA_VERSION_NAME: ${{ inputs.version_name }}
+  QA_VERSION_CODE: ${{ inputs.version_code }}
+jobs:
+  endurance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 145
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 63af9a863ba763daef69f3a9f499d25917cfe984
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Authentifier l’APK officiel, son certificat et le manifeste
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        [[ "$QA_APK_SHA" =~ ^[0-9a-f]{64}$ && "$QA_CERT_SHA" =~ ^[0-9a-f]{64}$ ]]
+        [[ "$QA_ARTIFACT" =~ ^[0-9]+$ && "$QA_VERSION_CODE" =~ ^[0-9]+$ && "$QA_VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+-lab$ ]]
+        signed="$RUNNER_TEMP/verified-pair"
+        mkdir -p results "$signed"
+        path="repos/$GITHUB_REPOSITORY/actions/artifacts/$QA_ARTIFACT"
+        gh api "$path" > "$RUNNER_TEMP/archive.json"
+        jq -e --argjson run "$GITHUB_RUN_ID" --argjson artifact "$QA_ARTIFACT" '.id == $artifact and .workflow_run.id == $run and .expired == false' "$RUNNER_TEMP/archive.json"
+        gh api "$path/zip" > "$RUNNER_TEMP/build-artifact.zip"
+        archive_sha=$(jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$")) | ltrimstr("sha256:")' "$RUNNER_TEMP/archive.json")
+        echo "$archive_sha  $RUNNER_TEMP/build-artifact.zip" | sha256sum -c
+        unzip -q "$RUNNER_TEMP/build-artifact.zip" -d "$signed"
+        (cd "$signed" && sha256sum --check SHA256SUMS && grep -Fx "recipe=$GITHUB_SHA" candidate-source.txt)
+        echo "$QA_APK_SHA  $signed/candidate.apk" | sha256sum --check
+        echo "$QA_CERT_SHA  $signed/candidate-cert.der" | sha256sum --check
+        bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+        "$bt/apksigner" verify --verbose --print-certs "$signed/candidate.apk" > results/signature.txt
+        grep -F "$QA_CERT_SHA" results/signature.txt
+        "$bt/aapt" dump badging "$signed/candidate.apk" > results/badging.txt
+        grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='$QA_VERSION_CODE' versionName='$QA_VERSION_NAME'" results/badging.txt
+        grep -Fx "application-label:'7 MOTION LAB'" results/badging.txt
+        cp "$signed/SHA256SUMS" "$signed/candidate-source.txt" results/
+        jq -n --argjson run "$GITHUB_RUN_ID" --argjson artifact "$QA_ARTIFACT" --arg archive "$archive_sha" --arg apk "$QA_APK_SHA" --arg signer "$QA_CERT_SHA" '{run:$run,artifact:$artifact,archive_sha256:$archive,apk_sha256:$apk,signer_sha256:$signer}' > results/build-provenance.json
+    - name: Vérifier les octets du téléphone après installation
+      shell: bash
+      run: |
+        set -euo pipefail
+        bin="$RUNNER_TEMP/seven-verified-adb"
+        mkdir -p "$bin"
+        cat > "$bin/adb" <<'ANDROID_CHECK'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        real="$ANDROID_HOME/platform-tools/adb"
+        if [[ "${1:-}" != install ]]; then exec "$real" "$@"; fi
+        "$real" "$@"
+        for member in "$@"; do
+            [[ "$member" == "$RUNNER_TEMP/verified-pair/candidate.apk" ]] || continue
+            package=com.manzilionellm.tvking.lab
+            path=$("$real" shell pm path "$package" | tr -d '\r' | sed -n 's/^package://p')
+            [[ "$path" == /data/app/*/base.apk && "$path" != *$'\n'* ]]
+            actual=$("$real" exec-out cat "$path" | sha256sum | cut -d' ' -f1)
+            [[ "$actual" == "$QA_APK_SHA" ]]
+            stamp=$("$real" shell dumpsys package "$package")
+            grep -Fq "versionName=$QA_VERSION_NAME" <<<"$stamp"
+            grep -Eq "versionCode=$QA_VERSION_CODE([[:space:]]|$)" <<<"$stamp"
+            jq -nc --arg sha "$actual" --arg name "$QA_VERSION_NAME" --argjson code "$QA_VERSION_CODE" --arg utc "$(date -u +%FT%TZ)" \
+              '{sha256:$sha,utc:$utc,package:"com.manzilionellm.tvking.lab",versionName:$name,versionCode:$code}' >> "$GITHUB_WORKSPACE/results/candidate-installed-identities.jsonl"
+            break
+        done
+        ANDROID_CHECK
+        chmod 0755 "$bin/adb"
+        python3 - "$bin" <<'PATH_FOR_ADB'
+        from pathlib import Path
+        import sys
+        p=Path("android-app/ci/mobile/verification/lab/device.sh")
+        s=p.read_text().splitlines()
+        locations=[i for i,v in enumerate(s) if v.startswith("export PATH=")]
+        assert locations
+        for i in reversed(locations):
+            s.insert(i+1, f'export PATH="{sys.argv[1]}:$PATH"')
+        s.insert(1, f'export PATH="{sys.argv[1]}:$PATH"')
+        p.write_text("\n".join(s)+"\n")
+        PATH_FOR_ADB
+    - name: Démarrer sur Android API 25 et attendre la première image A vérifiée
+      shell: bash
+      env:
+        SEVEN_API: '25'
+        SEVEN_SEED_VIDEO: '1'
+        PYTHONUNBUFFERED: '1'
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+      run: |
+        set -euo pipefail
+        apk="$RUNNER_TEMP/verified-pair/candidate.apk"
+        usb=android-app/ci/mobile/verification
+        cp -n android-app/ci/mobile/lab/*.* "$usb/lab/"
+        nohup bash -c 'bash "$1" "$2" "$2" soak-clock25; rc=$?; echo "$rc" > "$RUNNER_TEMP/7m-done"' _ "$usb/lab/device.sh" "$apk" > "$RUNNER_TEMP/7m-log" 2>&1 < /dev/null &
+        for step in {1..200}; do
+          [[ -f "$RUNNER_TEMP/7m-done" ]] && break
+          grep -qs '"task": "soak-start"' results/media-trials.jsonl && break
+          sleep 3
+        done
+        if ! grep -qs '"task": "soak-start"' results/media-trials.jsonl; then tail -25 "$RUNNER_TEMP/7m-log"; exit 1; fi
+
+        test -s results/candidate-installed-identities.jsonl
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-lab-endurance-api25-open
+        path: results/
+        retention-days: 7
+    - name: Attendre trente minutes mesurées
+      run: |
+        set -euo pipefail
+        for i in {1..230}; do
+          if jq -es 'any(.[]; .task == "soak-sample" and .elapsed_s >= 1800)' results/media-trials.jsonl >/dev/null 2>&1; then
+            jq -s '[.[] | select(.task == "soak-sample" and .elapsed_s >= 1800)][0] | {elapsed_s,optical,advancing,gap_s}' results/media-trials.jsonl > results/milestone-30min.json
+            exit 0
+          fi
+          [[ ! -f "$RUNNER_TEMP/7m-done" ]] || break
+          sleep 10
+        done
+        echo 'Aucun échantillon de la session ouvertement mesuré à trente minutes.' >&2
+        exit 1
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: success()
+      with:
+        name: 7motion-lab-endurance-api25-30min
+        path: results/
+        retention-days: 7
+    - name: Attendre les 90 minutes, les trois coupures et le signal mémoire
+      run: |
+        set -eu
+        for i in {1..620}; do
+          if [[ -f "$RUNNER_TEMP/7m-done" ]]; then tail -20 "$RUNNER_TEMP/7m-log"; exit "$(cat "$RUNNER_TEMP/7m-done")"; fi
+          sleep 9
+        done
+        exit 2
+    - name: Vérifier les mesures de quatre-vingt-dix minutes, trois coupures, pression mémoire et identité
+      run: |
+        set -euo pipefail
+        python3 - <<'FINAL'
+        import json,os
+        from pathlib import Path
+        p=Path("results")
+        read=lambda f:[json.loads(l) for l in (p/f).read_text().splitlines() if l.strip()]
+        r=read('media-trials.jsonl')
+        installed=read('candidate-installed-identities.jsonl')
+        def last(task):
+            return next((v for v in reversed(r) if v.get('task')==task),{})
+        identity=bool(installed) and all(i.get('sha256')==os.environ['QA_APK_SHA'] and i.get('versionName')==os.environ['QA_VERSION_NAME'] and str(i.get('versionCode'))==os.environ['QA_VERSION_CODE'] for i in installed)
+        summary=last('soak-summary')
+        cuts={c.get('seconds'):c for c in r if c.get('task')=='server-cut'}
+        trim=last('memory-trim')
+        gates={'installed_identity':identity,'clock_30min':(p/'milestone-30min.json').is_file(),'clock_90min':summary.get('duration_s',0)>=5400,'cuts_measured':all(n in cuts for n in (5,15,60)),'cuts_resumed_A':all(cuts.get(n,{}).get('ok') is True for n in (5,15,60)),'trim_accepted':trim.get('accepted') is True,'trim_resumed_A':trim.get('ok') is True}
+        (p/'endurance-result.json').write_text(json.dumps(dict(checks=gates,clock=summary,cuts=[{k:c.get(k) for k in ('seconds','ok','advancing_ms','denied_phone_requests')} for c in cuts.values()],trim={k:trim.get(k) for k in ('accepted','ok','advancing_ms')}),indent=2)+'\n')
+        if not all(gates.values()):raise SystemExit(1)
+        FINAL
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-lab-endurance-api25-complete
+        path: results/
+        retention-days: 14
+    name: Android 7.1.1 · 90 minutes et reprises sur le candidat exact

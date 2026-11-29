@@ -1,0 +1,5 @@
+  String get selectedChannel => _currentChannel.id;
+  String? get rememberedChannel => _lastConfirmedRemoteChannel?.id;
+  @override void _reportNowPlaying() {}
+  @override void _startStatsSession() {}
+  @override int _feedCapacity(Channel channel) => 0;

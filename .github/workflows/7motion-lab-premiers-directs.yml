@@ -1,0 +1,235 @@
+name: 7 MOTION LAB · comparer douze premiers Direct HLS 360p
+'on':
+  workflow_call:
+    inputs:
+      candidate_sha256:
+        type: string
+        required: true
+      signer_sha256:
+        type: string
+        required: true
+      apk_artifact_id:
+        type: string
+        required: true
+      version_name:
+        type: string
+        required: true
+      version_code:
+        type: string
+        required: true
+permissions:
+  actions: read
+  contents: read
+env:
+  QA_APK_SHA: ${{ inputs.candidate_sha256 }}
+  QA_CERT_SHA: ${{ inputs.signer_sha256 }}
+  QA_ARTIFACT: ${{ inputs.apk_artifact_id }}
+  QA_VERSION_NAME: ${{ inputs.version_name }}
+  QA_VERSION_CODE: ${{ inputs.version_code }}
+jobs:
+  pair:
+    name: Android 15 · même AVD, même HLS, 6 ouvertures par version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 45a15ce7dff9b3203475db0fbb60940c2732fa74
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: d9b5d860aa6cd83a169e009765b287ab6db85ad0
+        path: chronologie-1080
+        persist-credentials: false
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Authentifier les éditions A (0.4.18) et B (candidat)
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        [[ "$QA_APK_SHA" =~ ^[0-9a-f]{64}$ && "$QA_CERT_SHA" =~ ^[0-9a-f]{64}$ ]]
+        [[ "$QA_ARTIFACT" =~ ^[1-9][0-9]*$ && "$QA_VERSION_CODE" =~ ^[1-9][0-9]*$ && "$QA_VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+-lab$ ]]
+        [[ "$QA_APK_SHA" != 0607bb8aec1faec852d605005fe582053f00aa0884f63ed8240d8a82f076d429 ]]
+        bt="$ANDROID_HOME/build-tools/35.0.0"
+        api="repos/$GITHUB_REPOSITORY/actions"
+        mkdir -p results/provenance
+        for variant in A B; do
+          if [[ "$variant" == A ]]; then
+            artifact=15313949149
+            sha=0607bb8aec1faec852d605005fe582053f00aa0884f63ed8240d8a82f076d429
+            cert=e1d93cce5be54db5dee029ba7ef7e5c4bafbeadf56d2a73730f9a9cfbf66ce06
+            code=1795900024
+            version=0.4.18-lab
+          else
+            artifact="$QA_ARTIFACT"
+            sha="$QA_APK_SHA"
+            cert="$QA_CERT_SHA"
+            code="$QA_VERSION_CODE"
+            version="$QA_VERSION_NAME"
+          fi
+          # Resolve the official source run from the actual signed artifact so that a
+          # separate caller on a QA branch can also compare the same two artifacts.
+          dir="$RUNNER_TEMP/official-pair-$variant"
+          mkdir -p "$dir"
+          gh api "$api/artifacts/$artifact" > "$dir/info.json"
+          digits="${version%-lab}"
+          digits="${digits//./}"
+          jq -e --argjson artifact "$artifact" --arg name "7motion-mobile-$digits-apk-signe" '.id==$artifact and .expired==false and .name==$name' "$dir/info.json" >/dev/null
+          rid=$(jq -er '.workflow_run.id | select(.>0)' "$dir/info.json")
+          gh api "$api/runs/$rid" > "$dir/run.json"
+          head=$(jq -er '.head_sha | select(test("^[0-9a-f]{40}$"))' "$dir/run.json")
+          jq -e --arg head "$head" --argjson rid "$rid" '.workflow_run.id==$rid and .workflow_run.head_sha==$head' "$dir/info.json" >/dev/null
+          jq -e --arg re "^\\.github/workflows/7motion-mobile-${digits}[-.]" --arg branch "lab/7motion-mobile-$digits" '.event=="push" and (.path|test($re)) and (.head_branch|startswith($branch))' "$dir/run.json" >/dev/null
+          if [[ "$variant" == A ]]; then
+            test "$rid" = 46271280767
+            test "$head" = d94de5799bdaaabedbec9c6765f240e73848ba3d
+          fi
+          archive=$(jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$")) | ltrimstr("sha256:")' "$dir/info.json")
+          gh api "$api/artifacts/$artifact/zip" > "$dir/signed.zip"
+          echo "$archive  $dir/signed.zip" | sha256sum --check
+          for member in candidate.apk candidate-cert.der candidate-source.txt SHA256SUMS; do unzip -p "$dir/signed.zip" "$member" > "$dir/$member"; done
+          grep -Fx "recipe=$head" "$dir/candidate-source.txt"
+          echo "$sha  $dir/candidate.apk" | sha256sum --check
+          echo "$cert  $dir/candidate-cert.der" | sha256sum --check
+          sums=$(awk '$2=="candidate.apk" {print $1}' "$dir/SHA256SUMS")
+          test "$sums" = "$sha"
+          "$bt/apksigner" verify --verbose --print-certs "$dir/candidate.apk" > "results/provenance/$variant-signer.txt"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $cert" "results/provenance/$variant-signer.txt"
+          "$bt/aapt" dump badging "$dir/candidate.apk" > "results/provenance/$variant-manifest.txt"
+          grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='$code' versionName='$version'" "results/provenance/$variant-manifest.txt"
+          grep -Fx "application-label:'7 MOTION LAB'" "results/provenance/$variant-manifest.txt"
+          jq -n --argjson run "$rid" --argjson artifact "$artifact" --arg commit "$head" --arg apk "$sha" --arg signer "$cert" --arg archive "$archive" --arg version "$version" --arg code "$code" '{run:$run,artifact:$artifact,recipe:$commit,archive_sha256:$archive,apk_sha256:$apk,signer_sha256:$signer,version:$version,version_code:$code}' > "results/provenance/$variant.json"
+          echo "PAIR_${variant}_APK=$dir/candidate.apk" >> "$GITHUB_ENV"
+          echo "PAIR_${variant}_SHA=$sha" >> "$GITHUB_ENV"
+        done
+    - name: Démarrer les douze ouvertures sur une seule instance Android
+      run: |
+        set -euo pipefail
+        echo "$(( $(date +%s) + 85*60 ))" > "$RUNNER_TEMP/comparison-deadline"
+        cat > "$RUNNER_TEMP/checkpoint.py" <<'PYCODE'
+        import json
+        import os
+        from pathlib import Path
+        step=int(os.environ['PAIR_CHECKPOINT'])
+        evidence=Path('results/media-trials.jsonl')
+        if not evidence.exists(): raise SystemExit(1)
+        rows=[]
+        for line in evidence.read_text().splitlines():
+            try: rows.append(json.loads(line))
+            except ValueError: continue
+        finished={r.get('trial') for r in rows if r.get('task') in {'lecture-double-capture','pair-setup-failure'}}
+        if not {step-1,step}.issubset(finished): raise SystemExit(1)
+        folder=Path('milestones')/f'{step:02d}';folder.mkdir(parents=True,exist_ok=True)
+        with (folder/'trials.jsonl').open('w') as out:
+            for r in rows:
+                if (r.get('trial') in {step-1,step} and r.get('task') in {'pair-installed','diagnostic-clock-unavailable','diagnostic-ouverture','lecture-double-capture','pair-setup-failure'}) or r.get('task') in {'fixture-reference','dim-reference'}:
+                    out.write(json.dumps(r)+'\n')
+        for tag in 'AB':
+            src=Path('results/provenance')/(tag+'.json')
+            (folder/src.name).write_bytes(src.read_bytes())
+        PYCODE
+        cat > "$RUNNER_TEMP/await-two.sh" <<'SH'
+        set -euo pipefail
+        deadline=$(cat "$RUNNER_TEMP/comparison-deadline")
+        until python3 "$RUNNER_TEMP/checkpoint.py"; do
+          [[ -f "$RUNNER_TEMP/pair.complete" ]] && exit 0
+          if (( $(date +%s) >= deadline )); then echo "Budget de mesure épuisé"; exit 1; fi
+          sleep 10
+        done
+        SH
+        nohup bash -c 'set +e; bash android-app/ci/mobile/verification/pair-0418/measure.sh; code=$?; echo "$code" > "$RUNNER_TEMP/pair.complete"' > "$RUNNER_TEMP/pair.log" 2>&1 </dev/null &
+    - name: Attendre les ouvertures 1 et 2
+      run: bash "$RUNNER_TEMP/await-two.sh"
+      env:
+        PAIR_CHECKPOINT: '2'
+    - name: Archiver le jalon 2/12
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always() && hashFiles('milestones/02/trials.jsonl') != ''
+      with:
+        name: 7motion-360p-jalon-02-${{ inputs.version_name }}
+        path: milestones/02/
+        if-no-files-found: error
+        retention-days: 14
+    - name: Attendre les ouvertures 3 et 4
+      run: bash "$RUNNER_TEMP/await-two.sh"
+      env:
+        PAIR_CHECKPOINT: '4'
+    - name: Archiver le jalon 4/12
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always() && hashFiles('milestones/04/trials.jsonl') != ''
+      with:
+        name: 7motion-360p-jalon-04-${{ inputs.version_name }}
+        path: milestones/04/
+        if-no-files-found: error
+        retention-days: 14
+    - name: Attendre les ouvertures 5 et 6
+      run: bash "$RUNNER_TEMP/await-two.sh"
+      env:
+        PAIR_CHECKPOINT: '6'
+    - name: Archiver le jalon 6/12
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always() && hashFiles('milestones/06/trials.jsonl') != ''
+      with:
+        name: 7motion-360p-jalon-06-${{ inputs.version_name }}
+        path: milestones/06/
+        if-no-files-found: error
+        retention-days: 14
+    - name: Attendre les ouvertures 7 et 8
+      run: bash "$RUNNER_TEMP/await-two.sh"
+      env:
+        PAIR_CHECKPOINT: '8'
+    - name: Archiver le jalon 8/12
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always() && hashFiles('milestones/08/trials.jsonl') != ''
+      with:
+        name: 7motion-360p-jalon-08-${{ inputs.version_name }}
+        path: milestones/08/
+        if-no-files-found: error
+        retention-days: 14
+    - name: Attendre les ouvertures 9 et 10
+      run: bash "$RUNNER_TEMP/await-two.sh"
+      env:
+        PAIR_CHECKPOINT: '10'
+    - name: Archiver le jalon 10/12
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always() && hashFiles('milestones/10/trials.jsonl') != ''
+      with:
+        name: 7motion-360p-jalon-10-${{ inputs.version_name }}
+        path: milestones/10/
+        if-no-files-found: error
+        retention-days: 14
+    - name: Attendre les ouvertures 11 et 12
+      run: bash "$RUNNER_TEMP/await-two.sh"
+      env:
+        PAIR_CHECKPOINT: '12'
+    - name: Archiver le jalon 12/12
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always() && hashFiles('milestones/12/trials.jsonl') != ''
+      with:
+        name: 7motion-360p-jalon-12-${{ inputs.version_name }}
+        path: milestones/12/
+        if-no-files-found: error
+        retention-days: 14
+    - name: Vérifier les douze résultats et le seuil de 45 secondes
+      run: |
+        set -euo pipefail
+        deadline=$(cat "$RUNNER_TEMP/comparison-deadline")
+        while [[ ! -s "$RUNNER_TEMP/pair.complete" ]]; do
+          if (( $(date +%s) >= deadline )); then exit 1; fi
+          sleep 5
+        done
+        code=$(cat "$RUNNER_TEMP/pair.complete")
+        if [[ "$code" != 0 ]]; then tail -40 "$RUNNER_TEMP/pair.log"; fi
+        exit "$code"
+    - name: Conserver les observations et les identités signées
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-360p-premiers-directs-${{ inputs.version_name }}
+        path: results/
+        if-no-files-found: error
+        retention-days: 14

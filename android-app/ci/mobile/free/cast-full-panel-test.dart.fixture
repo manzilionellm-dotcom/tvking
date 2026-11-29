@@ -1,0 +1,33 @@
+void main() {
+  testWidgets('grand panneau : B sélectionnée puis Stop pendant confirmation de B', (tester) async {
+    final transport = TestCastTransport()..holdZap = true;
+    final manager = CastManager.forTesting(transportFactory: (_) => transport,
+        probe: (url) async => StreamProbeResult(originalUrl:url, finalUrl:url, success:true));
+    const a=QAPlayingAfterCast.a, b=QAPlayingAfterCast.b;
+    const target = CastDevice(id:'test',name:'Test',kind:CastDeviceKind.roku,host:'192.0.2.1',port:8060,controlUrl:'http://192.0.2.1');
+    final key=GlobalKey<QAPlayingAfterCastState>();
+    await tester.pumpWidget(MaterialApp(localizationsDelegates:AppLocalizations.localizationsDelegates,
+        supportedLocales:AppLocalizations.supportedLocales,home:QAPlayingAfterCast(key:key,manager:manager,selected:a,playlist:const [a,b])));
+    final player=key.currentState!;
+    await manager.castTo(target,streamUrl:a.streamUrl,title:a.name);
+    await tester.pump();
+    expect(player.rememberedChannel,'A');
+    await tester.tap(find.byIcon(Icons.skip_next_rounded).hitTestable()); await tester.pump();
+    expect(player.selectedChannel,'B');
+    await tester.pump(const Duration(milliseconds:405));await tester.pump();
+    expect(transport.played.last,b.streamUrl);
+    expect(manager.state,CastState.connecting);
+    expect(manager.currentCastChannel?.id,'B');
+    final memo=player.rememberedChannel;
+    await tester.tap(find.byIcon(Icons.stop_rounded).hitTestable());await tester.pump();
+    final after=player.selectedChannel;
+    expect(player.opened,isEmpty);
+    transport.allowPendingZap.complete();await tester.pump();
+    await tester.tap(find.byIcon(Icons.play_arrow_rounded).hitTestable());await tester.pump();
+    final opened=List.of(player.opened);
+    await tester.pumpWidget(const SizedBox());manager.dispose();
+    print('Before stop state=connecting B selected, remembered=$memo. After stop selected=$after. After Play=$opened');
+    expect(after,'B');
+    expect(opened,[b.streamUrl]);
+  });
+}

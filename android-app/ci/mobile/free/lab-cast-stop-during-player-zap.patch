@@ -1,0 +1,12 @@
+--- a/lib/features/player/presentation/video_player_screen.dart
++++ b/lib/features/player/presentation/video_player_screen.dart
+@@ -1486,6 +1486,9 @@
+   /// CastManager est déjà affiché par l'overlay — on ne relance PAS la
+   /// lecture locale dans le dos de l'utilisateur.
+   Future<void> _zapOnCast(Channel next) async {
++    // This screen already selected next. A Stop while its transport is
++    // connecting must preserve that choice until a new channel is confirmed.
++    _lastConfirmedRemoteChannel = null;
+     final CastManager mgr = CastManager.instance;
+     try {
+       // Même URL que les autres chemins de cast : format Xtream

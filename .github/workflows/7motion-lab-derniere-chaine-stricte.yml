@@ -1,0 +1,108 @@
+name: 7 MOTION LAB · retour sur la dernière chaîne distante
+'on':
+  workflow_call:
+    inputs:
+      candidate_sha256:
+        type: string
+        required: true
+      signer_sha256:
+        type: string
+        required: true
+      apk_artifact_id:
+        type: string
+        required: true
+      version_name:
+        type: string
+        required: true
+      version_code:
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+env:
+  QA_APK_SHA: ${{ inputs.candidate_sha256 }}
+  QA_CERT_SHA: ${{ inputs.signer_sha256 }}
+  QA_ARTIFACT: ${{ inputs.apk_artifact_id }}
+  QA_VERSION_NAME: ${{ inputs.version_name }}
+  QA_VERSION_CODE: ${{ inputs.version_code }}
+jobs:
+  vpn:
+    name: Android 15 · VPN et LAN ${{ matrix.policy }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    strategy:
+      fail-fast: false
+      matrix:
+        policy:
+        - allow
+        - 'off'
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 1bb882a0480393e4277781000ae7055061d8227d
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: strict-qa
+        persist-credentials: false
+        ref: c9e7435b541c5cc73e2aef593df47a40fee3624f
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Authentifier l’APK officiel, son certificat et le manifeste
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        [[ "$QA_APK_SHA" =~ ^[0-9a-f]{64}$ && "$QA_CERT_SHA" =~ ^[0-9a-f]{64}$ ]]
+        [[ "$QA_ARTIFACT" =~ ^[0-9]+$ && "$QA_VERSION_CODE" =~ ^[0-9]+$ && "$QA_VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+-lab$ ]]
+        signed="$RUNNER_TEMP/pair"
+        mkdir -p results "$signed"
+        path="repos/$GITHUB_REPOSITORY/actions/artifacts/$QA_ARTIFACT"
+        gh api "$path" > "$RUNNER_TEMP/archive.json"
+        jq -e --argjson run "$GITHUB_RUN_ID" --argjson artifact "$QA_ARTIFACT" '.id == $artifact and .workflow_run.id == $run and .expired == false' "$RUNNER_TEMP/archive.json"
+        gh api "$path/zip" > "$RUNNER_TEMP/build-artifact.zip"
+        archive_sha=$(jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$")) | ltrimstr("sha256:")' "$RUNNER_TEMP/archive.json")
+        echo "$archive_sha  $RUNNER_TEMP/build-artifact.zip" | sha256sum -c
+        unzip -q "$RUNNER_TEMP/build-artifact.zip" -d "$signed"
+        (cd "$signed" && sha256sum --check SHA256SUMS && grep -Fx "recipe=$GITHUB_SHA" candidate-source.txt)
+        echo "$QA_APK_SHA  $signed/candidate.apk" | sha256sum --check
+        echo "$QA_CERT_SHA  $signed/candidate-cert.der" | sha256sum --check
+        bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+        "$bt/apksigner" verify --verbose --print-certs "$signed/candidate.apk" > results/signature.txt
+        grep -F "$QA_CERT_SHA" results/signature.txt
+        "$bt/aapt" dump badging "$signed/candidate.apk" > results/badging.txt
+        grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='$QA_VERSION_CODE' versionName='$QA_VERSION_NAME'" results/badging.txt
+        grep -Fx "application-label:'7 MOTION LAB'" results/badging.txt
+        cp "$signed/SHA256SUMS" "$signed/candidate-source.txt" results/
+        jq -n --argjson run "$GITHUB_RUN_ID" --argjson artifact "$QA_ARTIFACT" --arg archive "$archive_sha" --arg apk "$QA_APK_SHA" --arg signer "$QA_CERT_SHA" '{run:$run,artifact:$artifact,archive_sha256:$archive,apk_sha256:$apk,signer_sha256:$signer}' > results/build-provenance.json
+    - name: Exercer le récepteur logiciel et les politiques du VPN
+      env:
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        SEVEN_API: '35'
+        SEVEN_SEED_VIDEO: '1'
+        SEVEN_ROUTE_PRESET: '1'
+        PYTHONUNBUFFERED: '1'
+        VPN_SCENARIO: ${{ matrix.policy }}
+      run: "set -euo pipefail\nroot=android-app/ci/mobile/verification\ncp -n android-app/ci/mobile/lab/*.* \"$root/lab/\"\npython3\
+        \ - <<'VERIFY'\nimport os\nfrom pathlib import Path\np=Path('android-app/ci/mobile/verification/lab/vpn-device.py')\ns=p.read_text()\n\
+        old='bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c'\nassert s.count(old)==1 and 'digest!=device_hash' in\
+        \ s\ns=s.replace(old,os.environ['QA_APK_SHA'])\nfor before,after in [\n ('if name not in {\"allow\",\"isolate\"}:', 'if name\
+        \ not in {\"allow\",\"off\"}:'),\n ('r[\"verified\"] and r[\"android_vpn_transport\"] for r in rows', 'r[\"verified\"] and r[\"\
+        android_vpn_transport\"] == (os.environ[\"VPN_SCENARIO\"]==\"allow\") for r in rows'),\n ('if os.environ[\"VPN_SCENARIO\"]==\"\
+        allow\":','if os.environ[\"VPN_SCENARIO\"] in {\"allow\",\"off\"}:'),\n ('any(r.get(\"ok\") and r.get(\"server_phone_open\"\
+        ) for r in rows)', 'any(r.get(\"ok\") and r.get(\"correct\") and r.get(\"requested_last\")==\"B\" and r.get(\"letter\")==\"\
+        B\" and r.get(\"visible_button_tapped\") and set(r.get(\"server_phone_open\") or [])=={\"B\"} for r in rows)'),\n]:\n    assert\
+        \ s.count(before)==1\n    s=s.replace(before,after)\np.write_text(s)\nVERIFY\ncp \"$root/lab/seed-cast.c\" \"$root/lab/seed-video.c\"\
+        \napk=\"$RUNNER_TEMP/pair/candidate.apk\"\nrc=0\nbash \"$root/lab/device.sh\" \"$apk\" \"$apk\" vpn || rc=$?\npython3 strict-qa/android-app/ci/mobile/lab/last_channel_0418.py\
+        \ results \"$VPN_SCENARIO\"\nexit \"$rc\" \n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-lab-derniere-chaine-stricte-${{ matrix.policy }}
+        path: results/
+        if-no-files-found: warn
+        retention-days: 14
