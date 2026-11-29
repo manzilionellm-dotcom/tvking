@@ -22,6 +22,7 @@ mkdir -p "$ANDROID_AVD_HOME"
 sudo setfacl -m "u:$(id -un):rw" /dev/kvm
 image="system-images;android-35;google_apis;x86_64"
 if [[ "${SEVEN_API:-35}" == 25 ]]; then image='system-images;android-25;google_apis;x86_64'; fi
+if [[ "${SEVEN_API:-35}" == 28 ]]; then image='system-images;android-28;google_apis;x86_64'; fi
 package_dir=${image//;/\/}
 if [[ ! -x "$ANDROID_HOME/emulator/emulator" || ! -f "$ANDROID_HOME/$package_dir/system.img" ]]; then
   sdkmanager emulator "$image" >/dev/null
@@ -108,11 +109,12 @@ if [[ "$suite" == startup-* ]]; then
   else
     python3 "$lab/startup-stable.py" "$mode" "$base" "$candidate" "$out"
   fi
-elif [[ "$suite" == pair-* ]]; then
+elif [[ "$suite" == pair-* || "$suite" == sources ]]; then
   kind=${suite#pair-}
   sequence=${kind##*-}
   kind=${kind%-*}
   editions=(public lab)
+  if [[ "$suite" == sources ]]; then editions=(lab); fi
   [[ "$sequence" == ba ]] && editions=(lab public)
   if [[ "$kind" == scroll ]]; then
     curl -fsSL --retry 3 https://get.perfetto.dev/trace_processor -o "$RUNNER_TEMP/trace_processor"

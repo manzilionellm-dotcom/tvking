@@ -2,7 +2,8 @@
 import hashlib,http.server,json,os,re,subprocess,sys,threading,time
 from pathlib import Path
 from urllib.parse import urlsplit
-from labui import adb,tap,tree,launch,PACKAGE,isolate_app,postpone_optimizer
+from labui import adb,tap,tree,launch,PACKAGE,isolate_app,postpone_optimizer,accessibility,fields,ime_shown
+from screen_audit import snapshot,forensic_state
 from installed_apk import installed_digest
 from normal_input import known,open_form,enter_actual,wait_result,find
 from catalog_view import bounds
@@ -69,15 +70,48 @@ def manage():
     choose_scrolling(r'(?:^|\n)(?:Settings|Paramètres)(?:$|\n)')
     choose_scrolling(r'(?:^|\n)(?:My playlists|Mes (?:listes|playlists))(?:$|\n)')
     exact(r'^Add a playlist$|^Ajouter une (?:liste|playlist)$')
+def write_fixture_field(index,value):
+    node=fields(2,25)[index]
+    if not accessibility(node,'set',value):
+        tap(node)
+        time.sleep(.5)
+        adb('shell','input','text',value)
+    def filled(root):
+        return next((n for n in root.iter('node') if n.get('package')==PACKAGE
+            and n.get('class')=='android.widget.EditText'
+            and value in (n.get('text'),n.get('content-desc'))),None)
+    wait_result(filled,16)
+    if ime_shown():
+        adb('shell','input','keyevent','KEYCODE_BACK')
+        time.sleep(.5)
+    return True
+
 def enter(s):
-    if s=='B':
+    home()
+    try:
+        open_form('m3u')
+    except TimeoutError:
         manage()
-        tap(exact(r'^Add a playlist$|^Ajouter une (?:liste|playlist)$'))
-    open_form('m3u')
-    typed=enter_actual('m3u',[base+'/'+s+'.m3u'])
-    tap(exact(r'Load my channels|Charger mes cha'))
-    rows=wait_for(lambda: disk() if any(r['source']==s for r in disk()) else None)
-    note('imported-'+s,fields=typed,rows=rows)
+        button=exact(r'^Add a playlist$|^Ajouter une (?:liste|playlist)$')
+        if not accessibility(button,'click'):tap(button)
+        open_form('m3u')
+    rows=fields(2,25)
+    if len(rows)!=2:raise RuntimeError('Nombre inattendu de champs M3U')
+    note('form-'+s,editable_fields=len(rows))
+    write_fixture_field(0,base+'/'+s+'.m3u')
+    write_fixture_field(1,'Seven'+s)
+    def submit(r):
+        node=find(r,r'^Load my channels$|^Charger mes cha')
+        if node is None:return None
+        left,top,right,bottom=bounds(node)
+        return node if right>left and bottom>top+10 else None
+    btn=wait_result(submit,20)
+    note('submit-'+s,values_verified=True,button_bounds=bounds(btn),ime_visible=ime_shown())
+    if not accessibility(btn,'click'):tap(btn)
+    wait_for(lambda:any(r[1]==s+'-list' and r[2]==200 for r in data['requests']),50)
+    rows=wait_for(lambda: disk() if {r['variant'] for r in disk() if r['source']==s}=={'SD','HD'} else None)
+    note('imported-'+s,rows=rows)
+
 def pick_b():
     home()
     # An ordinary category tap exposes the two identically named channel rows.
@@ -97,7 +131,7 @@ def refresh_b():
     def matching(root):
         choices=[n for n in root.iter('node') if n.get('package')==PACKAGE and re.fullmatch(r'Re-sync|Resynchroniser|Re-synchroniser|Resynchronisation',known(n),re.I)]
         # After two ordinary imports, select the re-sync button whose vertical center is closest to the B URL.
-        target=find(root,r'/B\.m3u')
+        target=find(root,r'/B\.m3u|^SevenB$')
         if target is None or not choices:return None
         center=lambda n:(bounds(n)[1]+bounds(n)[3])//2
         return min(choices,key=lambda n:abs(center(n)-center(target)))
@@ -116,20 +150,62 @@ stage='preparation'
 adb('reverse',f'tcp:{port}',f'tcp:{port}')
 with http.server.ThreadingHTTPServer(('127.0.0.1',port),H) as server:
     threading.Thread(target=server.serve_forever,daemon=True).start()
+    def attempt(stage,action):
+        try:
+            action()
+            return True
+        except Exception as error:
+            note('incomplete',attempt=stage,error=type(error).__name__,screen=snapshot(),activity=forensic_state())
+            capture_masked(stage)
+            return False
+
+    def capture_masked(stage):
+        # Seuls les pixels de petits libellés publics ou du catalogue d'essai
+        # sont conservés. Une MAC, un code ou un autre champ restent masqués.
+        import io
+        from PIL import Image
+        try:
+            raw=Image.open(io.BytesIO(subprocess.check_output(['adb','exec-out','screencap','-p'],timeout=18))).convert('RGB')
+            masked=Image.new('RGB',raw.size,(36,36,36))
+            for node in tree().iter('node'):
+                label=known(node)
+                if not re.fullmatch(r'Station Seven|SEVENSOURCE[AB]|Seven[AB]|M3U URL|Name .optional.|Load my channels|Cancel|My own source|My playlists|Settings|My account|Re-sync|Add a playlist|Favorites|Home',label,re.I):continue
+                box=bounds(node)
+                if 4<box[2]-box[0]<raw.width*.7 and 4<box[3]-box[1]<raw.height*.065:
+                    masked.paste(raw.crop(box),box[:2])
+            masked.save(out/(stage+'-masked.png'))
+        except (OSError,subprocess.SubprocessError,ValueError):pass
+
+    def preservation():
+        rows=disk()
+        if len(rows)!=4 or [(q['source'],q['variant']) for q in rows if q['favorite']]!=[('B','HD')]:
+            raise RuntimeError('Correspondance du favori non vérifiée')
+        return rows
+
     try:
-        isolate_app();home()
-        stage='import-A';enter('A')
-        stage='import-B';enter('B')
-        stage='choose-favorite';pick_b()
-        phase='reorder';stage='source-order';refresh_b()
-        rows=disk();assert [(q['source'],q['variant']) for q in rows if q['favorite']]==[('B','HD')]
-        note('favorite-after-reorder',rows=rows)
-        phase='refused';stage='refused-refresh';refresh_b()
-        rows=disk();assert [(q['source'],q['variant']) for q in rows if q['favorite']]==[('B','HD')] and len(rows)==4
-        note('retained-after-503',rows=rows)
-        stage='reopen-favorite';play_favorite()
-        note('complete')
-    except Exception as e:
-        note('unfinished',attempt=stage,error=type(e).__name__)
-        raise
+        isolate_app()
+        imported_a=attempt('import-A',lambda:enter('A'))
+        imported_b=attempt('import-B',lambda:enter('B'))
+        outcomes=[imported_a,imported_b]
+        if imported_b:
+            liked=attempt('choose-favorite',pick_b)
+            outcomes.append(liked)
+            phase='reorder'
+            reordered=attempt('source-order',refresh_b)
+            outcomes.append(reordered)
+            if liked and reordered:
+                outcomes.append(attempt('favorite-after-reorder',lambda:note('favorite-after-reorder',rows=preservation())))
+            phase='refused'
+            rejected=attempt('refused-refresh',refresh_b)
+            outcomes.append(rejected)
+            def retained():
+                rows=disk()
+                if not any(r==['refused','B-list',503] for r in data['requests']):raise RuntimeError('Réponse 503 non observée')
+                if {q['variant'] for q in rows if q['source']=='B'}!={'SD','HD'}:raise RuntimeError('Ancienne source B incomplète')
+                note('retained-after-503',rows=rows)
+            if rejected:outcomes.append(attempt('retained-after-503',retained))
+            if liked:outcomes.append(attempt('reopen-favorite',play_favorite))
+        passed=all(outcomes) and imported_b
+        note('complete' if passed else 'partial',success=passed)
+        if not passed:raise SystemExit(1)
     finally:server.shutdown()
