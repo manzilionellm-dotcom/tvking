@@ -1,19 +1,24 @@
-name: 7 MOTION LAB · paire signée 0.4.13 et 0.4.14 pour le lecteur plein écran
+name: 7 MOTION LAB · paire signée 0.4.14 et 0.4.15 pour la première image
 'on':
   push:
     branches:
-    - lab/7motion-mobile-0414-plein-ecran-20261129
+    - lab/7motion-mobile-0415-premiere-image
 permissions:
   contents: read
   actions: read
 env:
-  BASE_RECIPE: 0e447ca527f4d9e1bf8fbaf2ab50290267ff1b3f
+  BASE_RECIPE: f676a9efa8bdbb3564fe37edb5b7b642fa3402a2
   FLUTTER_SUPPRESS_ANALYTICS: 'true'
   DART_SUPPRESS_ANALYTICS: 'true'
   PHONE_BASE: 37fdf3305c5de9d35e20fd6567df38008fc7a7ee
   PLAY_SOURCE: 8ea5a55075d8b5ad334643b780067c486a917f61
 jobs:
   build:
+    outputs:
+      candidate_sha256: ${{ steps.identity.outputs.candidate_sha256 }}
+      baseline_sha256: ${{ steps.identity.outputs.baseline_sha256 }}
+      signer_sha256: ${{ steps.identity.outputs.signer_sha256 }}
+      apk_artifact_id: ${{ steps.apks.outputs.artifact-id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     steps:
@@ -79,19 +84,202 @@ jobs:
         git -C phone checkout --quiet --detach FETCH_HEAD
         bash candidate-recipe/android-app/ci/mobile/lab/build-release.sh candidate phone candidate-recipe
     - name: Vérifier la paire destinée au test de mise à jour
+      id: identity
       working-directory: delivered
       shell: bash
       run: |
         set -euo pipefail
         cmp baseline-cert.der candidate-cert.der
-        grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900019' versionName='0.4.13-lab'" baseline-badging.txt
-        grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900020' versionName='0.4.14-lab'" candidate-badging.txt
+        grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900020' versionName='0.4.14-lab'" baseline-badging.txt
+        grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900021' versionName='0.4.15-lab'" candidate-badging.txt
         sha256sum baseline.apk candidate.apk | tee SHA256SUMS
+        awk '$2=="candidate.apk" {print "candidate_sha256=" $1} $2=="baseline.apk" {print "baseline_sha256=" $1}' SHA256SUMS >> "$GITHUB_OUTPUT"
+        sha256sum candidate-cert.der | awk '{print "signer_sha256=" $1}' >> "$GITHUB_OUTPUT"
         printf 'before=%s\nafter=%s\nworkflow=%s\n' "$BASE_RECIPE" "$GITHUB_SHA" "$GITHUB_SHA" > pair-recipes.txt
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      id: apks
       with:
-        name: 7motion-mobile-0414-fullscreen-pair
+        name: 7motion-mobile-0415-first-frame-pair
         path: delivered/
         if-no-files-found: error
         retention-days: 14
         compression-level: 0
+
+  smoke:
+    name: Android 15 · APK 0.4.15 exact, démarrage, zap, REC et DLNA
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      SEVEN_API: '35'
+      SEVEN_SEED_VIDEO: '1'
+      SEVEN_ROUTE_PRESET: '1'
+      SEVEN_REC_SERIES: '1'
+      LAB_PACKAGE: com.manzilionellm.tvking.lab
+      SEVEN_CANDIDATE_SHA256: ${{ needs.build.outputs.candidate_sha256 }}
+      PYTHONUNBUFFERED: '1'
+    steps:
+    - name: Banc Android identique au test 46241889004
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: 38e6d5e08cd7b5a9b410c08757be8d8a4f543f19
+        persist-credentials: false
+    - name: Récupérer et vérifier le candidat de cette exécution
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        [[ "$SEVEN_CANDIDATE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+        mkdir -p results "$RUNNER_TEMP/pair"
+        gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n 7motion-mobile-0415-first-frame-pair -D "$RUNNER_TEMP/pair"
+        cd "$RUNNER_TEMP/pair"
+        sha256sum --check SHA256SUMS
+        echo "$SEVEN_CANDIDATE_SHA256  candidate.apk" | sha256sum --check
+        grep -Fx "after=$GITHUB_SHA" pair-recipes.txt
+        grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900021' versionName='0.4.15-lab'" candidate-badging.txt
+        cmp baseline-cert.der candidate-cert.der
+        cp pair-recipes.txt SHA256SUMS candidate-badging.txt candidate-signature.txt "$GITHUB_WORKSPACE/results"
+        echo "$SEVEN_CANDIDATE_SHA256" > "$GITHUB_WORKSPACE/results/download.sha256"
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Mesurer les gestes sur la même installation vérifiée
+      shell: bash
+      run: |
+        set -euo pipefail
+        root=android-app/ci/mobile/verification
+        cp -n android-app/ci/mobile/lab/*.* "$root/lab/"
+        apk="$RUNNER_TEMP/pair/candidate.apk"
+        gallery="$RUNNER_TEMP/fossify-gallery.apk"
+        curl -fsSL --retry 4 https://github.com/FossifyOrg/Gallery/releases/download/1.14.3/gallery-54-foss-x86_64-release.apk -o "$gallery"
+        echo "b8c79529cd88edd87972a5d10e4deace6499cf45a4f31a4444535bc0bd4b6507  $gallery" | sha256sum --check
+        mkdir -p "$RUNNER_TEMP/scrcpy"
+        curl -fsSL --retry 4 https://github.com/Genymobile/scrcpy/releases/download/v3.3.4/scrcpy-linux-x86_64-v3.3.4.tar.gz -o "$RUNNER_TEMP/scrcpy.tgz"
+        echo "0305d98c06178c67e12427bbf340c436d0d58c9e2a39bf9ffbbf8f54d7ef95a5  $RUNNER_TEMP/scrcpy.tgz" | sha256sum --check
+        tar xzf "$RUNNER_TEMP/scrcpy.tgz" -C "$RUNNER_TEMP/scrcpy" --strip-components=1
+        export SEVEN_SCRCPY="$RUNNER_TEMP/scrcpy/scrcpy"
+        if ! command -v tesseract >/dev/null; then sudo apt-get -qq update && sudo apt-get -y -qq install tesseract-ocr; fi
+        cp "$root/driver/UiSnapshot.java" "$RUNNER_TEMP/seven-current-driver.java"
+        cp "$root/driver/UiSnapshotLegacy.fixture" "$root/driver/UiSnapshot.java"
+        python3 "$root/lab/prepare_single.py"
+        python3 "$root/lab/project_release_controls.py"
+        # Check the installed APK before the first UI gesture, while the emulator is up.
+        mv "$root/lab/one_session.sh" "$root/lab/one_session_verified.sh"
+        cat > "$root/lab/one_session.sh" <<'VERIFY_INSTALL'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        path=$(adb shell pm path "$LAB_PACKAGE" | tr -d '\r' | sed -n 's/^package://p')
+        [[ "$path" == /data/app/*/base.apk && "$path" != *$'\n'* ]]
+        adb exec-out cat "$path" | sha256sum > "$2/installed.sha256"
+        read -r digest _ < "$2/installed.sha256"
+        [[ "$digest" == "$SEVEN_CANDIDATE_SHA256" ]]
+        adb shell dumpsys package "$LAB_PACKAGE" > "$2/installed-package.txt"
+        grep -F 'versionName=0.4.15-lab' "$2/installed-package.txt"
+        grep -F 'versionCode=1795900021 ' "$2/installed-package.txt"
+        exec bash "$(dirname "$0")/one_session_verified.sh" "$@"
+        VERIFY_INSTALL
+        bash "$root/lab/device.sh" "$apk" "$apk" single-install
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-mobile-0415-device-smoke
+        path: results/
+        if-no-files-found: warn
+        retention-days: 14
+
+  zap:
+    name: Android 15 · 100 zaps et 10 rafales · 0.4.14 puis 0.4.15
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 295
+    env:
+      SUITE: pair-zap-portrait-ab
+      SEVEN_API: '35'
+      SEVEN_SOURCE_RESOLUTION: 1080p
+      LAB_PACKAGE: com.manzilionellm.tvking.lab
+      SEVEN_LAB_PAIR: '1'
+      SEVEN_SEED_VIDEO: '1'
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ee4f235e8a53963d09ba583b23a126cf6a338168
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: b330a4c44a03fa6f448740eb6a345138335ac7ce
+        path: api35-proven
+        persist-credentials: false
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier indépendamment les APK et le certificat public de la paire
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BEFORE_HASH: ${{ needs.build.outputs.baseline_sha256 }}
+        AFTER_HASH: ${{ needs.build.outputs.candidate_sha256 }}
+        CERT_HASH: ${{ needs.build.outputs.signer_sha256 }}
+        PAIR_ID: ${{ needs.build.outputs.apk_artifact_id }}
+      run: |
+        set -euo pipefail
+        python3 - <<'PY'
+        import json, os, runpy
+        from pathlib import Path
+        reader=runpy.run_path('android-app/ci/mobile/verification/lab/paired-inputs.py')
+        dest=Path(os.environ['RUNNER_TEMP'])/'exact'
+        dest.mkdir(parents=True,exist_ok=True)
+        out=Path('results')
+        out.mkdir(exist_ok=True)
+        run=int(os.environ['GITHUB_RUN_ID'])
+        if reader['gh']('actions/runs/'+str(run))['head_sha']!=os.environ['GITHUB_SHA']:
+            raise RuntimeError('Unexpected source commit')
+        identities={}
+        for edition, member, digest, code, version in (
+            ('before','baseline.apk','BEFORE_HASH',1795900020,'0.4.14-lab'),
+            ('after','candidate.apk','AFTER_HASH',1795900021,'0.4.15-lab')
+        ):
+            info=dict(sha256=os.environ[digest],certificate_sha256=os.environ['CERT_HASH'],
+                      versionCode=code,versionName=version,
+                      source=dict(run_id=run,artifact_id=int(os.environ['PAIR_ID']),member=member))
+            identities[edition]=reader['get'](edition,info,dest)
+        if identities['before']['sha256']==identities['after']['sha256']:
+            raise RuntimeError('Expected distinct APKs')
+        (out/'pair-identities.json').write_text(json.dumps(identities,indent=2)+'\n')
+        PY
+    - name: Mesurer les deux versions sur la même instance Android
+      run: |
+        set -euo pipefail
+        lab=android-app/ci/mobile/verification/lab
+        if [[ "$SEVEN_API" == 35 && ( "$SUITE" == *soak* || "$SUITE" == *zap* ) ]]; then
+          source=api35-proven/android-app/ci/mobile
+          cp "$lab/device.sh" "$source/verification/lab/device.sh"
+          cp "$lab/visible_channel.py" "$source/verification/lab/visible_channel.py"
+          cp "$lab/rendered-seeded-video.py" "$source/verification/lab/seeded_video.py"
+          if ! command -v tesseract >/dev/null; then
+            sudo apt-get -qq update
+            sudo apt-get -qq install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+          fi
+          cp "$lab/soak-opening-dialogs.py" "$source/verification/lab/opening_dialogs.py"
+          cp "$lab/soak-labui.py" "$source/verification/lab/labui.py"
+          export SEVEN_HANDLE_LAUNCHER=1 SEVEN_DIALOG_JOURNAL="$GITHUB_WORKSPACE/results/launcher-actions.jsonl"
+
+          lab="$source/verification/lab"
+          cp -n "$source/lab/"*.* "$lab/"
+        else
+          cp -n android-app/ci/mobile/lab/*.* "$lab/"
+        fi
+        bash "$lab/device.sh" "$RUNNER_TEMP/exact/before.apk" "$RUNNER_TEMP/exact/after.apk" "$SUITE"
+    - name: Vérifier les observations et les seuils de la suite d'origine
+      if: always()
+      run: python3 android-app/ci/mobile/verification/lab/paired-report.py "$SUITE" results
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-mobile-0415-zap-api35-portrait-1080p
+        path: results/
+        if-no-files-found: warn
+        retention-days: 14

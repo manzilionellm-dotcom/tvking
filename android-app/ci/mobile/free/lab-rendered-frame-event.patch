@@ -1,0 +1,88 @@
+--- a/lib/features/player/presentation/video_player_screen.dart
++++ b/lib/features/player/presentation/video_player_screen.dart
+@@ -682,6 +682,14 @@
+   /// vivent dans `_subs` : annulés puis re-créés à chaque recyclage.
+   void _attachPlayerListeners() {
+     final Player evidenceSource = _player;
++    final native = _phoneVideo;
++    if (native != null) {
++      // Le premier rendu Android peut précéder la taille et la position.
++      // Retire le carton dès ce signal, en conservant les gardes de session.
++      _subs.add(native.renderedFrames.listen((_) {
++        _markPlaybackStarted(evidenceSource);
++      }));
++    }
+     _subs.add(_player.stream.buffering.listen((bool buffering) {
+       if (!_ownsPlayback ||
+           _playbackTerminated ||
+--- a/packages/novatube_video/lib/novatube_video.dart
++++ b/packages/novatube_video/lib/novatube_video.dart
+@@ -22,6 +22,9 @@
+   bool _closed = false;
+   bool _paused = false;
+   bool firstFrame = false;
++  // Notification synchrone : une image de A ne reste pas en file après un zap vers B.
++  final _renderedFrames = StreamController<void>.broadcast(sync: true);
++  Stream<void> get renderedFrames => _renderedFrames.stream;
+   bool recovering = false;
+   bool audioWithoutVideo = false;
+   String? _nextMime;
+@@ -163,8 +166,11 @@
+         state = state.copyWith(buffering: buffering);
+         bufferingController.add(buffering);
+       case 'firstFrame':
+-        firstFrame = true;
+         recovering = false;
++        if (!firstFrame) {
++          firstFrame = true;
++          _renderedFrames.add(null);
++        }
+         _publishSize();
+       case 'reconnecting':
+         recovering = value == true;
+@@ -382,6 +388,7 @@
+       // La destruction par Flutter a déjà libéré cette vue Android.
+     } finally {
+       displayAspect.dispose();
++      await _renderedFrames.close();
+       await super.dispose();
+     }
+   }
+--- a/test/features/player/phone_surface_handoff_test.dart
++++ b/test/features/player/phone_surface_handoff_test.dart
+@@ -111,12 +111,18 @@
+       await player.open(Media(url), play: !vod);
+       await show(tester, player, true);
+       final old = operations.keys.single;
++      int rendered = 0;
++      final subscription = player.renderedFrames.listen((_) => rendered++);
++      addTearDown(subscription.cancel);
+       final first = operations[old]!
+           .singleWhere((c) => c.method == 'setUrl')
+           .arguments as Map;
+       await emit(old, 'ack', first['epoch']);
+       await emit(old, 'position', 4321);
++      expect(rendered, 0);
+       await emit(old, 'firstFrame', null);
++      await emit(old, 'firstFrame', null);
++      expect(rendered, 1, reason: 'Un seul premier rendu par ouverture');
+       expect(player.firstFrame, isTrue);
+ 
+       await show(tester, player, false);
+@@ -133,11 +139,16 @@
+       expect(args['epoch'], isNot(first['epoch']));
+       expect(player.firstFrame, isFalse);
+ 
++      await emit(current, 'ack', first['epoch']);
++      await emit(current, 'firstFrame', null);
++      expect(rendered, 1, reason: 'Un ancien accusé ne libère pas le carton');
+       await emit(current, 'ack', args['epoch']);
+       await emit(old, 'firstFrame', null);
+       expect(player.firstFrame, isFalse,
+           reason: 'une ancienne surface ne prouve aucune image');
++      expect(rendered, 1);
+       await emit(current, 'firstFrame', null);
++      expect(rendered, 2, reason: 'La nouvelle vue signale sa propre image');
+       expect(player.firstFrame, isTrue);
+       await player.attach(current);
+       expect(operations[current]!.where((c) => c.method == 'setUrl').length, 1);
