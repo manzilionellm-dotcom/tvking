@@ -75,7 +75,7 @@ jobs:
         test "$expected" = '0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c'
         test "$signer" = '4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b'
         test "$artifact" = 15316074174
-    - name: Mesurer les ouvertures à froid de la chaîne A, catalogue inchangé
+    - name: Mesurer les ouvertures à froid de A sur le catalogue de deux chaînes vérifié
       env:
         LAB_PACKAGE: com.manzilionellm.tvking.lab
         SEVEN_FIXTURE_SD: '1'

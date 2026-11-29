@@ -16,18 +16,40 @@ s=s[:start]+'''    global start_index,trial_frames
     # activity deep link starts the player: only the tap on the visible A row.
     reset()
     db="/data/user/0/"+PACKAGE+"/app_flutter/tv_king.db"
+    def read_counts():
+        result=subprocess.run(['adb','shell','/data/local/tmp/seven-catalog-read',db],capture_output=True,text=True,timeout=8)
+        return result.stdout.strip() if result.returncode==0 else ''
+    # A nonempty SQLite file can exist before app schema migrations finish.
+    # Wait for actual readable playlist and channel tables on two probes.
+    stable_since=None;schema_ready=False
     until=now()+90
     while now()<until:
-        if subprocess.run(["adb","shell","test","-s",db],capture_output=True,timeout=8).returncode==0:break
-        time.sleep(.35)
-    else:raise RuntimeError("First launch did not create the fixture database")
-    adb("shell","am","force-stop",PACKAGE)
-    adb("shell","/data/local/tmp/seven-seed-video",db,"2")
-    uid=adb("shell","stat","-c","%u",db).strip()
-    if not uid.isdigit() or int(uid)<10000:raise RuntimeError("Unexpected database owner")
-    adb("shell",f"chown {uid}:{uid} {db}*")
-    counts=adb('shell','/data/local/tmp/seven-catalog-read',db,timeout=8).strip()
-    if counts!="2,2":raise RuntimeError("Expected exactly two persisted synthetic channels")
+        if safe_observation(read_counts,'')=='0,0':
+            if stable_since is None:stable_since=now()
+            if now()-stable_since>=2.0:schema_ready=True;break
+        else:stable_since=None
+        time.sleep(.45)
+    rc=None
+    if schema_ready:
+        adb("shell","am","force-stop",PACKAGE)
+        result=subprocess.run(['adb','shell','/data/local/tmp/seven-seed-video',db,'2'],capture_output=True,text=True,timeout=18)
+        rc=result.returncode
+        if rc==0:
+            uid=adb("shell","stat","-c","%u",db).strip()
+            if not uid.isdigit() or int(uid)<10000:raise RuntimeError("Unexpected database owner")
+            adb("shell",f"chown {uid}:{uid} {db}*")
+    counts=safe_observation(read_counts,'')
+    emit("single-fixture-setup",initial_schema_ready=schema_ready,seed_exit=rc,counts=counts)
+    if counts!='2,2':
+        # One fallback before the first timed action. The original normal
+        # fixture import can submit the two-row list through the app's UI.
+        for prepare_attempt in range(2):
+            try:import_list(2)
+            except (ET.ParseError,RuntimeError,TimeoutError,subprocess.SubprocessError) as exc:
+                emit("single-fixture-fallback",attempt=prepare_attempt+1,error=type(exc).__name__,reason=str(exc)[:170] if isinstance(exc,(TimeoutError,RuntimeError)) else '')
+            counts=safe_observation(read_counts,'')
+            if counts=='2,2':break
+        if counts!='2,2':raise RuntimeError("Could not prepare a two-channel catalogue before any gesture")
     digest=installed_digest(PACKAGE)
     if digest!=os.environ['SEVEN_HLS_APK']:raise RuntimeError("Wrong installed app file")
     emit("single-apk",installed=digest,rows=counts)
