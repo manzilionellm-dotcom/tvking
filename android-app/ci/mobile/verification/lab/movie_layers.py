@@ -38,7 +38,7 @@ def grab(name):
 
 
 def words(image, paragraph=11):
-    scale=min(2.25,1840/max(image.height,image.width))
+    scale=min(2.25,1200/max(image.height,image.width))
     gray=ImageOps.autocontrast(image.convert('L')).resize((round(image.width*scale),round(image.height*scale)))
     blob=io.BytesIO();gray.save(blob,format='PNG')
     try:
@@ -159,13 +159,24 @@ def observe(expected,timeout=24):
     raise TimeoutError('Two advancing frames not observed in the composed display')
 
 
+def enter_movies():
+    # Native accessibility nodes exist before the Flutter launch cover releases touches.
+    # Only touch the Movies control after its label is present in the composed output.
+    deadline=time.monotonic()+115;touches=0;last_tap=0.0;seq=0
+    while time.monotonic()<deadline:
+        im=grab('enter-catalog-'+str(seq));seq+=1
+        read=words(im); vals={w.lower() for w,x,y in read}
+        if ('downloaded' in vals or 'series' in vals) and ('movies' in vals or 'films' in vals):
+            log.emit('catalog-visible',touches=touches,screens=seq);return
+        pos=next(((x,y) for w,x,y in read if re.fullmatch('Movies|Films',w,re.I) and .12*im.height<y<.86*im.height),None)
+        if pos and time.monotonic()-last_tap>3:
+            adb('shell','input','tap',str(pos[0]),str(pos[1]));touches+=1;last_tap=time.monotonic()
+        time.sleep(.8 if pos else 1.2)
+    raise TimeoutError('Movies catalogue did not become visibly interactive')
+
+
 def open_movie(source):
-    # Observe the category control on this actual fresh home. In smaller viewports
-    # its initial position varies depending on the content count and system bars.
-    for k in range(3):
-        if press_composed(r'^(?:Movies|Films)$','home'+str(k),scrolls=2):break
-        home();time.sleep(.7)
-    else:raise TimeoutError('Movies button not read on the composed home')
+    enter_movies()
     if not press_composed(r'LABMOVIE','movies',scrolls=4):raise TimeoutError('LABMOVIE title not read on the real category')
     detail=grab('real-film-action'); word_positions=words(detail)
     # The actual light Watch pill can be omitted by page-wide OCR on a dark screen.
