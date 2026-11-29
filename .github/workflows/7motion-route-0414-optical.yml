@@ -1,0 +1,51 @@
+name: 7 MOTION LAB · comparer le vrai plein écran Cinéma et Direct 0.4.13/0.4.14
+'on':
+  push:
+    branches:
+    - qa/7motion-api-fullscreen-film-0414-20261129
+permissions:
+  contents: read
+  actions: read
+jobs:
+  captions:
+    name: API ${{ matrix.api }} · ${{ matrix.order }} · vraies routes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - api: 25
+          order: reverse
+        - api: 35
+          order: normal
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Obtenir le fichier LAB signé
+      shell: bash
+      run: "set -euo pipefail\nmkdir -p results\nrun=46237851632\ncommit=f676a9efa8bdbb3564fe37edb5b7b642fa3402a2\nname=7motion-mobile-0414-fullscreen-pair\ntest \"$(gh api \"repos/$GITHUB_REPOSITORY/actions/runs/$run\" --jq .head_sha)\" = \"$commit\"\nfor n in {1..200}; do\n  state=$(gh api \"repos/$GITHUB_REPOSITORY/actions/runs/$run\" --jq '[.status, .conclusion // \"pending\"] | join(\" \")')\n  read -r status conclusion <<< \"$state\"\n  if [[ $status == completed ]]; then [[ $conclusion == success ]]; break; fi\n  sleep 15\ndone\ngh run download \"$run\" --repo \"$GITHUB_REPOSITORY\" -n \"$name\" -D \"$RUNNER_TEMP/pair\"\n(cd \"$RUNNER_TEMP/pair\" && sha256sum -c SHA256SUMS && cmp baseline-cert.der candidate-cert.der && grep -Fx \"after=$commit\" pair-recipes.txt)\ncp \"$RUNNER_TEMP/pair/SHA256SUMS\" \"$RUNNER_TEMP/pair/pair-recipes.txt\" results/\n"
+      env:
+        GH_TOKEN: ${{ github.token }}
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Installer la paire identifiée et mesurer le rendu final
+      shell: bash
+      env:
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        SEVEN_API: ${{ matrix.api }}
+        PYTHONUNBUFFERED: '1'
+        SUITE: cinema-layers
+        ORDER: ${{ matrix.order }}
+      run: "set -euo pipefail\nusb=android-app/ci/mobile/verification\ncp -n android-app/ci/mobile/lab/*.* \"$usb/lab/\"\neditions=(baseline candidate)\nif [[ $ORDER == reverse ]]; then editions=(candidate baseline); fi\nfor edition in \"${editions[@]}\"; do\n  apk=\"$RUNNER_TEMP/pair/$edition.apk\"\n  entry=\"$GITHUB_WORKSPACE/pair-$edition\"\n  mkdir -p \"$entry\" \"$RUNNER_TEMP/$edition-temporary\"\n  for i in {1..30}; do adb devices | grep -q emulator || break; sleep 1; done\n  if RUNNER_TEMP=\"$RUNNER_TEMP/$edition-temporary\" GITHUB_WORKSPACE=\"$entry\" bash \"$usb/lab/device.sh\" \"$apk\" \"$apk\" \"$SUITE\"; then state=0; else state=$?; fi\n  echo \"$state\" > \"$entry/results/validation-exit.txt\"\n  cp -a \"$entry/results\" \"$GITHUB_WORKSPACE/results/$edition\"\ndone\n[[ $(cat \"$GITHUB_WORKSPACE/results/candidate/validation-exit.txt\") == 0 ]]\n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-fullscreen-api${{ matrix.api }}-0413-0414
+        path: results/
+        if-no-files-found: warn
+        retention-days: 7

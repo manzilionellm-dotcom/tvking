@@ -11,8 +11,9 @@ int main(int argc, char **argv) {
     if (sqlite3_prepare_v2(db,"SELECT COUNT(*) FROM playlists",-1,&check,NULL) != SQLITE_OK || sqlite3_step(check)!=SQLITE_ROW || sqlite3_column_int(check,0)!=0) return 4;
     sqlite3_finalize(check);
     const char *sql="BEGIN IMMEDIATE;"
-      "INSERT INTO playlists(id,name,type,m3u_url,channel_count,created_at,last_synced_at,is_active) VALUES(7123,'7 MOTION CAPTIONS','m3u','http://127.0.0.1:18753/lab.m3u',2,1795600000000,CAST(strftime('%s','now') AS INTEGER)*1000,1);"
-      "INSERT INTO channels(playlist_id,external_id,name,category,stream_url,is_live) VALUES(7123,'subtitle-live@p7123','LAB00000A','LABGROUP000','http://127.0.0.1:18753/movie/lab/lab/101.mp4',1),"
+      "INSERT INTO playlists(id,name,type,m3u_url,channel_count,created_at,last_synced_at,is_active) VALUES(7123,'7 MOTION CAPTIONS','m3u','http://127.0.0.1:18753/lab.m3u',3,1795600000000,CAST(strftime('%s','now') AS INTEGER)*1000,1);"
+      "INSERT INTO channels(playlist_id,external_id,name,category,stream_url,is_live) VALUES(7123,'subtitle-live@p7123','LAB00000A','LABGROUP000','http://127.0.0.1:18749/A/live.m3u8?entry=0',1),"
+      "(7123,'subtitle-live-b@p7123','LAB00001B','LABGROUP000','http://127.0.0.1:18749/B/live.m3u8?entry=1',1),"
       "(7123,'subtitle-vod@p7123','LABMOVIE','Movies LAB','http://127.0.0.1:18753/movie/lab/lab/101.mp4',0);COMMIT;";
     char *error=NULL;int rc=sqlite3_exec(db,sql,NULL,NULL,&error);
     if (rc!=SQLITE_OK) fprintf(stderr,"Controlled fixture: %s\n",error?error:"sqlite error");

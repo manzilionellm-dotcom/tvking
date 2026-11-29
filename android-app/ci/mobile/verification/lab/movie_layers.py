@@ -72,7 +72,7 @@ def choose_subtitle():
             time.sleep(.55);grab('selected-subtitle');log.emit('selection',action=action,track='spa');
             # The sheet keeps the selected tick visible. Tap outside the sheet per the real UI.
             adb('shell','input','tap',str(image.width//2),str(int(image.height*.10)));return
-        adb('shell','input','swipe',str(image.width//2),str(int(image.height*.86)),str(image.width//2),str(int(image.height*.45)),'370');time.sleep(.4)
+        adb('shell','input','swipe',str(image.width//2),str(int(image.height*.78)),str(image.width//2),str(int(image.height*.45)),'420');time.sleep(.4)
     raise TimeoutError('distinct Spanish subtitle row unavailable')
 
 
@@ -144,17 +144,66 @@ def open_media_row():
     return 'real-live-row-with-same-MP4'
 
 
+def screen_state(stage, bottom=False):
+    image=grab(stage)
+    w,h=image.size
+    target=image.crop((0,round(.80*h),w,h)) if bottom else image
+    positions=words(target)
+    found=[v for v,x,y in positions]
+    footer=[v for v,x,y in positions if bottom or y>.80*h]
+    dock={v.lower() for v in footer if re.fullmatch(r'Home|Favorites|Sport|Search|Add|Accueil|Favoris|Recherche|Ajouter',v,re.I)}
+    text=' '.join(found)
+    log.emit('visible-screen',label=stage,dock_words=sorted(dock),marker=witness(image),viewport=[w,h],recognized=' '.join(re.findall(r'LAB[A-Za-z0-9]*|Watch|Resume|REC|Tracks',text,re.I))[:200])
+    return dock,text
+
+
+def back():
+    adb('shell','input','keyevent','KEYCODE_BACK')
+    time.sleep(1)
+
+
 def inspect_movie(source):
-    seed_movie();time.sleep(2)
-    try: route=open_movie(source)
-    except (TimeoutError,RuntimeError,subprocess.SubprocessError) as e:
-        log.emit('cinema-navigation',reason=str(e)[:150]);route=open_media_row()
-    log.emit('fixture-route',mode=route,setup='blank synthetic catalogue before real tap')
-    try:motion=observe('A',18)
-    except TimeoutError:motion=None
-    log.emit('movie',motion=motion,source_count=sum(e['resource']=='movie' for e in source.events));grab('movie')
-    if not any(e['resource']=='movie' for e in source.events):raise RuntimeError('controlled movie was never requested')
-    open_tracks();choose_subtitle();return captions()
+    route=open_movie(source)
+    log.emit('fixture-route',mode=route,setup='empty disposable catalogue, real Cinema detail and Watch')
+    motion=observe('A',25); log.emit('movie',motion=motion,source_count=sum(e['resource']=='movie' for e in source.events))
+    dock,_=screen_state('film-composed',True)
+    passed=False
+    try:
+        open_tracks();choose_subtitle();passed=captions()
+    finally:
+        # Close any remaining sheet first, then leave the full-screen route.
+        for i in range(3):
+            back();returned,text=screen_state('film-return-'+str(i))
+            if re.search(r'LABMOVIE',text,re.I) and re.search(r'Download|Watch|Resume',text,re.I):break
+        log.emit('film-return',detail=bool(re.search(r'LABMOVIE',text,re.I) and re.search(r'Download|Watch|Resume',text,re.I)),dock=sorted(returned))
+    if dock or not passed or not returned:raise RuntimeError('movie full screen, captions or return failed')
+
+
+def inspect_direct(source):
+    from labui import open_fixture_group,hit_visible,clear_playback_intros
+    from catalog_view import channel_visible
+    home();time.sleep(1)
+    row=open_fixture_group('LABGROUP000',r'LAB00000A')
+    initial,txt=screen_state('direct-initial-list')
+    hit_visible(row,dock=True);clear_playback_intros(2)
+    a=observe('A',25);w,h=grab('direct-A').size
+    t=time.monotonic()
+    adb('shell','input','swipe',str(round(.44*w)),str(round(.80*h)),str(round(.44*w)),str(round(.20*h)),'265')
+    motion=observe('B',25);delay=round(1000*(motion['observed_at']-t));screen_state('direct-B')
+    labels=set();dock=set()
+    for attempt in range(3):
+        image=grab('direct-controls-'+str(attempt))
+        ds,words_visible=screen_state('direct-controls-read-'+str(attempt))
+        if not dock:dock=ds
+        labels.update(re.findall(r'\b(?:REC|Tracks|Audio|Screen|Pause|Cast|EQ)\b',words_visible,re.I))
+        if len(labels)>=2:break
+        adb('shell','input','tap',str(w//2),str(h//2));time.sleep(.35)
+    back();returned,txt=screen_state('direct-return-list')
+    same=channel_visible(tree(),PACKAGE,'LAB00000A','LABGROUP000') is not None
+    log.emit('direct-result',A=a,B=motion,gesture_to_B_ms=delay,controls=sorted(labels),dock=sorted(dock),
+             initial_list_dock=sorted(initial),return_dock=sorted(returned),returned_to_exact_group=same,
+             http_B=any(e.get('source')=='B' and not e.get('independent') and e['t']>=t for e in source.events))
+    if dock or not same or len(labels)<2:raise RuntimeError('Direct full screen, controls or list return failed')
 
 
 if not (adb('shell','getprop','ro.kernel.qemu')=='1' or adb('shell','getprop','ro.boot.qemu')=='1'):
@@ -171,7 +220,13 @@ try:
         streams=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_entries','stream=codec_name,codec_type,width,height:stream_tags=language','-of','json',str(Path(temp)/'feature-A.mp4')]))['streams']
         log.emit('fixture',streams=streams)
         assert any(t['codec_type']=='subtitle' and t['tags']['language']=='spa' for t in streams)
-        if not inspect_movie(source):raise RuntimeError('selected subtitle phrase not witnessed in composed pixels')
+        seed_movie();time.sleep(2)
+        success=log.try_stage('cinema-route',lambda:inspect_movie(source))
+    from media_fixture import Fixture,PORT as LIVE_PORT
+    with tempfile.TemporaryDirectory() as live_temp, Fixture(live_temp) as live:
+        adb('reverse',f'tcp:{LIVE_PORT}',f'tcp:{LIVE_PORT}')
+        direct=log.try_stage('direct-route',lambda:inspect_direct(live))
+    if not success or not direct:raise RuntimeError('Full-screen route validation incomplete')
 except Exception as e:
     log.emit('failure',error=type(e).__name__,reason=str(e)[:130]);
     try:grab('at-failure')
