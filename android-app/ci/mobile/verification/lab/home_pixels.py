@@ -39,7 +39,15 @@ def words(im):
 def pixel_trial(edition,mode,n,component):
  if mode=='cold':read('shell','am','force-stop',pkg)
  else:read('shell','input','keyevent','KEYCODE_HOME');time.sleep(.6)
- t=time.monotonic();epoch=stable.log_anchor();stable.launch(component)
+ # Keep the screen trial usable if this Android version drops an optional log call.
+ clock=read('shell','date','+%s')
+ epoch=clock+'.000' if re.fullmatch(r'\d{9,12}',clock) else None
+ t=time.monotonic()
+ try:
+  stable.launch(component)
+ except (OSError,subprocess.SubprocessError,RuntimeError) as error:
+  emit('essai',edition=edition,mode=mode,n=n,success=False,confirmed_s=None,last_s=time.monotonic()-t,phase='commande de lancement',exception=type(error).__name__,diagnostic={'scope':'lancement non confirmé'})
+  return
  current_pid=read('shell','pidof',pkg);tap_time=None;method=None;seen=set();successful=False;captures=0;first_pre=False;checkpoint=n in (1,5,15,30)
  while time.monotonic()-t<65:
   im=capture()
@@ -54,18 +62,24 @@ def pixel_trial(edition,mode,n,component):
    if checkpoint:im.save(out/f'{edition}-{mode}-{n}-destination.png')
    successful=True;break
   button=next(((x,y) for w,x,y in items if w in ('favorites','favoris') and y>.73),None)
-  if tap_time is None and (button or (now>14 and stable.foreground()==pkg and ('home' in text or 'search' in text or 'sport' in text))):
+  if tap_time is None and (button or (now>14 and re.search(r'(?:mCurrentFocus|mFocusedApp)[^\n]*'+re.escape(pkg)+r'/',read('shell','dumpsys','window','windows')) and ('home' in text or 'search' in text or 'sport' in text))):
    x,y=button or (340.5/1080,1672/1920)
    tap_time=time.monotonic()-t;method='OCR du libellé' if button else 'centre du bouton mesuré sur le témoin'
    if checkpoint:im.save(out/f'{edition}-{mode}-{n}-toucher.png')
    read('shell','input','tap',str(round(x*im.width)),str(round(y*im.height)))
   if time.monotonic()-t>61:im.save(out/f'{edition}-{mode}-{n}-fin.png')
  elapsed=time.monotonic()-t
- native=stable.diagnostic(pkg,epoch,current_pid)
- emit('essai',edition=edition,mode=mode,n=n,success=successful,touch_s=tap_time,confirmed_s=elapsed if successful else None,last_s=elapsed,captures=captures,labels=sorted(seen),method=method,diagnostic=native,foreground=stable.foreground())
+ native={'scope':'journal Android horodaté indisponible'}
+ if epoch is not None:
+  try:
+   native=stable.diagnostic(pkg,epoch,current_pid)
+   native['clock_source']='Android, secondes'
+  except (OSError,RuntimeError,subprocess.SubprocessError):
+   pass
+ emit('essai',edition=edition,mode=mode,n=n,success=successful,touch_s=tap_time,confirmed_s=elapsed if successful else None,last_s=elapsed,captures=captures,labels=sorted(seen),method=method,diagnostic=native,pid_after=read('shell','pidof',pkg))
  if successful:read('shell','input','keyevent','KEYCODE_BACK')
 def inspect():
- return dict(uid=read('shell','cmd','package','list','packages','-U',pkg), counts=read('shell','/data/local/tmp/seven-lab-compat','verify','/data/user/0/'+pkg+'/app_flutter/tv_king.db'))
+ return dict(uid=read('shell','stat','-c','%u','/data/user/0/'+pkg), counts=read('shell','/data/local/tmp/seven-lab-compat','verify','/data/user/0/'+pkg+'/app_flutter/tv_king.db'))
 assert read('shell','getprop','ro.build.version.sdk')==os.environ['SEVEN_API']
 read('shell','wm','size','1080x1920');read('shell','wm','density','420');component=stable.activity(pkg)
 

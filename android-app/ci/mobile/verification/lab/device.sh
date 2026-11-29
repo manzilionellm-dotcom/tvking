@@ -49,19 +49,30 @@ for attempt in {1..8}; do
   sleep 2
 done
 [[ "$(adb shell id -u | tr -d '\r')" == 0 ]]
-adb shell svc power stayon true
-adb shell settings put secure immersive_mode_confirmations confirmed
-adb shell input keyevent 224
+# API 25 can restart adbd during the first settings request.
+trap 'echo "Préparation interrompue à la ligne $LINENO" >&2' ERR
+set_device() {
+  local attempt
+  for attempt in 1 2 3 4; do
+    if adb shell "$@"; then return 0; fi
+    timeout 20 adb wait-for-device || true
+    sleep 2
+  done
+  echo "Option appareil non confirmée: $1 $2" >&2
+}
+set_device svc power stayon true
+set_device settings put secure immersive_mode_confirmations confirmed
+set_device input keyevent 224
 adb shell wm dismiss-keyguard || true
 if [[ "$suite" == pair-catalog-* || "$suite" == startup-* || "$suite" == keyboard || "$suite" == *cycles* ]]; then
-  adb shell wm size 720x1280
-  adb shell wm density 280
+  set_device wm size 720x1280
+  set_device wm density 280
 elif [[ "$suite" == smoke && "${SEVEN_API:-35}" == 25 ]]; then
-  adb shell wm size 480x720
-  adb shell wm density 200
+  set_device wm size 480x720
+  set_device wm density 200
 else
-  adb shell wm size 1080x1920
-  adb shell wm density 420
+  set_device wm size 1080x1920
+  set_device wm density 420
 fi
 {
   adb shell getprop ro.build.fingerprint
@@ -69,8 +80,8 @@ fi
   echo "runner_job=$GITHUB_JOB; run=$GITHUB_RUN_ID; attempt=$GITHUB_RUN_ATTEMPT"
   echo "RAM_requested_MiB=${SEVEN_RAM_MIB:-3072}"
   adb shell getprop ro.product.cpu.abilist
-  adb shell wm size
-  adb shell wm density
+  set_device wm size
+  set_device wm density
   adb shell cat /proc/meminfo | head -5 || true
   adb shell dumpsys display | sed -n '/mActiveModeId/p;/mActiveRenderFrameRate/p;/refreshRate=/p' | head -6 || true
 } > "$out/device.txt"
@@ -92,11 +103,11 @@ if [[ "$suite" == *lifecycle* ]]; then
   adb shell chmod 0755 /data/local/tmp/seven-pressure
 fi
 if [[ "$suite" == keyboard ]]; then
-  adb shell settings put secure show_ime_with_hard_keyboard 1
+  set_device settings put secure show_ime_with_hard_keyboard 1
 else
-  adb shell settings put secure show_ime_with_hard_keyboard 0
+  set_device settings put secure show_ime_with_hard_keyboard 0
 fi
-adb shell settings put secure immersive_mode_confirmations confirmed
+set_device settings put secure immersive_mode_confirmations confirmed
 bash "$lab/../driver/start.sh"
 export SEVEN_ACCESSIBILITY=1
 if [[ "$suite" == startup-* ]]; then
