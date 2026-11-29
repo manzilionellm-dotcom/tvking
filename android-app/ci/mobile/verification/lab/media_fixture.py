@@ -138,6 +138,12 @@ class Fixture:
                     resource=None;sequence=None
                     cat = re.fullmatch(r"/catalog/(2|8|5000|6000|20000)\.m3u",path)
                     media = re.fullmatch(r"/([AB])/(live\.m3u8|[0-9]{9}\.ts)",path)
+                    if path in ("/mark-art-A.png","/mark-art-B.png"):
+                        from poster_probe import cover
+                        body=cover("movie" if path.endswith("A.png") else "series")
+                        self.send_response(200);self.send_header("Content-Type","image/png");self.send_header("Content-Length",str(len(body)));self.end_headers()
+                        if send_body:self.wfile.write(body)
+                        return
                     if cat:
                         count = int(cat[1])
                         entries = [f'#EXTM3U url-tvg="{BASE}/guide.xml"'] if count==6000 else ["#EXTM3U"]

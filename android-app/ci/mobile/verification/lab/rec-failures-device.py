@@ -32,9 +32,26 @@ def assert_phone():
 
 def new_list():
     if os.environ.get("SEVEN_ROUTE_PRESET")=="1":
-        from seeded_video import create_and_open
-        row=create_and_open(8,False,lambda event,**args:log.emit(event,**{k:v for k,v in args.items() if k!="stage"}))
-        hit_visible(row,dock=True);clear_playback_intros(3)
+        from ui_state import wait_for_schema
+        from poster_probe import screen,poster
+        db='/data/user/0/'+PACKAGE+'/app_flutter/tv_king.db'
+        wait_for_schema(db);adb('shell','am','force-stop',PACKAGE)
+        adb('shell','/data/local/tmp/seven-seed-video',db,'8')
+        uid=adb('shell','stat','-c','%u',db);assert uid.isdigit() and int(uid)>=10000
+        adb('shell',f'chown {uid}:{uid} {db}*');launch()
+        tile=None;limit=now()+30
+        while now()<limit and tile is None:
+            try:tile=poster(screen(),'movie')
+            except (OSError,subprocess.SubprocessError):pass
+            if tile is None:time.sleep(.4)
+        if tile is not None:
+            tap(tile);log.emit('channel-action',method='visible authored channel A logo')
+        else:
+            from ui_state import focus_channel
+            try:focus_channel()
+            except TimeoutError:
+                row=open_fixture_group(r'LABGROUP000',r'LAB00000A');hit_visible(row,dock=True)
+        clear_playback_intros(3)
         try:mark=observe("A",35)
         except TimeoutError:
             controls(START)
