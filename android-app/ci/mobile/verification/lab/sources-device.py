@@ -1,5 +1,5 @@
 """Drive a real installation through two personal lists and a refused refresh."""
-import hashlib,http.server,json,os,re,subprocess,sys,threading,time,traceback
+import hashlib,http.server,json,os,re,subprocess,sys,threading,time,traceback,csv,io
 from pathlib import Path
 from urllib.parse import urlsplit
 from labui import adb,tap,tree,launch,PACKAGE,isolate_app,postpone_optimizer,accessibility,fields,ime_shown,permit_cellular
@@ -91,16 +91,60 @@ def launch_detail():
     return dict(from_epoch=launch_epoch,scoped_events=observed,process=guest_exit(adb,PACKAGE,p))
 
 
+def rendered_labels():
+    from PIL import Image
+    png=subprocess.check_output(['adb','exec-out','screencap','-p'],timeout=12)
+    im=Image.open(io.BytesIO(png));width,height=im.size
+    result=subprocess.run(['tesseract','stdin','stdout','--psm','11','tsv'],input=png,stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL,timeout=14,check=True)
+    grouped={}
+    for word in csv.DictReader(io.StringIO(result.stdout.decode()),delimiter='\t'):
+        label=word['text'].strip()
+        if not label:continue
+        key=tuple(word[k] for k in ('block_num','par_num','line_num'))
+        x,y,dx,dy=[int(word[k]) for k in ('left','top','width','height')]
+        grouped.setdefault(key,[]).append((label,(x,y,x+dx,y+dy)))
+    found=[]
+    for words in grouped.values():
+        fields=[t[0] for t in words]
+        line=' '.join(fields)
+        codes=['My playlists','Mes playlists','Listes de lecture','Settings','Paramètres','SEVENSOURCEB','SevenB','B.m3u','Resync','Re-sync']
+        for code in codes:
+            if not re.search(re.escape(code),line,re.I):continue
+            # A synthetic URL is turned into its basename; all other text stays in memory.
+            x1=min(v[1][0] for v in words);top=min(v[1][1] for v in words)
+            x2=max(v[1][2] for v in words);bottom=max(v[1][3] for v in words)
+            found.append((code,(x1,top,x2,bottom)))
+    return width,height,found
+
+
 def choose_scrolling(pattern):
     for step in range(12):
-        r=tree();node=find(r,pattern)
+        try:r=tree()
+        except (OSError,ET.ParseError,subprocess.SubprocessError):r=ET.Element('hierarchy')
+        node=find(r,pattern)
         if node is not None:tap(node);return
         app=[bounds(n) for n in r.iter('node') if n.get('package')==PACKAGE]
-        if not app:time.sleep(.6);continue
+        screen=None
+        if not app or step>=2:
+            try:
+                w,h,screen=rendered_labels()
+                rendered=[(n,b) for n,b in screen if re.search(pattern,n,re.I) and b[3]<h*.9]
+                if rendered:
+                    name,box=rendered[0]
+                    adb('shell','input','tap',str((box[0]+box[2])//2),str((box[1]+box[3])//2))
+                    note('rendered-menu-selection',label=name,bounds=list(box))
+                    return
+            except (OSError,ValueError,subprocess.SubprocessError):pass
+        if app:
+            w=max(q[2] for q in app);h=max(q[3] for q in app)
+        elif screen is None:time.sleep(.5);continue
         if step==0:time.sleep(.8);continue
-        w=max(q[2] for q in app);h=max(q[3] for q in app)
         adb('shell','input','swipe',str(w//2),str(h*75//100),str(w//2),str(h*38//100),'370')
+        time.sleep(.5)
     raise TimeoutError('fixture menu missing')
+
+
 def manage():
     home()
     root=tree()
@@ -222,9 +266,24 @@ def refresh_b():
         centre=lambda n:(bounds(n)[1]+bounds(n)[3])/2
         selected=min(choices,key=lambda n:abs(centre(n)-centre(target)))
         return selected if abs(centre(selected)-centre(target))<180 else None
-    button=wait_result(matching,24)
-    note('requested-replacement',source='B',phase=phase,bounds=bounds(button),old=disk())
-    tap(button)
+    try:
+        button=wait_result(matching,12)
+        box=bounds(button);point=((box[0]+box[2])//2,(box[1]+box[3])//2)
+        method='semantic-re-sync-and-B-source'
+    except (OSError,TimeoutError,ET.ParseError,subprocess.SubprocessError):
+        w,h,rendered=rendered_labels()
+        names={s:b for s,b in rendered}
+        if not set(names).intersection({'My playlists','Mes playlists','Listes de lecture'}) or not names.get('SevenB'):
+            raise TimeoutError('B is not visible in the actual playlist manager')
+        # The refresh button is the penultimate of four controls, to the left
+        # of the trash control. Its vertical centre follows the source tile.
+        density=int(re.findall(r'\d+',adb('shell','wm','density'))[-1])/160
+        top=names['SevenB'][1]
+        line=names.get('B.m3u')
+        target_y=(top+line[3])//2 if line and top<line[3]<top+180 else round(top+19*density)
+        point=(round(w-103*density),target_y);box=None;method='compiled-refresh-column-and-rendered-source-B'
+    note('requested-replacement',source='B',phase=phase,via=method,bounds=box,point=point,old=disk())
+    adb('shell','input','tap',str(point[0]),str(point[1]))
     wait_for(lambda:any(phase==v[0] and v[1]=='B-list' for v in data['requests']),55)
     time.sleep(4)
 def play_favorite():
