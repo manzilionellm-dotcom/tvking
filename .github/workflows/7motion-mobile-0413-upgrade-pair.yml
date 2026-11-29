@@ -1,33 +1,35 @@
-name: 7 MOTION LAB · paire signée 0.4.11 et 0.4.13 pour mise à jour
+name: 7 MOTION LAB · Fonctions personnelles des sources mobiles vérifiées
 'on':
   push:
     branches:
-    - lab/7motion-mobile-0413-upgrade-pair-20261129
+    - qa/7motion-fonctions-personnelles-0413-0414
 permissions:
   contents: read
-  actions: read
 env:
-  BASE_RECIPE: 3bafcbfd279efcdca39dc1abc1f58206c0db89ca
-  CANDIDATE_RECIPE: 0e447ca527f4d9e1bf8fbaf2ab50290267ff1b3f
+  BASE_RECIPE: 0e447ca527f4d9e1bf8fbaf2ab50290267ff1b3f
   FLUTTER_SUPPRESS_ANALYTICS: 'true'
   DART_SUPPRESS_ANALYTICS: 'true'
   PHONE_BASE: 37fdf3305c5de9d35e20fd6567df38008fc7a7ee
   PLAY_SOURCE: 8ea5a55075d8b5ad334643b780067c486a917f61
 jobs:
-  build:
+  verify:
+    name: Fonctions personnelles · ${{ matrix.label }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 110
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - label: '0413'
+          recipe: 0e447ca527f4d9e1bf8fbaf2ab50290267ff1b3f
+        - label: '0414'
+          recipe: f676a9efa8bdbb3564fe37edb5b7b642fa3402a2
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         path: candidate-recipe
-        ref: ${{ env.CANDIDATE_RECIPE }}
         persist-credentials: false
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        path: baseline-recipe
-        ref: ${{ env.BASE_RECIPE }}
-        persist-credentials: false
+        ref: ${{ matrix.recipe }}
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         path: production-source
@@ -48,46 +50,39 @@ jobs:
         channel: stable
         cache: true
     - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
-    - name: Préparer la clé de cette paire LAB et les dépendances
+    - name: Exercer favoris, profils, contrôle parental, code PIN et assistance avec le mode Play
+      env:
+        TEST_RECIPE: ${{ matrix.recipe }}
       shell: bash
-      run: |
+      run: |-
         set -euo pipefail
-        umask 077
-        keytool -genkeypair -alias androiddebugkey -keyalg RSA -keysize 3072 -validity 3650 \
-          -keystore "$RUNNER_TEMP/7motion-qa.jks" -storetype JKS -storepass android \
-          -keypass android -dname 'CN=7 MOTION LAB, O=7 MOTION'
-        python3 -m venv "$RUNNER_TEMP/mobile-lab-python"
-        "$RUNNER_TEMP/mobile-lab-python/bin/pip" install --disable-pip-version-check PyYAML==6.0.2 numpy==2.2.6
-        mkdir -p "$HOME/.gradle/init.d" delivered
-        cp candidate-recipe/android-app/ci/mobile/lab/central.gradle "$HOME/.gradle/init.d/mobile-lab-central.gradle"
-        echo "$RUNNER_TEMP/mobile-lab-python/bin" >> "$GITHUB_PATH"
-        echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-    - name: Compiler et contrôler le témoin
-      shell: bash
-      run: bash candidate-recipe/android-app/ci/mobile/lab/build-release.sh baseline phone baseline-recipe
-    - name: Compiler et contrôler le candidat
-      shell: bash
-      run: |
-        set -euo pipefail
-        mv phone "$RUNNER_TEMP/seven-baseline-checkout"
-        git init --quiet phone
-        git -C phone fetch --quiet --depth=1 "$RUNNER_TEMP/seven-baseline-checkout" "$PHONE_BASE"
-        git -C phone checkout --quiet --detach FETCH_HEAD
-        GITHUB_SHA="$CANDIDATE_RECIPE" bash candidate-recipe/android-app/ci/mobile/lab/build-release.sh candidate phone candidate-recipe
-    - name: Vérifier la paire destinée au test de mise à jour
-      working-directory: delivered
-      shell: bash
-      run: |
-        set -euo pipefail
-        cmp baseline-cert.der candidate-cert.der
-        grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900017' versionName='0.4.11-lab'" baseline-badging.txt
-        grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900019' versionName='0.4.13-lab'" candidate-badging.txt
-        sha256sum baseline.apk candidate.apk | tee SHA256SUMS
-        printf 'before=%s\nafter=%s\nworkflow=%s\n' "$BASE_RECIPE" "$CANDIDATE_RECIPE" "$GITHUB_SHA" > pair-recipes.txt
+        mkdir -p results
+        source_file=candidate-recipe/android-app/ci/mobile/lab/build-release.sh
+        python3 - "$source_file" "$RUNNER_TEMP/prepare-seven.sh" <<'PYTEST'
+        from pathlib import Path
+        import sys
+        s=Path(sys.argv[1]).read_text()
+        anchor='    flutter test --no-pub'
+        assert s.count(anchor)==1
+        s=s[:s.index(anchor)]+'fi\n'
+        Path(sys.argv[2]).write_text(s)
+        PYTEST
+        GITHUB_SHA="$TEST_RECIPE" bash "$RUNNER_TEMP/prepare-seven.sh" candidate phone candidate-recipe
+        cd phone
+        flutter test --no-pub --reporter json --dart-define=PLAY_BUILD=true test/features/security test/core/profiles test/core/assistance test/features/channels/hidden_categories_profile_test.dart test/features/playlists/m3u_rendition_favorite_test.dart > ../results/flutter-events.jsonl
+        python3 - <<'PYTEST'
+        import json,os
+        from pathlib import Path
+        p=Path('../results')
+        rows=[json.loads(l) for l in (p/'flutter-events.jsonl').read_text().splitlines() if l.startswith('{')]
+        tests={r['test']['id']:r['test']['name'] for r in rows if r.get('type')=='testStart'}
+        out=[dict(test=tests.get(r['testID']),result=r['result'],skipped=r.get('skipped',False)) for r in rows if r.get('type')=='testDone' and not r.get('hidden')]
+        assert len(out)>0 and all(x['result']=='success' and not x['skipped'] for x in out)
+        (p/'preservation.json').write_text(json.dumps(dict(recipe=os.environ['TEST_RECIPE'],tests=out),ensure_ascii=False,indent=2))
+        PYTEST
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
       with:
-        name: 7motion-mobile-0413-upgrade-pair
-        path: delivered/
-        if-no-files-found: error
-        retention-days: 14
-        compression-level: 0
+        name: 7motion-fonctions-personnelles-${{ matrix.label }}
+        path: results/
+        retention-days: 21
