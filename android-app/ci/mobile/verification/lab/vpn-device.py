@@ -51,7 +51,35 @@ def mode(name):
 
 
 def local_play(first):
-    obs=cast_fixture_phone(BASE+"/catalog.m3u",first)
+    try:
+        obs=cast_fixture_phone(BASE+"/catalog.m3u",first)
+    except TimeoutError:
+        # A fresh Android boot can expose this application prompt after the
+        # first playback checks. Use the actual user-facing action for the fixture.
+        from ui_state import click
+        nodes=[n for n in tree().iter("node") if n.get("package")==PACKAGE]
+        title=any(label(n).strip().casefold() in {"cellular data","données mobiles"} for n in nodes)
+        buttons=[n for n in nodes if n.get("class")=="android.widget.Button"
+                 and n.get("enabled")=="true" and label(n).strip().casefold() in {"continue","continuer"}]
+        if not title or len(buttons)!=1:
+            raise
+        click(buttons[0])
+        log.emit("cellular-warning-continued", action="Continue", package=PACKAGE)
+        until=time.monotonic()+8
+        while True:
+            active=[label(n).strip().casefold() for n in tree().iter("node") if n.get("package")==PACKAGE]
+            if not {"cellular data","données mobiles"}.intersection(active):
+                break
+            if time.monotonic()>=until:
+                raise TimeoutError("The application's cellular-data prompt did not close")
+            time.sleep(.25)
+        try:
+            obs=observe("A",25)
+        except TimeoutError:
+            # The existing verifier still requires the actual source and Cast
+            # button before allowing a receiver trial without optical evidence.
+            obs={"frame":None,"previous":None}
+
     if obs.get("previous") is None or obs.get("frame") is None:
         raise RuntimeError("phone had no two verified live frames")
     return [obs["previous"],obs["frame"]]
