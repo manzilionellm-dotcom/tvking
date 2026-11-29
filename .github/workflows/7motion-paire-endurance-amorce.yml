@@ -28,7 +28,7 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
-      - name: Démarrer le témoin connu et préparer le point de passage
+      - name: Vérifier le certificat DER et démarrer le témoin connu
         run: |
           set -euo pipefail
           lab=android-app/ci/mobile/verification/lab

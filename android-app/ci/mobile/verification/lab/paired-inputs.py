@@ -62,8 +62,14 @@ def get(edition, info, dest):
     identity=dict(re.findall(r"(?:^|\s)(name|versionCode|versionName)='([^']+)'",line))
     if identity!={'name':PACKAGE,'versionCode':str(info['versionCode']),'versionName':info['versionName']}:
         raise ValueError(edition+' compiled identity mismatch')
-    signature=subprocess.check_output([tools/'apksigner','verify','--print-certs',path],text=True)
-    cert=re.search(r'Signer #1 certificate SHA-256 digest: ([0-9a-f]{64})',signature)[1]
+    signature=subprocess.check_output([tools/'apksigner','verify','--print-certs','--print-certs-pem',path],
+                                      text=True,stderr=subprocess.STDOUT)
+    certificates=re.findall(r'-----BEGIN CERTIFICATE-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END CERTIFICATE-----',signature)
+    der={hashlib.sha256(base64.b64decode(''.join(p.split()),validate=True)).hexdigest() for p in certificates}
+    if len(der)!=1:
+        details=[line[:180] for line in signature.splitlines() if 'certificate' in line.lower()][:12]
+        raise ValueError('Expected a single verified public DER certificate: '+str(details))
+    cert=next(iter(der))
     if cert!=info['certificate_sha256']:
         raise ValueError(edition+' certificate mismatch')
     return dict(sha256=value,certificate_sha256=cert,source=where,**identity)
