@@ -1,4 +1,4 @@
-name: 7 MOTION LAB 0.4.17 · premier Direct à 360p, décodage indépendant et deux captures Android
+name: 7 MOTION LAB 0.4.17 · Localiser le premier Direct clair ou masqué à 360p
 'on':
   push:
     branches:
@@ -15,6 +15,11 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: d9b5d860aa6cd83a169e009765b287ab6db85ad0
+        path: chronologie-1080
         persist-credentials: false
     - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
       with:
@@ -69,6 +74,7 @@ jobs:
         echo "$SEVEN_HLS_APK  $apk" | sha256sum -c -
         path=android-app/ci/mobile/verification/lab
         cp -n android-app/ci/mobile/lab/*.* "$path/"
+        cp "chronologie-1080/$path/decoder_gap.py" "$path/decoder_gap.py"
         python3 - "$path/device.sh" <<'PY'
         from pathlib import Path
         import sys
@@ -93,7 +99,7 @@ jobs:
         for clip in clips.values():
             assert any(track.get('width')==640 and track.get('height')==360 for track in clip['streams'])
         attempts=[row for row in rows if row['task']=='lecture-double-capture']
-        assert len(attempts)==3
+        assert 3<=len(attempts)<=5
         for trial in attempts:
             def counts(records,key):
                 return len({item[key][1] for item in records if item.get(key) and item[key][0]=='A'})
@@ -106,8 +112,8 @@ jobs:
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: always()
       with:
-        name: 7motion-0417-source-et-double-capture
+        name: 7motion-0417-source-plans-et-rendu
         path: results/
         if-no-files-found: error
         retention-days: 14
-    name: Android 15 · trois ouvertures HLS avec preuve indépendante de la mire et de l’écran
+    name: Android 15 · premier Direct, mire claire ou atténuée et fenêtres actives

@@ -39,7 +39,10 @@ def emit(task, **values):
         output.write(json.dumps({"task": task, "host_s": now(), **values})+"\n")
 
 
+from first_live_planes import TrialFrames, focus, visible_state, more_events
+from decoder_gap import calibrate_source, clocks, native_events, surfaces
 display=AndroidCapture(emit)
+trial_frames=None
 ready_pid=None
 
 def screenshot():
@@ -119,6 +122,8 @@ def optical(expected, t, timeout=7):
     while now()-t<timeout:
         try:
             image=screenshot();marker=witness(image)
+            if trial_frames is not None:
+                trial_frames.keep("adb",image)
         except MissingCapture:
             capture_missing+=1;previous=None;continue
         taken=now(); samples+=1
@@ -508,7 +513,12 @@ def player_cycles():
     def opened(t):
         return [e for e in fixture.events if e['t']>=t and not e['independent'] and e.get('source')=='A' and e.get('kind')=='playlist']
     from diagnostic_source import android_layers,display_console
-    for attempt in range(1,4):
+    global trial_frames
+    calibration=calibrate_source(fixture.root)
+    emit("dim-reference",levels=.12,calibration=calibration)
+    if not all(r['matched'] for r in calibration): raise RuntimeError('Source gain calibration failed')
+    missed_open=False
+    for attempt in range(1,6):
         if attempt>1:
             # Start on the same persisted catalogue after a clean process restart.
             # The fixture contains only our eight synthetic rows.
@@ -518,28 +528,53 @@ def player_cycles():
             start_index=int(re.search(r"\bLAB(\d{5})A\b",caption(target),re.I)[1])
             ready_pid=adb('shell','pidof',PACKAGE).strip()
         source_records=[];console_records=[];stop=threading.Event()
+        trial_frames=TrialFrames()
+        diag_clock=clocks()
+        initial_focus=focus()
+        def console_marker(image):
+            trial_frames.keep('console',image)
+            return witness(image)
         source_probe=threading.Thread(target=independent,args=(stop,source_records),daemon=True)
-        console_probe=threading.Thread(target=display_console,args=(stop,console_records,witness),daemon=True)
+        console_probe=threading.Thread(target=display_console,args=(stop,console_records,console_marker),daemon=True)
         source_probe.start(); console_probe.start()
         start=now()
         try:
-            if not accessibility(target,"click"):hit_visible(target,dock=True)
-            clear_playback_intros(2)
+            semantic=accessibility(target,"click")
+            if not semantic:hit_visible(target,dock=True)
+            gesture_done=now()
+            intros=clear_playback_intros(2)
+            intros_done=now()
             observation=optical("A",start,45)
+            end=now()
             stop.set()
+            final_focus=focus()
+            final_ui=visible_state()
             source_probe.join(14);console_probe.join(10)
+            native=safe_observation(lambda:native_events(ready_pid,diag_clock,start,end),[])
+            extra=more_events(ready_pid,diag_clock,start,end)
+            surface=safe_observation(lambda:surfaces(diag_clock,start,end),[])
+            retained=trial_frames.diagnose(out,attempt,start)
+            emit("diagnostic-ouverture",attempt=attempt,expected_entry=start_index,gesture="semantic" if semantic else "coordinate",
+                 gesture_done_ms=round((gesture_done-start)*1000),intros=intros,intros_done_ms=round((intros_done-start)*1000),
+                 observation_end_ms=round((end-start)*1000),clock=diag_clock,initial_focus=initial_focus,
+                 final_focus=final_focus,final_ui=final_ui,native=native,extra=extra,surfaces=surface,planes=retained,
+                 requests=[dict(ms=round((e['t']-start)*1000),source=e['source'],kind=e['kind'],entry=e.get('lab_entry'),status=e.get('status')) for e in fixture.events if start<=e['t']<=end and not e['independent'] and e['source'] in ('A','B')])
+            trial_frames=None
             app_requests=[e for e in fixture.events if e.get("t",0)>=start and not e.get("independent") and e.get("source")=="A"]
             events=[e for e in fixture.events if e.get("t",0)>=start and e.get("independent") and e.get("source")=="A"]
             good=lambda ev:sum(200<=int(e.get("status") or 0)<300 for e in ev)
             emit("lecture-double-capture",attempt=attempt,optical=observation,console=console_records,source_frames=source_records,
                  source_media_segments=sum(e.get("kind")!="playlist" for e in app_requests),source_http_ok=good(app_requests),
                  independent_http_ok=good(events),edges=android_layers(PACKAGE),same_pid=adb("shell","pidof",PACKAGE).strip()==ready_pid)
+            missed_open |= not observation['ok']
         finally:
             stop.set()
+        if attempt >= 3 and missed_open:
+            break
     rows=[json.loads(l) for l in dest.read_text().splitlines()]
     attempts=[r for r in rows if r["task"]=="lecture-double-capture"]
     emit("bilan-lecture-45s",attempted=len(attempts),advancing=sum(r["optical"]["ok"] for r in attempts))
-    if len(attempts)!=3 or any(not r["optical"]["ok"] for r in attempts):
+    if not 3 <= len(attempts) <= 5 or any(not r["optical"]["ok"] for r in attempts):
         raise RuntimeError("Un des trois premiers Direct manque de mouvement sur le compositeur Android")
 
 
