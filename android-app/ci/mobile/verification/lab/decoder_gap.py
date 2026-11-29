@@ -107,7 +107,7 @@ def run(open_first,screenshot,optical,emit,fixture,sound):
     open_first()
     pid=adb('shell','pidof',PACKAGE,timeout=5).strip()
     if not pid.isdecimal():raise RuntimeError('activity process unavailable')
-    for trial in range(3):
+    for trial in range(5):
         before=screenshot();initial=decoded(before)
         mark=initial['visible'] or initial['dim'];width,height=before.size
         if trial==0 and initial['visible']:
@@ -116,28 +116,38 @@ def run(open_first,screenshot,optical,emit,fixture,sound):
         if not mark:
             baseline=optical('A',now(),7)
             if baseline.get('ok'):mark=('A',baseline['second_frame'])
+        cause='visible-counter' if mark else None
         if not mark:
-            emit('decoder-gap-unavailable',trial=trial,initial=initial,ui=safe(status_ui));continue
+            tones=sound.since(now()-2.4)
+            recent=[e for e in fixture.events if not e['independent'] and e.get('resource')=='segment' and e['t']>=now()-7 and e.get('body_completed',True)]
+            audible=[ch for ch in ('A','B') if tones.get(ch,0)>=2 and tones.get('B' if ch=='A' else 'A',0)==0 and any(e['source']==ch for e in recent)]
+            if len(audible)==1:
+                mark=(audible[0],None);cause='tone-and-consumed-source-without-visible-origin'
+            else:
+                emit('decoder-gap-unavailable',trial=trial,initial=initial,ui=safe(status_ui),tones=tones,consumed_entries=[e['lab_entry']for e in recent])
+                continue
         expected='B' if mark[0]=='A' else 'A';direction=1 if expected=='B' else -1
         y1,y2=(.86,.13) if direction==1 else (.13,.86)
         coords=[round(width*.42),round(height*y1),round(width*.42),round(height*y2)]
         clock=clocks();first=len(fixture.events);started=now()
-        adb('shell','input','touchscreen','swipe',*map(str,coords),'240')
+        adb('shell','input','touchscreen','swipe',*map(str,coords),'240');released=now()
         capture=[];tap_time=None;first_regular=None;dark_seen=None
         while now()-started<22:
-            read=now();frame=decoded(screenshot());t=now();times=round((t-started)*1000)
+            read=now();raw=screenshot();frame=decoded(raw);t=now();times=round((t-started)*1000)
+            if not capture or (times//2000!=capture[-1]['ms']//2000):
+                thumb=raw.convert('RGB');thumb.thumbnail((240,360));thumb.save(Path(__import__('sys').argv[2])/f'diagnostic-{trial}-{times}.png')
             frame.update(ms=times,begin_ms=round((read-started)*1000));capture.append(frame)
             if frame['visible'] and frame['visible'][0]==expected:
                 if first_regular is None:first_regular=t
                 if t-first_regular>2:break
             if frame['dim'] and frame['dim'][0]==expected and dark_seen is None:dark_seen=t
-            if trial==2 and tap_time is None and first_regular is None and ((dark_seen and t-dark_seen>=.9) or (t-started>5 and sound.first(expected,started) is not None)):
+            if trial in (2,4) and tap_time is None and first_regular is None and ((dark_seen and t-dark_seen>=.9) or (t-started>5 and sound.first(expected,started) is not None)):
                 tap_time=round(1000*(now()-started))
                 adb('shell','input','tap',str(round(width*.23)),str(round(height*.39)))
         ended=now()
         ev=[e for e in fixture.events[first:] if not e['independent'] and e['source'] in ('A','B') and started<=e['t']<=ended]
         net=[dict(source=e['source'],resource=e.get('resource'),entry=e.get('lab_entry'),session=e.get('session'),sequence=e.get('sequence'),
             req_ms=round(1000*(e['t']-started)),headers_ms=round(1000*(e['headers_sent']-started)),finished_ms=round(1000*(e['end']-started)),http=e['status'],body_completed=e.get('body_completed',True))for e in ev]
-        emit('decoder-gap',trial=trial,previous=mark,expected=expected,input=coords,screen=[width,height],clock=clock,tap_intervention_ms=tap_time,
+        emit('decoder-gap',trial=trial,previous=mark,origin_method=cause,adb_input_duration_ms=round(1000*(released-started)),expected=expected,input=coords,screen=[width,height],clock=clock,tap_intervention_ms=tap_time,
             native=safe(lambda:native_events(pid,clock,started,ended),[]),surface=safe(lambda:surfaces(clock,started,ended),[]),
             digital_audio_ms=sound.first(expected,started),tones=sound.since(started),ui=safe(status_ui),optical=capture,network=net)

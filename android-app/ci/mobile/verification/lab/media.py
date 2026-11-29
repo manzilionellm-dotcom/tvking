@@ -101,9 +101,13 @@ def import_list(count):
                     return row
                 except (TimeoutError,RuntimeError,ET.ParseError,subprocess.SubprocessError):pass
             reset()
-    from extended_ui import source_form
+    from normal_input import open_form,enter_actual,wait_result,find
     t=now()
-    source_form(r"Add an M3U list|Ajouter une liste M3U",[f"{BASE}/catalog/{count}.m3u"])
+    open_form('m3u')
+    fields_verified=enter_actual('m3u',[f'{BASE}/catalog/{count}.m3u'])
+    button=wait_result(lambda root:find(root,r'Load my channels|Charger mes cha'),18)
+    if not accessibility(button,'click'):hit_visible(button)
+    emit('fixture-form',field_confirmed=fields_verified)
     # Wait for the download before scrolling the home view, or a swipe can dismiss the dialog.
     deadline = t+180
     while not any(e['source']==f'catalog-{count}' and e['t']>=t for e in fixture.events):
@@ -188,8 +192,13 @@ def _open_first(dialogs):
             emit("opening-input-retry",method="same-channel-accessibility-click",first_touch_without_source_ms=round((now()-start)*1000))
             start=now();dialogs.wait(1)
     emit("cellular-dialog",shown=allowed)
+    dialogs.foreground()
     obs=optical("A",start,42); emit("first-live",**obs,engine=safe_observation(engine),tone_at_output=safe_observation(lambda:sound.first("A",start)))
     if obs["ok"]:display.cross_check(witness)
+    if not obs["ok"] and dialogs.foreground():
+        resumed=now()
+        obs=optical("A",resumed,30)
+        emit('first-live-retry',method='acknowledged foreground cellular dialog',**obs)
     if not obs["ok"]:
         # Retry the same selection only if a fresh tree still contains that exact button.
         candidates=[n for n in safe_observation(tree,ET.Element("hierarchy")).iter("node") if n.get("package")==PACKAGE and n.get("clickable")=="true" and

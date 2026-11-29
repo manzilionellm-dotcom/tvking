@@ -1,7 +1,7 @@
-name: 7 MOTION LAB · 0.4.11 vidéo, son et endurance mesurés sur APK signé
+name: 7 MOTION LAB · 0.4.11 signal native et composition après image ou son source identifié
 'on':
   push:
-    branches: [qa/7motion-mobile-final-video-0411-20261128]
+    branches: [qa/7motion-mobile-visible-0411-20261129]
 permissions:
   actions: read
   contents: read
@@ -14,15 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {api: 35, suite: pair-soak-ba}
-          - {api: 35, suite: soak}
-          - {api: 35, suite: pair-soak-ab}
-          - {api: 35, suite: pair-zap-portrait-ab}
-          - {api: 35, suite: pair-zap-portrait-ba}
-          - {api: 35, suite: pair-zap-landscape-ab}
-          - {api: 35, suite: pair-zap-landscape-ba}
           - {api: 35, suite: decoder-gap}
-          - {api: 35, suite: input-comparison}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -176,7 +168,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-final-0411-api${{ matrix.api }}-${{ matrix.suite }}
+          name: seven-visible-0411-api${{ matrix.api }}-${{ matrix.suite }}
           path: results/
           if-no-files-found: warn
           retention-days: 21

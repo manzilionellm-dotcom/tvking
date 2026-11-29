@@ -23,7 +23,7 @@ def resolve(root,package):
 
 def snapshot():
     with socket.create_connection(('127.0.0.1',18431),1) as s:
-        s.settimeout(2)
+        s.settimeout(7)
         s.sendall(b'SNAPSHOT\n')
         with s.makefile('rb') as r:return ET.parse(r).getroot()
 
@@ -44,23 +44,34 @@ class OpeningDialogs:
     def __init__(self,package,emit):
         self.package,self.emit=package,emit;self.stop=threading.Event();self.events=[]
     def __enter__(self):
-        self.started=time.monotonic()
+        self.started=time.monotonic();self.socket_failures=0;self.scans=0;self.lock=threading.Lock()
         self.thread=threading.Thread(target=self._watch,daemon=True);self.thread.start()
         return self
     def _watch(self):
         last={}
         while not self.stop.is_set():
             try:
-                result=resolve(snapshot(),self.package)
+                result=resolve(snapshot(),self.package);self.scans+=1
                 if result and time.monotonic()-last.get(result[0],0)>=2 and not self.stop.is_set():
                     kind,node=result;last[kind]=time.monotonic()
                     self.events.append(dict(kind=kind,opening_elapsed_ms=round((last[kind]-self.started)*1000),accepted=click(node)))
-            except (OSError,ValueError,ET.ParseError,subprocess.SubprocessError):pass
+            except (OSError,ValueError,ET.ParseError,subprocess.SubprocessError):self.socket_failures+=1
             self.stop.wait(.9)
+    def foreground(self):
+        from labui import tree
+        try:
+            root=tree();action=resolve(root,self.package)
+            if action:
+                kind,node=action
+                ok=click(node)
+                self.events.append(dict(kind=kind,opening_elapsed_ms=round((time.monotonic()-self.started)*1000),accepted=ok,source='foreground-hierarchy'))
+                return ok
+        except (OSError,ValueError,TimeoutError,ET.ParseError,subprocess.SubprocessError):pass
+        return False
     def wait(self,seconds):
         start=len(self.events)
         self.stop.wait(seconds)
         return [e['kind'] for e in self.events[start:] if e['accepted']]
     def __exit__(self,*ignored):
         self.stop.set();self.thread.join(4)
-        self.emit('opening-dialog-actions',events=list(self.events))
+        self.emit('opening-dialog-actions',events=list(self.events),completed_scans=self.scans,observer_errors=self.socket_failures)
