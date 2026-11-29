@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tv_king/core/playback/stream_slot.dart';
 import 'package:tv_king/features/channels/domain/channel.dart';
 import 'package:tv_king/features/player/presentation/video_player_screen.dart';
 import 'package:tv_king/l10n/generated/app_localizations.dart';
@@ -16,6 +17,8 @@ void main() {
     final sequence = formatFirst ? 'avec format connu' : 'avant le format';
     testWidgets('Le premier rendu $sequence retire le carton sans position',
         (tester) async {
+      // Chaque scénario démarre avec sa propre file de réclamations et son horloge de test.
+      StreamSlot.instance.resetForTest();
       SharedPreferences.setMockInitialValues({});
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -51,6 +54,8 @@ void main() {
               streamUrl: 'http://127.0.0.1:18453/a', isLive: true))));
       await tester.pump();
       expect(id, isNotNull);
+      expect(StreamSlot.instance.owns(tester.state(find.byType(VideoPlayerScreen))), isTrue,
+          reason: 'Le lecteur a obtenu le droit de lecture avant les événements');
       final splash = find.byWidgetPredicate((w) => w.runtimeType.toString() == '_ZapSplash');
       expect(splash, findsOneWidget);
 
