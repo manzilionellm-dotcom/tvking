@@ -60,7 +60,7 @@ jobs:
         "$sdk/aapt2" dump badging "$apk" > results/verified-manifest.txt
         grep -F "package: name='$LAB_PACKAGE' versionCode='1795900022' versionName='0.4.16-lab'" results/verified-manifest.txt
         grep -Fx "application-label:'7 MOTION LAB'" results/verified-manifest.txt
-        (cd "$root/lab" && python3 -m unittest -v test_strict_cast)
+        (cd "$root/lab" && python3 -m unittest -v test_strict_cast test_optical_remote)
         gallery="$RUNNER_TEMP/fossify-gallery.apk"
         curl -fsSL --retry 4 https://github.com/FossifyOrg/Gallery/releases/download/1.14.3/gallery-54-foss-x86_64-release.apk -o "$gallery"
         echo "b8c79529cd88edd87972a5d10e4deace6499cf45a4f31a4444535bc0bd4b6507  $gallery" | sha256sum --check

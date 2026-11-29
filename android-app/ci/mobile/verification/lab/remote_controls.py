@@ -9,7 +9,7 @@ from pathlib import Path
 from PIL import Image,ImageDraw,ImageFont,ImageOps,ImageChops
 from labui import PACKAGE,label,tree,tap
 from poster_probe import screen
-CODES={'stop':0xf01dc,'next':0xf0192,'pause':0xf0056,'play':0xf00a0}
+CODES={'previous':0xf0193,'stop':0xf01dc,'next':0xf0192,'pause':0xf0056,'play':0xf00a0}
 def masks(apk):
     with zipfile.ZipFile(apk) as z:font=ImageFont.truetype(io.BytesIO(z.read('assets/flutter_assets/fonts/MaterialIcons-Regular.otf')),90)
     out={}

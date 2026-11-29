@@ -15,7 +15,8 @@ def capture(out, mode, index, image, masks, start, renderer):
     # Capture des seuls écrans et libellés normalisés du catalogue de test.
     original=Path(out)/f"after-play-{mode}-{index:02d}.png"
     image.save(original)
-    nodes = [n for n in tree().iter("node") if n.get("package") == PACKAGE]
+    from optical_remote import fast_nodes
+    nodes = [n for n in fast_nodes() if n.get("package") == PACKAGE]
     names = {
         "cellular":r"Cellular data|données mobiles",
         "continue":r"^Continue$|^Continuer$",
@@ -29,6 +30,16 @@ def capture(out, mode, index, image, masks, start, renderer):
     }
     layout = {code:[n.get("bounds") for n in nodes if re.search(pattern,label(n),re.I)][:5]
               for code,pattern in names.items()}
+    # Capture Android's compositor too; the host console can show a held or dimmed surface.
+    try:
+        import io
+        from PIL import Image
+        raw = subprocess.check_output(["adb","exec-out","screencap","-p"], timeout=4)
+        with Image.open(io.BytesIO(raw)) as comp:
+            comp.convert("RGB").save(Path(out)/f"after-play-android-{mode}-{index:02d}.png")
+            android_optical = witness(comp)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        android_optical = None
     cmds = adb("shell","dumpsys","media_session",timeout=8)
     slot = re.search(r"package="+re.escape(PACKAGE)+r"\b(.{0,1900})",cmds,re.S)
     state = re.search(r"state=PlaybackState\s*\{state=(\d+)",slot[1]) if slot else None
@@ -36,7 +47,7 @@ def capture(out, mode, index, image, masks, start, renderer):
         events = [dict(e) for e in renderer.events if e["t"] >= start and e["event"] in
                   ("slot-open","slot-close","slot-refused","accepted-source","unsupported-fixture-uri")]
     glyph=play_icon(image,masks["play"])
-    row=dict(elapsed_ms=round(1000*(time.monotonic()-start)), tap_window=index, native_state=state[1] if state else None,
+    row=dict(elapsed_ms=round(1000*(time.monotonic()-start)), tap_window=index, native_state=state[1] if state else None, android_compositor_optical=android_optical,
              play_glyph=None if not glyph else [round(glyph[0],3),glyph[1],glyph[2]], visible=layout,
              app_foreground=foreground(), optical=witness(image), physical_capture=list(image.size), geometry=geometry(), events=events)
     with (Path(out)/"after-play-observations.jsonl").open("a") as dst:print(json.dumps(row),file=dst)

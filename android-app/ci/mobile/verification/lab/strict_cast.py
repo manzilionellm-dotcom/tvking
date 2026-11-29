@@ -60,7 +60,7 @@ def decision(action, scores, bounds, previous):
 
 
 def strict_control(apk, action, previous, log, limit=32):
-    from labui import tree
+    from optical_remote import current_control, fast_nodes
     from input_space import logical_image
     from phone_cast_return import foreground
     from poster_probe import screen
@@ -72,7 +72,11 @@ def strict_control(apk, action, previous, log, limit=32):
     while time.monotonic() < deadline:
         try:
             if foreground():
-                nodes = list(tree().iter("node"))
+                nodes = fast_nodes()
+                if action == "stop" or not nodes:
+                    independent = current_control(action, previous, refs, log)
+                    if independent:
+                        return independent
                 im = logical_image(screen())
                 row = live_row(nodes, im.size)
                 last_bounds = tuple(box for box, node in row)
@@ -126,6 +130,7 @@ def phone_return(apk, renderer, out, mode, log):
     from remote_controls import masks
 
     from cast_tap_scan import capture, capture_log
+    from optical_remote import fast_nodes, local_controls_visible
     templates = masks(apk)
     template = templates["play"]
     with tempfile.TemporaryDirectory() as folder:
@@ -136,8 +141,8 @@ def phone_return(apk, renderer, out, mode, log):
             if not foreground():
                 time.sleep(.15)
                 continue
-            visible = [label(n) for n in tree().iter("node") if n.get("package") == PACKAGE]
-            if not visible or any(REMOTE.search(s) for s in visible):
+            visible = [label(n) for n in fast_nodes() if n.get("package") == PACKAGE]
+            if any(REMOTE.search(s) for s in visible) or (not visible and not local_controls_visible(im)):
                 time.sleep(.15)
                 continue
             hit = play_icon(im, template)
