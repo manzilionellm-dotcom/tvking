@@ -1,0 +1,139 @@
+name: 7 MOTION LAB · six premiers Direct appariés entre 0.4.17 et 0.4.18
+on:
+  push:
+    branches: [qa/7motion-0418-paire-premiere-image-360p]
+    paths: [.github/workflows/7motion-0418-paire-premiere-image.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  pair:
+    name: Android 15 · même AVD, même HLS, 6 ouvertures par version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: d9b5d860aa6cd83a169e009765b287ab6db85ad0
+        path: chronologie-1080
+        persist-credentials: false
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Authentifier les deux APK signés et les manifestes officiels
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        mkdir -p results/provenance
+        api="repos/$GITHUB_REPOSITORY/actions"
+        sdk="$ANDROID_HOME/build-tools/35.0.0"
+        for variant in A B; do
+          if [[ "$variant" == A ]]; then
+            rid=46266705766
+            commit=b349f467244bb3203695a24c3b327af87addf7cb
+            label=0417
+            expected_code=1795900023
+            expected_version=0.4.17-lab
+          else
+            rid=46271280767
+            commit=d94de5799bdaaabedbec9c6765f240e73848ba3d
+            label=0418
+            expected_code=1795900024
+            expected_version=0.4.18-lab
+          fi
+          name="7motion-mobile-$label-apk-signe"
+          gh api "$api/runs/$rid" --jq .head_sha | grep -Fx "$commit"
+          for ((i=1; i<=60; i++)); do
+            gh api "$api/runs/$rid/artifacts?name=$name" > "$RUNNER_TEMP/available-$variant.json"
+            if jq -e '(.artifacts|length)==1 and .artifacts[0].expired==false' "$RUNNER_TEMP/available-$variant.json" >/dev/null; then break; fi
+            verdict=$(gh api "$api/runs/$rid/jobs" --jq '.jobs[]|select(.name=="build")|.conclusion // ""')
+            case "$verdict" in failure|cancelled|skipped|timed_out) echo "Official build $rid: $verdict"; exit 1;; esac
+            sleep 30
+          done
+          info="results/provenance/$variant-artifact.json"
+          jq -e --argjson run "$rid" --arg name "$name" '.artifacts|select(length==1)|.[0]|select(.expired==false and .workflow_run.id==$run and .name==$name)' "$RUNNER_TEMP/available-$variant.json" > "$info"
+          id=$(jq -er .id "$info")
+          digest=$(jq -er '.digest|select(test("^sha256:[a-f0-9]{64}$"))|sub("^sha256:";"")' "$info")
+          zip="$RUNNER_TEMP/official-$variant.zip"
+          gh api "$api/artifacts/$id/zip" > "$zip"
+          echo "$digest  $zip" | sha256sum --check
+          apk="$RUNNER_TEMP/official-$variant.apk"
+          unzip -p "$zip" candidate.apk > "$apk"
+          unzip -p "$zip" candidate-source.txt > "results/provenance/$variant-source.txt"
+          grep -Fx "recipe=$commit" "results/provenance/$variant-source.txt"
+          apk_sha=$(unzip -p "$zip" SHA256SUMS | awk '$2=="candidate.apk" {print $1}')
+          signer=$(unzip -p "$zip" certificate.sha256)
+          [[ "$apk_sha" =~ ^[0-9a-f]{64}$ && "$signer" =~ ^[0-9a-f]{64}$ ]]
+          echo "$apk_sha  $apk" | sha256sum --check
+          if [[ "$variant" == A ]]; then
+            test "$apk_sha" = 2d9e409118e21f148d85033ddbe09c281c22019275881dcaf2151828f2b25a98
+            test "$signer" = ca5d9a2cd4de4e7146160bd73e5c665ae1f119048756bc8f943fca5a82923fe1
+          fi
+          "$sdk/apksigner" verify --print-certs "$apk" > "results/provenance/$variant-signer.txt"
+          grep -F "certificate SHA-256 digest: $signer" "results/provenance/$variant-signer.txt"
+          "$sdk/aapt2" dump badging "$apk" > "results/provenance/$variant-manifest.txt"
+          grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='$expected_code' versionName='$expected_version'" "results/provenance/$variant-manifest.txt"
+          echo "PAIR_${variant}_APK=$apk" >> "$GITHUB_ENV"
+          echo "PAIR_${variant}_SHA=$apk_sha" >> "$GITHUB_ENV"
+        done
+    - name: Démarrer le protocole sur le même AVD et la même source
+      run: |
+        set -euo pipefail
+        nohup bash -c 'set +e; bash android-app/ci/mobile/verification/pair-0418/measure.sh; code=$?; echo "$code" > "$RUNNER_TEMP/pair.complete"' > "$RUNNER_TEMP/pair.log" 2>&1 </dev/null &
+    - name: Capturer le premier passage complet de chaque édition
+      run: |
+        set -euo pipefail
+        for ((i=1; i<=100; i++)); do
+          if [[ -f results/media-trials.jsonl ]] && python3 - <<'PY'
+        import json
+        from pathlib import Path
+        good=[]
+        for line in Path('results/media-trials.jsonl').read_text().splitlines():
+            try: row=json.loads(line)
+            except ValueError: continue
+            good.append(row)
+        tested={r.get('edition') for r in good if r['task']=='lecture-double-capture'}
+        if tested!={'A','B'}: raise SystemExit(1)
+        Path('first-pair').mkdir(exist_ok=True)
+        keep={'pair-installed','fixture-reference','lecture-double-capture','diagnostic-ouverture','pair-setup-failure'}
+        with Path('first-pair/records.jsonl').open('w') as out:
+            for r in good:
+                if r['task'] in keep: out.write(json.dumps(r)+'\n')
+        PY
+          then break; fi
+          [[ ! -f "$RUNNER_TEMP/pair.complete" ]] || break
+          sleep 12
+        done
+    - if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: 7motion-0417-0418-premiers-directs
+        path: first-pair/
+        if-no-files-found: ignore
+        retention-days: 14
+    - name: Attendre les douze essais et vérifier le résultat
+      run: |
+        set -euo pipefail
+        for ((i=1; i<=260; i++)); do
+          if [[ -s "$RUNNER_TEMP/pair.complete" ]]; then
+            code=$(cat "$RUNNER_TEMP/pair.complete")
+            test -f results/media-trials.jsonl || tail -30 "$RUNNER_TEMP/pair.log"
+            exit "$code"
+          fi
+          sleep 15
+        done
+        echo "Le protocole n'a pas fini dans le délai imparti."
+        exit 1
+    - if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: 7motion-0417-0418-comparaison-premier-direct
+        path: results/
+        if-no-files-found: error
+        retention-days: 14
