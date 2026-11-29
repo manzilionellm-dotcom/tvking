@@ -1,7 +1,7 @@
-name: 7 MOTION LAB · contrôle des échecs et du transfert Cinéma 0.4.13
+name: 7 MOTION LAB · contrôle Cinéma du candidat appartenant à la paire 0.4.13
 'on':
   push:
-    branches: [qa/7motion-mobile-0413-cinema-20261129]
+    branches: [qa/7motion-mobile-0413-pair-cinema-20261129]
 permissions:
   actions: read
   contents: read
@@ -14,7 +14,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {edition: '0411', scenario: strict}
           - {edition: '0413', scenario: strict}
           - {edition: '0413', scenario: refuse}
           - {edition: '0413', scenario: no-receiver}
@@ -33,7 +32,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SEVEN_EDITION: ${{ matrix.edition }}
           SEVEN_CINEMA_SCENARIO: ${{ matrix.scenario }}
-          SEVEN_CANDIDATE_BUILD: "46233671076"
+          SEVEN_CANDIDATE_BUILD: "46234028448"
+          SEVEN_BUILD_WORKFLOW: 52943b58e3630589c76cce61beffc96a4c4b8d47
           SEVEN_CANDIDATE_RECIPE: 0e447ca527f4d9e1bf8fbaf2ab50290267ff1b3f
           SEVEN_FILM_SOURCE_POLICY: single-all-requests
           SEVEN_API: '35'
@@ -56,12 +56,12 @@ jobs:
             for tick in $(seq 1 260); do
               state=$(gh api "repos/$repo/actions/runs/$SEVEN_CANDIDATE_BUILD" --jq '[.status,.conclusion // "pending",.head_sha] | join(" ")')
               read -r status conclusion revision <<< "$state"
-              [[ "$revision" == "$SEVEN_CANDIDATE_RECIPE" ]]
+              [[ "$revision" == "$SEVEN_BUILD_WORKFLOW" ]]
               if [[ "$status" == completed ]]; then [[ "$conclusion" == success ]]; break; fi
               sleep 12
             done
-            gh run download "$SEVEN_CANDIDATE_BUILD" --repo "$repo" -n 7motion-mobile-0413-candidate -D "$RUNNER_TEMP/0413"
-            (cd "$RUNNER_TEMP/0413" && sha256sum --check SHA256SUMS)
+            gh run download "$SEVEN_CANDIDATE_BUILD" --repo "$repo" -n 7motion-mobile-0413-upgrade-pair -D "$RUNNER_TEMP/0413"
+            (cd "$RUNNER_TEMP/0413" && sha256sum --check SHA256SUMS && grep -Fx "after=$SEVEN_CANDIDATE_RECIPE" pair-recipes.txt && cmp candidate-cert.der baseline-cert.der)
             cp "$RUNNER_TEMP/0413/candidate.apk" "$apk"
             grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900019' versionName='0.4.13-lab'" "$RUNNER_TEMP/0413/candidate-badging.txt"
             echo "build=$SEVEN_CANDIDATE_BUILD recipe=$revision" > results/source.txt
@@ -98,7 +98,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-cinema-early-${{ matrix.edition }}-${{ matrix.scenario }}
+          name: seven-cinema-pair-early-${{ matrix.edition }}-${{ matrix.scenario }}
           path: milestone/
       - name: Attendre la capture et relire les preuves
         run: |
@@ -115,5 +115,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-cinema-exact-${{ matrix.edition }}-${{ matrix.scenario }}
+          name: seven-cinema-pair-exact-${{ matrix.edition }}-${{ matrix.scenario }}
           path: results/
