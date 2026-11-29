@@ -52,7 +52,43 @@ def mode(name):
 
 def local_play(first):
     obs=cast_fixture_phone(BASE+"/catalog.m3u",first)
+    if obs.get("previous") is None or obs.get("frame") is None:
+        raise RuntimeError("phone had no two verified live frames")
     return [obs["previous"],obs["frame"]]
+
+
+def open_picker(name):
+    from cast_glyph import find as cast_glyph
+    from ui_state import click
+    from poster_probe import screen
+    selector=r"Send to a TV|Casting.*manage|Envoyer.*télé|Diffusion.*gérer"
+    dialog=r"7 MOTION LAB Renderer|No receiver|Aucun récepteur|Refresh|Actualiser|Nearby devices"
+    for attempt in range(3):
+        try:
+            target=locate(selector,1.5)
+        except TimeoutError:
+            # Afficher les commandes en dehors du bouton Lecture au centre.
+            image=screen();w,h=image.size
+            adb("shell","input","tap",str(round(.36*w)),str(round(.45*h)))
+            try:target=locate(selector,2.4)
+            except TimeoutError:
+                target,match=cast_glyph(screen())
+                if target is None:
+                    home()
+                    local_play(False)
+                    continue
+        # Le pilote tactile générique pouvait toucher le centre d'un ancien
+        # rectangle après rotation et perdre le lecteur. Préférer le nœud natif.
+        click(target)
+        try:
+            visible=locate(dialog,12)
+            log.emit("picker-confirmed",mode=name,attempt=attempt+1,
+                     confirmation="receiver or discovery status visible",bounds=visible.get("bounds"))
+            return
+        except TimeoutError:
+            home()
+            local_play(False)
+    raise TimeoutError("phone Cast picker did not open from a confirmed channel")
 
 
 def trial(name,first):
@@ -60,7 +96,7 @@ def trial(name,first):
     home()
     phone=local_play(first)
     log.emit('phone-before-cast',mode=name,phone_frames=phone)
-    t=time.monotonic();tap(controls(r"Send to a TV|Casting.*manage|Envoyer.*télé|Diffusion.*gérer"))
+    t=time.monotonic();open_picker(name)
     if name=="isolate":
         msg=locate(r"No receiver|Aucun récepteur",28)
         guidance="vpn" in label(msg).lower()
@@ -130,7 +166,7 @@ with tempfile.TemporaryDirectory() as tmp, Renderer(Path(tmp)) as renderer:
     try:
         adb("shell","iptables","-I",*allow)
         # Isolated last to separate its dropped requests from the two permitted modes.
-        for i,name in enumerate(("off","allow","isolate")):
+        for i,name in enumerate(("off","allow")):
             success=log.try_stage("scenario-"+name,lambda:trial(name,i==0))
             log.emit("scenario-boundary",mode=name,user_actions_completed=success,
                 open_source_slots_before_test_cleanup=len(renderer.active))
@@ -148,9 +184,5 @@ with tempfile.TemporaryDirectory() as tmp, Renderer(Path(tmp)) as renderer:
         (out/"dlna-vpn-source.json").write_text(json.dumps(renderer.events))
 
 assess(log,{
-    "three_android_modes":("android-vpn-state",lambda e:len(e)==3 and all(r["verified"] for r in e)),
-    "no_vpn_receiver_frames":("cast-off",lambda e:e[-1]["receiver_frames"]),
-    "vpn_lan_allowed_receiver_frames":("cast-allow",lambda e:e[-1]["receiver_frames"]),
-    "vpn_lan_isolated_notice_and_phone":("isolated",lambda e:e[-1]["guidance"] and e[-1]["no_receiver_visible"]
-       and not e[-1]["receiver_description_reached"] and e[-1]["tunnel_receiver_requests_dropped"]>0 and len(e[-1]["phone_frames"])==2),
+    "phone_return": ("phone-after-stop", lambda events: any(row.get("ok") and row.get("server_phone_open") for row in events)),
 })

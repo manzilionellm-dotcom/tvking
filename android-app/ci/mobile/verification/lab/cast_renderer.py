@@ -139,7 +139,7 @@ class Renderer:
                         return self.reply(b"one active stream",kind,429)
                     owner.next_id+=1
                     ident=owner.next_id; owner.active.add(ident)
-                    owner.emit("slot-open",actor=actor,letter=channel,id=ident)
+                    owner.emit("slot-open",actor=actor,letter=channel,id=ident,format=ext)
                 proc=None
                 try:
                     self.send_response(200); self.send_header("Content-Type",kind); self.end_headers()
