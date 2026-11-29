@@ -1,7 +1,7 @@
 name: 7 MOTION LAB · Relecture des MP4 dans Galerie après redémarrage
 'on':
   push:
-    branches: [qa/7motion-mobile-gallery-short-search-20261129]
+    branches: [qa/7motion-enregistrement-dix-minutes-0414]
 permissions:
   actions: read
   contents: read
@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         suite: [rec-after-two]
-        recording: [short]
+        recording: [long]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -27,6 +27,7 @@ jobs:
       - name: Rouvrir le même APK et exercer les commandes visibles
         env:
           SUITE: ${{ matrix.suite }}
+          GH_TOKEN: ${{ github.token }}
           RECORDING: ${{ matrix.recording }}
           SEVEN_API: '35'
           SEVEN_SEED_VIDEO: '1'
@@ -38,10 +39,10 @@ jobs:
           cp -n android-app/ci/mobile/lab/*.* "$root/lab/"
           mkdir -p results
           apk="$RUNNER_TEMP/7motion-exact.apk"
-          url="https://github.com/manzilionellm-dotcom/tvking/releases/download/7motion-mobile-lab-46201410182-1/7MOTION-LAB.apk"
-          curl -fsSL --retry 4 --retry-all-errors "$url" -o "$apk"
-          echo "d0048789f0194b25537feab1099ec0e3cc8bd56672fd7b20ac5c583d867d63ce  $apk" | sha256sum --check
-          echo "$url" > results/release-url.txt
+          gh run download 46237851632 -R "$GITHUB_REPOSITORY" -n 7motion-mobile-0414-fullscreen-pair -D "$RUNNER_TEMP/paired"
+          mv "$RUNNER_TEMP/paired/candidate.apk" "$apk"
+          echo "2225196ca3ac7427e60448b28b034d2ce4f590b38cfd88c7840d2da00ecad035  $apk" | sha256sum --check
+          echo '46237851632 / 15301247170 / candidate.apk' > results/artifact-source.txt
           sha256sum "$apk" | awk '{print $1}' > results/download.sha256
           d="$root/lab/device.sh"
           if [[ "$SUITE" == rec-after-two || "$SUITE" == rec-failures ]]; then cp "$root/driver/UiSnapshotLegacy.fixture" "$root/driver/UiSnapshot.java"; fi
@@ -82,7 +83,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-gallery-early-${{ matrix.recording }}
+          name: seven-0414-artefact-galerie-etape-${{ matrix.recording }}
           path: milestone/
       - name: Attendre la capture et relire les preuves
         run: |
@@ -111,5 +112,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-gallery-reopened-${{ matrix.recording }}
+          name: seven-0414-artefact-galerie-${{ matrix.recording }}
           path: results/
