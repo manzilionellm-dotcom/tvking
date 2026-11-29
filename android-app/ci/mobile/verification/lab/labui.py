@@ -178,6 +178,7 @@ def accessibility(node,op,content=""):
     l,t,r,b=map(int,re.findall(r"-?[0-9]+",node.get("bounds")))
     msg=dict(op=op,content=content,pkg=node.get("package"),widget=node.get("class"),x=(l+r)//2,y=(t+b)//2,
              label="" if op=="set" else (node.get("text") or node.get("content-desc") or ""))
+    if op=="click_exact":msg.update(left=l,top=t,right=r,bottom=b)
     try:
         with socket.create_connection(("127.0.0.1",18431),3) as sock:
             sock.sendall((json.dumps(msg)+"\n").encode());return sock.recv(4)==b"OK"
@@ -270,3 +271,4 @@ def open_fixture_group(group,channel):
         except (ET.ParseError,ValueError,subprocess.SubprocessError) as ex:
             history.append((type(ex).__name__,0));time.sleep(.22)
     raise TimeoutError("fixture first channel unavailable; category navigation: "+str(history))
+
