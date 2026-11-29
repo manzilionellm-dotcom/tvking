@@ -343,7 +343,18 @@ def fill(form, floating, ime, example):
     def field0():return wait_result(lambda r:labelled_field(r,label0),18)
     tap(field0())
     start=time.monotonic()
-    old=keyboard_box(ui(),ime)
+    try:
+        old=keyboard_box(ui(),ime)
+    except Blocked:
+        from normal_input import recover_system_ui
+        recover_system_ui()
+        # Some Android keyboards offer an introductory panel on first focus.
+        popup=find(ui(),ime,r'^(?:got it|compris|OK|continue|continuer)$')
+        if popup is not None:
+            tap(popup)
+        tap(field0())
+        time.sleep(.5)
+        old=keyboard_box(ui(),ime)
     note(form+'.keyboard-at-open',floating_requested=floating,bounds=old)
     if floating:
         if old[2]-old[0]<example*.80:
@@ -480,6 +491,12 @@ def main():
                 row['real_focused_field']=focused(hierarchy) is not None
                 desc=adb('shell','dumpsys','window','displays')
                 row['ime_bounds_reported']=ime_frame(desc)
+                # All accounts, route names and form values in this AVD are synthetic.
+                shot=args.output/('clavier-'+name+'.png')
+                with shot.open('wb') as f:
+                    subprocess.run(['adb','exec-out','screencap','-p'],stdout=f,timeout=18,check=True)
+                details=adb('shell','dumpsys','input_method')
+                row['android_ime_state']=[line.strip()[:350] for line in details.splitlines() if re.search(r'mInputShown=|mShowRequested=|mImeWindowVis=|mCurFocusedWindow=',line)][:12]
                 row['sampled_ime_insets']=[line.strip()[:450] for line in desc.splitlines()
                      if re.search(r'(?:mType=ime\b|ITYPE_IME)',line,re.I)][:4]
             except Exception:pass
