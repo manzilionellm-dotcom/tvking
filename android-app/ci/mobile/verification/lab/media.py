@@ -417,11 +417,67 @@ def player_cycles():
         from catalog_view import channel_visible
         return channel_visible(root,PACKAGE,r"LAB%05dA"%start_index,r"LABGROUP000")
 
-    def row():
-        root=safe_observation(tree,ET.Element("hierarchy"))
-        known=row_visible(root)
-        if known is not None:return known
-        return open_fixture_group('LABGROUP000',r'LAB%05dA'%start_index)
+    def visible_row():
+        root = safe_observation(tree, ET.Element("hierarchy"))
+        return row_visible(root)
+
+    def wait_return(seconds):
+        deadline = now() + seconds
+        while now() < deadline:
+            target = visible_row()
+            if target is not None:
+                return target
+            time.sleep(.2)
+        return None
+
+    def overlay_back():
+        # Le lecteur affiche un bouton retour sans libellé juste à gauche
+        # du titre. Les limites des deux contrôles proviennent du même arbre.
+        root = safe_observation(tree, ET.Element("hierarchy"))
+        candidates = [n for n in root.iter("node") if n.get("package") == PACKAGE]
+        titles = [n for n in candidates if re.fullmatch(
+            r"LAB%05dA" % start_index, caption(n), re.I)]
+        for title in titles:
+            tx, ty, tr, tb = bounds(title)
+            if tx <= 12:
+                continue
+            for node in candidates:
+                left, top, right, bottom = bounds(node)
+                if (node.get("clickable") == "true" and node.get("enabled") == "true"
+                        and left < right <= tx + 6 and bottom > top
+                        and top <= (ty + tb) / 2 <= bottom and tx - right < 60):
+                    return node
+        return None
+
+    def close_player(cycle):
+        # Le premier retour Android et les contrôles de repli sont rapportés
+        # séparément. Ne jamais balayer le lecteur pour chercher une catégorie.
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        target = wait_return(7)
+        if target is not None:
+            return target, "android-back"
+        if safe_observation(final_player_entry) != start_index:
+            raise RuntimeError("Ni liste ni chaîne d'origine après le retour Android")
+        emit("cycle-back-still-in-player", cycle=cycle)
+        button = overlay_back()
+        if button is None:
+            w, h = size()
+            adb("shell", "input", "tap", str(w//2), str(h//2))
+            button = overlay_back()
+        if button is not None:
+            if not accessibility(button, "click"):
+                tap(button)
+            target = wait_return(8)
+            if target is not None:
+                return target, "player-back-arrow"
+        if safe_observation(final_player_entry) == start_index:
+            # Le même écran gère mediaStop via Navigator.maybePop. La mesure
+            # de repos démarre uniquement après réception de la vraie liste.
+            adb("shell", "input", "keyevent", "KEYCODE_MEDIA_STOP")
+            target = wait_return(12)
+            if target is not None:
+                return target, "player-media-stop"
+        raise RuntimeError("Retour à la liste non confirmé après les contrôles du lecteur")
 
     def instances():
         logs=safe_observation(lambda:adb('logcat','-d','-v','brief','--pid='+ready_pid,'ExoPlayerImpl:I','*:S',timeout=12),'')
@@ -451,43 +507,45 @@ def player_cycles():
     ready_pid=adb('shell','pidof',PACKAGE).strip()
     def opened(t):
         return [e for e in fixture.events if e['t']>=t and not e['independent'] and e.get('source')=='A' and e.get('kind')=='playlist']
-    successes=0
-    for attempt in range(1,46):
-        i=successes+1
-        if attempt>1:target=row()
-        prior_instances=instances()
-        t=now();hit_visible(target,dock=True);clear_playback_intros(2)
-        deadline=t+12
-        while now()<deadline and not opened(t):time.sleep(.15)
-        if not opened(t):
-            # Retry the originating channel only when it is still displayed on the catalogue page.
-            r=safe_observation(tree,ET.Element('hierarchy'))
-            same=row_visible(r)
-            if same is not None and accessibility(same,'click'):
-                emit('cycle-same-channel-selected-again',cycle=i);t=now();clear_playback_intros(2)
-        obs=optical('A',t,25 if i in (1,10,20,30) else 12)
-        pid=safe_observation(lambda:adb('shell','pidof',PACKAGE),'').strip()
-        on_catalogue=row_visible(safe_observation(tree,ET.Element('hierarchy'))) is not None
-        requested=bool(opened(t))
-        created=bool(instances()-prior_instances)
-        if not (obs['ok'] or ((requested or created) and not on_catalogue and pid==ready_pid)):
-            emit('cycle-open-unconfirmed',cycle=i,optical=obs,requested=requested,catalogue=on_catalogue,same_pid=pid==ready_pid)
-            if pid!=ready_pid:raise RuntimeError('Application process changed between player cycles')
-            if not on_catalogue:
-                adb('shell','input','keyevent','KEYCODE_BACK')
-            continue
-        emit('cycle-open',cycle=i,attempt=attempt,optical=obs,requested=requested,created_new_native_instance=created,same_pid=pid==ready_pid)
-        adb('shell','input','keyevent','KEYCODE_BACK')
-        row()
-        returned=now()
+    baseline_time = now()
+    time.sleep(5)
+    measurement(0, "before-first-open", now(), baseline_time)
+    opened_count = 0
+    for cycle in range(1,31):
+        prior = instances()
+        start = now()
+        # Un seul appui par ouverture. Le service d'accessibilité retourne
+        # le résultat du clic réel et évite de pousser deux routes identiques.
+        if not accessibility(target, "click"):
+            hit_visible(target, dock=True)
+        clear_playback_intros(2)
+        tid = adb("shell", "pidof", PACKAGE).strip()
+        if tid != ready_pid:
+            raise RuntimeError("Le PID du lecteur a changé")
+        optical_start = now()
+        observation = optical("A", optical_start, 22 if cycle in (1,10,20,30) else 9)
+        fresh_engine = bool(instances() - prior)
+        source_active = bool(opened(start))
+        title = safe_observation(final_player_entry)
+        if not (observation["ok"] or (fresh_engine and source_active and title == start_index)):
+            raise RuntimeError("Ouverture unique du lecteur non confirmée")
+        emit("cycle-open", cycle=cycle, optical=observation, requested=source_active,
+             created_new_native_instance=fresh_engine, same_pid=True)
+        target, method = close_player(cycle)
+        returned = now()
         time.sleep(5)
-        tready=now()
-        emit('cycle-closed',cycle=i,rest_seconds=round(tready-returned,3))
-        if i in (1,10,20,30):measurement(i,'after-return',tready,returned)
-        successes+=1
-        if successes==30:break
-    if successes<30:raise RuntimeError('Fewer than 30 confirmed player closes')
-    t=now();hit_visible(row(),dock=True);clear_playback_intros(1)
+        tready = now()
+        measurement(cycle, "after-return", tready, returned)
+        target = visible_row()
+        if target is None or adb("shell","pidof",PACKAGE).strip() != ready_pid:
+            raise RuntimeError("Le lecteur ou le processus a changé pendant le repos")
+        opened_count += 1
+        emit("cycle-closed",cycle=cycle,method=method,rest_seconds=round(tready-returned,3))
+    emit("cycles-complete", confirmed=opened_count)
+    # La contrainte mémoire constitue un parcours distinct des 30 fermetures.
+    t=now()
+    if not accessibility(target,"click"):hit_visible(target,dock=True)
+    clear_playback_intros(1)
     if not optical('A',t,40)['ok']:raise RuntimeError('Initial moving channel missing before memory trim')
     trim=adb('shell','am','send-trim-memory',PACKAGE,'RUNNING_CRITICAL')
     t=now();obs=optical('A',t,42)
