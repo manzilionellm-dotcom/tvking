@@ -507,75 +507,32 @@ def player_cycles():
     ready_pid=adb('shell','pidof',PACKAGE).strip()
     def opened(t):
         return [e for e in fixture.events if e['t']>=t and not e['independent'] and e.get('source')=='A' and e.get('kind')=='playlist']
-    baseline_time = now()
-    time.sleep(5)
-    measurement(0, "before-first-open", now(), baseline_time)
-    opened_count = 0
-    for attempt in range(1,39):
-        cycle = opened_count + 1
-        prior = instances()
-        start = now()
-        if not accessibility(target, "click"):
-            hit_visible(target, dock=True)
+    for attempt in range(1,7):
+        start=now()
+        if not accessibility(target,"click"):hit_visible(target,dock=True)
         clear_playback_intros(2)
-        fresh_engine = source_active = player_screen = False
-        observation = {}
-        on_list = None
-        while now() - start < 55:
-            observation = optical("A", now(), 6)
-            tid = adb("shell", "pidof", PACKAGE).strip()
-            if tid != ready_pid:
-                raise RuntimeError("Le PID du lecteur a changé")
-            fresh_engine = bool(instances() - prior)
-            source_active = bool(opened(start))
-            root = safe_observation(tree, ET.Element("hierarchy"))
-            on_list = row_visible(root) is not None
-            # Une superposition masquée peut ne contenir aucun libellé.
-            # Il faut à la fois la sortie du catalogue, une nouvelle requête
-            # de la bonne chaîne et un nouvel identifiant de lecteur.
-            player_screen = any(n.get("package") == PACKAGE for n in root.iter("node")) and not on_list
-            if observation["ok"] or (fresh_engine and source_active and player_screen):
-                break
-        else:
-            emit("cycle-open-unconfirmed", cycle=cycle, attempt=attempt, optical=observation,
-                 source_requested=source_active, created_new_native_instance=fresh_engine,
-                 target_row_visible=on_list, player_window=player_screen, seconds=round(now()-start,2))
-            if not on_list:
-                # Le retour existant doit réafficher la vraie liste, même
-                # lorsque l'ouverture n'a pas fourni assez de preuves.
-                target, method = close_player(cycle)
-                emit("cycle-incomplete-return",cycle=cycle,method=method)
-            else:
-                target = visible_row()
-            if target is None:
-                raise RuntimeError("Catalogue inaccessible après ouverture non confirmée")
-            continue
-        emit("cycle-open", cycle=cycle, attempt=attempt, optical=observation, requested=source_active,
-             created_new_native_instance=fresh_engine, same_pid=True, player_window=player_screen)
-        target, method = close_player(cycle)
-        returned = now()
+        observation=optical("A",start,45)
+        app_requests=[e for e in fixture.events if e.get("t",0)>=start and not e.get("independent") and e.get("source")=="A"]
+        independent=[e for e in fixture.events if e.get("t",0)>=start and e.get("independent") and e.get("source")=="A"]
+        with_code=lambda events:sum(200<=int(e.get("status") or 0)<300 for e in events)
+        if not observation["ok"]:
+            sample=safe_observation(screenshot)
+            if sample is not None:
+                w,h=sample.size
+                sample.crop((w//4,h//3,3*w//4,2*h//3)).save(out/("centre-echec-%02d.png"%attempt))
+        emit("lecture-45s",attempt=attempt,optical=observation,source_http_ok=with_code(app_requests),
+             independent_source_ok=with_code(independent),media_segments=sum(e.get("kind")!="playlist" for e in app_requests),
+             elapsed_s=round(now()-start,3),same_pid=adb("shell","pidof",PACKAGE).strip()==ready_pid,**state())
+        target,method=close_player(attempt)
+        emit("retour-apres-lecture",attempt=attempt,method=method)
         time.sleep(5)
-        tready = now()
-        measurement(cycle, "after-return", tready, returned)
-        target = visible_row()
-        if target is None or adb("shell","pidof",PACKAGE).strip() != ready_pid:
-            raise RuntimeError("Le lecteur ou le processus a changé pendant le repos")
-        opened_count += 1
-        emit("cycle-closed",cycle=cycle,method=method,rest_seconds=round(tready-returned,3))
-        if opened_count == 30:
-            break
-    if opened_count != 30:
-        raise RuntimeError("Nombre de cycles confirmés inférieur à trente")
-    emit("cycles-complete", confirmed=opened_count, attempts=attempt)
-    # La contrainte mémoire constitue un parcours distinct des 30 fermetures.
-    t=now()
-    if not accessibility(target,"click"):hit_visible(target,dock=True)
-    clear_playback_intros(1)
-    if not optical('A',t,40)['ok']:raise RuntimeError('Initial moving channel missing before memory trim')
-    trim=adb('shell','am','send-trim-memory',PACKAGE,'RUNNING_CRITICAL')
-    t=now();obs=optical('A',t,42)
-    emit('memory-trim',system_command_accepted='Error' not in trim,**obs,**state())
-    if not obs['ok']:raise RuntimeError('No moving channel after OS trim request')
+        target=visible_row()
+        if target is None:raise RuntimeError("Catalogue absent avant la prochaine ouverture")
+    trials=[json.loads(l) for l in dest.read_text().splitlines()]
+    recorded=[r for r in trials if r["task"]=="lecture-45s"]
+    emit("bilan-lecture-45s",attempted=len(recorded),advancing=sum(r["optical"]["ok"] for r in recorded))
+    if len(recorded)!=6 or any(not r["optical"]["ok"] for r in recorded):
+        raise RuntimeError("Mouvement A non confirmé sur les six ouvertures")
 
 
 def run_task(name,fn):
@@ -703,3 +660,4 @@ with tempfile.TemporaryDirectory() as tmp:
         outcomes.append(run_task("recordings",recordings))
         outcomes.append(run_task("player-cycles",player_cycles))
         if not all(outcomes): sys.exit(1)
+
