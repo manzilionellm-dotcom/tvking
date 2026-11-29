@@ -617,8 +617,11 @@ class PlaylistRepository {
       OpenSourceInput.clipboardAccount(uri) != null;
 
   Future<Playlist> _importClipboardAccount(
-    String name, String url, http.Client client, {required bool playlistLink},
-  ) async {
+    String name,
+    String url,
+    http.Client client, {
+    required bool playlistLink,
+  }) async {
     final uri = Uri.parse(url);
     final account = OpenSourceInput.clipboardAccount(uri);
     if (account == null) throw const ClipboardImportFailure(ClipboardImportReason.invalidPlaylist);
