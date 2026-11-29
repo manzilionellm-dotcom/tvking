@@ -143,7 +143,7 @@ def select_and_cast(mark):
 
 
 def stop_cast():
-    from remote_controls import control
+    from film_visible_stop import visible
     from labui import accessibility
     from film_stop_snapshot import snapshot
     def record(stage,target):
@@ -158,10 +158,11 @@ def stop_cast():
                 return dict(soap_stop=True,receiver_closed=True,stop_ms=round((stops[0]-t)*1000),close_ms=round((closes[0]-t)*1000))
             time.sleep(.15)
         return dict(soap_stop=bool(stops),receiver_closed=bool(closes))
-    node=control(apk,"stop",emit)
+    node=visible(apk,emit)
     record("01-before-physical",node)
+    node=visible(apk,emit)
     now_t=now()
-    emit("film-stop-gesture",method="physical",bounds=node.get("bounds"))
+    emit("film-stop-gesture",method="physical visible foreground square",bounds=node.get("bounds"))
     tap(node)
     time.sleep(.4)
     record("02-after-physical",node)
@@ -171,13 +172,13 @@ def stop_cast():
     if not (result["soap_stop"] and result["receiver_closed"]):
         # No Back, other control or fixture cleanup precedes this observation.
         # Reacquire the genuine Stop glyph only if the remote is still visible.
-        node=control(apk,"stop",emit,limit=7)
+        node=visible(apk,emit,limit=12,require_node=True)
         record("04-before-semantic",node)
         now_t=now()
-        if not accessibility(node,"click"):
+        if not accessibility(node,"click_exact"):
             emit("receiver-stop",**result)
             raise RuntimeError("The retained genuine Stop control did not expose its Android accessibility action")
-        emit("film-stop-gesture",method="accessibility, same still-visible Stop",bounds=node.get("bounds"))
+        emit("film-stop-gesture",method="Android action restricted to exact bounds of visible square",bounds=node.get("bounds"))
         time.sleep(.4)
         record("05-after-semantic",node)
         result=transport_after(now_t,30)
@@ -348,3 +349,4 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
         if group:emit('ssdp-loopback-result',**group.stop())
         if ad:emit('ad-samples',sampled_sends=ad.stop())
         (out/'dlna-film-events.json').write_text(json.dumps(renderer.events))
+
