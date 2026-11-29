@@ -68,6 +68,8 @@ def public_view(row, dest):
     launch = shell("am", "start", "--grant-read-uri-permission", "-n", player, *intent)
     previous = None
     button_touch = None
+    handled = []
+    checked = 0.0
     stable_samples = 0
     first = None
     marks = []
@@ -76,7 +78,7 @@ def public_view(row, dest):
     with tempfile.TemporaryDirectory() as directory:
         shot = None
         for _ in range(120):
-            if time.monotonic() - since > 22:
+            if time.monotonic() - since > 22 + min(2,len(handled))*12:
                 break
             if shot is not None:
                 shot.unlink(missing_ok=True)
@@ -90,6 +92,19 @@ def public_view(row, dest):
             if result.returncode != 0 or b"KO" in result.stdout or shot is None:
                 continue
             with Image.open(shot) as image:
+                if time.monotonic() - checked > 3.5 and len(handled) < 2:
+                    from android_dialog import named_not_responding
+                    try:
+                        correction = named_not_responding(image)
+                    except (OSError, subprocess.SubprocessError):
+                        correction = None
+                    checked = time.monotonic()
+                    if correction:
+                        name, (x,y) = correction
+                        shutil.copyfile(shot, dest/f"gallery-{row}-dialog-{len(handled)}.png")
+                        shell("input", "tap",str(x),str(y))
+                        handled.append(name)
+                        continue
                 play = preview_play(image) if button_touch is None else None
                 marker = witness(image)
                 # Some Android viewers rotate their playback independently of the phone.
@@ -118,11 +133,11 @@ def public_view(row, dest):
                     shutil.copyfile(shot, path)
                     return {"ok": True, "viewer": last_activity, "component": player,
                             "candidates": candidates, "first_ms": first,
-                            "advancing_ms": elapsed, "last_two": marks[-2:], "play_touch":button_touch}
+                            "advancing_ms": elapsed, "last_two": marks[-2:], "play_touch":button_touch, "external_dialogs":handled}
                 previous = marker[1]
             else:
                 previous = None
         if shot is not None and shot.exists():
             shutil.copyfile(shot, path)
     return {"ok": False, "viewer": last_activity, "candidates": candidates,
-            "component": player, "play_touch":button_touch, "markers": marks[:15], "launch": launch[:300]}
+            "component": player, "play_touch":button_touch, "markers": marks[:15], "launch": launch[:300], "external_dialogs":handled}

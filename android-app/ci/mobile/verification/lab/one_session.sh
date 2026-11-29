@@ -13,6 +13,9 @@ for name in rec-rows mutate_fixture; do
 done
 adb install -g "$RUNNER_TEMP/fossify-gallery.apk" || exit 1
 adb shell pm grant "$device_pkg" android.permission.POST_NOTIFICATIONS
+/usr/bin/python3 "$lab/recover_external.py" "$out" &
+platform_guard=$!
+trap 'kill "$platform_guard" 2>/dev/null || true' EXIT
 /usr/bin/python3 "$lab/one_install.py" init || exit 1
 /usr/bin/python3 "$lab/local_ts.py"
 record_phase local-ts "$?"

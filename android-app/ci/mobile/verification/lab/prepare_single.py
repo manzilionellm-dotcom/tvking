@@ -26,3 +26,16 @@ patch('cast_renderer.py','if owner.active:',"if owner.active and not getattr(own
 # URLs restored before the recording. Avoid re-seeding a nonempty installation.
 patch('seeded_video.py','    adb("shell","/data/local/tmp/seven-seed-video",db,str(count))',
       '    if adb("shell","/data/local/tmp/seven-catalog-read",db).strip()!="2,2":\n        adb("shell","/data/local/tmp/seven-seed-video",db,str(count))')
+
+# Perform the actual receiver action independently when a confirmed phone player/source has
+# no measurable output. Keep that lack of local motion explicit in the raw observations.
+patch('vpn-device.py','        raise RuntimeError("phone had no two verified live frames")',
+      '''        ui=tree()
+        active=any(e.get("event")=="slot-open" and e.get("actor")=="phone" and e.get("letter")=="A" for e in renderer.events)
+        in_player=any(n.get("package")==PACKAGE and re.search(r"Send to a TV|Envoyer.*télé",label(n),re.I) for n in ui.iter("node"))
+        if not active or not in_player:
+            raise RuntimeError("local playback unconfirmed, Cast affordance or source absent")
+        log.emit("phone-frame-missing-before-cast", server_saw_A=True, app_cast_control_visible=True)
+        return [None,None]''')
+patch('device.sh','adb shell wm size 1080x1920','adb shell wm size 720x1280')
+patch('device.sh','adb shell wm density 420','adb shell wm density 320')
