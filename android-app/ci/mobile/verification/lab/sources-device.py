@@ -2,7 +2,7 @@
 import hashlib,http.server,json,os,re,subprocess,sys,threading,time
 from pathlib import Path
 from urllib.parse import urlsplit
-from labui import adb,tap,tree,launch,PACKAGE,isolate_app,postpone_optimizer,accessibility,fields,ime_shown
+from labui import adb,tap,tree,launch,PACKAGE,isolate_app,postpone_optimizer,accessibility,fields,ime_shown,permit_cellular
 from screen_audit import snapshot,forensic_state
 from process_exit import guest_exit
 from xml.etree import ElementTree as ET
@@ -165,24 +165,37 @@ def pick_b():
     wait_for(lambda:expected()==[('B','HD')],18)
     note('favorite-B-HD',rows=disk())
 def refresh_b():
-    manage()
-    def matching(root):
-        choices=[n for n in root.iter('node') if n.get('package')==PACKAGE and re.fullmatch(r'Re-sync|Resynchroniser|Re-synchroniser|Resynchronisation',known(n),re.I)]
-        # After two ordinary imports, select the re-sync button whose vertical center is closest to the B URL.
-        target=find(root,r'/B\.m3u|^SevenB$')
-        if target is None or not choices:return None
-        center=lambda n:(bounds(n)[1]+bounds(n)[3])//2
-        return min(choices,key=lambda n:abs(center(n)-center(target)))
-    tap(wait_result(matching,35))
-    wait_for(lambda:any(phase==v[0] and v[1]=='B-list' for v in data['requests']),40)
+    # Le RefreshIndicator de la liste appelle refreshAll pour toutes les
+    # sources privées. Réussite uniquement si le serveur a reçu la requête B.
+    home()
+    exact(r'^Home$|^Accueil$')
+    root=tree()
+    boxes=[bounds(n) for n in root.iter('node') if n.get('package')==PACKAGE]
+    width=max(b[2] for b in boxes);height=max(b[3] for b in boxes)
+    for i in range(3):
+        adb('shell','input','swipe',str(width//3),str(height*37//100),
+            str(width//3),str(height*84//100),'620')
+        if any(phase==v[0] and v[1]=='B-list' for v in data['requests']):break
+        time.sleep(2)
+    wait_for(lambda:any(phase==v[0] and v[1]=='B-list' for v in data['requests']),30)
     time.sleep(3)
 def play_favorite():
-    home();root=tree()
-    choices=[n for n in root.iter('node') if n.get('package')==PACKAGE and re.fullmatch('Favorites|Favoris',known(n),re.I)]
-    if choices:tap(max(choices,key=lambda n:bounds(n)[1]))
-    else:tap(exact(r'^Favorites$|^Favoris$'))
-    tap(exact(r'Station Seven'))
-    wait_for(lambda:any(phase==v[0] and v[1]=='B/HD.ts' for v in data['requests']),45)
+    home()
+    navigation=exact(r'^Favorites$|^Favoris$')
+    tap(navigation)
+    def only_card(root):
+        options=[n for n in root.iter('node') if n.get('package')==PACKAGE and
+                 n.get('clickable')=='true' and re.search(r'(?:^|\n)LIVE(?:$|\n)',known(n),re.I)
+                 and bounds(n)[2]-bounds(n)[0]>240]
+        return options[0] if len(options)==1 else None
+    card=wait_result(only_card,25)
+    left,top,right,bottom=bounds(card)
+    note('favorite-only-live-card',bounds=bounds(card))
+    adb('shell','input','tap',str(left+(right-left)//3),str(top+(bottom-top)*2//3))
+    permit_cellular(5)
+    wait_for(lambda:any(phase==v[0] and v[1]=='B/HD.ts' for v in data['requests']),40)
+    chosen={v[1] for v in data['requests'] if phase==v[0] and '/' in v[1]}
+    if chosen!={'B/HD.ts'}:raise RuntimeError('Unexpected simultaneous homonymous source')
     note('favorite-selected-after-restart',rows=disk(),media_requested='B/HD')
 stage='preparation'
 adb('reverse',f'tcp:{port}',f'tcp:{port}')
