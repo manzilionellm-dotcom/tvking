@@ -1,7 +1,7 @@
-name: 7 MOTION LAB · Android 7.1 indépendant, geste 48 %, son et image sur les segments SD originaux
+name: 7 MOTION LAB · Android 7.1, témoin MediaPlayer, surfaces et décodeur
 'on':
   push:
-    branches: [qa/7motion-mobile-api25-composed-0411-20261129]
+    branches: [qa/7motion-api25-native-surface-20261129]
 permissions:
   actions: read
   contents: read
@@ -162,7 +162,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-api25-independent-0411-api${{ matrix.api }}-${{ matrix.suite }}
+          name: seven-api25-native-surface-0411-api${{ matrix.api }}-${{ matrix.suite }}
           path: results/
           if-no-files-found: warn
           retention-days: 21

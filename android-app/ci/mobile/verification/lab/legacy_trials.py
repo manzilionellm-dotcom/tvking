@@ -2,6 +2,7 @@ import collections,hashlib,io,json,math,pathlib,re,subprocess,sys,threading,time
 from PIL import Image
 from decoder_gap import decoded,clocks,native_events,surfaces,safe
 from frame_motion import forward
+from native_surface_control import android_state,run_native
 from labui import adb,PACKAGE
 from media_fixture import BASE,witness
 now=time.monotonic
@@ -68,7 +69,12 @@ def case(mode,open_player,frame,fixture,sound,emit,out):
   c=clocks();network=len(fixture.events);post_t=now();coords=[240,547,240,201]
   adb('shell','input','touchscreen','swipe',*map(str,coords),'170',timeout=12);release=now()
   emit('api25-input',mode=mode,gesture='48pct 170ms',coords=coords,host_before=post_t,host_after=release,command_queue_bound_ms=round(1000*(release-post_t)),record_command_bounds=[record0,record1],clocks=c)
+  def mid_sample():
+   time.sleep(8)
+   emit('app-surface-during-playback',mode=mode,host_time=now(),state=android_state(PACKAGE))
+  mid=threading.Thread(target=mid_sample,daemon=True);mid.start()
   observe('post-swipe',75)
+  mid.join(40)
   second=now();g1=guest_image(out/(mode+'-pre-neutral-android.png'))
   adb('shell','input','tap','108','281');observe('neutral-tap',10);g2=guest_image(out/(mode+'-post-neutral-android.png'))
   adb('shell','settings','put','system','user_rotation','1')
@@ -82,8 +88,10 @@ def case(mode,open_player,frame,fixture,sound,emit,out):
    emit('api25-native-av',mode=mode,sha256=hashlib.sha256(clip.read_bytes()).hexdigest(),size=clip.stat().st_size,audio=audio)
 def run(open_player,frame,fixture,sound,emit):
  out=pathlib.Path(sys.argv[2]);success=0
- for mode in ('discontinuous','continuous'):
+ for mode in ('continuous',):
   try:case(mode,open_player,frame,fixture,sound,emit,out);success+=1
   except Exception as ex:
    emit('api25-case-failure',mode=mode,error=type(ex).__name__,detail=str(ex)[:145])
+ try:run_native(fixture,frame,emit,out)
+ except Exception as ex:emit('platform-control-failure',error=type(ex).__name__,detail=str(ex)[:200])
  if not success:raise RuntimeError('no source completed the diagnostic')
