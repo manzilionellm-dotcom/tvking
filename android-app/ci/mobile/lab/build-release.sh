@@ -8,7 +8,7 @@ runner_scripts="$GITHUB_WORKSPACE/candidate-recipe/android-app/ci/mobile/lab"
 delivered="$GITHUB_WORKSPACE/delivered"
 case "$variant" in
     baseline) expected_sha=$BASE_RECIPE; version=0.4.11-lab; version_code=1795900017 ;;
-    candidate) expected_sha=$GITHUB_SHA; version=0.4.15-lab; version_code=1795900021 ;;
+    candidate) expected_sha=$GITHUB_SHA; version=0.4.16-lab; version_code=1795900022 ;;
     *) exit 2 ;;
 esac
 test "$(git -C "$recipe_root" rev-parse HEAD)" = "$expected_sha"
@@ -34,6 +34,10 @@ if [[ "$variant" == candidate ]]; then
     git apply "$recipe/free/lab-fullscreen-player-route.patch"
     git apply --check "$recipe/free/lab-rendered-frame-event.patch"
     git apply "$recipe/free/lab-rendered-frame-event.patch"
+    git apply --check "$recipe/free/lab-cast-phone-play.patch"
+    git apply "$recipe/free/lab-cast-phone-play.patch"
+    python3 "$recipe/free/test-cast-phone-play.py" "$phone"
+
     flutter test --no-pub --reporter expanded --dart-define=PLAY_BUILD=true test/features/cast/session_lifecycle_test.dart
     bash "$recipe/free/test-release.sh"
 fi

@@ -1,0 +1,14 @@
+--- a/lib/features/player/presentation/video_player_screen.dart
++++ b/lib/features/player/presentation/video_player_screen.dart
+@@ -2589,6 +2589,11 @@
+       // « 1 connexion ». L'appui sur Lecture (ou un zap) relance
+       // explicitement la lecture locale.
+       _castEndedIdle = true;
++      // Le Stop distant a déjà fermé le lecteur local. Son dernier événement
++      // playing=false est ignoré pendant le transfert de la connexion.
++      _isPlaying = false;
++      _hideOverlayTimer?.cancel();
++      _overlayVisible = !PipService.instance.isInPipMode;
+     }
+     setState(() {});
+   }

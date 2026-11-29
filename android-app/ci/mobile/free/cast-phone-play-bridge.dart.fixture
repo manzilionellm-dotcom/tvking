@@ -1,0 +1,66 @@
+
+/// Pont réservé au test compilé sur la copie isolée de la source assemblée.
+class QAPlayingAfterCast extends VideoPlayerScreen {
+  const QAPlayingAfterCast({required super.key})
+    : super(channel: const Channel(id:'B',name:'B',category:'LAB',isLive:true,streamUrl:'http://fixture.invalid/B.ts'));
+  @override QAPlayingAfterCastState createState() => QAPlayingAfterCastState();
+}
+
+class _QAStreams implements PlayerStream {
+  final playingEvents = StreamController<bool>.broadcast(sync:true);
+  @override Stream<bool> get playing => playingEvents.stream;
+  @override dynamic noSuchMethod(Invocation invocation) => const Stream<Never>.empty();
+}
+
+class _QAEngine implements Player {
+  final events = _QAStreams();
+  @override PlayerStream get stream => events;
+  int stops = 0;
+  @override Future<void> stop() async {
+    stops++;
+    events.playingEvents.add(false);
+  }
+  @override dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _QARecovery implements StreamBlockedFallback {
+  @override void stopRecovery() {}
+  @override dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class QAPlayingAfterCastState extends _VideoPlayerScreenState {
+  final engine = _QAEngine();
+  CastState qaCastState = CastState.idle;
+  final opened = <String>[];
+  @override bool get _ownsPlayback => mounted;
+  void qaInit() {
+    _currentChannel = widget.channel;
+    _player = engine;
+    _fallback = _QARecovery();
+    _attachPlayerListeners();
+  }
+  void qaDispose() {
+    _hideOverlayTimer?.cancel();
+    for (final s in _subs) { s.cancel(); }
+    engine.events.playingEvents.close();
+  }
+  void notifyPlaying(bool playing) => engine.events.playingEvents.add(playing);
+  Future<void> engage() async {
+    qaCastState = CastState.connecting;
+    _onCastStateChanged();
+    await _castSourceRelease;
+    qaCastState = CastState.casting;
+    _onCastStateChanged();
+  }
+  void voluntaryStop() {
+    qaCastState = CastState.idle;
+    _onCastStateChanged();
+  }
+  void armControlsTimer() => _scheduleHideOverlay();
+  bool get controlsVisible => _overlayVisible;
+  bool get idleAfterStop => _castEndedIdle;
+  int get stops => engine.stops;
+  @override Future<void> _openMedia(String url) async { opened.add(url); }
+  @override Widget build(BuildContext context) => Material(
+    child: Center(child: IgnorePointer(ignoring: !_overlayVisible, child: Opacity(opacity: _overlayVisible ? 1 : 0, child: QA_ORIGINAL_BUTTON_BINDING))));
+}

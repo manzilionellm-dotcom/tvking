@@ -1,0 +1,50 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:tv_king/features/player/presentation/video_player_screen.dart';
+
+void main() {
+  testWidgets('Le retour volontaire rend Lecture visible même après le délai de masquage', (tester) async {
+    final key = GlobalKey<QAPlayingAfterCastState>();
+    await tester.pumpWidget(MaterialApp(home: QAPlayingAfterCast(key:key)));
+    final player = key.currentState!;
+    player.notifyPlaying(true);
+    await player.engage();
+    player.armControlsTimer();
+    await tester.pump(const Duration(seconds:5));
+    expect(player.controlsVisible,isFalse);
+    player.voluntaryStop();
+    await tester.pump();
+    await tester.pump(const Duration(seconds:5));
+    final visible = find.byIcon(Icons.play_arrow_rounded).hitTestable().evaluate().length;
+    print('returnFromHiddenControls canTapPlayAfter5s=$visible');
+    await tester.pumpWidget(const SizedBox());
+    expect(visible,1);
+  });
+  for (final startedPlaying in [false,true]) {
+    testWidgets('Stop Cast après lecture locale=$startedPlaying montre Lecture et rouvre B au toucher', (tester) async {
+      final key = GlobalKey<QAPlayingAfterCastState>();
+      await tester.pumpWidget(MaterialApp(home: QAPlayingAfterCast(key:key)));
+      final player = key.currentState!;
+      player.notifyPlaying(startedPlaying);
+      await tester.pump();
+      expect(find.byIcon(startedPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded), findsOneWidget);
+      await player.engage();
+      expect(player.stops,1,reason:'Le moteur simule sa notification playing=false pendant stop().');
+      player.voluntaryStop();
+      await tester.pump();
+      final playVisible = find.byIcon(Icons.play_arrow_rounded).evaluate().length;
+      final pauseVisible = find.byIcon(Icons.pause_rounded).evaluate().length;
+      final idle = player.idleAfterStop;
+      expect(player.opened,isEmpty,reason:'Arrêt volontaire, aucune ouverture locale automatique.');
+      await tester.tap(find.byIcon(playVisible == 1 ? Icons.play_arrow_rounded : Icons.pause_rounded));
+      await tester.pump();
+      final tappedRequests = List<String>.of(player.opened);
+      print('beforePlaying=$startedPlaying idle=$idle renderedPlay=$playVisible renderedPause=$pauseVisible requestsAfterVisibleTap=$tappedRequests');
+      await tester.pumpWidget(const SizedBox());
+      expect(idle,isTrue);
+      expect(tappedRequests,['http://fixture.invalid/B.ts']);
+      expect(playVisible, 1, reason:'Une lecture locale arrêtée doit afficher Lecture.');
+      expect(pauseVisible,0);
+    });
+  }
+}
