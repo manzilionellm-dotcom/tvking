@@ -51,9 +51,14 @@ def pid(package):
 
 def log_anchor():
     value=adb('shell','date','+%s.%3N')
-    if not re.fullmatch(r'\d+\.\d{3,}',value):
-        raise RuntimeError('Android clock unavailable for scoped crash evidence')
-    return value
+    if re.fullmatch(r'\d+\.\d{3,}',value):
+        return value
+    second=adb('shell','date','+%s')
+    if re.fullmatch(r'\d{9,12}',second):
+        # Android 7 toybox lacks subsecond formatting. The lower bound is
+        # rounded down so the first crash after the action is still included.
+        return second+'.000'
+    raise RuntimeError('Clock unavailable for scoped Android crash evidence')
 
 
 def diagnostic(package,epoch,known_pid):
@@ -452,3 +457,4 @@ def main():
 
 
 if __name__=='__main__':raise SystemExit(main())
+
