@@ -144,14 +144,41 @@ def select_and_cast(mark):
 
 def stop_cast():
     from remote_controls import control
-    button=control(apk,"stop",emit);t=now();tap(button)
-    while now()-t<20:
-        stop=any(e["event"]=="soap" and e["action"]=="Stop" and e["t"]>=t for e in renderer.events)
-        closed=any(e["event"]=="slot-close" and e["actor"]=="receiver" and e["t"]>=t for e in renderer.events)
-        if stop and closed:break
-        time.sleep(.2)
-    emit("receiver-stop",soap_stop=stop,receiver_closed=closed)
-
+    from labui import accessibility
+    def transport_after(t, seconds):
+        end=t+seconds
+        while now()<end:
+            stops=[e["t"] for e in renderer.events if e["event"]=="soap" and e.get("action")=="Stop" and e["t"]>=t]
+            closes=[e["t"] for e in renderer.events if e["event"]=="slot-close" and e.get("actor")=="receiver" and e["t"]>=t]
+            if stops and closes:
+                return dict(soap_stop=True,receiver_closed=True,stop_ms=round((stops[0]-t)*1000),close_ms=round((closes[0]-t)*1000))
+            time.sleep(.15)
+        return dict(soap_stop=bool(stops),receiver_closed=bool(closes))
+    node=control(apk,"stop",emit)
+    now_t=now()
+    emit("film-stop-gesture",method="physical",bounds=node.get("bounds"))
+    tap(node)
+    result=transport_after(now_t,50)
+    emit("film-stop-first-window",**result)
+    if not (result["soap_stop"] and result["receiver_closed"]):
+        # No Back, other control or fixture cleanup precedes this observation.
+        # Reacquire the genuine Stop glyph only if the remote is still visible.
+        node=control(apk,"stop",emit,limit=7)
+        now_t=now()
+        if not accessibility(node,"click"):
+            emit("receiver-stop",**result)
+            raise RuntimeError("The retained genuine Stop control did not expose its Android accessibility action")
+        emit("film-stop-gesture",method="accessibility, same still-visible Stop",bounds=node.get("bounds"))
+        result=transport_after(now_t,30)
+    if not (result["soap_stop"] and result["receiver_closed"]):
+        emit("receiver-stop",**result)
+        raise RuntimeError("Stop was not established before any voluntary return gesture")
+    time.sleep(3)
+    restarted=any(e["event"]=="slot-open" and e.get("actor")=="receiver"
+                  and e["t"]>now_t+result["close_ms"]/1000+.03 for e in renderer.events)
+    emit("receiver-stop",**result,receiver_reopened_without_gesture=restarted)
+    if restarted:
+        raise RuntimeError("Receiver reopened before voluntary local playback")
 
 
 from ui_state import wait_for_schema,candidate,button,click,curated_state
