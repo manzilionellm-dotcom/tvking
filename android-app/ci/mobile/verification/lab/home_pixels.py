@@ -74,6 +74,12 @@ file=base
 ident=dict(package=pkg,component=component)
 expected=hashlib.file_digest(file.open('rb'),'sha256').hexdigest()
 assert installed_digest(pkg)==expected
+# Scope of the timed trials: the user has already answered the OS's first-run question.
+permission='android.permission.POST_NOTIFICATIONS'
+subprocess.run(['adb','shell','pm','grant',pkg,permission],timeout=12,check=True)
+state=read('shell','dumpsys','package',pkg)
+assert re.search(r'android[.]permission[.]POST_NOTIFICATIONS:\s*granted=true',state),'Permission de notification Android non établie'
+emit('configuration',permission_notifications='accordée et vérifiée avant les démarrages tactiles')
 stable.fixture_db('seed',ident)
 emit('identite',edition=edition,digest=expected,computed=installed_digest(pkg),**inspect())
 for n in range(1,int(os.environ['SEVEN_TRIALS'])+1):
