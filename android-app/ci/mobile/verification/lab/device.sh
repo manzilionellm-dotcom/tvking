@@ -28,6 +28,11 @@ if [[ ! -x "$ANDROID_HOME/emulator/emulator" || ! -f "$ANDROID_HOME/$package_dir
   sdkmanager emulator "$image" >/dev/null
 fi
 avdmanager create avd -f -n sevenlab -k "$image" -d pixel_2 <<< no
+if [[ "$suite" == keyboard ]]; then
+  # Simulate a touchscreen-only phone. The guest can still receive injected swipes and text.
+  sed -i '/^hw.keyboard[[:space:]]*=/d' "$ANDROID_AVD_HOME/sevenlab.avd/config.ini"
+  echo 'hw.keyboard = no' >> "$ANDROID_AVD_HOME/sevenlab.avd/config.ini"
+fi
 audio=(-noaudio)
 if [[ "$suite" == *lifecycle* ]]; then export SEVEN_RAM_MIB=1536; fi
 if [[ "$suite" != startup-fast && "$suite" != inspection ]]; then

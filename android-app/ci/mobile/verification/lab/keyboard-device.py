@@ -174,8 +174,17 @@ def select_float(ime):
     if float_button is None:
         menu = find(start, ime, MORE, ids=True)
         if menu is None:
-            raise Blocked('installed IME has no accessible floating-keyboard menu')
-        tap(menu)
+            import gboard_pixels as gp
+            shot=gp.capture()
+            measured=gp.board(shot)
+            grid=gp.grid(shot,measured) if measured else None
+            if grid is None:
+                raise Blocked('the floating keyboard menu could not be identified on screen')
+            gp.tap(shot,*grid)
+            note('menu Gboard touché',source='quatre carrés visibles')
+            time.sleep(.65)
+        else:
+            tap(menu)
         menu_tree = ui()
         float_button = find(menu_tree, ime, FLOAT)
         if float_button is None:
@@ -183,11 +192,28 @@ def select_float(ime):
             if modes is not None:
                 tap(modes)
                 float_button = find(ui(), ime, FLOAT)
+    from gboard_pixels import capture,board,floating_item
+    import gboard_pixels as gp
     if float_button is None:
-        raise Blocked('floating mode not offered by the installed IME')
-    tap(float_button)
-    time.sleep(.4)
+        shot=capture()
+        measured=board(shot)
+        word=floating_item(shot,measured) if measured else None
+        if word is None:
+            raise Blocked('floating mode could not be read in the real Gboard menu')
+        gp.tap(shot,*word)
+        note('mode flottant touché',source='libellé Gboard lu sur la capture')
+    else:
+        tap(float_button)
+    time.sleep(.6)
     floating = keyboard_box(ui(), ime)
+    if floating[2]-floating[0] >= (dock[2]-dock[0])*.94:
+        shot=capture()
+        measured=board(shot)
+        if measured:
+            sizes=re.findall(r'(\d+)x(\d+)',adb('shell','wm','size'))
+            w,h=map(int,sizes[-1])
+            if (w>h)!=(shot.width>shot.height):w,h=h,w
+            floating=tuple(round(v*(w/shot.width if i%2==0 else h/shot.height)) for i,v in enumerate(measured))
     width = lambda box: box[2] - box[0]
     if width(floating) >= width(dock)*.94 or floating[0] == dock[0] and floating[2] == dock[2]:
         return_docked(ime)
@@ -343,7 +369,18 @@ def fill(form, floating, ime, example):
     def field0():return wait_result(lambda r:labelled_field(r,label0),18)
     tap(field0())
     start=time.monotonic()
-    old=keyboard_box(ui(),ime)
+    try:
+        old=keyboard_box(ui(),ime)
+    except Blocked:
+        from normal_input import recover_system_ui
+        recover_system_ui()
+        # Some Android keyboards offer an introductory panel on first focus.
+        popup=find(ui(),ime,r'^(?:got it|compris|OK|continue|continuer)$')
+        if popup is not None:
+            tap(popup)
+        tap(field0())
+        time.sleep(.5)
+        old=keyboard_box(ui(),ime)
     note(form+'.keyboard-at-open',floating_requested=floating,bounds=old)
     if floating:
         if old[2]-old[0]<example*.80:
@@ -353,14 +390,29 @@ def fill(form, floating, ime, example):
     else:
         dock=active=old
         if (dock[2]-dock[0])<example*.80:raise Blocked('full-width keyboard not visible')
-    data='ftp://seven.invalid'
+    # This field deliberately fails URL validation. The valid controlled URLs
+    # are exercised by the separate normal catalogue import scenarios.
+    data='sevenlab'
+    def contains_value(n, expected):
+        return n.get('text') == expected or n.get('content-desc') == expected
+    def type_visible_or_android(expected):
+        first=find(ui(),ime,'^'+re.escape(expected[0])+'$')
+        if first is None:
+            text(expected)
+            return 'Android input events'
+        for letter in expected:
+            key=until(lambda r: find(r,ime,'^'+re.escape(letter)+'$'),6)
+            tap(key)
+        return 'touched visible Android keyboard keys'
     editor=None
     try:
-        tap(field0());text(data)
-        wait_result(lambda r:next((x for x in edits(r) if x.get('text')==data),None))
+        tap(field0());time.sleep(.45)
+        method=type_visible_or_android(data)
+        note(form+'.saisie-envoyee',method=method)
+        wait_result(lambda r:next((x for x in edits(r) if contains_value(x,data)),None))
         note(form+'.typed',floating=floating)
         left,top,right,bottom=active
-        entry=next((x for x in edits(ui()) if x.get('text')==data),None)
+        entry=next((x for x in edits(ui()) if contains_value(x,data)),None)
         if entry is None or inside(center(rect(entry)),active):raise AssertionError('edited field covered by the measured keyboard')
         nxt=ime_next(ime)
         note(form+'.next',floating=floating,field_changed=True)
@@ -375,7 +427,7 @@ def fill(form, floating, ime, example):
         wait_result(lambda r:next((x for x in edits(r) if x.get('text')=='LABname'),None))
         def intact(root):
             inputs=edits(root)
-            values={f.get('text') for f in inputs}
+            values={v for f in inputs for v in (f.get('text'),f.get('content-desc'))}
             if data not in values or 'LABname' not in values:return None
             if form=='xtream' and ('LABuser' not in values or not any(f.get('password')=='true' and len(f.get('text',''))==7 for f in inputs)):return None
             return True
@@ -480,6 +532,12 @@ def main():
                 row['real_focused_field']=focused(hierarchy) is not None
                 desc=adb('shell','dumpsys','window','displays')
                 row['ime_bounds_reported']=ime_frame(desc)
+                # All accounts, route names and form values in this AVD are synthetic.
+                shot=args.output/('clavier-'+name+'.png')
+                with shot.open('wb') as f:
+                    subprocess.run(['adb','exec-out','screencap','-p'],stdout=f,timeout=18,check=True)
+                details=adb('shell','dumpsys','input_method')
+                row['android_ime_state']=[line.strip()[:350] for line in details.splitlines() if re.search(r'mInputShown=|mShowRequested=|mImeWindowVis=|mCurFocusedWindow=',line)][:12]
                 row['sampled_ime_insets']=[line.strip()[:450] for line in desc.splitlines()
                      if re.search(r'(?:mType=ime\b|ITYPE_IME)',line,re.I)][:4]
             except Exception:pass
