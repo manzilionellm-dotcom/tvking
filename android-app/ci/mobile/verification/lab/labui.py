@@ -17,7 +17,7 @@ def adb(*args, timeout=20):
 
 
 _restarted=False
-def tree():
+def _raw_tree():
     global _restarted
     if os.environ.get("SEVEN_ACCESSIBILITY")=="1":
         for cycle in range(2):
@@ -55,6 +55,28 @@ def tree():
 
 def label(node):
     return " ".join(filter(None, (node.get("text"), node.get("content-desc"))))
+
+
+def tree():
+    deadline = time.monotonic() + 12
+    while True:
+        root = _raw_tree()
+        rows = [node for node in root.iter("node") if node.get("package") == "android"]
+        system_dialog = next((node for node in rows if re.fullmatch(
+            r"(?:System UI|Process system|Permission controller) isn.t responding",
+            (node.get("text") or "").strip(), re.I)), None)
+        wait = next((node for node in rows if (node.get("text") or "").casefold() == "wait"
+                     or node.get("resource-id", "").endswith("/aerr_wait")), None)
+        if system_dialog is None or wait is None or time.monotonic() >= deadline:
+            return root
+        tap(wait)
+        log = os.environ.get("SEVEN_SYSTEM_DIALOG_LOG")
+        if log:
+            with open(log, "a") as stream:
+                stream.write(json.dumps(dict(monotonic=time.monotonic(),
+                    stage=os.getenv("SEVEN_CATALOG_STAGE"), dialog=system_dialog.get("text"),
+                    action="Wait")) + "\n")
+        time.sleep(.7)
 
 
 def locate(pattern, timeout=12):

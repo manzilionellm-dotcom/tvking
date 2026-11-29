@@ -12,6 +12,7 @@ port=18773
 host=f'http://127.0.0.1:{port}'
 apk,out=map(Path,sys.argv[1:3])
 file=out/'catalog-ui.jsonl'
+os.environ['SEVEN_SYSTEM_DIALOG_LOG']=str(out/'system-dialogs.jsonl')
 def emit(action,**row):
     with file.open('a') as f:f.write(json.dumps(dict(task=action,**row))+'\n')
 def duration(a,b):return None if a is None or b is None else round((b-a)*1000)
@@ -86,12 +87,17 @@ def observed(trial):
         fixture_auth_denied=trial['denied'],full_count_visible_in_sqlite_ms=duration(start,trial.get('commit')),
         first_selectable_ms=duration(start,trial.get('select')),restart_selectable_ms=duration(trial.get('restart'),trial.get('reopen')))
 
-def find_group():
-    for move in range(7):
+def first_selectable():
+    deadline = clock() + 110
+    while True:
         postpone_optimizer()
-        try:return locate(r'LABGROUP000',1.1)
-        except TimeoutError:scroll()
-    return locate('LABGROUP000',4)
+        try:
+            return open_fixture_group('LABGROUP000', r'LAB00000A')
+        except TimeoutError:
+            if clock() >= deadline:
+                raise
+            time.sleep(.3)
+
 
 def sample(mode,n,k,server):
     trial_id=f'{mode}{n}r{k}'
@@ -100,14 +106,14 @@ def sample(mode,n,k,server):
     if metrics and Path(metrics).is_file():trial['metrics_offset']=Path(metrics).stat().st_size
     entries(server,n);adb('shell','pm','clear',PACKAGE);isolate_app()
     adb('shell','pm','grant',PACKAGE,'android.permission.POST_NOTIFICATIONS')
-    trial['stage']='open-form'
+    os.environ['SEVEN_CATALOG_STAGE']=trial['stage']='open-form'
     recover_system_ui()
     launch();open_form(mode)
-    trial['stage']='fill-form'
+    os.environ['SEVEN_CATALOG_STAGE']=trial['stage']='fill-form'
     values=[host+'/list.m3u?trial='+trial_id] if mode=='m3u' else [host,trial['user'],trial['password']]
     trial['verified_fields']=enter_actual(mode,values)
     button=wait_result(lambda root:find(root,r"Load my channels|Charger mes cha"),15)
-    start=trial['start']=clock();trial['stage']='submit-form';tap(button)
+    start=trial['start']=clock();os.environ['SEVEN_CATALOG_STAGE']=trial['stage']='submit-form';tap(button)
     done=threading.Event()
     def observe():
         while not done.is_set():
@@ -121,24 +127,19 @@ def sample(mode,n,k,server):
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         watcher=pool.submit(observe)
         try:
-            trial['stage']='provider-request'
+            os.environ['SEVEN_CATALOG_STAGE']=trial['stage']='provider-request'
             deadline=start+200
             while clock()<deadline and not any(r[0] in ('m3u','get_live_streams') for r in trial['calls']):time.sleep(.07)
             if clock()>=deadline:raise TimeoutError("controlled provider received no catalogue request")
-            trial['stage']='find-imported-category'
-            while clock()<deadline:
-                try:group=find_group();break
-                except TimeoutError:pass
-            else:raise TimeoutError("imported category invisible")
-            trial['stage']='first-selectable'
-            open_fixture_group('LABGROUP000',r'LAB00000A');trial['select']=clock()
+            os.environ['SEVEN_CATALOG_STAGE']=trial['stage']='first-selectable'
+            first_selectable();trial['select']=clock()
             try:watcher.result(timeout=8)
             except concurrent.futures.TimeoutError:pass
         finally:done.set()
     adb('shell','am','force-stop',PACKAGE)
-    trial['stage']='restart-selectable';trial['restart']=clock()
-    launch();open_fixture_group('LABGROUP000',r'LAB00000A');trial['reopen']=clock()
-    trial['stage']='complete'
+    os.environ['SEVEN_CATALOG_STAGE']=trial['stage']='restart-selectable';trial['restart']=clock()
+    launch();first_selectable();trial['reopen']=clock()
+    os.environ['SEVEN_CATALOG_STAGE']=trial['stage']='complete'
     results=observed(trial)
     complete=(results['provider_bytes'] is not None and results['full_count_visible_in_sqlite_ms'] is not None
               and results['first_selectable_ms'] is not None and results['restart_selectable_ms'] is not None)
