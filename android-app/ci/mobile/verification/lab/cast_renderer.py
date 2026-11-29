@@ -97,6 +97,8 @@ class Renderer:
     def __enter__(self):
         owner=self
         for c in "AB": make_clip(self.root,c)
+        movie=owner.root/'archive-A.mp4'
+        subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-stream_loop','-1','-i',str(owner.root/'A.mp4'),'-t','124','-c','copy','-movflags','+faststart',str(movie)],check=True)
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self,*args): pass
 
@@ -108,6 +110,10 @@ class Renderer:
 
             def do_GET(self):
                 path=urllib.parse.urlsplit(self.path).path
+                if path in ("/logo-A.png","/logo-B.png","/logo-movie.png"):
+                    from poster_probe import cover
+                    owner.emit("fixture-artwork",kind=path[6:-4])
+                    return self.reply(cover({"/logo-A.png":"movie","/logo-B.png":"series","/logo-movie.png":"castfilm"}[path]),"image/png")
                 if path=="/device.xml": owner.emit("description"); return self.reply(DESC.encode())
                 if path=="/catalog.m3u":
                     text="#EXTM3U\n"+''.join(f'#EXTINF:-1 group-title="LABGROUP",LAB{c}\n{BASE}/{c}.ts\n' for c in "AB")
@@ -117,11 +123,21 @@ class Renderer:
                 if not match: return self.send_error(404)
                 channel,ext=match.groups()
                 kind="video/mp2t" if ext=="ts" else "video/mp4"
-                src=owner.root/(channel+".mp4")
+                src=movie if ext=='mp4' and channel=='A' else owner.root/(channel+".mp4")
+                rng=self.headers.get('Range','')
+                if ext=='mp4':
+                    size=src.stat().st_size
+                    parsed=re.fullmatch(r'bytes=(\d+)-(\d*)',rng) if rng else None
+                    lo=int(parsed[1]) if parsed else 0
+                    hi=min(size-1,int(parsed[2])) if parsed and parsed[2] else size-1
+                    if lo>hi or lo>=size or (rng and parsed is None):
+                        self.send_error(416);return
+                    if self.command=='HEAD':
+                        self.send_response(200);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(size));self.send_header('Accept-Ranges','bytes');self.end_headers();return
                 if self.command=="HEAD": return self.reply(b"",kind)
                 actor="receiver" if self.headers.get("User-Agent","").startswith("SevenMotionReceiver") else "phone"
                 bounded=re.fullmatch(r"bytes=0-(\d+)",self.headers.get("Range",""))
-                if bounded:
+                if bounded and ext!='mp4':
                     cap=min(1_000_000,int(bounded[1])+1)
                     if ext=="mp4":
                         with src.open("rb") as f: sample=f.read(cap)
@@ -135,13 +151,19 @@ class Renderer:
                         return self.reply(b"one active stream",kind,429)
                     owner.next_id+=1
                     ident=owner.next_id; owner.active.add(ident)
-                    owner.emit("slot-open",actor=actor,letter=channel,id=ident)
+                    owner.emit("slot-open",actor=actor,letter=channel,id=ident,format=ext)
                 proc=None
                 try:
-                    self.send_response(200); self.send_header("Content-Type",kind); self.end_headers()
+                    self.send_response(206 if ext=='mp4' and rng else 200);self.send_header("Content-Type",kind)
+                    if ext=='mp4':
+                        self.send_header("Accept-Ranges","bytes");self.send_header("Content-Length",str(hi-lo+1))
+                        if rng:self.send_header("Content-Range",f"bytes {lo}-{hi}/{size}")
+                    self.end_headers()
                     if ext=='mp4':
                         with src.open("rb") as f:
-                            while data:=f.read(16*1024): self.wfile.write(data); time.sleep(.05)
+                            f.seek(lo);remaining=hi-lo+1
+                            while remaining and (data:=f.read(min(remaining,16384))):
+                                self.wfile.write(data);remaining-=len(data);time.sleep(.015)
                     else:
                         proc=subprocess.Popen(["ffmpeg","-nostdin","-v","error","-re","-stream_loop","-1","-i",str(src),
                                                "-c","copy","-mpegts_flags","+resend_headers","-muxrate","1200000","-f","mpegts","pipe:1"],
