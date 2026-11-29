@@ -21,6 +21,7 @@ export ANDROID_AVD_HOME="$RUNNER_TEMP/7motion-lab-avd"
 mkdir -p "$ANDROID_AVD_HOME"
 sudo setfacl -m "u:$(id -un):rw" /dev/kvm
 image="system-images;android-35;google_apis;x86_64"
+if [[ "${SEVEN_API:-35}" == 28 ]]; then image='system-images;android-28;google_apis;x86_64'; fi
 if [[ "${SEVEN_API:-35}" == 25 ]]; then image='system-images;android-25;google_apis;x86_64'; fi
 package_dir=${image//;/\/}
 if [[ ! -x "$ANDROID_HOME/emulator/emulator" || ! -f "$ANDROID_HOME/$package_dir/system.img" ]]; then

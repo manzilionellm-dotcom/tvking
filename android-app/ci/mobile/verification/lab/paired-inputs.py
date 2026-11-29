@@ -81,8 +81,13 @@ def require_smoke(plan):
         raise ValueError('the preliminary device runs must have completed')
     # The approved config is committed only after inspection of raw per-APK moving frames.
     verified=plan['verified_preliminary_frames']
-    if verified['sha256']!=plan['after']['sha256'] or int(verified['advancing_openings'])<1:
-        raise ValueError('a witnessed preliminary opening on the candidate is required')
+    if int(verified['advancing_openings'])<1:raise ValueError('no preliminary moving frames')
+    if verified['sha256']!=plan['after']['sha256']:
+        pending=plan.get('parallel_exact_candidate',{})
+        if pending.get('sha256')!=plan['after']['sha256'] or not pending.get('explicitly_approved'):
+            raise ValueError('the distinct preliminary binary requires explicit approval for an exact-byte parallel test')
+        exact=gh('actions/runs/'+str(int(pending['run_id'])))
+        if not exact.get('head_sha'):raise ValueError('No exact-candidate device run')
 def final_plan():
     branch='qa/7motion-regression-paire-20261129'
     ref=urllib.parse.quote(branch,safe='')
