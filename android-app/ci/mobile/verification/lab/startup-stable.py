@@ -262,7 +262,17 @@ def install(path,package,*,fresh):
     labui.PACKAGE=package
     if fresh:
         subprocess.run(['adb','uninstall',package],capture_output=True,timeout=35)
-    result=adb('install','-r',str(path),timeout=150)
+    # Sur Android 7, pousser le fichier puis laisser Package Manager terminer
+    # évite que la fin du transfert de 217 Mo soit prise pour un arrêt de l’app.
+    if int(adb('shell', 'getprop', 'ro.build.version.sdk')) <= 25:
+        remote = '/data/local/tmp/seven-startup-install.apk'
+        adb('push', str(path), remote, timeout=240)
+        try:
+            result = adb('shell', 'pm', 'install', '-r', remote, timeout=360)
+        finally:
+            adb('shell', 'rm', '-f', remote)
+    else:
+        result=adb('install','-r',str(path),timeout=150)
     if 'Success' not in result: raise RuntimeError('ADB installation failed')
     labui.isolate_app()
     for command in (['clear-permission-flags',package,'android.permission.POST_NOTIFICATIONS','user-set','user-fixed'],

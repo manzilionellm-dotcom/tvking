@@ -1,7 +1,7 @@
-name: 7 MOTION LAB · démarrages Android 7.1 avec horloge du téléphone
+name: 7 MOTION LAB · mise à niveau et démarrage Android 7.1
 on:
   push:
-    branches: [qa/7motion-ouverture-api25-clock-20261129]
+    branches: [qa/7motion-migration-api25-install-20261129]
 permissions:
   actions: read
   contents: read
@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [25]
-        etat: [fresh, upgrade]
+        etat: [upgrade]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
