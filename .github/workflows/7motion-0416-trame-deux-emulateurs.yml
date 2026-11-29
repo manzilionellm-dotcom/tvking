@@ -1,0 +1,109 @@
+name: 7 MOTION QA · deux ouvertures restantes sur l’APK DIAGNOSTIC existant
+'on':
+  push:
+    branches:
+    - qa/7motion-0416-trame-instrumentee
+    paths:
+    - .github/workflows/7motion-0416-trame-deux-emulateurs.yml
+permissions:
+  contents: read
+  actions: read
+env:
+  FLUTTER_SUPPRESS_ANALYTICS: 'true'
+  DART_SUPPRESS_ANALYTICS: 'true'
+  PHONE_BASE: 37fdf3305c5de9d35e20fd6567df38008fc7a7ee
+  PLAY_SOURCE: 8ea5a55075d8b5ad334643b780067c486a917f61
+jobs:
+  mesures:
+    name: Android 15 · Direct initial sur émulateur vierge · fenêtre ${{ matrix.fenetre }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      LAB_PACKAGE: com.manzilionellm.tvking.lab
+      SEVEN_API: '35'
+      SEVEN_FIXTURE_SD: '1'
+      SEVEN_SEED_VIDEO: '1'
+      PYTHONUNBUFFERED: '1'
+      EXPECTED_APK: 7df9e042035663afde880917bf8b8d8e6fd4ea45e201a37bdd458fd40307416d
+      EXPECTED_CERT: 7dbf6a84fb8b6bfeb264e864556b76282e4bd1256d6bc18e0131aa08a04533ea
+      SEVEN_FRAME_WINDOW: ${{ matrix.fenetre }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: 5ad6dbea71b361b7b10dd443763d252d3872cd0c
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: instrumentation
+        persist-credentials: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        path: ${{ runner.temp }}/diag
+        artifact-ids: '15313540147'
+        run-id: '46267423150'
+        github-token: ${{ github.token }}
+        merge-multiple: true
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier le binaire déjà signé et ouvrir la première chaîne
+      shell: bash
+      run: 'set -euo pipefail
+
+        cd "$RUNNER_TEMP/diag"
+
+        sha256sum --check SHA256SUMS
+
+        apk="$PWD/diagnostic-trame.apk"
+
+        echo "$EXPECTED_APK  $apk" | sha256sum -c -
+
+        echo "$EXPECTED_CERT  candidate-cert.der" | sha256sum -c -
+
+        sdk=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$sdk/apksigner" verify --print-certs "$apk" | grep -F "certificate SHA-256 digest: $EXPECTED_CERT"
+
+        "$sdk/aapt2" dump badging "$apk" | grep -F "versionName=''0.4.16-lab-diagnostic-trame''"
+
+        cd "$GITHUB_WORKSPACE"
+
+        mkdir -p results
+
+        cp "$RUNNER_TEMP/diag"/{diagnostic-provenance.txt,SHA256SUMS,certificate.sha256,candidate-source.txt} results/
+
+        path=android-app/ci/mobile/verification/lab
+
+        cp -n android-app/ci/mobile/lab/*.* "$path/"
+
+        cp "$GITHUB_WORKSPACE/instrumentation/$path/correlate_frame_plane.py" "$path/"
+
+        python3 "$path/correlate_frame_plane.py" "$path/media.py"
+
+        python3 "$GITHUB_WORKSPACE/instrumentation/$path/fresh_windows.py" "$path/media.py"
+
+        bash "$path/device.sh" "$apk" "$apk" cycles
+
+        '
+    - name: Vérifier la collecte de cette fenêtre
+      if: always()
+      working-directory: .
+      run: "python3 - <<'PYVERIFY'\nimport json,os\nfrom pathlib import Path\nrows=[json.loads(x) for x in Path('results/media-trials.jsonl').read_text().splitlines()]\n\
+        assert any(r.get('task')=='apk' and r.get('sha256')==os.environ['EXPECTED_APK'] for r in rows)\nfor n in [int(os.environ[\"\
+        SEVEN_FRAME_WINDOW\"])]:\n    result=json.loads(Path(f'results/frame-plane-{n}.json').read_text())\n    assert result['attempt']==n\
+        \ and result['logcat_returncode']==0 and result['events'], n\nPYVERIFY\n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-trame-sur-avd-vierge-fenetre-${{ matrix.fenetre }}
+        path: results/
+        if-no-files-found: error
+        retention-days: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        fenetre:
+        - 2
+        - 3
