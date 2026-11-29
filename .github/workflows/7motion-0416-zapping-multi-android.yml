@@ -1,0 +1,92 @@
+name: 7 MOTION LAB · série de 100 zaps par Android et ordre inversé
+'on':
+  push:
+    branches:
+    - qa/7motion-0416-zapping-multi-android
+    paths:
+    - .github/workflows/7motion-0416-zapping-multi-android.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  zap:
+    name: Android API ${{ matrix.api }} · ${{ matrix.orient }} · ${{ matrix.res }} · ${{ matrix.order }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 295
+    env:
+      SUITE: pair-zap-${{ matrix.orient }}-${{ matrix.order }}
+      SEVEN_API: ${{ matrix.api }}
+      SEVEN_SOURCE_RESOLUTION: ${{ matrix.res }}
+      LAB_PACKAGE: com.manzilionellm.tvking.lab
+      SEVEN_LAB_PAIR: '1'
+      SEVEN_SEED_VIDEO: '1'
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ee4f235e8a53963d09ba583b23a126cf6a338168
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: b330a4c44a03fa6f448740eb6a345138335ac7ce
+        path: api35-proven
+        persist-credentials: false
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier indépendamment les APK et le certificat public de la paire
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BEFORE_HASH: 4d0d410f7134617ed8874809faedef0ea07215a1488851ec7c38528c4dc29cb3
+        AFTER_HASH: bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c
+        CERT_HASH: badddd3e989e58bde5ef51bc92a0852a6e43152ae1dcb7013ba395d4b367a4d6
+        PAIR_ID: '15311027163'
+      run: "set -euo pipefail\npython3 - <<'PY'\nimport json, os, runpy\nfrom pathlib import Path\nreader=runpy.run_path('android-app/ci/mobile/verification/lab/paired-inputs.py')\n\
+        dest=Path(os.environ['RUNNER_TEMP'])/'exact'\ndest.mkdir(parents=True,exist_ok=True)\nout=Path('results')\nout.mkdir(exist_ok=True)\nrun=int(os.environ['GITHUB_RUN_ID'])\n\
+        if reader['gh']('actions/runs/'+str(run))['head_sha']!=os.environ['GITHUB_SHA']:\n    raise RuntimeError('Unexpected source commit')\nidentities={}\nfor edition,\
+        \ member, digest, cert, code, version, source_run, artifact in (\n    ('before','candidate.apk','BEFORE_HASH','6d6adadda3a62935128a2267aae95b208b3623c8f18f55519ed7e7e54c5f946e',\n\
+        \     1795900021,'0.4.15-lab',46257501294,15309489980),\n    ('after','candidate.apk','AFTER_HASH',os.environ['CERT_HASH'],1795900022,'0.4.16-lab',46262292960,int(os.environ['PAIR_ID']))\n\
+        ):\n    info=dict(sha256=os.environ[digest],certificate_sha256=cert,versionCode=code,versionName=version,\n              source=dict(run_id=source_run,artifact_id=artifact,member=member))\n\
+        \    identities[edition]=reader['get'](edition,info,dest)\nif identities['before']['sha256']==identities['after']['sha256']:\n    raise RuntimeError('Expected\
+        \ distinct APKs')\n(out/'pair-identities.json').write_text(json.dumps(identities,indent=2)+'\\n')\nPY\n"
+    - name: Mesurer les deux versions sur la même instance Android
+      run: "set -euo pipefail\nlab=android-app/ci/mobile/verification/lab\nif [[ \"$SEVEN_API\" == 35 && ( \"$SUITE\" == *soak* || \"$SUITE\" == *zap* ) ]]; then\n\
+        \  source=api35-proven/android-app/ci/mobile\n  cp \"$lab/device.sh\" \"$source/verification/lab/device.sh\"\n  cp \"$lab/visible_channel.py\" \"$source/verification/lab/visible_channel.py\"\
+        \n  cp \"$lab/rendered-seeded-video.py\" \"$source/verification/lab/seeded_video.py\"\n  if ! command -v tesseract >/dev/null; then\n    sudo apt-get -qq\
+        \ update\n    sudo apt-get -qq install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng\n  fi\n  cp \"$lab/soak-opening-dialogs.py\" \"$source/verification/lab/opening_dialogs.py\"\
+        \n  cp \"$lab/soak-labui.py\" \"$source/verification/lab/labui.py\"\n  export SEVEN_HANDLE_LAUNCHER=1 SEVEN_DIALOG_JOURNAL=\"$GITHUB_WORKSPACE/results/launcher-actions.jsonl\"\
+        \n\n  lab=\"$source/verification/lab\"\n  cp -n \"$source/lab/\"*.* \"$lab/\"\nelse\n  cp -n android-app/ci/mobile/lab/*.* \"$lab/\"\nfi\nbash \"$lab/device.sh\"\
+        \ \"$RUNNER_TEMP/exact/before.apk\" \"$RUNNER_TEMP/exact/after.apk\" \"$SUITE\"\n"
+    - name: Vérifier les observations et les seuils de la suite d'origine
+      if: always()
+      run: python3 android-app/ci/mobile/verification/lab/paired-report.py "$SUITE" results
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0416-api${{ matrix.api }}-${{ matrix.orient }}-${{ matrix.order }}-${{ matrix.res }}
+        path: 'results/
+
+          !results/**/*.png'
+        if-no-files-found: warn
+        retention-days: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - api: 25
+          res: 360p
+          orient: portrait
+          order: ba
+        - api: 28
+          res: 360p
+          orient: portrait
+          order: ab
+        - api: 35
+          res: 1080p
+          orient: portrait
+          order: ba
+        - api: 35
+          res: 1080p
+          orient: landscape
+          order: ba
