@@ -145,6 +145,10 @@ def select_and_cast(mark):
 def stop_cast():
     from remote_controls import control
     from labui import accessibility
+    from film_stop_snapshot import snapshot
+    def record(stage,target):
+        try:snapshot(stage,target,apk,out,renderer)
+        except Exception as exc:emit("film-stop-capture-unavailable",step=stage,error=type(exc).__name__,detail=str(exc)[:110])
     def transport_after(t, seconds):
         end=t+seconds
         while now()<end:
@@ -155,21 +159,29 @@ def stop_cast():
             time.sleep(.15)
         return dict(soap_stop=bool(stops),receiver_closed=bool(closes))
     node=control(apk,"stop",emit)
+    record("01-before-physical",node)
     now_t=now()
     emit("film-stop-gesture",method="physical",bounds=node.get("bounds"))
     tap(node)
+    time.sleep(.4)
+    record("02-after-physical",node)
     result=transport_after(now_t,50)
+    record("03-end-physical",node)
     emit("film-stop-first-window",**result)
     if not (result["soap_stop"] and result["receiver_closed"]):
         # No Back, other control or fixture cleanup precedes this observation.
         # Reacquire the genuine Stop glyph only if the remote is still visible.
         node=control(apk,"stop",emit,limit=7)
+        record("04-before-semantic",node)
         now_t=now()
         if not accessibility(node,"click"):
             emit("receiver-stop",**result)
             raise RuntimeError("The retained genuine Stop control did not expose its Android accessibility action")
         emit("film-stop-gesture",method="accessibility, same still-visible Stop",bounds=node.get("bounds"))
+        time.sleep(.4)
+        record("05-after-semantic",node)
         result=transport_after(now_t,30)
+        record("06-end-semantic",node)
     if not (result["soap_stop"] and result["receiver_closed"]):
         emit("receiver-stop",**result)
         raise RuntimeError("Stop was not established before any voluntary return gesture")
