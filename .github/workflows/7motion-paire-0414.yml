@@ -1,0 +1,162 @@
+name: 7 MOTION LAB 0.4.14 · paire signée et endurance autonome
+'on':
+  push:
+    branches:
+    - qa/7motion-regression-0414-20261129
+    paths:
+    - .github/workflows/7motion-paire-0414.yml
+permissions:
+  actions: read
+  contents: read
+jobs:
+  autonomous:
+    if: contains(github.event.head_commit.message, '[mesurer-0414]')
+    name: 0.4.14 seule · API35 · 90 minutes et trois coupures
+    timeout-minutes: 150
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: b330a4c44a03fa6f448740eb6a345138335ac7ce
+        path: api35-proven
+        persist-credentials: false
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Relire les deux APK et vérifier leur signature et leur manifeste
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SUITE: soak
+      run: 'python3 android-app/ci/mobile/verification/lab/paired-inputs.py "$RUNNER_TEMP/exact" results
+
+        '
+    - name: Ouvrir A sur le fichier installé et démarrer le chronomètre
+      env:
+        SEVEN_API: '35'
+        SEVEN_SOURCE_RESOLUTION: 1080p
+        SUITE: soak
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        SEVEN_LAB_PAIR: '1'
+        SEVEN_SEED_VIDEO: '1'
+      run: "set -euo pipefail\nlab=android-app/ci/mobile/verification/lab\nif [[ \"$SEVEN_API\" == 35 && ( \"$SUITE\" == *soak* || \"$SUITE\" == *zap* ) ]]; then\n  source=api35-proven/android-app/ci/mobile\n  cp \"$lab/device.sh\" \"$source/verification/lab/device.sh\"\n  cp \"$lab/visible_channel.py\" \"$source/verification/lab/visible_channel.py\"\n  cp \"$lab/rendered-seeded-video.py\" \"$source/verification/lab/seeded_video.py\"\n  if ! command -v tesseract >/dev/null; then\n    sudo apt-get -qq update\n    sudo apt-get -qq install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng\n  fi\n  cp \"$lab/soak-opening-dialogs.py\" \"$source/verification/lab/opening_dialogs.py\"\n  cp \"$lab/soak-labui.py\" \"$source/verification/lab/labui.py\"\n  export SEVEN_HANDLE_LAUNCHER=1 SEVEN_DIALOG_JOURNAL=\"$GITHUB_WORKSPACE/results/launcher-actions.jsonl\"\n\n  lab=\"$source/verification/lab\"\n  cp -n \"$source/lab/\"*.* \"$lab/\"\nelse\n  cp -n android-app/ci/mobile/lab/*.* \"$lab/\"\nfi\nnohup bash -c 'bash \"$1\" \"$2\" \"$2\" soak; rc=$?; echo \"$rc\" > \"$RUNNER_TEMP/soak-finished\"' _ \"$lab/device.sh\" \"$RUNNER_TEMP/exact/after.apk\" > \"$RUNNER_TEMP/sole-soak.log\" 2>&1 </dev/null &\nfor tick in {1..210}; do\n  if [[ -f \"$RUNNER_TEMP/soak-finished\" ]] || grep -qs '\"task\": \"soak-start\"' results/media-trials.jsonl; then break; fi\n  sleep 4\ndone\nmkdir -p onset\n\
+        cp -a results/. onset/\n\n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0414-endurance-depart
+        path: onset/
+        if-no-files-found: warn
+        retention-days: 14
+    - name: Conserver le point à 45 minutes
+      run: "for tick in {1..400}; do\n  [[ -f \"$RUNNER_TEMP/soak-finished\" ]] && break\n  if python3 - <<'PYTHON'\nimport json,pathlib\np=pathlib.Path('results/media-trials.jsonl')\ntry:rows=[json.loads(l) for l in p.read_text().splitlines() if l.strip()]\nexcept (ValueError,FileNotFoundError):rows=[]\nraise SystemExit(0 if any(r.get('task')=='soak-sample' and r.get('elapsed_s',0)>=2700 for r in rows) else 1)\nPYTHON\n  then break; fi\n  sleep 9\ndone\nmkdir -p midpoint\ncp -a results/. midpoint/"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0414-endurance-45min
+        path: midpoint/
+        if-no-files-found: warn
+        retention-days: 14
+    - name: Vérifier 90 minutes de rendu, la sonde indépendante et les trois reprises
+      if: always()
+      run: "for tick in {1..700}; do\n  [[ -f \"$RUNNER_TEMP/soak-finished\" ]] && break\n  sleep 7\ndone\n[[ -f \"$RUNNER_TEMP/soak-finished\" ]]\npython3 - <<'PYTHON'\nimport json,pathlib\np=pathlib.Path('results')\nrows=[json.loads(l) for l in (p/'media-trials.jsonl').read_text().splitlines()]\nsha=json.loads((p/'pair-identities.json').read_text())['after']['sha256']\nassert any(r['task']=='apk' and r['sha256']==sha for r in rows)\nassert any(r['task']=='soak-start' for r in rows)\nend=next((r for r in rows if r['task']=='soak-summary'),{})\ncuts={r['seconds']:r['advancing_ms'] for r in rows if r['task']=='server-cut' and r['ok']}\nfrozen=[r for r in rows if r['task']=='freeze-observed']\n(p/'autonomous-summary.json').write_text(json.dumps({'sha256':sha,'end':end,'recoveries_ms':cuts,'freeze_count':len(frozen)},indent=2)+'\\n')\nassert end.get('duration_s',0)>=5400 and end.get('independent_frames',0)>0 and set(cuts)=={5,15,60}\nassert not frozen and end.get('longest_capture_outage_s',999)<6\nPYTHON\nexit \"$(cat \"$RUNNER_TEMP/soak-finished\")\""
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0414-endurance-final
+        path: results/
+        if-no-files-found: error
+        retention-days: 21
+  evidence:
+    if: contains(github.event.head_commit.message, '[mesurer-0414]')
+    name: Android ${{ matrix.api }} · ${{ matrix.suite }} · ${{ matrix.resolution }}
+    timeout-minutes: 295
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - api: 25
+          suite: pair-home-ba
+          resolution: 360p
+        - api: 25
+          suite: pair-upgrade-ab
+          resolution: 360p
+        - api: 28
+          suite: pair-home-ab
+          resolution: 360p
+        - api: 28
+          suite: pair-upgrade-ab
+          resolution: 360p
+        - api: 35
+          suite: pair-home-ba
+          resolution: 360p
+        - api: 35
+          suite: pair-upgrade-ab
+          resolution: 360p
+        - api: 35
+          suite: pair-soak-ba
+          resolution: 1080p
+        - api: 25
+          suite: pair-zap-portrait-ab
+          resolution: 360p
+        - api: 25
+          suite: pair-zap-landscape-ba
+          resolution: 360p
+        - api: 25
+          suite: pair-zap-landscape-ab
+          resolution: 1080p
+        - api: 35
+          suite: pair-zap-landscape-ab
+          resolution: 1080p
+        - api: 35
+          suite: pair-zap-portrait-ba
+          resolution: 1080p
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      if: matrix.api == 35 && (contains(matrix.suite, 'soak') || contains(matrix.suite, 'zap'))
+      with:
+        ref: b330a4c44a03fa6f448740eb6a345138335ac7ce
+        path: api35-proven
+        persist-credentials: false
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Relire les deux APK et vérifier leur signature et leur manifeste
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SUITE: ${{ matrix.suite }}
+      run: 'python3 android-app/ci/mobile/verification/lab/paired-inputs.py "$RUNNER_TEMP/exact" results
+
+        '
+    - name: Mesurer les deux versions sur la même instance Android
+      env:
+        SEVEN_API: ${{ matrix.api }}
+        SEVEN_SOURCE_RESOLUTION: ${{ matrix.resolution }}
+        SUITE: ${{ matrix.suite }}
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        SEVEN_LAB_PAIR: '1'
+        SEVEN_SEED_VIDEO: ${{ (contains(matrix.suite, 'zap') || contains(matrix.suite, 'soak')) && '1' || '0' }}
+      run: "set -euo pipefail\nlab=android-app/ci/mobile/verification/lab\nif [[ \"$SEVEN_API\" == 35 && ( \"$SUITE\" == *soak* || \"$SUITE\" == *zap* ) ]]; then\n  source=api35-proven/android-app/ci/mobile\n  cp \"$lab/device.sh\" \"$source/verification/lab/device.sh\"\n  cp \"$lab/visible_channel.py\" \"$source/verification/lab/visible_channel.py\"\n  cp \"$lab/rendered-seeded-video.py\" \"$source/verification/lab/seeded_video.py\"\n  if ! command -v tesseract >/dev/null; then\n    sudo apt-get -qq update\n    sudo apt-get -qq install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng\n  fi\n  cp \"$lab/soak-opening-dialogs.py\" \"$source/verification/lab/opening_dialogs.py\"\n  cp \"$lab/soak-labui.py\" \"$source/verification/lab/labui.py\"\n  export SEVEN_HANDLE_LAUNCHER=1 SEVEN_DIALOG_JOURNAL=\"$GITHUB_WORKSPACE/results/launcher-actions.jsonl\"\n\n  lab=\"$source/verification/lab\"\n  cp -n \"$source/lab/\"*.* \"$lab/\"\nelse\n  cp -n android-app/ci/mobile/lab/*.* \"$lab/\"\nfi\nbash \"$lab/device.sh\" \"$RUNNER_TEMP/exact/before.apk\" \"$RUNNER_TEMP/exact/after.apk\" \"$SUITE\"\n"
+    - name: Vérifier la complétude à partir des gestes et des images mesurés
+      if: always()
+      env:
+        SEVEN_SOURCE_RESOLUTION: ${{ matrix.resolution }}
+        SUITE: ${{ matrix.suite }}
+      run: python3 android-app/ci/mobile/verification/lab/paired-report.py "$SUITE" results
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0414-paire-api${{ matrix.api }}-${{ matrix.suite }}-${{ matrix.resolution }}
+        path: results/
+        if-no-files-found: error
+        retention-days: 21

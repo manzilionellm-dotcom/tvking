@@ -1,44 +1,46 @@
 {
-  "verified_smoke_run_id": 46232865518,
+  "verified_smoke_run_id": 46234184266,
   "verified_preliminary_frames": {
-    "sha256": "7d58f629bfcae03ae3955db7ba195f53d79c639dae35321fbceacd5b3207cedc",
+    "sha256": "019b5cfd81c5a0298613631c90e7292cbd5e199e7176ae5f28db6e338501fe1d",
+    "versionName": "0.4.13-lab",
     "advancing_openings": 1,
-    "versionName": "0.4.12-lab",
-    "job_id": 141255789651
+    "job_id": 141256410754
   },
   "parallel_exact_candidate": {
-    "sha256": "019b5cfd81c5a0298613631c90e7292cbd5e199e7176ae5f28db6e338501fe1d",
-    "run_id": 46234184266,
+    "sha256": "2225196ca3ac7427e60448b28b034d2ce4f590b38cfd88c7840d2da00ecad035",
+    "run_id": 46237851632,
     "explicitly_approved": true
   },
   "before": {
-    "sha256": "d0048789f0194b25537feab1099ec0e3cc8bd56672fd7b20ac5c583d867d63ce",
-    "versionName": "0.4.11-lab",
-    "versionCode": 1795900017,
-    "certificate_sha256": "6bff285acfe9dbae32b21fbf900cc1763d95f9ab64eb48b46ac15caa3b40e800",
+    "sha256": "ff8be474a61d9a3fa8708168a0fafb0c6df49fb63e6cb92341a3c737b9ec1f9c",
+    "versionCode": 1795900019,
+    "versionName": "0.4.13-lab",
+    "certificate_sha256": "111c1d4d19fe3f97c71b627196319b8c3e7546723dccf76f255d47a1389baa02",
     "source": {
-      "release_url": "https://github.com/manzilionellm-dotcom/tvking/releases/download/7motion-mobile-lab-46201410182-1/7MOTION-LAB.apk"
+      "run_id": 46237851632,
+      "artifact_id": 15301247170,
+      "member": "baseline.apk"
     }
   },
   "upgrade_before": {
-    "sha256": "06bc6e191e087966751b5a0d0407b39a2c38156d32fdb717f797facb8dc643ab",
-    "versionName": "0.4.11-lab",
-    "versionCode": 1795900017,
-    "certificate_sha256": "dcaa43e5cd403d019383f136a3a22ef4adfacf4b2957d47d73fffcf710cf5280",
+    "sha256": "ff8be474a61d9a3fa8708168a0fafb0c6df49fb63e6cb92341a3c737b9ec1f9c",
+    "versionCode": 1795900019,
+    "versionName": "0.4.13-lab",
+    "certificate_sha256": "111c1d4d19fe3f97c71b627196319b8c3e7546723dccf76f255d47a1389baa02",
     "source": {
-      "artifact_id": 15299288919,
-      "run_id": 46234028448,
+      "run_id": 46237851632,
+      "artifact_id": 15301247170,
       "member": "baseline.apk"
     }
   },
   "after": {
-    "sha256": "019b5cfd81c5a0298613631c90e7292cbd5e199e7176ae5f28db6e338501fe1d",
-    "versionName": "0.4.13-lab",
-    "versionCode": 1795900019,
-    "certificate_sha256": "dcaa43e5cd403d019383f136a3a22ef4adfacf4b2957d47d73fffcf710cf5280",
+    "sha256": "2225196ca3ac7427e60448b28b034d2ce4f590b38cfd88c7840d2da00ecad035",
+    "versionCode": 1795900020,
+    "versionName": "0.4.14-lab",
+    "certificate_sha256": "111c1d4d19fe3f97c71b627196319b8c3e7546723dccf76f255d47a1389baa02",
     "source": {
-      "artifact_id": 15299288919,
-      "run_id": 46234028448,
+      "run_id": 46237851632,
+      "artifact_id": 15301247170,
       "member": "candidate.apk"
     }
   }
