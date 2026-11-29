@@ -1,7 +1,7 @@
 name: 7 MOTION LAB · film et sous-titres 0.4.16
 'on':
   push:
-    branches: ['qa/7motion-0416-film-sous-titres-20261129']
+    branches: ['qa/7motion-0416-film-controle-visible-20261129']
 permissions:
   contents: read
   actions: read
@@ -53,7 +53,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: 7motion-0416-film-et-sous-titres
+          name: 7motion-0416-film-et-sous-titres-reperes
           path: results/
           if-no-files-found: warn
           retention-days: 14
