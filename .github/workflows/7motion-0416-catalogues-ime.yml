@@ -1,4 +1,4 @@
-name: 7 MOTION LAB · import normal sans fermer la fiche lors du retrait du clavier
+name: 7 MOTION LAB · import normal et vérification du clavier réellement installé
 'on':
   push:
     branches:

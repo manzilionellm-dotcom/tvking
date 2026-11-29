@@ -26,6 +26,16 @@ javac --release 8 -classpath "$platform" -d "$work/classes" "$base/FixtureInput.
 keytool -genkeypair -keyalg RSA -alias ime -storepass ephemeral7 -keypass ephemeral7 -dname CN=FixtureInput -validity 2 -keystore "$work/key" >/dev/null 2>&1
 "$tools/apksigner" sign --ks "$work/key" --ks-pass pass:ephemeral7 --out "$work/ime.apk" "$work/aligned.apk"
 adb install "$work/ime.apk"
-adb shell ime enable seven.motion.fixtureinput/.FixtureInput
-adb shell ime set seven.motion.fixtureinput/.FixtureInput
+previous=$(adb shell settings get secure default_input_method | tr -d '\r')
+component=
+for attempt in {1..15}; do
+  component=$(adb shell ime list -a -s | tr -d '\r' | awk '/^seven\.motion\.fixtureinput\//{print; exit}')
+  if [[ -n "$component" ]]; then break; fi
+  sleep 1
+done
+[[ "$component" == seven.motion.fixtureinput/* ]]
+adb shell ime enable "$component"
+adb shell ime set "$component"
+[[ "$(adb shell settings get secure default_input_method | tr -d '\r')" == "$component" ]]
+if [[ "$previous" == "$component" ]]; then echo 'Le clavier de test était déjà actif'; fi
 adb shell settings put secure show_ime_with_hard_keyboard 1
