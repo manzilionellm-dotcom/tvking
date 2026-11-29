@@ -1,7 +1,7 @@
 name: 7 MOTION LAB · Télécommande DLNA et retour au téléphone
 'on':
   push:
-    branches: [qa/7motion-mobile-dlna-controls-20261129]
+    branches: [qa/7motion-vpn-cinema-finaux-0413-20261129]
 permissions:
   actions: read
   contents: read
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [vpn]
+        suite: [vpn, google-cast, cinema]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -36,9 +36,9 @@ jobs:
           cp -n android-app/ci/mobile/lab/*.* "$root/lab/"
           mkdir -p results
           apk="$RUNNER_TEMP/7motion-exact.apk"
-          url="https://github.com/manzilionellm-dotcom/tvking/releases/download/7motion-mobile-lab-46201410182-1/7MOTION-LAB.apk"
+          url="https://github.com/manzilionellm-dotcom/tvking/releases/download/7motion-mobile-lab-46234028448-1/7MOTION-LAB.apk"
           curl -fsSL --retry 4 --retry-all-errors "$url" -o "$apk"
-          echo "d0048789f0194b25537feab1099ec0e3cc8bd56672fd7b20ac5c583d867d63ce  $apk" | sha256sum --check
+          echo "019b5cfd81c5a0298613631c90e7292cbd5e199e7176ae5f28db6e338501fe1d  $apk" | sha256sum --check
           echo "$url" > results/release-url.txt
           sha256sum "$apk" | awk '{print $1}' > results/download.sha256
           d="$root/lab/device.sh"
@@ -72,7 +72,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-0411-remote-early-${{ matrix.suite }}
+          name: seven-0413-remote-early-${{ matrix.suite }}
           path: milestone/
       - name: Attendre la capture et relire les preuves
         run: |
@@ -89,5 +89,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-0411-remote-exact-${{ matrix.suite }}
+          name: seven-0413-remote-exact-${{ matrix.suite }}
           path: results/
