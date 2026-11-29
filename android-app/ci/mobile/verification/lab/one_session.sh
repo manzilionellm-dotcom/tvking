@@ -22,7 +22,7 @@ adb root; timeout 60 adb wait-for-device
 /usr/bin/python3 "$lab/one_install.py" after-media || exit 1
 adb shell am force-stop "$device_pkg"
 if ! adb shell /data/local/tmp/seven-mutate_fixture "$db"; then
-  adb shell /data/local/tmp/seven-seed-video "$db" 8
+  adb shell /data/local/tmp/seven-seed-video "$db" 2
   adb shell /data/local/tmp/seven-mutate_fixture "$db"
   record_phase fixture "$?"
 fi

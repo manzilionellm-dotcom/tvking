@@ -11,7 +11,7 @@ int main(int argc, char **argv) {
       "UPDATE channels SET stream_url=printf('http://127.0.0.1:18751/%s.ts',substr(name,-1)), "
       "logo_url=printf('http://127.0.0.1:18751/logo-%s.png',substr(name,-1)) "
       "WHERE playlist_id=7123 AND name GLOB 'LAB0000[0-7][AB]' AND is_live=1;";
-    if (sqlite3_exec(db,sql,NULL,NULL,NULL)!=SQLITE_OK || sqlite3_changes(db)!=8) { sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL);sqlite3_close(db);return 4; }
+    if (sqlite3_exec(db,sql,NULL,NULL,NULL)!=SQLITE_OK || (sqlite3_changes(db)!=2 && sqlite3_changes(db)!=8)) { sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL);sqlite3_close(db);return 4; }
     int rc=sqlite3_exec(db,"COMMIT",NULL,NULL,NULL);
     sqlite3_close(db);return rc==SQLITE_OK?0:5;
 }

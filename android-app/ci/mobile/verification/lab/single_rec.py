@@ -46,38 +46,38 @@ def run(env):
                 subprocess.run(['adb','wait-for-device'],timeout=30,check=True)
                 time.sleep(1+attempt)
 
-    # REC has a separate native download and is itself the action under test; standalone optical
-    # capture is allowed to fail without concealing the observed REC state or the public MP4.
-    dbpath='/data/user/0/'+pkg+'/app_flutter/tv_king.db'
+    from labui import permit_cellular
+    from one_install import zap, emit as session_event
+    from emulator_display import EmulatorDisplay
+    from seeded_video import create_and_open
+    env['display']=EmulatorDisplay(lambda task,**values:session_event(task,**values))
     launch()
-    from ui_state import wait_for_schema
-    wait_for_schema(dbpath)
-    adb('shell','am','force-stop',pkg);adb('shell','/data/local/tmp/seven-seed-video',dbpath,'8')
-    uid=adb('shell','stat','-c','%u',dbpath);assert uid.isdigit() and int(uid)>=10000
-    adb('shell',f'chown {uid}:{uid} {dbpath}*');launch()
-    try:focus_channel()
-    except TimeoutError:
-        from labui import open_fixture_group
+    # Match the normal entry used by the two-programme regression benchmark.
+    # The fixture may seed an empty QA catalogue once, never clear or replace user data.
+    try:
+        selected=create_and_open(2,env['swipe'],emit)
+    except Exception as exc:
+        emit('fixture-navigation-incomplete',error=type(exc).__name__)
+        selected=None
+    if selected is None:
+        from ui_state import candidate
+        from labui import set_field, fields, ime_shown
         try:
-            click(open_fixture_group('LABGROUP000',r'LAB00000A'))
-        except TimeoutError:
-            from ui_state import candidate
-            from labui import set_field, fields, ime_shown
-            # Recherche par nom dans l'interface quand l'accueil diffère selon
-            # le premier classement des huit chaînes fraîchement indexées.
-            click(candidate(r'(?i)^(Search|Recherche|Rechercher)$',15))
+            click(candidate(r'(?im)^\s*(Search|Recherche|Rechercher)\s*$',12))
             entry=fields(minimum=1,timeout=12)[0]
             set_field(entry,'LAB00000A')
             if ime_shown():adb('shell','input','keyevent','KEYCODE_BACK')
-            for pattern in (r'(?im)^LAB00000A$',r'(?im)LAB00000A'):
-                try:
-                    row=candidate(pattern,9)
-                    if row.get('class')=='android.widget.EditText':continue
-                    click(row);break
-                except TimeoutError:continue
-            else:raise TimeoutError('exact fixture unavailable in global search')
-    from labui import permit_cellular
-    clear_playback_intros(4);permit_cellular(.7)
+            for row in env['tree']().iter('node'):
+                if row.get('class')!='android.widget.EditText' and re.search(r'LAB00000A',env['caption'](row),re.I):
+                    selected=row;break
+        except Exception as exc:emit('fixture-search-incomplete',error=type(exc).__name__)
+    verified=False
+    if selected is not None:
+        env['import_list']=lambda count:selected
+        try:
+            env['open_first']()
+            verified=True
+        except Exception as exc:emit('first-zap-precondition',verified=False,error=type(exc).__name__)
     def target(pattern):
         from rec_ui import locate as optical_button
         from labui import permit_cellular
@@ -107,28 +107,16 @@ def run(env):
             return control(pattern)
         raise TimeoutError('REC control unavailable after user route')
 
-    from one_install import zap, emit as session_event
-    from emulator_display import EmulatorDisplay
-    env['display']=EmulatorDisplay(lambda task,**values:session_event(task,**values))
-    for attempt in range(3):
-        if attempt==1:
-            try:target(r"(?im)^\s*REC\s*$")
-            except TimeoutError:pass
-        if attempt==2:
-            adb('shell','am','force-stop',pkg);launch()
-            try:
-                from labui import open_fixture_group,hit_visible
-                channel=open_fixture_group('LABGROUP000',r'(?im)^LAB00000A$')
-                hit_visible(channel,dock=True)
-            except TimeoutError:
-                focus_channel()
-        clear_playback_intros(3);permit_cellular(.7)
-        try:first=env['optical']('A',now(),23)
-        except Exception as exc:first={'ok':False,'error':type(exc).__name__}
-        emit('rec-independent-phone',attempt=attempt+1,optical=first)
-        if first.get('ok'):
-            zap(env);break
-    else:session_event('zap-precondition-unavailable',channel='A',trials=3)
+    if not verified:
+        try:
+            target(r"(?im)^\s*REC\s*$")
+            clear_playback_intros(3);permit_cellular(.7)
+            result=env['optical']('A',now(),28)
+            emit('rec-independent-phone',optical=result)
+            verified=result.get('ok',False)
+        except Exception as exc:emit('fixture-player-unavailable',error=type(exc).__name__)
+    if verified:zap(env)
+    else:session_event('zap-precondition-unavailable',channel='A')
     before=public();created={}
     for requested in (10,):
         state('before-'+str(requested),now())
