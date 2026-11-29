@@ -108,7 +108,9 @@ def sample(mode,n,k,server):
     adb('shell','pm','grant',PACKAGE,'android.permission.POST_NOTIFICATIONS')
     os.environ['SEVEN_CATALOG_STAGE']=trial['stage']='open-form'
     recover_system_ui()
-    launch();open_form(mode)
+    launch()
+    postpone_optimizer()
+    open_form(mode)
     os.environ['SEVEN_CATALOG_STAGE']=trial['stage']='fill-form'
     values=[host+'/list.m3u?trial='+trial_id] if mode=='m3u' else [host,trial['user'],trial['password']]
     trial['verified_fields']=enter_actual(mode,values)
@@ -152,11 +154,15 @@ adb('reverse',f'tcp:{port+1 if os.environ.get("SEVEN_CATALOG_METRICS") else port
 with http.server.ThreadingHTTPServer(('127.0.0.1',port),Handler) as server:
     threading.Thread(target=server.serve_forever,daemon=True).start()
     try:
-        for k in range(2):
+        for k in range(int(os.environ.get("SEVEN_CATALOG_REPEATS","2"))):
             for n in ([5000,20000] if k==0 else [20000,5000]):
                 for mode in (['m3u','xtream'] if k==0 else ['xtream','m3u']):
                     if os.environ.get('CATALOG_TEST') not in (None,'',mode,f'{mode}-{n}'):continue
                     try:sample(mode,n,k,server)
                     except Exception as e:
+                        try:
+                            with (out/(str(mode)+'-'+str(n)+'-'+str(k)+'-dernier-ecran.png')).open('wb') as shot:
+                                subprocess.run(['adb','exec-out','screencap','-p'],stdout=shot,timeout=10)
+                        except (OSError,subprocess.SubprocessError):pass
                         emit('import',mode=mode,count=n,repeat=k,outcome='failed',reason=str(e) if type(e) in (TimeoutError,RuntimeError) else type(e).__name__,ui=snapshot(),**observed(server.trial))
     finally:server.shutdown()

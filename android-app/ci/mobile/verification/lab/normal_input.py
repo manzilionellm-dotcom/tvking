@@ -10,7 +10,11 @@ def observed():
         except (ET.ParseError, OSError, subprocess.SubprocessError):time.sleep(.16)
     raise TimeoutError('Android hierarchy unavailable')
 def find(root,pattern):
-    return next((n for n in root.iter('node') if n.get('package')==PACKAGE and n.get('enabled')=='true' and re.search(pattern,known(n),re.I)),None)
+    for n in root.iter('node'):
+        if n.get('package')!=PACKAGE:continue
+        labels=(n.get('text','')+'\n'+n.get('content-desc','')).splitlines()
+        if any(re.search(pattern,v.strip(),re.I) for v in labels):return n
+    return None
 def recover_system_ui():
     root=observed()
     rows=list(root.iter('node'))
@@ -82,6 +86,7 @@ def open_form(mode):
     while time.monotonic()<deadline:
         try:r=observed()
         except TimeoutError:continue
+        if find(r,title) is not None and (edit_rows(r) or labelled_field(r,title) is not None):return
         if sheet(r):
             if find(r,title) is not None:return
             if time.monotonic()>=next_attempt and choose_mode(r,mode):next_attempt=time.monotonic()+8
@@ -89,6 +94,7 @@ def open_form(mode):
         if find(r,title) is not None:
             time.sleep(.22);continue
         visible=find(r,route)
+        if visible is None:visible=find(r,r'^My own source$|^Ma source perso(?:nnelle)?$')
         if visible is not None and time.monotonic()>=next_attempt and attempts<3:
             if attempts==0 or not accessibility(visible,'click'):tap(visible)
             attempts+=1;next_attempt=time.monotonic()+11

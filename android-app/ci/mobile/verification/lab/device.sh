@@ -147,19 +147,16 @@ elif [[ "$suite" == pair-* || "$suite" == sources ]]; then
       sleep .3
     done
   fi
+  editions=(avant apres)
+  [[ "$sequence" == ba ]] && editions=(apres avant)
   for edition in "${editions[@]}"; do
     export LAB_PACKAGE=com.manzilionellm.tvking.lab
     apk="$candidate"
-    if [[ "$edition" == public ]]; then
-      export LAB_PACKAGE=com.manzilionellm.tvking
-      apk="$base"
-    fi
+    if [[ "$edition" == avant ]]; then apk="$base"; fi
     mkdir -p "$out/$edition"
-    if [[ "$edition" == public ]]; then other=com.manzilionellm.tvking.lab; else other=com.manzilionellm.tvking; fi
-    if adb shell pm path "$other" | grep -q '^package:'; then adb shell am force-stop "$other"; fi
-    if adb shell pidof "$other" | grep -Eq '[0-9]'; then exit 8; fi
-    echo "$other absent de la table des processus avant installation" > "$out/$edition/isolation.txt"
-    adb install -r "$apk"
+    adb shell am force-stop "$LAB_PACKAGE"
+    adb uninstall "$LAB_PACKAGE" >/dev/null || true
+    adb install "$apk"
     python3 -c 'from labui import isolate_app;isolate_app()'
     if [[ "$kind" == catalog || "$kind" == cinema || "$kind" == sources ]]; then
       /usr/bin/python3 "$lab/$kind-device.py" "$apk" "$out/$edition" || touch "$out/$edition/incomplete"
