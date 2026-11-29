@@ -20,8 +20,10 @@ export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin
 export ANDROID_AVD_HOME="$RUNNER_TEMP/7motion-lab-avd"
 mkdir -p "$ANDROID_AVD_HOME"
 sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-image="system-images;android-35;google_apis;x86_64"
-if [[ "${SEVEN_API:-35}" == 25 ]]; then image='system-images;android-25;google_apis;x86_64'; fi
+# Les trois niveaux qualifiés utilisent la même architecture et le même pilote.
+api=${SEVEN_API:-35}
+case "$api" in 25|28|35) ;; *) exit 2 ;; esac
+image="system-images;android-$api;google_apis;x86_64"
 package_dir=${image//;/\/}
 if [[ ! -x "$ANDROID_HOME/emulator/emulator" || ! -f "$ANDROID_HOME/$package_dir/system.img" ]]; then
   sdkmanager emulator "$image" >/dev/null

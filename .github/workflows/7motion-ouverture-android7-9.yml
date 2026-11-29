@@ -1,0 +1,66 @@
+name: 7 MOTION LAB · démarrages sur Android 7 et 9
+on:
+  push:
+    branches: [qa/7motion-ouverture-android7-9-20261129]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  demarrage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 220
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [25, 28]
+        etat: [fresh, upgrade]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: matrix.etat == 'fresh'
+        with:
+          artifact-ids: '15016270576'
+          run-id: '45597012864'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: matrix.etat == 'upgrade'
+        with:
+          artifact-ids: '15286342711'
+          run-id: '46201410182'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/base-lab
+      - name: Vérifier le fichier du lien et mesurer trente ouvertures à froid et à chaud
+        env:
+          SEVEN_API: ${{ matrix.api }}
+          ETAT: ${{ matrix.etat }}
+        run: |
+          set -euo pipefail
+          lab=android-app/ci/mobile/verification/lab
+          cp -n android-app/ci/mobile/lab/*.* "$lab/"
+          apk="$RUNNER_TEMP/exact.apk"
+          curl -fsSL --retry 4 https://github.com/manzilionellm-dotcom/tvking/releases/download/7motion-mobile-lab-46201410182-1/7MOTION-LAB.apk -o "$apk"
+          echo "d0048789f0194b25537feab1099ec0e3cc8bd56672fd7b20ac5c583d867d63ce  $apk" | sha256sum -c
+          if [[ "$ETAT" == fresh ]]; then
+            export LAB_PACKAGE=com.manzilionellm.tvking
+            ancienne=$(find "$RUNNER_TEMP/ci" -type f -name 7motion-play.apk)
+            echo "15731725b48b871519611924cff5697af0b89392d954a0fab3c63af3327a930b  $ancienne" | sha256sum -c
+          else
+            export LAB_PACKAGE=com.manzilionellm.tvking.lab
+            ancienne=$(find "$RUNNER_TEMP/base-lab" -type f -name baseline.apk)
+            echo "a3aa159676a467b477be35192d83fe88ebd38e26c7477a99059c475aedccac30  $ancienne" | sha256sum -c
+          fi
+          bash "$lab/device.sh" "$ancienne" "$apk" "startup-$ETAT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-ouverture-api${{ matrix.api }}-${{ matrix.etat }}
+          path: results/
+          retention-days: 21
