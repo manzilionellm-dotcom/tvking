@@ -1,0 +1,130 @@
+name: 7 MOTION LAB · déposer la 0.4.15 après le parcours Android
+
+on:
+  push:
+    branches: [qa/7motion-deposer-0415-46257501294]
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: 7motion-livraison-0415-46257501294
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  BUILD_RUN: '46257501294'
+  BUILD_COMMIT: 66f6250c735e6aa87d12e1c82dbb7304f68291cd
+  LAB_PACKAGE: com.manzilionellm.tvking.lab
+  RELEASE_TAG: 7motion-mobile-lab-46257501294-1
+  SMOKE_JOB: Android 15 · APK 0.4.15 exact, démarrage, zap, REC et DLNA
+
+jobs:
+  delivery:
+    if: github.repository == 'manzilionellm-dotcom/tvking'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Identifier les deux jobs requis et leurs artefacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GH_REPO/actions/runs/$BUILD_RUN"
+          gh api "$endpoint" > run.json
+          jq -e --arg sha "$BUILD_COMMIT" '
+            .id == 46257501294 and .run_attempt == 1 and .event == "push"
+            and .head_sha == $sha and .head_branch == "lab/7motion-mobile-0415-premiere-image"
+            and .path == ".github/workflows/7motion-mobile-0413-upgrade-pair.yml"
+          ' run.json
+          gh api "$endpoint/attempts/1/jobs?per_page=100" > jobs.json
+          jq -e --arg smoke "$SMOKE_JOB" '
+            [.jobs[] | select(.name == "build" or .name == $smoke)] as $required
+            | ([$required[].name] | unique | length) == 2 and ($required | length) == 2
+              and all($required[]; .status == "completed" and .conclusion == "success")
+          ' jobs.json
+          gh run download "$BUILD_RUN" -n 7motion-mobile-0415-first-frame-pair -D pair
+          gh run download "$BUILD_RUN" -n 7motion-mobile-0415-device-smoke -D smoke
+
+      - name: Vérifier les octets, la signature, le manifeste et les sept observations
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd pair && sha256sum --check SHA256SUMS)
+          digest=$(sha256sum pair/candidate.apk | cut -d' ' -f1)
+          read -r installed _ < smoke/installed.sha256
+          [[ "$digest" == "$(cat smoke/download.sha256)" && "$digest" == "$installed" ]]
+          cmp pair/SHA256SUMS smoke/SHA256SUMS
+          cmp pair/pair-recipes.txt smoke/pair-recipes.txt
+          grep -Fx "after=$BUILD_COMMIT" pair/pair-recipes.txt
+          grep -Fx "recipe=$BUILD_COMMIT" pair/candidate-source.txt
+          grep -Fx 'media 0' smoke/phase-exit.txt
+          grep -Fx 'cast 0' smoke/phase-exit.txt
+          jq -e '
+            .same_installation_all_phases == true and .home == true
+            and .zap_B_optical_and_tone == true and .recorded_single_public_file == true
+            and .same_bytes_moving_after_reboot == true and .cast_visible_software_receiver == true
+            and .phone_return_after_stop == true
+          ' smoke/one-install-verdict.json
+          jq -e --arg package "$LAB_PACKAGE" '
+            .package == $package and .stamps.versionName == ["0.4.15-lab"]
+            and any(.stamps.versionCode[]; startswith("1795900021 "))
+            and (.token | type == "string" and length > 0)
+          ' smoke/one-instance.json
+          grep -F 'versionName=0.4.15-lab' smoke/installed-package.txt
+          grep -F 'versionCode=1795900021 ' smoke/installed-package.txt
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          "$sdk/apksigner" verify --verbose --print-certs-pem pair/candidate.apk > verified-signer.txt
+          openssl x509 -in verified-signer.txt -outform DER -out verified-signer.der
+          cmp verified-signer.der pair/candidate-cert.der
+          cmp pair/baseline-cert.der pair/candidate-cert.der
+          "$sdk/aapt2" dump badging pair/candidate.apk > verified-manifest.txt
+          grep -F "package: name='$LAB_PACKAGE' versionCode='1795900021' versionName='0.4.15-lab'" verified-manifest.txt
+          grep -Fx "application-label:'7 MOTION LAB'" verified-manifest.txt
+          cp pair/candidate.apk 7MOTION-LAB.apk
+          signer=$(sha256sum verified-signer.der | cut -d' ' -f1)
+          echo "CANDIDATE_SHA=$digest" >> "$GITHUB_ENV"
+          echo "SIGNER_SHA=$signer" >> "$GITHUB_ENV"
+
+      - name: Publier la préversion et relire le même fichier
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/$GH_REPO"
+          title='7 MOTION LAB · 0.4.15-lab'
+          {
+            printf 'APK Android mobile de laboratoire. Paquet `%s`, version 0.4.15-lab (1795900021).\n\n' "$LAB_PACKAGE"
+            printf "%s\n" "L'APK installé et testé sur Android 15 a la même empreinte que ce téléchargement."
+            printf 'SHA-256 du fichier : `%s`\nSHA-256 du certificat LAB : `%s`\n\n' "$CANDIDATE_SHA" "$SIGNER_SHA"
+            printf '[Compilation et parcours Android](https://github.com/%s/actions/runs/%s)\n' "$GH_REPO" "$BUILD_RUN"
+          } > notes.md
+          refs=$(gh api "$repo/git/matching-refs/tags/$RELEASE_TAG")
+          jq -e --arg ref "refs/tags/$RELEASE_TAG" --arg sha "$BUILD_COMMIT" '
+            all(.[] | select(.ref == $ref); .object.type == "commit" and .object.sha == $sha)
+          ' <<< "$refs"
+          existing=$(gh api --paginate "$repo/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$RELEASE_TAG\") | .id")
+          if [[ -z "$existing" ]]; then
+            gh release create "$RELEASE_TAG" --draft --prerelease --latest=false --target "$BUILD_COMMIT" \
+              --title "$title" --notes-file notes.md
+          fi
+          release=$(gh release view "$RELEASE_TAG" --json isDraft,isPrerelease,targetCommitish,body,name,assets)
+          jq -e --arg sha "$BUILD_COMMIT" --arg title "$title" --arg notes "$(cat notes.md)" '
+            .targetCommitish == $sha and .isPrerelease and .name == $title
+            and (.body | rtrimstr("\n")) == $notes
+            and (.assets | length <= 1) and all(.assets[]; .name == "7MOTION-LAB.apk")
+          ' <<< "$release"
+          if [[ "$(jq '.assets | length' <<< "$release")" == 0 ]]; then
+            [[ "$(jq .isDraft <<< "$release")" == true ]]
+            gh release upload "$RELEASE_TAG" 7MOTION-LAB.apk
+          fi
+          gh release download "$RELEASE_TAG" -p 7MOTION-LAB.apk -O staged.apk
+          cmp 7MOTION-LAB.apk staged.apk
+          if [[ "$(jq .isDraft <<< "$release")" == true ]]; then
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
+          fi
+          url="https://github.com/$GH_REPO/releases/download/$RELEASE_TAG/7MOTION-LAB.apk"
+          curl -fsSL --retry 5 --retry-all-errors "$url" -o downloaded.apk
+          cmp 7MOTION-LAB.apk downloaded.apk
+          printf '[Télécharger 7 MOTION LAB](%s)\n\nSHA-256 : `%s`\n' "$url" "$CANDIDATE_SHA" >> "$GITHUB_STEP_SUMMARY"
