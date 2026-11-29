@@ -1,4 +1,5 @@
 """Record synthetic two-channel identity without mistaking HLS reloads for opens."""
+import os
 import re
 
 def hls_index(query):
@@ -6,7 +7,8 @@ def hls_index(query):
     return int(value) if value.isdecimal() and 0<=int(value)<20000 else None
 
 def variant(program,index,ticket):
-    return ('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=3800000,RESOLUTION=1920x1080\n'
+    resolution='1920x1080' if os.environ.get('SEVEN_SOURCE_RESOLUTION')=='1080p' else '640x360'
+    return (f'#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=3800000,RESOLUTION={resolution}\n'
             f'/'+program+'/live.m3u8?entry='+str(index)+'&ticket='+str(ticket)+'\n').encode()
 
 def segments(data,index,ticket):

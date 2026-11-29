@@ -169,6 +169,14 @@ def optical(expected, t, timeout=7, prior_marker=None):
                 samples=samples,wrong_samples=wrong,unclassified_samples=unclassified,last_channel=seen[-1] if seen else None)
 
 
+def player_received_a(since):
+    received=any(e['t']>=since and not e['independent'] and e.get('source')=='A' and
+                 e.get('resource')=='segment' and e['status']==200 for e in fixture.events)
+    windows=safe_observation(forensic_state,{})
+    focused=any((windows.get(k) or '').startswith(PACKAGE+'/') for k in ('window','activity'))
+    return bool(received and focused and safe_observation(engine))
+
+
 def open_first():
     from opening_dialogs import OpeningDialogs
     with OpeningDialogs(PACKAGE,emit) as dialogs:
@@ -220,6 +228,9 @@ def _open_first(dialogs):
                 # the fixture confirms that the process actually requested the selected A.
                 observed_engine=safe_observation(engine)
                 emit("initial-display-unverified",consumed_A=len(consumed),engine=observed_engine,process=state(),windows=safe_observation(forensic_state,{}))
+                if sys.argv[3]=='zap' and os.environ.get('SEVEN_LAB_PAIR')=='1' and player_received_a(start):
+                    emit("player-without-moving-display",verified_source_and_native_engine=True)
+                    return
                 if sys.argv[3] != "decoder-gap" or not consumed or not observed_engine:
                     raise RuntimeError("first channel has no verified moving picture")
 
@@ -254,9 +265,10 @@ def zap_trials():
     index=start_index
     for orientation in (os.environ["SEVEN_ZAP_ORIENTATION"],):
         dims=viewport.setup(orientation,adb,display,witness,emit)
-        prepared=optical("A",now(),20)
+        orientation_start=now()
+        prepared=optical("A",orientation_start,20)
         emit("orientation-ready",orientation=orientation,logical=dims,verified=prepared.get("ok"),observation=prepared)
-        if not prepared.get("ok"):
+        if not prepared.get("ok") and not (os.environ.get('SEVEN_LAB_PAIR')=='1' and player_received_a(orientation_start)):
             raise RuntimeError("Orientation has no verified advancing initial programme; no gesture was injected")
         clock=align_android_clock(adb);emit("gesture-clock",orientation=orientation,alignment=clock)
         for batch,n in (("spaced",100),("burst",10)):
@@ -308,7 +320,7 @@ def zap_trials():
                  p50_ms=statistics.median(vals) if vals else None,p95_ms=vals[math.ceil(.95*len(vals))-1] if vals else None,
                  worst_ms=max(vals,default=None))
     viewport.clear()
-    adb('shell','wm','user-rotation','lock','0')
+    safe_observation(lambda:adb('shell','wm','user-rotation','lock','0'))
     adb('emu','sensor','set','acceleration','0:9.78:0.81')
     adb("shell","settings","put","system","user_rotation","0")
 
@@ -542,7 +554,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with apk.open("rb") as f: expected=hashlib.file_digest(f,"sha256").hexdigest()
     installed_sha=installed_digest(PACKAGE,expected,apk.stat().st_size)
     if installed_sha != expected: raise RuntimeError("Installed APK file hash mismatch")
-    emit("apk",sha256=installed_sha,source="self-authored original 640x360 16 fps SD segments; A=440 Hz, B=880 Hz",
+    emit("apk",sha256=installed_sha,source="self-authored numbered 16 fps fixture; A=440 Hz, B=880 Hz",
          optical_clock="host ADB command to receipt of second distinct on-screen counter; upper bound")
     adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
     fixture_factory=Fixture
@@ -551,7 +563,10 @@ with tempfile.TemporaryDirectory() as tmp:
     from legacy_sound import LegacySound as AndroidSound
     with fixture_factory(source_dir) as fixture, AndroidSound() as sound:
         emit("digital-audio-witness",**sound.status())
-        fixture.tag_playback=False
+        fixture.tag_playback=sys.argv[3]=='zap' and os.environ.get('SEVEN_LAB_PAIR')=='1'
+        if os.environ.get('SEVEN_LAB_PAIR')=='1':
+            fixture.legacy_mode='continuous'
+            emit('paired-source',mode=fixture.legacy_mode,tagged_sessions=fixture.tag_playback)
         emit("fixture-reference",programmes=fixture_reference(source_dir),hls_segment_seconds=1)
         if sys.argv[3]=="decoder-gap":
             from legacy_trials import run

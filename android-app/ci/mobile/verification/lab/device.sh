@@ -126,7 +126,13 @@ elif [[ "$suite" == pair-* ]]; then
     kind=zap
   fi
   editions=(public lab)
-  [[ "$sequence" == ba ]] && editions=(lab public)
+  if [[ "${SEVEN_LAB_PAIR:-0}" == 1 ]]; then
+    [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
+    adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r' > "$out/boot-id.txt"
+    editions=(before after)
+    [[ "$sequence" == ba ]] && editions=(after before)
+  fi
+  [[ "$sequence" == ba && "${SEVEN_LAB_PAIR:-0}" != 1 ]] && editions=(lab public)
   if [[ "$kind" == scroll ]]; then
     curl -fsSL --retry 3 https://get.perfetto.dev/trace_processor -o "$RUNNER_TEMP/trace_processor"
     chmod +x "$RUNNER_TEMP/trace_processor"
@@ -145,11 +151,22 @@ elif [[ "$suite" == pair-* ]]; then
       export LAB_PACKAGE=com.manzilionellm.tvking
       apk="$base"
     fi
+    if [[ "${SEVEN_LAB_PAIR:-0}" == 1 ]]; then
+      [[ "$edition" == before ]] && apk="$base"
+      if adb shell pm path "$LAB_PACKAGE" | grep -q '^package:'; then
+        adb uninstall "$LAB_PACKAGE" | grep -Fx Success
+      fi
+      mkdir -p "$out/$edition"
+      adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r' > "$out/$edition/boot-id.txt"
+      cmp "$out/boot-id.txt" "$out/$edition/boot-id.txt"
+    fi
     mkdir -p "$out/$edition"
     python3 "$lab/edition_guard.py" "$LAB_PACKAGE" "$out/$edition/edition-isolation.json"
     adb install -r "$apk"
     python3 -c 'from labui import isolate_app;isolate_app()'
-    if [[ "$kind" == catalog || "$kind" == cinema ]]; then
+    if [[ "$kind" == home && "${SEVEN_LAB_PAIR:-0}" == 1 ]]; then
+      /usr/bin/python3 "$lab/paired-home.py" "$apk" "$out/$edition" "$edition" || touch "$out/$edition/incomplete"
+    elif [[ "$kind" == catalog || "$kind" == cinema ]]; then
       /usr/bin/python3 "$lab/$kind-device.py" "$apk" "$out/$edition" || touch "$out/$edition/incomplete"
     else
       /usr/bin/python3 "$lab/media.py" "$apk" "$out/$edition" "$kind" || touch "$out/$edition/incomplete"

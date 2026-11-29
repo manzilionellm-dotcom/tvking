@@ -40,7 +40,13 @@ def make_clip(root, letter):
             (folder/f'{i:03}.ts').write_bytes(data)
         seed=root/(letter+'.ts')
         seed.write_bytes(b''.join(f.read_bytes() for f in sorted(folder.glob('*.ts'))))
-    subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-i',str(seed),'-map','0:v','-map','0:a','-c','copy','-movflags','+faststart',str(out)],check=True)
+    video=['-c','copy']
+    if os.environ.get('SEVEN_SOURCE_RESOLUTION')=='1080p':
+        video=['-vf','scale=1920:1080:flags=neighbor','-c:v','libx264','-preset','veryfast',
+               '-threads','2','-pix_fmt','yuv420p','-crf','18','-g','16','-keyint_min','16',
+               '-sc_threshold','0','-bf','0','-c:a','copy']
+    subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-i',str(seed),'-map','0:v','-map','0:a',
+                    *video,'-movflags','+faststart',str(out)],check=True)
     return out
 
 def fixture_reference(root):
