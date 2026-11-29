@@ -1,16 +1,17 @@
-name: 7 MOTION LAB 0.4.13 · installation unique, programme enregistré identifié puis relu et lecture de bout en bout
+name: 7 MOTION LAB · diagnostic HLS, coordonnées Android et pixels du compositeur et lecture de bout en bout
 'on':
   push:
-    branches: [qa/7motion-mobile-0413-reopen-actual-recording-20261129]
+    branches: [qa/7motion-mobile-hls-input-forensics-20261129]
 permissions:
   contents: read
+  actions: read
 jobs:
   exact:
-    name: API 35 · installation unique ${{ matrix.device }}
+    name: API 35 · HLS ${{ matrix.device }}
     strategy:
       fail-fast: false
       matrix:
-        device: [1]
+        device: [published-0413, build-0414]
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     steps:
@@ -24,6 +25,8 @@ jobs:
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
       - name: Une installation puis accueil, Direct, REC, Galerie et DLNA
         env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.device }}
           SEVEN_API: '35'
           SEVEN_SEED_VIDEO: '1'
           SEVEN_ROUTE_PRESET: '1'
@@ -40,9 +43,18 @@ jobs:
           [[ "$SEVEN_CANDIDATE_TAG" =~ ^7motion-mobile-lab-[0-9]+-[0-9]+$ && "$SEVEN_CANDIDATE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           url="https://github.com/manzilionellm-dotcom/tvking/releases/download/$SEVEN_CANDIDATE_TAG/7MOTION-LAB.apk"
           mkdir -p results "$RUNNER_TEMP/scrcpy"
-          curl -fsSL --retry 5 --retry-all-errors "$url" -o "$apk"
+          if [[ "$TARGET" == published-0413 ]]; then
+            curl -fsSL --retry 5 --retry-all-errors "$url" -o "$apk"
+            echo "$url" > results/source.txt
+          else
+            gh run download 46237851632 --repo manzilionellm-dotcom/tvking -n 7motion-mobile-0414-fullscreen-pair -D "$RUNNER_TEMP/pair"
+            (cd "$RUNNER_TEMP/pair" && sha256sum --check SHA256SUMS)
+            grep -Fx "recipe=f676a9efa8bdbb3564fe37edb5b7b642fa3402a2" "$RUNNER_TEMP/pair/candidate-source.txt"
+            cp "$RUNNER_TEMP/pair/candidate.apk" "$apk"
+            SEVEN_CANDIDATE_SHA256=2225196ca3ac7427e60448b28b034d2ce4f590b38cfd88c7840d2da00ecad035
+            echo 'archived build 46237851632 candidate.apk, prior to public final validation' > results/source.txt
+          fi
           echo "$SEVEN_CANDIDATE_SHA256  $apk" | sha256sum --check
-          echo "$url" > results/release-url.txt
           sha256sum "$apk" | awk '{print $1}' > results/download.sha256
           gallery="$RUNNER_TEMP/fossify-gallery.apk"
           curl -fsSL --retry 4 https://github.com/FossifyOrg/Gallery/releases/download/1.14.3/gallery-54-foss-x86_64-release.apk -o "$gallery"
@@ -55,9 +67,10 @@ jobs:
           cp "$root/driver/UiSnapshot.java" "$RUNNER_TEMP/seven-current-driver.java"
           cp "$root/driver/UiSnapshotLegacy.fixture" "$root/driver/UiSnapshot.java"
           python3 "$root/lab/prepare_single.py"
+          python3 "$root/lab/patch_experiment.py"
           bash "$root/lab/device.sh" "$apk" "$apk" single-install
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-mobile-0413-actual-recording-${{ matrix.device }}
+          name: seven-hls-input-forensics-${{ matrix.device }}
           path: results/
