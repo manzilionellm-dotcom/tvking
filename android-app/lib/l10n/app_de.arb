@@ -2135,6 +2135,7 @@
   "tvNoRecordingsBody": "Deine Aufnahmen erscheinen hier. Drücke während der Wiedergabe eines Senders die REC-Taste, um aufzunehmen.",
   "tvMyRecordings": "Meine Aufnahmen",
   "tvDeleteQuestion": "Löschen?",
+  "tvDeleteRecordingAppCopy": "„{name}“ aus den Aufnahmen der App entfernen? Das Video in Movies/ZUNO bleibt erhalten.",
   "tvDeleteRecordingConfirm": "„{name}“ endgültig löschen?",
   "@tvDeleteRecordingConfirm": {
     "placeholders": {
@@ -2630,6 +2631,7 @@
   "tvPlayerDisclaimer": "Diese App ist ein Mediaplayer. Sie verkauft, liefert und hostet keine Sender, Streams oder M3U-Links. Der Nutzer stellt die Inhalte bereit und ist für deren Rechtmäßigkeit verantwortlich.",
   "tvActivationDisclaimer": "Mediaplayer — verkauft oder liefert keine Sender oder M3U-Links. Inhalte werden vom Nutzer bereitgestellt. Bedingungen: app.7themotion.com/terms",
   "tvSourcePasteHelp": "Füge deinen Link oder deine Zugangsdaten ein. Jeder M3U- oder Xtream-Anbieter.",
+  "tvClipboardM3uDetected": "M3U-Link in der Zwischenablage erkannt · über HTTP verbinden",
   "tvPasteClipboard": "Einfügen",
   "tvPickLocalFile": "Datei",
   "tvLocalFileUnavailable": "Diese Box kann keine Dateien öffnen. Füge einen http-Link ein.",

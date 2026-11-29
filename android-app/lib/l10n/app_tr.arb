@@ -2135,6 +2135,7 @@
   "tvNoRecordingsBody": "Kayıtların burada görünecek. Bir kanalı izlerken kaydetmek için REC düğmesine bas.",
   "tvMyRecordings": "Kayıtlarım",
   "tvDeleteQuestion": "Silinsin mi?",
+  "tvDeleteRecordingAppCopy": "“{name}” uygulamanın kayıtlarından kaldırılsın mı? Movies/ZUNO içindeki video saklanır.",
   "tvDeleteRecordingConfirm": "« {name} » kalıcı olarak silinsin mi?",
   "@tvDeleteRecordingConfirm": {
     "placeholders": {
@@ -2630,6 +2631,7 @@
   "tvPlayerDisclaimer": "Bu uygulama bir medya OYNATICISIDIR. Kanal, yayın veya M3U bağlantısı satmaz, sağlamaz veya barındırmaz. İçeriği kullanıcı sağlar ve yasallığından sorumludur.",
   "tvActivationDisclaimer": "Medya oynatıcı — kanal veya M3U bağlantısı satmaz ya da sağlamaz. İçeriği kullanıcı sağlar. Koşullar: app.7themotion.com/terms",
   "tvSourcePasteHelp": "Bağlantınızı veya giriş bilgilerinizi yapıştırın. Herhangi bir M3U veya Xtream sağlayıcısı.",
+  "tvClipboardM3uDetected": "Panoda M3U bağlantısı bulundu · HTTP üzerinden bağlan",
   "tvPasteClipboard": "Yapıştır",
   "tvPickLocalFile": "Dosya",
   "tvLocalFileUnavailable": "Bu kutu dosya açamıyor. Bir http bağlantısı yapıştırın.",

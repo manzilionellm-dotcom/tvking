@@ -76,6 +76,9 @@ def edition_manifest(source, edition):
               **{A + 'required': str(edition == 'tv').lower()})
     set_named(root, 'uses-feature', 'android.hardware.touchscreen',
               **{A + 'required': str(edition == 'mobile').lower()})
+    # Avant Android 10, l'ajout à la galerie demande l'autorisation d'écriture.
+    set_named(root, 'uses-permission', 'android.permission.WRITE_EXTERNAL_STORAGE',
+              **{A + 'maxSdkVersion': '28'})
     # Le bundle ne télécharge ni n'installe d'autre exécutable : mises à jour Play.
     set_named(root, 'uses-permission', 'android.permission.REQUEST_INSTALL_PACKAGES',
               **{T + 'node': 'remove'})
@@ -93,6 +96,17 @@ def edition_manifest(source, edition):
         # manifeste fusionné ; le plugin refuse le Cast avant toute initialisation.
         set_named(application, 'meta-data', CAST_KEY, **{T + 'node': 'remove'})
         set_named(application, 'service', CAST_SERVICE, **{T + 'node': 'remove'})
+    # Le partage est un point d'entrée ZUNO autonome. Le manifeste source
+    # partagé avec les autres applications reste inchangé.
+    receiver = set_named(application, 'activity',
+                         'com.example.tv_king.gallery.ReceiveVideoActivity',
+                         **{A + 'exported': 'true', A + 'excludeFromRecents': 'true',
+                            A + 'taskAffinity': '', A + 'label': '@string/zuno_share_target',
+                            A + 'theme': '@android:style/Theme.Material.Dialog.Alert'})
+    share = ET.SubElement(receiver, 'intent-filter')
+    ET.SubElement(share, 'action', {A + 'name': 'android.intent.action.SEND'})
+    ET.SubElement(share, 'category', {A + 'name': 'android.intent.category.DEFAULT'})
+    ET.SubElement(share, 'data', {A + 'mimeType': 'video/*'})
     return ET.tostring(root, encoding='unicode') + '\n'
 
 

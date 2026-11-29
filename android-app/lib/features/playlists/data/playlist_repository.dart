@@ -558,7 +558,6 @@ class PlaylistRepository {
       //    (User-Agent navigateur + UTF-8 / Latin-1 fallback +
       //    strip BOM + timeout 90s — gère les serveurs paranos
       //    ou les exports Windows-1252 mal étiquetés).
-      if (kDebugMode) debugPrint('[Repo] GET $url');
       // 3) Téléchargement + parse (ISOLATE) + insertion, dans une fonction à
       // part : à son retour, les octets bruts (jusqu'à 60 Mo) et la liste
       // parsée ne sont plus atteignables. La relecture de setActivePlaylist

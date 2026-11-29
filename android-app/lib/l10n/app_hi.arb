@@ -2135,6 +2135,7 @@
   "tvNoRecordingsBody": "आपकी रिकॉर्डिंग यहाँ दिखेंगी। कोई चैनल देखते समय रिकॉर्ड करने के लिए REC बटन दबाएँ।",
   "tvMyRecordings": "मेरी रिकॉर्डिंग",
   "tvDeleteQuestion": "हटाएँ?",
+  "tvDeleteRecordingAppCopy": "ऐप की रिकॉर्डिंग से “{name}” हटाएँ? Movies/ZUNO में वीडियो बनी रहेगी।",
   "tvDeleteRecordingConfirm": "« {name} » को हमेशा के लिए हटाएँ?",
   "@tvDeleteRecordingConfirm": {
     "placeholders": {
@@ -2630,6 +2631,7 @@
   "tvPlayerDisclaimer": "यह ऐप एक मीडिया प्लेयर है। यह चैनल, स्ट्रीम या M3U लिंक बेचता, उपलब्ध कराता या होस्ट नहीं करता। सामग्री उपयोगकर्ता देता है और उसकी वैधता की ज़िम्मेदारी उसी की है।",
   "tvActivationDisclaimer": "मीडिया प्लेयर — चैनल या M3U लिंक बेचता या उपलब्ध नहीं कराता। सामग्री उपयोगकर्ता देता है। शर्तें: app.7themotion.com/terms",
   "tvSourcePasteHelp": "अपना लिंक या लॉगिन विवरण पेस्ट करें। किसी भी M3U या Xtream प्रदाता का।",
+  "tvClipboardM3uDetected": "क्लिपबोर्ड में M3U लिंक मिला · HTTP से कनेक्ट करें",
   "tvPasteClipboard": "पेस्ट करें",
   "tvPickLocalFile": "फ़ाइल",
   "tvLocalFileUnavailable": "यह बॉक्स फ़ाइलें नहीं खोलता। कोई http लिंक पेस्ट करें।",

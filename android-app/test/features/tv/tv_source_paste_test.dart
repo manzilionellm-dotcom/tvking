@@ -44,7 +44,7 @@ void main() {
     );
   });
 
-  testWidgets('Coller reconnaît un lien Xtream et le fichier absent se dit', (
+  testWidgets('un lien opaque remplit les champs, le fichier absent se dit', (
     WidgetTester tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -61,7 +61,7 @@ void main() {
         home: Scaffold(
           body: TvSourceEntryForm(
             readClipboardForTesting: () async =>
-                'http://panel.invalid:8080/get.php?username=demo&password=jeton',
+                'http://panel.invalid:8080/service?username=demo&password=jeton',
             pickLocalFileForTesting: () async =>
                 const LocalM3uPick(LocalM3uPickStatus.unavailable),
             importLocalFileForTesting: (String path) async {
@@ -143,10 +143,12 @@ void main() {
   testWidgets('Coller et Fichier : au D-pad au-dessus des modes', (
     WidgetTester tester,
   ) async {
+    final calls = <OpenSourceDraft>[];
     await showForm(
       tester,
+      submit: (draft, _) async => calls.add(draft),
       readClipboard: () async =>
-          'http://panel.invalid:8080/get.php?username=demo&password=jeton',
+          'https://panel.invalid:8080/get.php?username=demo&password=jeton',
     );
     expect(focusedKey(), 'tv-source-server');
 
@@ -168,6 +170,7 @@ void main() {
     await tester.pump();
     expect(find.text('http://panel.invalid:8080'), findsOneWidget);
     expect(find.text('demo'), findsOneWidget);
+    expect(calls.single.serverUrl, 'http://panel.invalid:8080');
   });
 
   testWidgets('un second OK sur Fichier ne relance pas le sélecteur', (
@@ -213,12 +216,8 @@ void main() {
           throw StateError('refus du fournisseur'),
     );
     await tester.tap(find.byKey(const ValueKey<String>('tv-source-paste')));
-    await tester.pump();
-    await tester.tap(find.byKey(const ValueKey<String>('tv-source-server')));
-    await tester.pump();
-    for (int i = 0; i < 3; i++) {
-      await press(tester, LogicalKeyboardKey.arrowDown);
-    }
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey<String>('tv-source-error')), findsOneWidget);
     expect(focusedKey(), 'tv-source-submit');
 
     await press(tester, LogicalKeyboardKey.enter);
@@ -294,8 +293,6 @@ void main() {
       ),
     );
     await tester.tap(find.byKey(const ValueKey<String>('tv-source-paste')));
-    await tester.pump();
-    await tester.tap(find.byKey(const ValueKey<String>('tv-source-submit')));
     await tester.pump();
     outside.requestFocus();
     await tester.pump();

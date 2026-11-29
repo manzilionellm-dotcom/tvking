@@ -70,6 +70,28 @@ class EditionTests(unittest.TestCase):
         self.assertNotIn('LEANBACK_LAUNCHER', self.source('mobile'))
         self.assertIn('LEANBACK_LAUNCHER', self.source('tv'))
 
+    def test_only_zuno_registers_single_video_share_receiver(self):
+        component = 'com.example.tv_king.gallery.ReceiveVideoActivity'
+        original = (APP / 'android/app/src/main/AndroidManifest.xml').read_text()
+        self.assertNotIn(component, original)
+        for edition in PACKAGES:
+            raw = self.source(edition)
+            # La préparation peut être relancée sans dupliquer l'activité ni le filtre.
+            root = ET.fromstring(edition_manifest(raw, edition))
+            receivers = [x for x in root.findall('application/activity') if x.get(A + 'name') == component]
+            self.assertEqual(len(receivers), 1)
+            receiver = receivers[0]
+            self.assertEqual(receiver.get(A + 'exported'), 'true')
+            intent, = receiver.findall('intent-filter')
+            self.assertEqual([x.get(A + 'name') for x in intent.findall('action')],
+                             ['android.intent.action.SEND'])
+            self.assertEqual([x.get(A + 'name') for x in intent.findall('category')],
+                             ['android.intent.category.DEFAULT'])
+            self.assertEqual([x.get(A + 'mimeType') for x in intent.findall('data')], ['video/*'])
+            self.assertFalse(any(x.get(A + 'name') in {
+                'android.permission.MANAGE_EXTERNAL_STORAGE', 'android.permission.READ_MEDIA_VIDEO'
+            } for x in root.findall('uses-permission')))
+
     def test_package_collision_is_rejected(self):
         root = self.merged('mobile')
         root.set('package', PACKAGES['tv'])

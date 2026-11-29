@@ -158,6 +158,47 @@ abstract final class OpenSourceInput {
     return _link(raw, playerOnly: false);
   }
 
+  /// Reconnaît seulement un lien de playlist dans le presse-papiers.
+  /// La conversion demandée porte sur le schéma extérieur. Réencoder toute
+  /// l'URI modifierait les paramètres signés de certains fournisseurs.
+  static OpenSourceDraft? clipboardPlaylist(String? raw) {
+    final String text = (raw ?? '').trim();
+    if (text.isEmpty || text.length > 16384 ||
+        RegExp(r'[\s\x00-\x1f\x7f\\]').hasMatch(text)) return null;
+    final int schemeEnd = text.indexOf('://');
+    if (schemeEnd < 0) return null;
+    final String scheme = text.substring(0, schemeEnd).toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return null;
+    final String address = 'http${text.substring(schemeEnd)}';
+    try {
+      final Uri uri = Uri.parse(address);
+      if (uri.host.isEmpty || uri.port < 1 || uri.port > 65535) return null;
+      final String last = uri.pathSegments.lastOrNull?.toLowerCase() ?? '';
+      if (last.endsWith('.m3u') || last.endsWith('.m3u8')) {
+        return OpenSourceDraft.m3u(address);
+      }
+      if (last == 'get.php' || last == 'player_api.php') {
+        final OpenSourceDraft? account = _detectXtream(uri);
+        if (account == null) return null;
+        final String directory = uri.path.substring(0, uri.path.lastIndexOf('/'));
+        return OpenSourceDraft.xtream(
+          serverUrl: '${uri.origin}$directory',
+          username: account.username!,
+          password: account.password!,
+        );
+      }
+      final String? type = uri.queryParameters['type']?.toLowerCase();
+      if (type == 'm3u' || type == 'm3u_plus') {
+        return OpenSourceDraft.m3u(address);
+      }
+    } on FormatException {
+      // Un port ou un échappement invalide n'est pas une proposition.
+    } on ArgumentError {
+      // Le décodage d'un identifiant peut échouer sur un % incomplet.
+    }
+    return null;
+  }
+
   /// Adresse de lecteur. Un get.php sans identifiants est refusé avec
   /// une phrase claire. Une liste .m3u collée ici est quand même acceptée :
   /// on ne bloque pas la personne parce qu'elle a choisi le mauvais onglet.

@@ -2135,6 +2135,7 @@
   "tvNoRecordingsBody": "Твои записи появятся здесь. Во время просмотра канала нажми кнопку REC, чтобы записать.",
   "tvMyRecordings": "Мои записи",
   "tvDeleteQuestion": "Удалить?",
+  "tvDeleteRecordingAppCopy": "Удалить «{name}» из записей приложения? Видео в Movies/ZUNO сохранится.",
   "tvDeleteRecordingConfirm": "Удалить «{name}» навсегда?",
   "@tvDeleteRecordingConfirm": {
     "placeholders": {
@@ -2630,6 +2631,7 @@
   "tvPlayerDisclaimer": "Это приложение — медиаплеер. Оно не продаёт, не предоставляет и не размещает каналы, потоки или M3U-ссылки. Контент предоставляет пользователь, отвечающий за его законность.",
   "tvActivationDisclaimer": "Медиаплеер — не продаёт и не предоставляет каналы или M3U-ссылки. Контент предоставляет пользователь. Условия: app.7themotion.com/terms",
   "tvSourcePasteHelp": "Вставьте ссылку или данные входа. Любой поставщик M3U или Xtream.",
+  "tvClipboardM3uDetected": "В буфере обмена найдена ссылка M3U · подключение по HTTP",
   "tvPasteClipboard": "Вставить",
   "tvPickLocalFile": "Файл",
   "tvLocalFileUnavailable": "Эта приставка не открывает файлы. Вставьте ссылку http.",

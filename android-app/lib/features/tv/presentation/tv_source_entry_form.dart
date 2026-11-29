@@ -33,6 +33,7 @@ import '../core/own_list.dart';
 class TvSourceEntryForm extends StatefulWidget {
   const TvSourceEntryForm({
     this.initialMode = OpenEntryMode.xtream,
+    this.acceptedClipboard,
     this.onAdded,
     this.autofocus = false,
     this.externalBusy = false,
@@ -44,6 +45,7 @@ class TvSourceEntryForm extends StatefulWidget {
   });
 
   final OpenEntryMode initialMode;
+  final OpenSourceDraft? acceptedClipboard;
   final VoidCallback? onAdded;
   final bool autofocus;
 
@@ -84,6 +86,8 @@ class _TvSourceEntryFormState extends State<TvSourceEntryForm> {
   bool _importStarted = false;
   bool _passwordVisible = false;
   bool _picking = false;
+  bool _readingClipboard = false;
+  OpenSourceDraft? _lastPastedM3u;
   String? _error;
 
   bool get _blocked => _busy || widget.externalBusy;
@@ -96,6 +100,16 @@ class _TvSourceEntryFormState extends State<TvSourceEntryForm> {
     _mode = widget.initialMode == OpenEntryMode.xtream
         ? OpenEntryMode.xtream
         : OpenEntryMode.m3u;
+    final OpenSourceDraft? accepted = widget.acceptedClipboard;
+    if (accepted != null) {
+      _fillDraft(accepted);
+      // Le geste « Coller » à l'accueil a déjà autorisé cette connexion.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+          unawaited(_submit(accepted: accepted));
+        }
+      });
+    }
   }
 
   @override
@@ -144,23 +158,32 @@ class _TvSourceEntryFormState extends State<TvSourceEntryForm> {
     });
   }
 
-  Future<void> _submit() async {
+  Future<void> _submit({OpenSourceDraft? accepted}) async {
     // Garde synchrone : deux gestes dans la même frame ne lancent qu'un job.
     if (_blocked) return;
-    final OpenSourceParse parsed = _mode == OpenEntryMode.xtream
-        ? OpenSourceInput.xtream(
-            server: _server.text,
-            username: _username.text,
-            password: _password.text,
-          )
-        : OpenSourceInput.playlistLink(_link.text);
-    if (!parsed.isValid || parsed.draft == null) {
-      setState(() => _error = parsed.error ?? OpenSourceInput.errNeedUrl);
-      return;
+    final OpenSourceDraft draft;
+    if (accepted != null) {
+      draft = accepted;
+      _lastPastedM3u = accepted.kind == OpenSourceKind.m3u ? accepted : null;
+    } else if (_mode == OpenEntryMode.m3u && _lastPastedM3u?.m3uUrl == _link.text) {
+      // Après un échec, un fichier signé avec username/password reste une
+      // liste M3U. L'utilisateur peut toujours corriger le champ et réessayer.
+      draft = _lastPastedM3u!;
+    } else {
+      final OpenSourceParse parsed = _mode == OpenEntryMode.xtream
+          ? OpenSourceInput.xtream(
+              server: _server.text,
+              username: _username.text,
+              password: _password.text,
+            )
+          : OpenSourceInput.playlistLink(_link.text);
+      if (!parsed.isValid || parsed.draft == null) {
+        setState(() => _error = parsed.error ?? OpenSourceInput.errNeedUrl);
+        return;
+      }
+      draft = parsed.draft!;
     }
-    // Capturer la saisie et la traduction avant toute attente. Le formulaire
-    // peut disparaître dès le premier lot de chaînes, l'import doit finir.
-    final OpenSourceDraft draft = parsed.draft!;
+    // Le formulaire peut disparaître dès le premier lot de chaînes.
     final String name = context.l10n.tvMyListHint;
     final submit = widget.submitForTesting;
     setState(() {
@@ -243,36 +266,51 @@ class _TvSourceEntryFormState extends State<TvSourceEntryForm> {
   }
 
   Future<void> _paste() async {
-    if (_blocked) return;
-    final Future<String?> Function()? read = widget.readClipboardForTesting;
-    final String text = (read != null
-            ? (await read())
-            : (await Clipboard.getData(Clipboard.kTextPlain))?.text)
-        ?.trim() ??
-        '';
-    if (!mounted) return;
-    if (text.isEmpty) {
-      setState(() => _error = OpenSourceInput.errNeedUrl);
-      return;
-    }
-    final OpenSourceParse parsed = OpenSourceInput.playlistLink(text);
-    if (!parsed.isValid || parsed.draft == null) {
-      setState(() => _error = parsed.error ?? OpenSourceInput.errNeedUrl);
-      return;
-    }
-    final OpenSourceDraft draft = parsed.draft!;
-    setState(() {
-      _error = null;
-      if (draft.kind == OpenSourceKind.xtream) {
-        _mode = OpenEntryMode.xtream;
-        _server.text = draft.serverUrl ?? '';
-        _username.text = draft.username ?? '';
-        _password.text = draft.password ?? '';
-      } else {
-        _mode = OpenEntryMode.m3u;
-        _link.text = draft.m3uUrl ?? '';
+    if (_blocked || _readingClipboard) return;
+    _readingClipboard = true;
+    try {
+      final read = widget.readClipboardForTesting;
+      final String text = (read == null
+              ? (await Clipboard.getData(Clipboard.kTextPlain))?.text
+              : await read())?.trim() ?? '';
+      if (!mounted || _blocked || ModalRoute.of(context)?.isCurrent != true) return;
+      final OpenSourceDraft? playlist = OpenSourceInput.clipboardPlaylist(text);
+      if (playlist != null) {
+        setState(() => _fillDraft(playlist));
+        await _submit(accepted: playlist);
+        return;
       }
-    });
+      // Les liens opaques restent saisissables manuellement. Ils ne doivent
+      // jamais envoyer le contenu arbitraire du presse-papiers sur le réseau.
+      final OpenSourceParse parsed = OpenSourceInput.playlistLink(text);
+      if (!parsed.isValid || parsed.draft == null) {
+        setState(() => _error = parsed.error ?? OpenSourceInput.errNeedUrl);
+        return;
+      }
+      setState(() => _fillDraft(parsed.draft!));
+    } on PlatformException {
+      if (mounted) setState(() => _error = OpenSourceInput.errNeedUrl);
+    } on MissingPluginException {
+      if (mounted) setState(() => _error = OpenSourceInput.errNeedUrl);
+    } on FormatException {
+      if (mounted) setState(() => _error = OpenSourceInput.errNeedUrl);
+    } finally {
+      _readingClipboard = false;
+    }
+  }
+
+  void _fillDraft(OpenSourceDraft draft) {
+    _error = null;
+    if (draft.kind == OpenSourceKind.xtream) {
+      _mode = OpenEntryMode.xtream;
+      _server.text = draft.serverUrl!;
+      _username.text = draft.username!;
+      _password.text = draft.password!;
+      _passwordVisible = false;
+    } else {
+      _mode = OpenEntryMode.m3u;
+      _link.text = draft.m3uUrl!;
+    }
   }
 
   Future<void> _pickFile() async {

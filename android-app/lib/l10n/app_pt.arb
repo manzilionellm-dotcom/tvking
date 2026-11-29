@@ -2135,6 +2135,7 @@
   "tvNoRecordingsBody": "As tuas gravações aparecerão aqui. Durante a reprodução de um canal, pressiona o botão REC para gravar.",
   "tvMyRecordings": "Minhas gravações",
   "tvDeleteQuestion": "Excluir?",
+  "tvDeleteRecordingAppCopy": "Remover «{name}» das gravações da aplicação? O vídeo ficará em Movies/ZUNO.",
   "tvDeleteRecordingConfirm": "Excluir definitivamente « {name} »?",
   "@tvDeleteRecordingConfirm": {
     "placeholders": {
@@ -2630,6 +2631,7 @@
   "tvPlayerDisclaimer": "Esta aplicação é um LEITOR multimédia. Não vende, fornece nem aloja canais, transmissões ou ligações M3U. O utilizador fornece o conteúdo e é responsável pela sua legalidade.",
   "tvActivationDisclaimer": "Leitor multimédia — não vende nem fornece canais ou ligações M3U. O utilizador fornece o conteúdo. Condições: app.7themotion.com/terms",
   "tvSourcePasteHelp": "Cola a ligação ou as credenciais. Qualquer fornecedor M3U ou Xtream.",
+  "tvClipboardM3uDetected": "Link M3U encontrado na área de transferência · ligação via HTTP",
   "tvPasteClipboard": "Colar",
   "tvPickLocalFile": "Ficheiro",
   "tvLocalFileUnavailable": "Este aparelho não abre ficheiros. Cola uma ligação http.",

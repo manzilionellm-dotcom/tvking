@@ -705,6 +705,7 @@
   "tvNoRecordingsBody": "Dina inspelningar visas här. Tryck på REC medan du tittar på en kanal för att spela in.",
   "tvMyRecordings": "Mina inspelningar",
   "tvDeleteQuestion": "Ta bort?",
+  "tvDeleteRecordingAppCopy": "Ta bort ”{name}” från appens inspelningar? Videon i Movies/ZUNO finns kvar.",
   "tvDeleteRecordingConfirm": "Ta bort ”{name}” permanent?",
   "@tvDeleteRecordingConfirm": {
     "placeholders": {
@@ -1200,6 +1201,7 @@
   "tvPlayerDisclaimer": "Den här appen är en mediaspelare. Den säljer, tillhandahåller eller lagrar inga kanaler, strömmar eller M3U-länkar. Innehållet kommer från användaren, som ansvarar för att det är lagligt.",
   "tvActivationDisclaimer": "Mediaspelare — säljer eller tillhandahåller inga kanaler eller M3U-länkar. Användaren tillhandahåller innehållet. Villkor: app.7themotion.com/terms",
   "tvSourcePasteHelp": "Klistra in din länk eller dina inloggningsuppgifter. Alla M3U- och Xtream-leverantörer.",
+  "tvClipboardM3uDetected": "En M3U-länk hittades i urklipp · anslut via HTTP",
   "tvPasteClipboard": "Klistra in",
   "tvPickLocalFile": "Fil",
   "tvLocalFileUnavailable": "Den här boxen kan inte öppna filer. Klistra in en http-länk.",
