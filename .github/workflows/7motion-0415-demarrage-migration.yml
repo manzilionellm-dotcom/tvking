@@ -1,0 +1,70 @@
+name: 7 MOTION LAB · Android 15 · accueil après migration 0.4.14 vers 0.4.15
+on:
+  push:
+    branches: [qa/7motion-0415-demarrage-migration-46257501294]
+    paths: [.github/workflows/7motion-0415-demarrage-migration.yml, android-app/ci/mobile/verification/lab/upgrade-0415-startup.py]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: 7motion-0415-demarrage-migration-46257501294
+  cancel-in-progress: false
+jobs:
+  migration:
+    name: Android 15 · mise à jour .14 → .15 · 30 départs et 30 reprises · ANR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 165
+    env:
+      SEVEN_API: '35'
+      LAB_PACKAGE: com.manzilionellm.tvking.lab
+      PYTHONUNBUFFERED: '1'
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier les deux APK exacts et leur certificat commun
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        mkdir -p results "$RUNNER_TEMP/exact"
+        python3 - <<'PYCODE'
+        import json,os,runpy
+        from pathlib import Path
+        reader=runpy.run_path("android-app/ci/mobile/verification/lab/paired-inputs.py")
+        dest=Path(os.environ["RUNNER_TEMP"])/"exact"
+        sha="66f6250c735e6aa87d12e1c82dbb7304f68291cd"
+        art=reader["gh"]("actions/artifacts/15309489980")
+        if (art["workflow_run"]["id"] != 46257501294 or art["workflow_run"]["head_sha"] != sha or
+                art["name"] != "7motion-mobile-0415-first-frame-pair" or art["expired"] or
+                art["digest"] != "sha256:caa7f32c4a9c7aae752e1089e2ea2221076663ec56aa2fb1b1ea18f6b3bf8eb3"):
+            raise ValueError("Archive signée de la paire non reconnue")
+        cert="6d6adadda3a62935128a2267aae95b208b3623c8f18f55519ed7e7e54c5f946e"
+        ids={}
+        for edition,member,digest,code,version in (
+            ("before","baseline.apk","0b0fa41b04a89f362324b0a41313ed864fbde3262d5b6c607080b0ca41ca0b21",1795900020,"0.4.14-lab"),
+            ("after","candidate.apk","4d0d410f7134617ed8874809faedef0ea07215a1488851ec7c38528c4dc29cb3",1795900021,"0.4.15-lab")):
+            info=dict(sha256=digest,certificate_sha256=cert,versionCode=code,versionName=version,
+                      source=dict(run_id=46257501294,artifact_id=15309489980,member=member))
+            ids[edition]=reader["get"](edition,info,dest)
+        Path("results/pair-identities.json").write_text(json.dumps(ids,indent=2)+"\n")
+        PYCODE
+    - name: Mettre à jour la .14 puis mesurer 30 départs à froid et 30 reprises de la .15
+      run: |
+        set -euo pipefail
+        lab=android-app/ci/mobile/verification/lab
+        cp -n android-app/ci/mobile/lab/*.* "$lab/"
+        cp "$lab/upgrade-0415-startup.py" "$lab/anr-startup.py"
+        bash "$lab/device.sh" "$RUNNER_TEMP/exact/before.apk" "$RUNNER_TEMP/exact/after.apk" android-anr
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0415-migration-demarrage-api35
+        path: results/
+        if-no-files-found: error
+        retention-days: 21
