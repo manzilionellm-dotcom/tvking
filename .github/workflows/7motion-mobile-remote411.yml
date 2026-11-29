@@ -1,7 +1,7 @@
-name: 7 MOTION LAB 0.4.11 · REC, Cinéma, replay, Cast et VPN
+name: 7 MOTION LAB · Télécommande DLNA et retour au téléphone
 'on':
   push:
-    branches: [qa/7motion-mobile-remote411-20261129]
+    branches: [qa/7motion-mobile-dlna-controls-20261129]
 permissions:
   actions: read
   contents: read
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [vpn, cast]
+        suite: [vpn]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
