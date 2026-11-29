@@ -66,3 +66,54 @@ jobs:
           path: results/
           if-no-files-found: error
           retention-days: 21
+  favorite:
+    if: contains(github.event.head_commit.message, '[mesurer-paire]')
+    name: Android 9 · deux listes, favori homonyme et remplacement HTTP 503
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 5385264c5c2cbcf78e80d18a9214b86b8ed1785c
+          path: two-source-bench
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Contrôler l’identité de l’APK et exercer les deux sources sur le candidat
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LAB_PACKAGE: com.manzilionellm.tvking.lab
+          SEVEN_API: '28'
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          python3 android-app/ci/mobile/verification/lab/paired-inputs.py "$RUNNER_TEMP/exact" results
+          source=two-source-bench/android-app/ci/mobile
+          cp -n "$source/lab/"*.* "$source/verification/lab/"
+          apk="$RUNNER_TEMP/exact/after.apk"
+          bash "$source/verification/lab/device.sh" "$apk" "$apk" sources
+          python3 - <<'PYTHON'
+          import json
+          from pathlib import Path
+          root=Path('results')
+          proof=json.loads((root/'lab/two-sources.json').read_text())
+          target=json.loads((root/'pair-identities.json').read_text())['after']['sha256']
+          assert proof['sha256']==target
+          stages={r['stage'] for r in proof['steps']}
+          assert {'favorite-after-reorder','retained-after-503','favorite-selected-after-restart','complete'}<=stages
+          assert ['refused','B-list',503] in proof['requests']
+          assert ['refused','B/HD.ts',200] in proof['requests']
+          PYTHON
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-sources-favori-final-api28
+          path: results/
+          if-no-files-found: error
+          retention-days: 21
