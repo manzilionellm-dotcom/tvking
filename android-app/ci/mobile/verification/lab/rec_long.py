@@ -155,6 +155,6 @@ def run(env):
                     if rc==0 and length==expected_bytes and digest==expected:break
                 except (ValueError,OSError,subprocess.SubprocessError):pass
                 time.sleep(.65)
-            adb('shell','am','start','-a','android.intent.action.VIEW','-d',uri,'-t','video/mp4','-f','1')
-            optical=env['optical']('A',now(),27)
+            from gallery_reopen_qa import public_view
+            optical=public_view(row, env['out'])
             emit('device-reboot-play',row=row,requested_s=requested,sha256=digest,matched=digest==expected,read_checks=attempts,viewer_advancing=optical)
