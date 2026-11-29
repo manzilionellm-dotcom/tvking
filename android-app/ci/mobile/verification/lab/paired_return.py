@@ -6,7 +6,6 @@ import re
 import subprocess
 import time
 from pathlib import Path
-from PIL import Image,ImageOps
 
 def fixture_entry():
     from labui import PACKAGE,open_fixture_group,tree,adb,label,clear_playback_intros
@@ -36,6 +35,7 @@ def fixture_entry():
     click(node);clear_playback_intros(3)
     return 'LAB00004A'
 def read_title(path):
+    from PIL import Image,ImageOps
     if not path.exists():return {'label':None,'recognitions':[]}
     with Image.open(path) as src:
         im=src.convert('L')

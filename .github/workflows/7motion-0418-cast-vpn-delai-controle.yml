@@ -1,4 +1,4 @@
-name: 7 MOTION QA .18 · même A4 et B5 avec puis sans VPN, délais de Stop identiques
+name: 7 MOTION QA .18 · A4 et B5 sur le même catalogue avec puis sans VPN, délais de Stop identiques
 'on':
   push:
     branches:
