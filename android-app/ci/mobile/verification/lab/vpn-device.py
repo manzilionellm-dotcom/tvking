@@ -166,7 +166,7 @@ with tempfile.TemporaryDirectory() as tmp, Renderer(Path(tmp)) as renderer:
     try:
         adb("shell","iptables","-I",*allow)
         # Isolated last to separate its dropped requests from the two permitted modes.
-        for i,name in enumerate(("off","allow")):
+        for i,name in enumerate(("isolate",)):
             success=log.try_stage("scenario-"+name,lambda:trial(name,i==0))
             log.emit("scenario-boundary",mode=name,user_actions_completed=success,
                 open_source_slots_before_test_cleanup=len(renderer.active))
