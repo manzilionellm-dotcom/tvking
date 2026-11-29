@@ -44,7 +44,11 @@ if [[ "$suite" != startup-fast && "$suite" != inspection ]]; then
   export PULSE_SINK=seven_lab QEMU_AUDIO_DRV=pa
   audio=()
 fi
-"$ANDROID_HOME/emulator/emulator" -avd sevenlab -no-window "${audio[@]}" -no-boot-anim -no-snapshot -no-metrics -gpu swangle -feature -Vulkan -feature -GLDMA -feature -GLDMA2 -feature -GLDirectMem -memory 2048 -cores 4 -partition-size 3072 >"$RUNNER_TEMP/emulator7.log" 2>&1 &
+graphics=(-gpu swiftshader -memory 3072)
+if [[ "${SEVEN_API:-35}" == 25 ]]; then
+  graphics=(-gpu swangle -feature -Vulkan -feature -GLDMA -feature -GLDMA2 -feature -GLDirectMem -memory 2048)
+fi
+"$ANDROID_HOME/emulator/emulator" -avd sevenlab -no-window "${audio[@]}" -no-boot-anim -no-snapshot -no-metrics "${graphics[@]}" -cores 4 -partition-size 3072 >"$RUNNER_TEMP/emulator7.log" 2>&1 &
 trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
 timeout 150 adb wait-for-device
 for ((i=0; i<100; i++)); do [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] && break; sleep 3; done
@@ -117,6 +121,13 @@ if [[ "$suite" == startup-* ]]; then
   else
     python3 "$lab/startup-stable.py" "$mode" "$base" "$candidate" "$out"
   fi
+elif [[ "$suite" == pair-upgrade-ab && "${SEVEN_LAB_PAIR:-0}" == 1 ]]; then
+  [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
+  adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r' > "$out/boot-id.txt"
+  cc -Os -static "$lab/seed_upgrade.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/seven-lab-compat"
+  adb push "$RUNNER_TEMP/seven-lab-compat" /data/local/tmp/seven-lab-compat
+  adb shell chmod 0755 /data/local/tmp/seven-lab-compat
+  /usr/bin/python3 "$lab/paired-upgrade.py" "$base" "$candidate" "$out"
 elif [[ "$suite" == pair-* ]]; then
   kind=${suite#pair-}
   sequence=${kind##*-}
@@ -149,6 +160,12 @@ elif [[ "$suite" == pair-* ]]; then
     apk="$candidate"
     if [[ "$edition" == after && "${SEVEN_WAIT_FOR_FINAL:-0}" == 1 ]]; then
       [[ "$suite" == pair-soak-ab && "${SEVEN_LAB_PAIR:-0}" == 1 ]]
+      python3 - "$out/before/media-trials.jsonl" <<'PYTHON'
+import json,sys
+with open(sys.argv[1]) as evidence:
+    valid=any(r.get('task')=='soak-summary' and r.get('duration_s',0)>=5400 for r in map(json.loads,evidence))
+if not valid:sys.exit('No complete baseline soak; ending before waiting for approval.')
+PYTHON
       python3 "$lab/paired-inputs.py" "$(dirname "$candidate")" "$out" wait-approved
     fi
     if [[ "$edition" == public ]]; then

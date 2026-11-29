@@ -46,15 +46,16 @@ def summarise_zap(rows):
 def main():
     suite,root=sys.argv[1],Path(sys.argv[2]); report={}; healthy=True
     inputs=json.loads((root/'pair-identities.json').read_text())
+    home=any(k in suite for k in ('-home-','-upgrade-'))
     fixture_reference=None
     boot=(root/'boot-id.txt').read_text().strip()
     for edition in ('before','after'):
         dest=root/edition; identity=inputs[edition]
         if not boot or (dest/'boot-id.txt').read_text().strip()!=boot:
             raise ValueError('AVD boot changed between editions')
-        name='startup-trials.jsonl' if '-home-' in suite else 'media-trials.jsonl'
+        name='startup-trials.jsonl' if home else 'media-trials.jsonl'
         rows=[json.loads(line) for line in (dest/name).read_text().splitlines()]
-        if '-home-' in suite:
+        if home:
             if not rows or any(r.get('sha256')!=identity['sha256'] for r in rows):raise ValueError('home APK hash mismatch')
             groups={}
             for mode in ('cold','warm'):
@@ -90,6 +91,10 @@ def main():
                 e=groups['end'] or {}
                 ok=bool(e.get('duration_s',0)>=5400 and e.get('independent_frames',0)>0 and
                         not groups['freezes'] and e.get('longest_capture_outage_s',100)<6 and set(groups['recovered_cuts_s'])=={5,15,60})
+        if '-upgrade-' in suite:
+            persistence=json.loads((dest/'persisted-fixture.json').read_text())
+            groups['persisted_fixture']=persistence
+            ok=ok and persistence.get('all_verified') is True
         report[edition]=dict(sha256=identity['sha256'],pass_target=ok,measurements=groups)
         if edition=='after' and not ok:healthy=False
     (root/'paired-summary.json').write_text(json.dumps(report,indent=2)+'\n')

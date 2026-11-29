@@ -16,6 +16,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {api: 25, suite: pair-home-ab, resolution: 360p}
+          - {api: 25, suite: pair-upgrade-ab, resolution: 360p}
+          - {api: 35, suite: pair-upgrade-ab, resolution: 360p}
           - {api: 25, suite: pair-zap-portrait-ab, resolution: 360p}
           - {api: 25, suite: pair-zap-landscape-ba, resolution: 360p}
           - {api: 25, suite: pair-zap-landscape-ab, resolution: 1080p}
@@ -34,6 +37,7 @@ jobs:
       - name: Relire les deux APK et vérifier leur signature et leur manifeste
         env:
           GH_TOKEN: ${{ github.token }}
+          SUITE: ${{ matrix.suite }}
         run: |
           python3 android-app/ci/mobile/verification/lab/paired-inputs.py "$RUNNER_TEMP/exact" results
       - name: Mesurer les deux versions sur la même instance Android
@@ -43,7 +47,7 @@ jobs:
           SUITE: ${{ matrix.suite }}
           LAB_PACKAGE: com.manzilionellm.tvking.lab
           SEVEN_LAB_PAIR: '1'
-          SEVEN_SEED_VIDEO: '1'
+          SEVEN_SEED_VIDEO: ${{ (contains(matrix.suite, 'zap') || contains(matrix.suite, 'soak')) && '1' || '0' }}
         run: |
           set -euo pipefail
           lab=android-app/ci/mobile/verification/lab

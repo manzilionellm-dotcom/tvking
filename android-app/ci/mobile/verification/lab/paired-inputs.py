@@ -40,16 +40,16 @@ def get(edition, info, dest):
         artifact = gh('actions/artifacts/'+str(int(where['artifact_id'])))
         if artifact['workflow_run']['id'] != int(where['run_id']) or artifact.get('expired'):
             raise ValueError('artifact belongs to a different build or is expired')
-        archive = dest/(edition+'.zip')
-        with archive.open('wb') as output:
-            subprocess.run([*GH,'repos/'+REPO+'/actions/artifacts/'+str(artifact['id'])+'/zip'],
-                           stdout=output, timeout=300, check=True)
+        archive = dest/('build-'+str(artifact['id'])+'.zip')
+        if not archive.exists():
+            with archive.open('wb') as output:
+                subprocess.run([*GH,'repos/'+REPO+'/actions/artifacts/'+str(artifact['id'])+'/zip'],
+                               stdout=output, timeout=300, check=True)
         if artifact['digest'] != 'sha256:'+digest(archive):
             raise ValueError('GitHub artifact digest mismatch')
         with zipfile.ZipFile(archive) as bundle, bundle.open(where['member']) as handle, path.open('wb') as out:
             import shutil
             shutil.copyfileobj(handle,out,1024*1024)
-        archive.unlink()
     value=digest(path)
     if value!=info['sha256']:
         raise ValueError(edition+' exact source APK digest mismatch')
@@ -122,7 +122,12 @@ def main():
     elif mode=='full':
         plan=json.loads((ROOT/'paired-run.json').read_text())
         require_smoke(plan)
-        record={k:get(k,plan[k],dest) for k in ('before','after')}
+        baseline='upgrade_before' if os.environ.get('SUITE')=='pair-upgrade-ab' else 'before'
+        record={'before':get('before',plan[baseline],dest),'after':get('after',plan['after'],dest)}
+        if baseline=='upgrade_before' and (record['before']['certificate_sha256']!=record['after']['certificate_sha256']
+                or int(record['before']['versionCode'])>=int(record['after']['versionCode'])):
+            raise ValueError('the upgrade requires an older binary signed with the same certificate')
+        for archive in dest.glob('build-*.zip'):archive.unlink()
     else:raise ValueError('Unknown intake mode')
     if record['before']['sha256']==record['after']['sha256']:raise ValueError('both digests are equal')
     (results/'pair-identities.json').write_text(json.dumps(record,indent=2)+'\n')

@@ -7,6 +7,24 @@ permissions:
   actions: read
   contents: read
 jobs:
+  stop_incomplete_avd:
+    if: contains(github.event.head_commit.message, '[remplacer-avd]')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Libérer le banc antérieur arrivé au point de passage sans durée mesurée
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          old=46233869594
+          meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$old")
+          [[ "$(jq -r .head_sha <<< "$meta")" == fabbb104449f2c5e885143999c1655006ca97395 ]]
+          [[ "$(jq -r .head_branch <<< "$meta")" == qa/7motion-regression-paire-20261129 ]]
+          if [[ "$(jq -r .status <<< "$meta")" == in_progress ]]; then
+            gh run cancel "$old" --repo "$GITHUB_REPOSITORY"
+          fi
   soak:
     if: contains(github.event.head_commit.message, '[endurance-témoin]')
     runs-on: ubuntu-24.04
@@ -28,7 +46,7 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
-      - name: Vérifier le certificat DER et démarrer le témoin connu
+      - name: Démarrer le témoin sur la configuration Android 15 mesurée
         run: |
           set -euo pipefail
           lab=android-app/ci/mobile/verification/lab
