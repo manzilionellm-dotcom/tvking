@@ -2,7 +2,7 @@ import collections,hashlib,io,json,math,pathlib,re,subprocess,sys,threading,time
 from PIL import Image
 from decoder_gap import decoded,clocks,native_events,surfaces,safe
 from frame_motion import forward
-from native_surface_control import android_state,run_native
+from native_surface_control import android_state,run_native,layer_probe,route_labels
 from labui import adb,PACKAGE
 from media_fixture import BASE,witness
 now=time.monotonic
@@ -65,6 +65,7 @@ def case(mode,open_player,frame,fixture,sound,emit,out):
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):counts['missing']+=1
     time.sleep(.09)
    emit('api25-phase',mode=mode,phase=phase,started_s=begin,finished_s=now(),samples=n,counts=counts,first=first,first_consecutive_advance=moving,mostly_black_samples=black,frequent_composed_hashes=most.most_common(3),tones=sound.since(begin))
+  emit('route-before-swipe',mode=mode,labels=safe(route_labels,[]))
   observe('pre',5)
   c=safe(clocks,{});network=len(fixture.events);post_t=now();coords=[240,547,240,201]
   adb('shell','input','touchscreen','swipe',*map(str,coords),'170',timeout=12);release=now()
@@ -72,11 +73,16 @@ def case(mode,open_player,frame,fixture,sound,emit,out):
   def mid_sample():
    time.sleep(8)
    emit('app-surface-during-playback',mode=mode,host_time=now(),state=android_state(PACKAGE))
+   try:layer_probe(PACKAGE,'app-before-tap',out,emit)
+   except Exception as err:emit('layer-probe-error',phase='app-before-tap',detail=str(err)[:300])
   mid=threading.Thread(target=mid_sample,daemon=True);mid.start()
   observe('post-swipe',75)
   mid.join(40)
   second=now();g1=guest_image(out/(mode+'-pre-neutral-android.png'))
-  adb('shell','input','tap','108','281');observe('neutral-tap',10);g2=guest_image(out/(mode+'-post-neutral-android.png'))
+  adb('shell','input','tap','240','360');emit('route-after-centre',labels=safe(route_labels,[]))
+  try:layer_probe(PACKAGE,'app-after-centre',out,emit)
+  except Exception as err:emit('layer-probe-error',phase='app-after-centre',detail=str(err)[:300])
+  observe('neutral-tap',10);g2=guest_image(out/(mode+'-post-neutral-android.png'))
   adb('shell','settings','put','system','user_rotation','1')
   adb('emu','sensor','set','acceleration','9.78:0:0.81');observe('rotation',10)
   max_end=now()
@@ -92,6 +98,9 @@ def run(open_player,frame,fixture,sound,emit):
   try:case(mode,open_player,frame,fixture,sound,emit,out);success+=1
   except Exception as ex:
    emit('api25-case-failure',mode=mode,error=type(ex).__name__,detail=str(ex)[:145])
+ try:
+  adb('shell','input','keyevent','4');time.sleep(1);emit('route-after-back',labels=safe(route_labels,[]))
+ except Exception as ex:emit('route-back-error',error=type(ex).__name__)
  try:run_native(fixture,frame,emit,out)
  except Exception as ex:emit('platform-control-failure',error=type(ex).__name__,detail=str(ex)[:200])
  if not success:raise RuntimeError('no source completed the diagnostic')

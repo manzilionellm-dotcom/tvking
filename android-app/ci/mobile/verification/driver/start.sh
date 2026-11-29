@@ -7,7 +7,7 @@ mkdir -p "$work/classes" "$work/dex"
 sdkmanager 'platforms;android-35' 'build-tools;35.0.0' >/dev/null
 tools="$ANDROID_HOME/build-tools/35.0.0"
 api="$ANDROID_HOME/platforms/android-35/android.jar"
-javac --release 8 -classpath "$api" -d "$work/classes" "$driver/UiSnapshot.java" "$driver/SurfaceControlActivity.java"
+javac --release 8 -classpath "$api" -d "$work/classes" "$driver/UiSnapshot.java" "$driver/SurfaceControlActivity.java" "$driver/LayerCapture.java"
 "$tools/d8" --min-api 24 --lib "$api" --output "$work/dex" "$work/classes/seven/motion/audit/"*.class
 "$tools/aapt2" link -I "$api" --manifest "$driver/AndroidManifest.xml" -o "$work/driver-raw.apk"
 (cd "$work/dex" && zip -q "$work/driver-raw.apk" classes.dex)

@@ -86,6 +86,8 @@ def run_native(fixture, frame, emit, out):
             else:last=None
             time.sleep(.35)
         # PixelCopy lit directement la surface de cette seule activité de référence.
+        try:layer_probe(DRIVER,'reference-'+channel,out,emit)
+        except Exception as err:emit('layer-probe-error',phase='reference-'+channel,detail=str(err)[:300])
         paths=adb('shell','ls','/data/data/'+DRIVER+'/files').splitlines(); pixels=[]
         for name in sorted(paths,key=lambda n:int(n.split('-')[-1].split('.')[0]) if re.fullmatch(r'ref-[AB]-\d+\.png',n) else -1):
             if not re.fullmatch('ref-'+channel+r'-\d+\.png',name):continue
@@ -95,3 +97,46 @@ def run_native(fixture, frame, emit, out):
         output=safe(lambda:adb('logcat','-d','-s','SevenNativeRef:I','*:S',timeout=10),'')
         response=[{'source':e['source'],'kind':e.get('resource'),'status':e['status']} for e in fixture.events[first_request:] if not e['independent'] and e['source']==channel]
         emit('platform-control',channel=channel,composed_pair=moving,samples=samples,matched_displays=dual,pixel_copy=pixels,server=response[:24],media_events=output.splitlines()[-40:],state=android_state(DRIVER))
+
+
+def route_labels():
+    from labui import tree
+    nodes=tree().iter('node');rows=[]
+    # Seulement la chaîne synthétique et les commandes publiques du lecteur.
+    allowed=re.compile(r'LAB(?:GROUP)?\d{3,5}[AB]?|(?:play|pause|rec|stop|tracks?|audio|fit|subtitles?|screen|cast|send to a tv|back|home|favorites|search|support|add|loading|retry|watch|live|video|tv)\b',re.I)
+    for node in nodes:
+        if node.get('package')!=PACKAGE:continue
+        labels=[s.strip() for k in ('text','content-desc') for s in (node.get(k) or '').splitlines() if allowed.match(s.strip()) and len(s.strip())<100 and '://' not in s]
+        if labels:rows.append({'labels':labels,'bounds':node.get('bounds'),'clickable':node.get('clickable')})
+    return rows
+
+
+def layer_probe(package,phase,out,emit):
+    if package not in (PACKAGE,DRIVER):raise ValueError('non-laboratory package')
+    state=android_state(package)
+    if not state['foreground'] or package not in state['foreground'][0]:
+        emit('layer-capture-skipped',phase=phase,reason='test activity is not foreground');return
+    layers=[]
+    for row in state['layers']:
+        entries=' '.join(row['state']);z=re.search(r'\bz=\s*(\d+)',entries);buffer=re.search(r'activeBuffer=\[\s*(\d+)x\s*(\d+)',entries)
+        if z and buffer and int(buffer[1])>0 and int(buffer[2])>0:layers.append((int(z[1]),int(buffer[1]),int(buffer[2])))
+    layers.sort()
+    videos=[z for z,w,h in layers if (w,h)==(640,360)]
+    emit('layer-geometry',phase=phase,active=layers,route=safe(route_labels,[]) if package==PACKAGE else [],foreground=state['foreground'])
+    if len(videos)!=1:return
+    video=videos[0];window=layers[-1][0];cover=next((z for z,w,h in layers if video<z<window),window)
+    path=adb('shell','pm','path',DRIVER).strip().removeprefix('package:')
+    guest='/data/local/tmp/seven-motion-synthetic-layers';target=Path(out)/('layers-'+phase);target.mkdir(exist_ok=True)
+    adb('shell','rm','-rf',guest)
+    cmd=['adb','shell','CLASSPATH='+path,'app_process','/system/bin','seven.motion.audit.LayerCapture',str(video),str(cover),str(window)]
+    proc=subprocess.run(cmd,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=40)
+    if proc.returncode:
+        emit('layer-capture-error',phase=phase,reason=(proc.stderr+' '+proc.stdout)[-1000:]);return
+    measured={}
+    for name in ('video','cover','through-cover','window','through-window'):
+        marks=[]
+        for n in range(3):
+            f=name+'-'+str(n)+'.png';dest=target/f;adb('pull',guest+'/'+f,str(dest));
+            with Image.open(dest) as im:marks.append(calibrated_pixels(im))
+        measured[name]=marks
+    emit('layer-frames',phase=phase,z={'video':video,'cover':cover,'window':window},readings=measured)
