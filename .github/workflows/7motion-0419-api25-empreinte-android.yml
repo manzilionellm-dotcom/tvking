@@ -1,0 +1,126 @@
+name: 7 MOTION LAB .19 · contrôle du son et de l’image sur Android 7.1.1
+'on':
+  push:
+    branches:
+    - qa/7motion-0419-api25-empreinte-android
+permissions:
+  contents: read
+  actions: read
+env:
+  QA_APK_SHA: 0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c
+  QA_CERT_SHA: 4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b
+  QA_RECIPE_SHA: 5ed1d29eefd2503a727cc37dd5d223efcb98854a
+  QA_ARTIFACT: '15316074174'
+  QA_BUILD_RUN: '46277144510'
+jobs:
+  direct:
+    name: API 25 · 360p · A vers B et son
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 96c43ec1d2f99c09953d2fc61f7e2ed39918fd08
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Authentifier l’APK officiel, son certificat et le manifeste
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: 'set -euo pipefail
+
+        mkdir -p results "$RUNNER_TEMP/pair"
+
+        gh run download 46277144510 --repo "$GITHUB_REPOSITORY" -n 7motion-mobile-0419-apk-signe -D "$RUNNER_TEMP/pair"
+
+        expected=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46277144510" --jq .head_sha)
+
+        test "$expected" = ''5ed1d29eefd2503a727cc37dd5d223efcb98854a''
+
+        signed="$RUNNER_TEMP/pair"
+
+        (cd "$signed" && sha256sum --check SHA256SUMS && grep -Fx ''recipe=5ed1d29eefd2503a727cc37dd5d223efcb98854a'' candidate-source.txt)
+
+        echo ''0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c  ''"$signed/candidate.apk" | sha256sum --check
+
+        echo ''4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b  ''"$signed/candidate-cert.der" | sha256sum --check
+
+        bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$bt/apksigner" verify --verbose --print-certs "$signed/candidate.apk" > results/signature.txt
+
+        grep -F ''4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b'' results/signature.txt
+
+        "$bt/aapt" dump badging "$signed/candidate.apk" > results/badging.txt
+
+        grep -F "package: name=''com.manzilionellm.tvking.lab'' versionCode=''1795900025'' versionName=''0.4.19-lab''" results/badging.txt
+
+        cp "$signed/SHA256SUMS" "$signed/candidate-source.txt" results/
+
+        '
+    - name: Préparer la vérification du fichier au sein d’Android
+      run: "set -euo pipefail\nmkdir -p \"$RUNNER_TEMP/hash-dex/classes\"\ncd \"$RUNNER_TEMP/hash-dex\"\ncat > SevenInstalledApk.java <<'JAVA'\n\
+        import java.io.FileInputStream;\nimport java.security.MessageDigest;\npublic final class SevenInstalledApk {\n    public static void main(String[]\
+        \ args) throws Exception {\n        MessageDigest digest = MessageDigest.getInstance(\"SHA-256\");\n        byte[] buf = new byte[65536];\n\
+        \        long size = 0;\n        try (FileInputStream stream = new FileInputStream(args[0])) {\n            int n;\n            while\
+        \ ((n = stream.read(buf)) != -1) {\n                digest.update(buf, 0, n);\n                size += n;\n            }\n        }\n\
+        \        StringBuilder out = new StringBuilder();\n        for (byte b : digest.digest()) out.append(String.format(\"%02x\", b & 255));\n\
+        \        System.out.println(\"bytes=\" + size);\n        System.out.println(\"sha256=\" + out);\n    }\n}\nJAVA\njavac --release 8 -d\
+        \ classes SevenInstalledApk.java\nd8=$(find \"$ANDROID_HOME/build-tools\" -mindepth 2 -maxdepth 2 -name d8 | sort -V | tail -1)\n\"$d8\"\
+        \ --min-api 24 --output . classes/SevenInstalledApk.class\ntest -s classes.dex"
+    - name: Ouvrir le Direct A et changer une fois vers B
+      env:
+        SEVEN_API: '25'
+        SEVEN_SOURCE_RESOLUTION: 360p
+        SEVEN_ZAP_ORIENTATION: portrait
+        SEVEN_SEED_VIDEO: '1'
+        SEVEN_LAB_PAIR: '1'
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        PYTHONUNBUFFERED: '1'
+      run: "set -euo pipefail\nroot=android-app/ci/mobile/verification/lab\ncp -n android-app/ci/mobile/lab/*.* \"$root/\"\napk=\"$RUNNER_TEMP/pair/candidate.apk\"\
+        \n# Android 7 may take more than 180s for the first install of a large APK.\n# Use separate transfer and PackageManager operations with\
+        \ explicit traces.\npython3 - \"$root\" <<'PY'\nfrom pathlib import Path\nimport sys\nroot=Path(sys.argv[1])\nnet=root/'labui.py'\nnetwork=net.read_text()\n\
+        target='            adb(\"shell\", tool, \"-I\", *rule)\\n        adb(\"shell\", tool, \"-C\", *rule)'\nreplacement='''            inserted\
+        \ = subprocess.run([\"adb\", \"shell\", tool, \"-I\", *rule], capture_output=True)\n            if inserted.returncode and tool == \"\
+        ip6tables\":\n                # Certains noyaux de l’émulateur 7.1 refusent REJECT en IPv6.\n                # DROP limite pareillement\
+        \ le trafic de l’UID sur les interfaces externes.\n                alternative = [*rule[:-1], \"DROP\"]\n                applied = subprocess.run([\"\
+        adb\", \"shell\", tool, \"-I\", *alternative], capture_output=True)\n                if not applied.returncode:\n                    adb(\"\
+        shell\", tool, \"-C\", *alternative)\n                    continue\n                # Le périphérique jetable utilise exclusivement une\
+        \ mire IPv4 en boucle locale.\n                adb(\"shell\", \"echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6\")\n               \
+        \ if adb(\"shell\", \"cat\", \"/proc/sys/net/ipv6/conf/all/disable_ipv6\").strip() != \"1\":\n                    raise RuntimeError(\"\
+        IPv6 actif sans limitation du réseau de test\")\n                continue\n            inserted.check_returncode()\n        adb(\"shell\"\
+        , tool, \"-C\", *rule)'''\nassert network.count(target)==1\nnet.write_text(network.replace(target,replacement))\nd=root/'device.sh'\n\
+        source=d.read_text()\nbegin=source.index('for attempt in 1 2 3; do\\n  if timeout 145 adb install')\nend=source.index('export PYTHONPATH=\"\
+        $lab\"',begin)\ninstall='''\ntest \"$(adb shell getprop ro.build.version.sdk | tr -d '\\\\r')\" = 25\nif adb shell pm path \"$LAB_PACKAGE\"\
+        \ | grep -q '^package:'; then\n  echo 'Expected a new emulator with no LAB package' >&2\n  exit 1\nfi\necho 'package absent before clean\
+        \ install' > \"$out/clean-install.txt\"\ntimeout 360 adb push \"$candidate\" /data/local/tmp/seven-signed-0419.apk\ntimeout 600 adb shell\
+        \ pm install /data/local/tmp/seven-signed-0419.apk | tee \"$out/package-manager.txt\"\ngrep -F Success \"$out/package-manager.txt\"\n\
+        guest_path=$(adb shell pm path com.manzilionellm.tvking.lab | tr -d '[:space:]' | sed -n 's/^package://p')\n[[ \"$guest_path\" == /data/app/*/base.apk\
+        \ && -n \"$guest_path\" ]]\nadb push \"$RUNNER_TEMP/hash-dex/classes.dex\" /data/local/tmp/seven-check-sha.dex\nadb shell chmod 444 /data/local/tmp/seven-check-sha.dex\n\
+        adb shell \"CLASSPATH=/data/local/tmp/seven-check-sha.dex app_process /system/bin SevenInstalledApk \\\"$guest_path\\\"\" > \"$out/guest-proof.txt\"\
+        \ngrep -F 'bytes=217590064' \"$out/guest-proof.txt\"\ngrep -F 'sha256=0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c'\
+        \ \"$out/guest-proof.txt\"\nsed -n 's/^sha256=//p' \"$out/guest-proof.txt\" | tr -d '[:space:]' > \"$out/installed.sha256\"\nadb shell\
+        \ rm /data/local/tmp/seven-signed-0419.apk\n'''\nd.write_text(source[:begin]+install+'\\n'+source[end:])\nm=root/'media.py'\nsource=m.read_text()\n\
+        old='if not (sys.argv[3] == \"decoder-gap\" and os.environ.get(\"SEVEN_API\") == \"25\"):'\nassert source.count(old)==1\nm.write_text(source.replace(old,'if\
+        \ sys.argv[3] != \"zap\" and not (sys.argv[3] == \"decoder-gap\" and os.environ.get(\"SEVEN_API\") == \"25\"):'))\nPY\nbash \"$root/device.sh\"\
+        \ \"$apk\" \"$apk\" zap\n"
+    - name: Confirmer installation, geste unique, images et son A puis B
+      run: "python3 - <<'PY'\nimport json\nfrom pathlib import Path\nrows=[json.loads(line) for line in Path('results/media-trials.jsonl').read_text().splitlines()]\n\
+        def one(name):\n    matches=[row for row in rows if row['task']==name]\n    assert len(matches)==1, (name,len(matches))\n    return matches[0]\n\
+        digest=one('apk')['sha256']\nassert digest=='0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c'\naction=one('single-action')\n\
+        zap=one('zap')\nassert zap['ok'] and zap['first_motion_verified'] and zap['target']=='B'\nassert action['gesture_count']==1 and action['target']=='B'\n\
+        for key in ['A_frames','B_frames']:\n    assert len(set(action[key]))==2\ncapture=one('console-audio-witness')\naudio=capture['recorded_audio']\n\
+        assert audio['stream_decoded'] and min(audio['tone_pairs'][c] for c in 'AB')>0\ntransition=capture['gesture_host_from_console_start_ms']/1000\n\
+        assert audio['first_pairs_recording_s']['A'] < transition < audio['first_pairs_recording_s']['B']\npayload=dict(apk_sha256=digest,api=25,clean_install=True,gesture=action,\n\
+        \             audio=capture,first_live=one('first-live'),zap=zap)\nPath('results/verified-api25.json').write_text(json.dumps(payload,indent=2)+'\\\
+        n')\nPY\n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0419-api25-direct-empreinte-android
+        path: results/
+        if-no-files-found: error
+        retention-days: 14
