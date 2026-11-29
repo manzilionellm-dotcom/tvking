@@ -1,19 +1,20 @@
 name: 7 MOTION LAB · Relecture des MP4 dans Galerie après redémarrage
 'on':
   push:
-    branches: [qa/7motion-mobile-gallery-reopen-20261129]
+    branches: [qa/7motion-mobile-gallery-verified-view-20261129]
 permissions:
   actions: read
   contents: read
 jobs:
   paths:
-    name: Android 35 · ${{ matrix.suite }}
+    name: Android 35 · Gallery · ${{ matrix.recording }}
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
         suite: [rec-after-two]
+        recording: [short, long]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -26,6 +27,7 @@ jobs:
       - name: Rouvrir le même APK et exercer les commandes visibles
         env:
           SUITE: ${{ matrix.suite }}
+          RECORDING: ${{ matrix.recording }}
           SEVEN_API: '35'
           SEVEN_SEED_VIDEO: '1'
           SEVEN_ROUTE_PRESET: '1'
@@ -55,6 +57,11 @@ jobs:
           actual="$SUITE"
           if [[ "$SUITE" == rec-after-two ]]; then
             export SEVEN_REC_SERIES=1
+            if [[ "$RECORDING" == short ]]; then
+              sed -i 's/(8,12,600)/(8,12)/' "$root/lab/rec_long.py"
+            else
+              sed -i 's/(8,12,600)/(600,)/' "$root/lab/rec_long.py"
+            fi
             sed -i '/^def recordings():/a\    import rec_long; return rec_long.run(globals())' "$root/lab/media.py"
             actual=rec
           elif [[ "$SUITE" == google-cast ]]; then
@@ -75,7 +82,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-0411-early-${{ matrix.suite }}
+          name: seven-gallery-early-${{ matrix.recording }}
           path: milestone/
       - name: Attendre la capture et relire les preuves
         run: |
@@ -98,10 +105,11 @@ jobs:
           rows = [r for r in events if r["task"] == "device-reboot-play"]
           for row in rows:
               print("Gallery relecture", row["requested_s"], row["matched"], row["viewer_advancing"])
-          assert sorted(r["requested_s"] for r in rows if r["matched"] and r["viewer_advancing"]["ok"]) == [8,12,600]
+          expected = [8,12] if "${{ matrix.recording }}" == "short" else [600]
+          assert sorted(r["requested_s"] for r in rows if r["matched"] and r["viewer_advancing"]["ok"]) == expected
           PYVERIFY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-0411-exact-${{ matrix.suite }}
+          name: seven-gallery-reopened-${{ matrix.recording }}
           path: results/

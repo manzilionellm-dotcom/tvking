@@ -1,5 +1,4 @@
 """Observe a named, independently installed Gallery reading a public recording."""
-import json
 import re
 import shutil
 import subprocess
@@ -27,8 +26,9 @@ def foreground():
 def public_view(row, dest):
     uri = f"content://media/external/video/media/{row}"
     intent = ["-a", ACTION, "-d", uri, "-t", "video/mp4"]
-    handlers = shell("cmd", "package", "query-activities", "--brief", *intent)
-    candidates = re.findall(r"(?m)^([\w.]+/[\w.$]+)$", handlers)
+    handlers = shell("cmd", "package", "query-activities", "--components", *intent)
+    candidates = [line.strip() for line in handlers.splitlines()
+                  if re.fullmatch(r'[\w.]+/[\w.$]+', line.strip())]
     player = next((c for c in candidates if c.startswith(GALLERY + "/")), None)
     if not player:
         return {"ok": False, "reason": "gallery-viewer-absent", "candidates": candidates}
