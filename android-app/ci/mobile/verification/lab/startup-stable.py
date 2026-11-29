@@ -50,13 +50,10 @@ def pid(package):
 
 
 def log_anchor():
-    value=adb('shell','date','+%s.%3N')
-    if re.fullmatch(r'\d+\.\d{3,}',value):
-        return value
+    # This lab branch runs exclusively on Android 7. Its toybox returns
+    # nonzero for %3N, so query only the portable integer-second clock.
     second=adb('shell','date','+%s')
     if re.fullmatch(r'\d{9,12}',second):
-        # Android 7 toybox lacks subsecond formatting. The lower bound is
-        # rounded down so the first crash after the action is still included.
         return second+'.000'
     raise RuntimeError('Clock unavailable for scoped Android crash evidence')
 
