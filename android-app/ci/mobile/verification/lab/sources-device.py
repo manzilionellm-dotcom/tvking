@@ -71,9 +71,19 @@ def choose_scrolling(pattern):
     raise TimeoutError('fixture menu missing')
 def manage():
     home()
-    tap(exact(r'^My account$|^Mon compte$'))
+    found=None
+    for _ in range(3):
+        root=tree()
+        found=find(root,r'^My account$|^Mon compte$')
+        if found is not None:break
+        boxes=[bounds(n) for n in root.iter('node') if n.get('package')==PACKAGE]
+        if boxes:
+            width=max(b[2] for b in boxes);height=max(b[3] for b in boxes)
+            adb('shell','input','swipe',str(width//2),str(height//3),str(width//2),str(height*2//3),'350')
+        time.sleep(.4)
+    tap(found if found is not None else exact(r'^My account$|^Mon compte$'))
     choose_scrolling(r'(?:^|\n)(?:Settings|Paramètres)(?:$|\n)')
-    choose_scrolling(r'(?:^|\n)(?:My playlists|Mes (?:listes|playlists))(?:$|\n)')
+    choose_scrolling(r'(?:^|\n)(?:Playlists|My playlists|Listes de lecture|Mes (?:listes|playlists))(?:$|\n)')
     exact(r'^Add a playlist$|^Ajouter une (?:liste|playlist)$')
 def write_fixture_field(index,value):
     def ordered(root):
@@ -101,21 +111,21 @@ def visible_keyboard(root):
 
 def health():
     try:
-        result=adb('shell',"printf 'GET /health HTTP/1.0\\r\\n\\r\\n' | toybox nc -w 3 127.0.0.1 18876",timeout=9)
-        return '200 OK' in result
+        result=adb('shell','/data/local/tmp/seven-source-read','--fixture-health',timeout=7)
+        return result.strip()=='fixture-200'
     except (OSError,subprocess.SubprocessError):return False
 
 def enter(s):
     global source_pid
     home()
     source_pid=adb("shell","pidof",PACKAGE).strip()
-    try:
-        open_form('m3u')
-    except TimeoutError:
-        manage()
-        button=exact(r'^Add a playlist$|^Ajouter une (?:liste|playlist)$')
-        if not accessibility(button,'click'):tap(button)
-        open_form('m3u')
+    # L'accueil déjà peuplé remplace la grande tuile M3U par l'action
+    # Ajouter dans la barre du bas. C'est elle qui rouvre la même feuille.
+    if s=='B' and disk():
+        button=exact(r'^Add$|^Ajouter$')
+        tap(button)
+        note('home-add-B')
+    open_form('m3u')
     rows=fields(2,25)
     if len(rows)!=2:raise RuntimeError('Nombre inattendu de champs M3U')
     note('form-'+s,editable_fields=len(rows))
