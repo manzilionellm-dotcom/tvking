@@ -86,7 +86,7 @@ jobs:
       run: |
         set -euo pipefail
         nohup bash -c 'set +e; bash android-app/ci/mobile/verification/pair-0418/measure.sh; code=$?; echo "$code" > "$RUNNER_TEMP/pair.complete"' > "$RUNNER_TEMP/pair.log" 2>&1 </dev/null &
-    - name: Capturer le premier passage complet de chaque édition
+    - name: Capturer le premier passage complet de chaque édition sur l’horloge hôte
       run: |
         set -euo pipefail
         for ((i=1; i<=100; i++)); do

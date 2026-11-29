@@ -84,4 +84,12 @@ source=source[:begin]+'''    pair_context.clear()
     if not paired or verdict['B']['moving_within_45s']!=6:
         raise RuntimeError('Comparison incomplete or successor lacks motion within 45 seconds')
 '''+source[end:]
+once("        diag_clock=clocks()", """        # Timing the two screen counters uses the host monotonic clock. ADB
+        # device clock correlation is only needed for optional Media3 events.
+        diag_clock=safe_observation(clocks,{}) or safe_observation(clocks,{})
+        if not diag_clock:
+            emit('diagnostic-clock-unavailable',attempt=attempt)""")
+source=source.replace("except (TimeoutError,RuntimeError,ET.ParseError) as e:", "except (TimeoutError,RuntimeError,ET.ParseError,subprocess.SubprocessError) as e:")
+source=source.replace("except (TimeoutError,RuntimeError,ET.ParseError) as exc:", "except (TimeoutError,RuntimeError,ET.ParseError,subprocess.SubprocessError) as exc:")
+once('self-authored 1080p16 HLS, A=440 Hz, B=880 Hz','self-authored 360p16 HLS, A=440 Hz, B=880 Hz')
 path.write_text(source)
