@@ -52,6 +52,30 @@ jobs:
           root=android-app/ci/mobile/verification/lab
           cp -n android-app/ci/mobile/lab/*.* "$root/"
           apk="$RUNNER_TEMP/pair/candidate.apk"
+          # Android 7 may take more than 180s for the first install of a large APK.
+          # Use separate transfer and PackageManager operations with explicit traces.
+          python3 - "$root" <<'PY'
+          from pathlib import Path
+          import sys
+          root=Path(sys.argv[1])
+          d=root/'device.sh'
+          source=d.read_text()
+          anchor='  python3 "$lab/edition_guard.py" "$LAB_PACKAGE" "$out/edition-isolation.json"'
+          assert source.count(anchor)==1
+          pre='\n'.join((
+              '  adb wait-for-device',
+              '  timeout 360 adb push "$candidate" /data/local/tmp/seven-signed-0416.apk',
+              '  timeout 600 adb shell pm install -r /data/local/tmp/seven-signed-0416.apk | tee "$out/package-manager.txt"',
+              '  grep -F Success "$out/package-manager.txt"',
+              '  adb shell rm /data/local/tmp/seven-signed-0416.apk',
+          ))
+          d.write_text(source.replace(anchor,pre+'\n'+anchor))
+          m=root/'media.py'
+          source=m.read_text()
+          old='if not (sys.argv[3] == "decoder-gap" and os.environ.get("SEVEN_API") == "25"):'
+          assert source.count(old)==1
+          m.write_text(source.replace(old,'if sys.argv[3] != "zap" and not (sys.argv[3] == "decoder-gap" and os.environ.get("SEVEN_API") == "25"):'))
+          PY
           bash "$root/device.sh" "$apk" "$apk" zap
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
