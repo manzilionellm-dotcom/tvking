@@ -148,7 +148,8 @@ def open_first():
     match=re.search(r'\bLAB(\d{5})A\b',caption(target),re.I)
     if not match:raise RuntimeError("controlled channel identity absent from selected row")
     start_index=int(match[1])
-    start=now(); hit_visible(target,dock=True)
+    import startup_render
+    start=now();startup_render.launch_clock(start,'actual selected A row');hit_visible(target,dock=True)
     allowed=clear_playback_intros(3.0)
     # An exposed point may still be intercepted by overlapping Flutter widgets.
     # Only retry when the exact source received no media request and the same row is still visible.

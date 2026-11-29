@@ -71,12 +71,5 @@ def run(env):
                 if row.get('class')!='android.widget.EditText' and re.search(r'LAB00000A',env['caption'](row),re.I):
                     selected=row;break
         except Exception as exc:emit('fixture-search-incomplete',error=type(exc).__name__)
-    verified=False
-    if selected is not None:
-        env['import_list']=lambda count:selected
-        try:
-            env['open_first']()
-            verified=True
-        except Exception as exc:emit('first-zap-precondition',verified=False,error=type(exc).__name__)
-    import probe35
-    return probe35.run(env, verified)
+    import startup_render
+    return startup_render.sequence(env,selected)
