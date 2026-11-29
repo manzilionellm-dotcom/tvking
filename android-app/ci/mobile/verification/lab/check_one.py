@@ -1,4 +1,5 @@
 import json,sys
+from strict_cast import proven_return
 from pathlib import Path
 out=Path(sys.argv[1])
 def rows(path):
@@ -13,7 +14,7 @@ passed={
     'recorded_single_public_file':any(x.get('task')=='REC' and x.get('public_items')==1 for x in media),
     'same_bytes_moving_after_reboot':any(x.get('task')=='device-reboot-play' and x.get('matched') and x.get('viewer_advancing',{}).get('ok') for x in media),
     'cast_visible_software_receiver':any(x.get('stage')=='receiver-image' and x.get('channel')=='A' for x in cast),
-    'phone_return_after_stop':any(x.get('stage')=='phone-after-stop' and x.get('ok') and x.get('server_phone_open') for x in cast),
+    'phone_return_after_stop':proven_return(cast, json.loads((out/'dlna-vpn-source.json').read_text()) if (out/'dlna-vpn-source.json').exists() else []),
 }
 (out/'one-install-verdict.json').write_text(json.dumps(passed,indent=2));print(passed)
 raise SystemExit(0 if all(passed.values()) else 1)

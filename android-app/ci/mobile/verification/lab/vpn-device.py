@@ -51,7 +51,35 @@ def mode(name):
 
 
 def local_play(first):
-    obs=cast_fixture_phone(BASE+"/catalog.m3u",first)
+    try:
+        obs=cast_fixture_phone(BASE+"/catalog.m3u",first)
+    except TimeoutError:
+        # A fresh Android boot can expose this application prompt after the
+        # first playback checks. Use the actual user-facing action for the fixture.
+        from ui_state import click
+        nodes=[n for n in tree().iter("node") if n.get("package")==PACKAGE]
+        title=any(label(n).strip().casefold() in {"cellular data","données mobiles"} for n in nodes)
+        buttons=[n for n in nodes if n.get("class")=="android.widget.Button"
+                 and n.get("enabled")=="true" and label(n).strip().casefold() in {"continue","continuer"}]
+        if not title or len(buttons)!=1:
+            raise
+        click(buttons[0])
+        log.emit("cellular-warning-continued", action="Continue", package=PACKAGE)
+        until=time.monotonic()+8
+        while True:
+            active=[label(n).strip().casefold() for n in tree().iter("node") if n.get("package")==PACKAGE]
+            if not {"cellular data","données mobiles"}.intersection(active):
+                break
+            if time.monotonic()>=until:
+                raise TimeoutError("The application's cellular-data prompt did not close")
+            time.sleep(.25)
+        try:
+            obs=observe("A",25)
+        except TimeoutError:
+            # The existing verifier still requires the actual source and Cast
+            # button before allowing a receiver trial without optical evidence.
+            obs={"frame":None,"previous":None}
+
     if obs.get("previous") is None or obs.get("frame") is None:
         raise RuntimeError("phone had no two verified live frames")
     return [obs["previous"],obs["frame"]]
@@ -126,23 +154,30 @@ def trial(name,first):
         raise TimeoutError("receiver did not decode two advancing "+letter+" frames")
     obs=moving('A',touch,'receiver-image')
     log.emit("cast-"+name,phone_before=phone,receiver_frames=True,touch_to_receiver_advancing_ms=round((obs["t"]-touch)*1000))
-    from remote_controls import control
-    active_letter='A'
+    from strict_cast import strict_control, wait_stop, phone_return
+    nx, row = strict_control(apk, "next", None, log.emit)
+    touched_next = time.monotonic()
+    tap(nx)
+    moving("B", touched_next, "receiver-zap")
     try:
-        nx=control(apk,'next',log.emit)
-        t=time.monotonic();tap(nx);moving('B',t,'receiver-zap');active_letter='B'
-    except Exception as ex:log.emit('remote-zap-incomplete',mode=name,error=type(ex).__name__)
-    stop=control(apk,'stop',log.emit);t=time.monotonic();tap(stop)
-    limit=t+22
-    while time.monotonic()<limit:
-        stopped=any(e['event']=='soap' and e['action']=='Stop' and e['t']>=t for e in renderer.events)
-        closed=any(e['event']=='slot-close' and e['actor']=='receiver' and e['t']>=t for e in renderer.events)
-        if stopped and closed:break
-        time.sleep(.2)
-    log.emit('remote-stop',mode=name,soap_stop=stopped,receiver_closed=closed)
-    from phone_cast_return import exercise
-    outcome=exercise(apk,renderer,out,name,active_letter,log.emit)
-    log.emit("phone-after-stop",mode=name,**outcome)
+        stop, _ = strict_control(apk, "stop", row, log.emit)
+    except TimeoutError:
+        log.emit("phone-return-not-measured", mode=name, cause="Stop unavailable on fresh four-button row")
+        raise
+    with renderer.lock:
+        live_b = [e["id"] for e in renderer.events if e["event"] == "slot-open"
+                  and e["actor"] == "receiver" and e["letter"] == "B" and e["t"] >= touched_next
+                  and e["id"] in renderer.active]
+    if len(live_b) != 1:
+        log.emit("phone-return-not-measured", mode=name, cause="active receiver B slot unconfirmed",
+                 matching_receiver_slots=live_b)
+        raise RuntimeError("Cannot associate the Stop touch with one active receiver B slot")
+    touched_stop = time.monotonic()
+    tap(stop)
+    wait_stop(renderer, name, touched_stop, live_b[0], log.emit)
+    log.emit("local-return-begin", mode=name, expected="B", active_slots=len(renderer.active))
+    outcome = phone_return(apk, renderer, out, name, log.emit)
+    log.emit("phone-after-stop", mode=name, **outcome)
     adb("shell","am","force-stop",PACKAGE);renderer.stop()
     time.sleep(2)
 
