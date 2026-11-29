@@ -1,14 +1,14 @@
-name: 7 MOTION LAB · sous-titres et commandes composés sur le téléphone
+name: 7 MOTION LAB · images, son, commandes et sous-titres de la paire finale
 'on':
   push:
     branches:
-    - qa/7motion-caption-install-20261129
+    - qa/7motion-final-surface-20261129
 permissions:
   contents: read
   actions: read
 jobs:
   captions:
-    name: API ${{ matrix.api }} · ${{ matrix.edition }}
+    name: API ${{ matrix.api }} · ${{ matrix.suite }} · 0.4.13
     runs-on: ubuntu-24.04
     timeout-minutes: 62
     strategy:
@@ -16,58 +16,62 @@ jobs:
       matrix:
         include:
         - api: 25
-          edition: shipped-0411
+          suite: decoder-gap
+        - api: 25
+          suite: cinema-layers
+        - api: 35
+          suite: cinema-layers
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         persist-credentials: false
     - name: Obtenir le fichier LAB signé
       shell: bash
-      env:
-        EDITION: ${{ matrix.edition }}
-        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
         mkdir -p results
-        if [[ "$EDITION" == shipped-0411 ]]; then
-          curl -fsSL --retry 4 --retry-all-errors "https://github.com/$GITHUB_REPOSITORY/releases/download/7motion-mobile-lab-46201410182-1/7MOTION-LAB.apk" -o "$RUNNER_TEMP/probe.apk"
-          echo "d0048789f0194b25537feab1099ec0e3cc8bd56672fd7b20ac5c583d867d63ce  $RUNNER_TEMP/probe.apk" | sha256sum -c
-        else
-          pair_run=46232865518
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$pair_run" --jq .head_sha)" = ca946570f707d3af7abf04da8ed69759202c6e6d
-          for attempt in {1..75}; do
-            hit=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$pair_run/artifacts" --jq '.artifacts[]|select(.name=="7motion-private-surface25-pair")|.id')
-            [[ -n "$hit" ]] && break
-            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$pair_run/jobs" --jq '.jobs[]|select(.name=="build")|.conclusion')
-            if [[ "$status" == failure || "$status" == cancelled ]]; then exit 1; fi
-            sleep 30
-          done
-          test -n "$hit"
-          gh run download "$pair_run" --repo "$GITHUB_REPOSITORY" -n 7motion-private-surface25-pair -D "$RUNNER_TEMP/pair"
-          (cd "$RUNNER_TEMP/pair" && sha256sum -c SHA256SUMS && cmp baseline-cert.der candidate-cert.der)
-          mv "$RUNNER_TEMP/pair/candidate.apk" "$RUNNER_TEMP/probe.apk"
-        fi
-        sha256sum "$RUNNER_TEMP/probe.apk" > results/checked.sha256
+        pair_run=46234028448
+        artifact=7motion-mobile-0413-upgrade-pair
+        expected_workflow=52943b58e3630589c76cce61beffc96a4c4b8d47
+        expected_recipe=0e447ca527f4d9e1bf8fbaf2ab50290267ff1b3f
+        test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$pair_run" --jq .head_sha)" = "$expected_workflow"
+        for attempt in {1..75}; do
+          hit=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$pair_run/artifacts" --jq '.artifacts[] | select(.name=="7motion-mobile-0413-upgrade-pair") | .id')
+          [[ -n "$hit" ]] && break
+          status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$pair_run/jobs" --jq '.jobs[]|select(.name=="build")|.conclusion')
+          if [[ "$status" == failure || "$status" == cancelled ]]; then exit 1; fi
+          sleep 30
+        done
+        test -n "$hit"
+        gh run download "$pair_run" --repo "$GITHUB_REPOSITORY" -n "$artifact" -D "$RUNNER_TEMP/pair"
+        (cd "$RUNNER_TEMP/pair" && sha256sum -c SHA256SUMS && cmp baseline-cert.der candidate-cert.der && grep -Fx "after=$expected_recipe" pair-recipes.txt && grep -Fx "workflow=$expected_workflow" pair-recipes.txt)
+        cp "$RUNNER_TEMP/pair/SHA256SUMS" "$RUNNER_TEMP/pair/pair-recipes.txt" results/
+      env:
+        GH_TOKEN: ${{ github.token }}
     - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
       with:
         distribution: temurin
         java-version: '17'
     - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
-    - name: Lire le film Xtream et sélectionner sa piste espagnole par le menu
+    - name: Installer la paire identifiée et mesurer le rendu final
       shell: bash
       env:
         LAB_PACKAGE: com.manzilionellm.tvking.lab
         SEVEN_API: ${{ matrix.api }}
         PYTHONUNBUFFERED: '1'
+        SUITE: ${{ matrix.suite }}
       run: |
         set -euo pipefail
         usb=android-app/ci/mobile/verification
         cp -n android-app/ci/mobile/lab/*.* "$usb/lab/"
-        bash "$usb/lab/device.sh" "$RUNNER_TEMP/probe.apk" "$RUNNER_TEMP/probe.apk" cinema-layers
+        if [[ "$SUITE" == decoder-gap ]]; then export SEVEN_SEED_VIDEO=1; fi
+        apk="$RUNNER_TEMP/pair/candidate.apk"
+        bash "$usb/lab/device.sh" "$apk" "$apk" "$SUITE"
+        if [[ "$SUITE" == decoder-gap ]]; then python3 "$usb/lab/evaluate_surface.py" results; fi
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: always()
       with:
-        name: 7motion-caption-api${{ matrix.api }}-${{ matrix.edition }}
+        name: 7motion-final0413-api${{ matrix.api }}-${{ matrix.suite }}
         path: results/
         if-no-files-found: warn
         retention-days: 7
