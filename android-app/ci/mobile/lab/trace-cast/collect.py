@@ -16,13 +16,24 @@ def extract(lines):
         values = dict(pair.split('=') for pair in match[3].split())
         if all(k in FIELDS for k in values):
             yield dict(android_epoch_s=match[1], event=match[2], **values)
-if __name__ == '__main__':
-    out=Path(sys.argv[1])
-    pid=subprocess.check_output(['adb','shell','pidof','com.manzilionellm.tvking.lab'],timeout=8,text=True).strip()
-    if not re.fullmatch(r'[0-9]+',pid):
-        raise ValueError('The diagnostic process is unavailable')
-    result=subprocess.run(['adb','logcat','-d','--pid',pid,'-v','epoch','-s','flutter:I','SMQ:I','*:S'],timeout=35,capture_output=True,text=True,check=True)
+def collect(out):
+    out = Path(out)
+    anchor = out / "post-touch-native-events.json"
+    if anchor.exists():
+        pid = str(json.loads(anchor.read_text())["pid"])
+    else:
+        result = subprocess.run(["adb","shell","pidof","com.manzilionellm.tvking.lab"],capture_output=True,text=True,timeout=8)
+        pid = result.stdout.strip()
+    cmd = ["adb","logcat","-d","-v","epoch"]
+    if re.fullmatch(r"[0-9]+",pid):
+        cmd += ["--pid",pid]
+    cmd += ["-s","flutter:I","SMQ:I","*:S"]
+    result=subprocess.run(cmd,timeout=35,capture_output=True,text=True,check=True)
     rows=list(extract(result.stdout.splitlines()))
-    (out/'cast-boundaries.json').write_text(json.dumps(rows,indent=2))
-    print(f'Captured {len(rows)} allowlisted LAB diagnostic markers')
-    if not rows: raise SystemExit(1)
+    dest=out/"cast-boundaries.json"
+    if rows or not dest.exists():
+        dest.write_text(json.dumps(rows,indent=2))
+    print(f"Captured {len(rows)} allowlisted LAB diagnostic markers")
+    return bool(rows)
+if __name__ == "__main__":
+    raise SystemExit(0 if collect(sys.argv[1]) else 1)
