@@ -103,7 +103,9 @@ if [[ "$suite" == startup-* ]]; then
   adb push "$RUNNER_TEMP/seven-lab-compat" /data/local/tmp/seven-lab-compat
   adb shell chmod 0755 /data/local/tmp/seven-lab-compat
   mode=${suite#startup-}
-  if [[ "$mode" == upgrade ]]; then
+  if [[ "$mode" == retail ]]; then
+    python3 "$lab/retail-start.py" "$base" "$candidate" "$out"
+  elif [[ "$mode" == upgrade ]]; then
     python3 "$lab/capture_anr.py" "$out/trace" &
     monitor=$!
     mkdir -p "$out/after"

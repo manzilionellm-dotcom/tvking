@@ -331,9 +331,14 @@ def save(dest,rows,identities):
 
 
 def fixture_db(mode,identity):
-    # Fixture only on the isolated LAB emulator. This helper emits counts, never stored credentials.
-    if identity['package']!=LAB:raise ValueError('upgrade fixture requires LAB package')
-    tool='/data/local/tmp/seven-lab-compat';root='/data/user/0/'+LAB
+    package=identity['package']
+    if package!=LAB:
+        if package!=PLAY or identity['sha256'] not in {
+            '15731725b48b871519611924cff5697af0b89392d954a0fab3c63af3327a930b',
+            'dcb8e45768232dc1d5f382f2108cd935cb0174725297dade3524fc49643783d4',
+        } or adb('shell','getprop','ro.kernel.qemu')!='1':
+            raise ValueError('Données de test autorisées uniquement sur le banc identifié')
+    tool='/data/local/tmp/seven-lab-compat';root='/data/user/0/'+package
     if mode=='seed':
         launch(identity['component'])
         deadline=time.monotonic()+135
@@ -346,7 +351,7 @@ def fixture_db(mode,identity):
                 pass
             time.sleep(.75)
         else:raise RuntimeError('running reference did not create the required SQLite schema and preferences')
-    adb('shell','am','force-stop',LAB)
+    adb('shell','am','force-stop',package)
     counts=adb('shell',tool,mode,root+'/app_flutter/tv_king.db')
     if counts!='1,1,1':raise RuntimeError('unexpected persisted lab rows')
     from upgrade_data import PREFIX,PREF_KEY

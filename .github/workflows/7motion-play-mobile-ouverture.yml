@@ -1,0 +1,57 @@
+name: 7 MOTION · ouverture du vrai paquet Play 0.4.4
+on:
+  push:
+    branches: [qa/7motion-play-mobile-ouverture-20261129]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ouverture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        cas: [fresh, upgrade]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: '15016270576'
+          run-id: '45597012864'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ancienne
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: '15057765967'
+          run-id: '45679269830'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/interne
+      - name: Vérifier et exécuter les APK CI existants
+        env:
+          LAB_PACKAGE: com.manzilionellm.tvking
+          RETAIL_CASE: ${{ matrix.cas }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ancienne=$(find "$RUNNER_TEMP/ancienne" -name 7motion-play.apk -type f)
+          interne=$(find "$RUNNER_TEMP/interne" -name 7motion-play.apk -type f)
+          echo "15731725b48b871519611924cff5697af0b89392d954a0fab3c63af3327a930b  $ancienne" | sha256sum -c
+          echo "dcb8e45768232dc1d5f382f2108cd935cb0174725297dade3524fc49643783d4  $interne" | sha256sum -c
+          lab=android-app/ci/mobile/verification/lab
+          cp -n android-app/ci/mobile/lab/*.* "$lab/"
+          bash "$lab/device.sh" "$ancienne" "$interne" startup-retail
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-play-ouverture-${{ matrix.cas }}
+          path: results/
+          if-no-files-found: warn
+          retention-days: 21
