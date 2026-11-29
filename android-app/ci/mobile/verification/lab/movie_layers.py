@@ -121,7 +121,19 @@ def open_movie(source):
         home();time.sleep(.7)
     else:raise TimeoutError('Movies button not read on the composed home')
     if not press_composed(r'LABMOVIE','movies',scrolls=4):raise TimeoutError('LABMOVIE title not read on the real category')
-    if not press_composed(r'^(?:Watch|Resume|Regarder|Reprendre|Play)$','film-detail',scrolls=3):raise TimeoutError('movie launch action not read')
+    detail=grab('real-film-action'); word_positions=words(detail)
+    # The actual light Watch pill can be omitted by page-wide OCR on a dark screen.
+    # Its adjacent Download label and the controlled title identify this specific row.
+    download=next(((x,y) for t,x,y in word_positions if re.fullmatch(r'Download|Télécharger',t,re.I)),None)
+    title=next(((x,y) for t,x,y in word_positions if re.fullmatch('LABMOVIE',t,re.I)),None)
+    if title and download and title[1]<download[1]:
+        y=download[1]; w=detail.width
+        bright=[x for x in range(w//24,3*w//5) if min(detail.getpixel((x,y)))>230]
+        if len(bright) > w//4:
+            x=(min(bright)+max(bright))//2
+            adb('shell','input','tap',str(x),str(y));return 'cinema detail, visible Watch button'
+    if not click_visible(r'^(?:Watch|Resume|Regarder|Reprendre|Play)$',detail):
+        raise TimeoutError('movie launch action unavailable')
     return 'cinema-detail'
 
 
@@ -149,6 +161,8 @@ if not (adb('shell','getprop','ro.kernel.qemu')=='1' or adb('shell','getprop','r
     raise RuntimeError('disposable Android emulator required')
 with apk.open('rb') as f: expected=hashlib.file_digest(f,'sha256').hexdigest()
 log.emit('installed',sha256=installed_digest(PACKAGE,expected,apk.stat().st_size))
+if int(adb('shell','getprop','ro.build.version.sdk'))>=33:
+    adb('shell','pm','grant',PACKAGE,'android.permission.POST_NOTIFICATIONS')
 # device.sh has already installed and isolated this exact APK on a fresh device.
 launch()
 try:
