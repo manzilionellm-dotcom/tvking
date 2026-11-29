@@ -1,7 +1,7 @@
-name: 7 MOTION LAB 0.4.13 · installation unique et même Direct pour zap puis REC et lecture de bout en bout
+name: 7 MOTION LAB 0.4.13 · parcours complet et capture ANR pendant Direct et REC
 'on':
   push:
-    branches: [qa/7motion-mobile-0413-continuous-ts-projected-20261129]
+    branches: [qa/7motion-0413-session-anr-20261129]
 permissions:
   contents: read
 jobs:
@@ -60,5 +60,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-mobile-0413-same-input-${{ matrix.device }}
+          name: seven-mobile-0413-session-anr-${{ matrix.device }}
           path: results/

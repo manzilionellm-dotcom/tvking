@@ -18,8 +18,9 @@ platform_guard=$!
 trap 'kill "$platform_guard" 2>/dev/null || true' EXIT
 /usr/bin/python3 "$lab/one_install.py" init || exit 1
 /usr/bin/python3 "$lab/one_install.py" before-media || exit 1
-/usr/bin/python3 "$lab/media.py" "$apk" "$out" rec
-record_phase media "$?"
+/usr/bin/python3 "$lab/media_anr.py" "$apk" "$out"
+media_rc=$?
+record_phase media "$media_rc"
 adb root; timeout 60 adb wait-for-device
 /usr/bin/python3 -c 'from labui import isolate_app; isolate_app()' || exit 1
 /usr/bin/python3 "$lab/one_install.py" after-media || exit 1
@@ -38,4 +39,5 @@ bash "$lab/../driver/start.sh" || exit 1
 /usr/bin/python3 "$lab/vpn-device.py" "$apk" "$out"
 record_phase cast "$?"
 /usr/bin/python3 "$lab/one_install.py" after-cast || exit 1
-/usr/bin/python3 "$lab/check_one.py" "$out"
+/usr/bin/python3 "$lab/check_one.py" "$out" || exit 1
+exit "$media_rc"
