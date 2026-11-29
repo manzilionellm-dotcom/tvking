@@ -188,7 +188,7 @@ with tempfile.TemporaryDirectory() as tmp, Renderer(Path(tmp)) as renderer:
         raise ValueError("Unexpected APK path")
     device_hash=adb("shell","sha256sum",device_path).split()[0]
     log.emit("file",sha256=digest,installed_sha256=device_hash)
-    if digest!=device_hash or digest!="4d0d410f7134617ed8874809faedef0ea07215a1488851ec7c38528c4dc29cb3":
+    if digest!=device_hash or digest!="bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c":
         raise ValueError("Installed file differs from the signed candidate")
     adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
     subprocess.run(["bash",str(here/"vpn/build.sh"),str(work/"companion.apk")],check=True)
