@@ -50,14 +50,35 @@ def pid(package):
 
 
 def log_anchor():
-    value=adb('shell','date','+%s.%3N')
-    if not re.fullmatch(r'\d+\.\d{3,}',value):
-        raise RuntimeError('Android clock unavailable for scoped crash evidence')
-    return value
+    # Les versions anciennes de date(1) peuvent afficher %3N littéralement.
+    # logcat sait alors horodater un marqueur unique sur l’horloge du téléphone.
+    for fmt in ('+%s.%3N', '+%s.%N'):
+        try:
+            value = adb('shell', 'date', fmt)
+        except TRANSIENT:
+            continue
+        if re.fullmatch(r'\d+\.\d{3,}', value):
+            return value
+    token = 'startup_' + str(time.monotonic_ns())
+    try:
+        adb('shell', 'log', '-t', 'SevenMotionTrial', token)
+        lines = adb('logcat', '-d', '-v', 'epoch', '-s', 'SevenMotionTrial:I', '*:S')
+    except TRANSIENT:
+        return None
+    for line in reversed(lines.splitlines()):
+        if token in line:
+            stamp = re.match(r'\s*(\d+\.\d+)', line)
+            if stamp:
+                return stamp.group(1)
+    # L’absence de mesure d’horloge prive ce seul essai des traces temporelles.
+    return None
 
 
 def diagnostic(package,epoch,known_pid):
     out={'pid_observed':known_pid,'pid_after_failure':pid(package)}
+    if epoch is None:
+        out['clock_available'] = False
+        return out
     def read(*args):
         try:return adb(*args,timeout=10)
         except TRANSIENT:return ''
