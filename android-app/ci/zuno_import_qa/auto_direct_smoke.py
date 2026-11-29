@@ -95,11 +95,20 @@ class Provider(http.server.BaseHTTPRequestHandler):
 
 
 def open_from_clipboard(text):
-    # L'expéditeur met le texte dans le presse-papiers de sa propre fenêtre,
-    # puis ouvre le vrai lanceur ZUNO. Aucun geste n'est injecté dans le lecteur.
-    out = adb('shell', 'am', 'start', '-n', SENDER, '--es', 'm3u', shlex.quote(text))
-    if 'Error' in out:
+    sample = str(time.monotonic_ns())
+    result = adb('shell', 'am', 'start', '-W', '-n', SENDER, '--es', 'sample', sample,
+                 '--es', 'm3u', shlex.quote(text))
+    if 'Error' in result:
         raise AssertionError("L'activité d'envoi n'a pas démarré")
+    # N'ouvrir ZUNO que si la fenêtre distincte a effectivement copié ET relu le texte.
+    wait_for(lambda: f'copied {sample}' in adb('logcat', '-d', '-s', 'ZunoQaSender:I'),
+             'Le presse-papiers Android ne contient pas le nouveau texte')
+    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+    result = adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.MAIN',
+                 '-c', 'android.intent.category.LAUNCHER', '-f', '0x10200000',
+                 '-n', PKG + '/com.example.tv_king.MainActivity')
+    if 'Error' in result:
+        raise AssertionError("Le raccourci ZUNO ne démarre pas")
 
 
 def launch(path):
@@ -243,16 +252,35 @@ def verify(out, server):
     record('refus', gestes=0, ecran_erreur=True, formulaire_visible=False, identifiants_visibles=False,
            lignes_orphelines=0)
 
-    # Même profil et même processus après le refus : l'expéditeur remplace
-    # son texte puis rend simplement le premier plan à ZUNO, sans action Retry.
-    previous_pid = adb('shell', 'pidof', PKG)
-    launch(REPLACEMENT)
-    catalogue('m3u', CHANNEL)
-    visible(out, 'remplacement', content_visible)
-    assert server.requests.count(REPLACEMENT) == 1
-    assert previous_pid and previous_pid == adb('shell', 'pidof', PKG)
-    record('lien_corrige_apres_refus', gestes_dans_zuno=0, meme_processus=True,
-           requetes_nouveau_lien=1, chaine_active=CHANNEL)
+    # Conserver les preuves des autres parcours si cette reprise échoue.
+    warm_failure = None
+    try:
+        # Même profil et même processus après le refus : l'expéditeur remplace
+        # son texte puis rend simplement le premier plan à ZUNO, sans action Retry.
+        previous_pid = adb('shell', 'pidof', PKG)
+        launch(REPLACEMENT)
+        catalogue('m3u', CHANNEL)
+        visible(out, 'remplacement', content_visible)
+        assert server.requests.count(REPLACEMENT) == 1
+        assert previous_pid and previous_pid == adb('shell', 'pidof', PKG)
+        record('lien_corrige_apres_refus', gestes_dans_zuno=0, meme_processus=True,
+               requetes_nouveau_lien=1, chaine_active=CHANNEL)
+
+    except Exception as error:
+        warm_failure = error
+        try:
+            read_screen(out, 'remplacement-echec')
+        except Exception:
+            pass
+        db = rows()
+        record('echec_lien_corrige', erreur=str(error), demandes_remplacement=server.requests.count(REPLACEMENT),
+               pid_precedent=previous_pid, pid_courant=adb('shell','pidof',PKG),
+               base_presente=db is not None, nombre_lignes=len(db) if db is not None else None,
+               premier_plan=foreground())
+        recent = adb('logcat', '-b', 'events', '-d', '-t', '400')
+        events = [line for line in recent.splitlines() if PKG in line or 'test.zuno.sender' in line]
+        safe = [line for line in events if not any(key in line.lower() for key in SECRETS)]
+        (out / 'auto-activites.txt').write_text('\n'.join(safe))
 
     fresh_install_state()
     start_index = len(server.requests)
@@ -285,6 +313,8 @@ def verify(out, server):
     adb('shell', 'am', 'start', '-W', '-n', SENDER)
     wait_gallery(digest, out)
     record('partage_video', galerie='Movies/ZUNO', sha256_octets_relus=digest)
+    if warm_failure is not None:
+        raise warm_failure
 
 
 if __name__ == '__main__':
