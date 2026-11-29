@@ -1,0 +1,133 @@
+name: 7 MOTION LAB · son et image du premier Direct HLS sur l’APK officiel 0.4.17
+on:
+  push:
+    branches: [qa/7motion-0417-chronologie-hls-officielle]
+    paths: [.github/workflows/7motion-0417-chronologie.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ee4f235e8a53963d09ba583b23a126cf6a338168
+          path: controle
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Authentifier le candidat officiel du run 46266705766
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$api/runs/46266705766" --jq .head_sha | grep -Fx 'b349f467244bb3203695a24c3b327af87addf7cb'
+          for ((attempt=1; attempt<=40; attempt++)); do
+            gh api "$api/runs/46266705766/artifacts?name=7motion-mobile-0417-apk-signe" > "$RUNNER_TEMP/artifacts.json"
+            if jq -e '(.artifacts|length)==1 and .artifacts[0].expired==false' "$RUNNER_TEMP/artifacts.json" > /dev/null; then break; fi
+            verdict=$(gh api "$api/runs/46266705766/jobs" --jq '.jobs[]|select(.name=="build")|.conclusion // ""')
+            case "$verdict" in failure|cancelled|skipped|timed_out) echo "Build terminé : $verdict"; exit 1;; esac
+            sleep 30
+          done
+          jq -e '.artifacts | select(length==1) | .[0] | select(.expired==false and .name=="7motion-mobile-0417-apk-signe" and .workflow_run.id==46266705766)' "$RUNNER_TEMP/artifacts.json" > results/build-artifact.json
+          artifact=$(jq -er .id results/build-artifact.json)
+          digest=$(jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$")) | sub("^sha256:";"")' results/build-artifact.json)
+          gh api "$api/artifacts/$artifact/zip" > "$RUNNER_TEMP/official.zip"
+          echo "$digest  $RUNNER_TEMP/official.zip" | sha256sum --check
+          unzip -p "$RUNNER_TEMP/official.zip" candidate.apk > "$RUNNER_TEMP/7motion.apk"
+          unzip -p "$RUNNER_TEMP/official.zip" candidate-source.txt > results/candidate-source.txt
+          grep -Fx 'recipe=b349f467244bb3203695a24c3b327af87addf7cb' results/candidate-source.txt
+          unzip -p "$RUNNER_TEMP/official.zip" SHA256SUMS > results/build-SHA256SUMS
+          expected=$(awk '$2=="candidate.apk" {print $1}' results/build-SHA256SUMS)
+          signer=$(unzip -p "$RUNNER_TEMP/official.zip" certificate.sha256)
+          [[ "$expected" =~ ^[0-9a-f]{64}$ && "$signer" =~ ^[0-9a-f]{64}$ ]]
+          sha256sum "$RUNNER_TEMP/7motion.apk" | tee results/download.sha256
+          echo "$expected  $RUNNER_TEMP/7motion.apk" | sha256sum --check
+          echo "SEVEN_HLS_APK=$expected" >> "$GITHUB_ENV"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --print-certs "$RUNNER_TEMP/7motion.apk" > results/download-signature.txt
+          grep -F "certificate SHA-256 digest: $signer" results/download-signature.txt
+          "$tools/aapt" dump badging "$RUNNER_TEMP/7motion.apk" > results/download-badging.txt
+          grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900023' versionName='0.4.17-lab'" results/download-badging.txt
+      - name: Rejouer le premier Direct HLS et les trois zaps du banc 46256608469
+        env:
+          LAB_PACKAGE: com.manzilionellm.tvking.lab
+          SEVEN_API: '35'
+          SEVEN_SEED_VIDEO: '1'
+          SEVEN_SOURCE_RESOLUTION: '1080p'
+          SEVEN_HANDLE_LAUNCHER: '1'
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          root=android-app/ci/mobile
+          lab="$root/verification/lab"
+          pilote="controle/$lab"
+          cp "$pilote/device.sh" "$pilote/visible_channel.py" "$lab/"
+          cp "$pilote/rendered-seeded-video.py" "$lab/seeded_video.py"
+          cp "$pilote/soak-opening-dialogs.py" "$lab/opening_dialogs.py"
+          cp "$pilote/soak-labui.py" "$lab/labui.py"
+          cp -n "$root/lab/"*.* "$lab/"
+          if ! command -v tesseract >/dev/null; then
+            sudo apt-get -qq update
+            sudo apt-get -qq install -y tesseract-ocr tesseract-ocr-eng
+          fi
+          mkdir -p results "$RUNNER_TEMP/scrcpy"
+          export SEVEN_DIALOG_JOURNAL="$GITHUB_WORKSPACE/results/launcher-actions.jsonl"
+          apk="$RUNNER_TEMP/7motion.apk"
+          # Relire les octets installés avant le premier lancement ou geste.
+          python3 - "$lab/device.sh" <<'PY'
+          from pathlib import Path
+          import sys
+          script = Path(sys.argv[1])
+          source = script.read_text()
+          insertion = 'export PYTHONPATH="$lab"'
+          assert source.count(insertion) == 1
+          check = r'''path=$(adb shell pm path "$LAB_PACKAGE" | tr -d '\r' | sed -n 's/^package://p')
+          [[ "$path" == /data/app/*/base.apk && "$path" != *$'\n'* ]]
+          adb exec-out cat "$path" | sha256sum > "$out/installed.sha256"
+          read -r installed _ < "$out/installed.sha256"
+          test "$installed" = "$SEVEN_HLS_APK"
+          adb shell dumpsys package "$LAB_PACKAGE" > "$out/installed-package.txt"
+          grep -F 'versionCode=1795900023 ' "$out/installed-package.txt"
+          grep -F 'versionName=0.4.17-lab' "$out/installed-package.txt"'''
+          script.write_text(source.replace(insertion, check + '\n' + insertion))
+          PY
+          curl -fsSL --retry 4 https://github.com/Genymobile/scrcpy/releases/download/v3.3.4/scrcpy-linux-x86_64-v3.3.4.tar.gz -o "$RUNNER_TEMP/scrcpy.tgz"
+          echo "0305d98c06178c67e12427bbf340c436d0d58c9e2a39bf9ffbbf8f54d7ef95a5  $RUNNER_TEMP/scrcpy.tgz" | sha256sum --check
+          tar xzf "$RUNNER_TEMP/scrcpy.tgz" -C "$RUNNER_TEMP/scrcpy" --strip-components=1
+          export SEVEN_SCRCPY="$RUNNER_TEMP/scrcpy/scrcpy"
+          bash "$lab/device.sh" "$apk" "$apk" decoder-gap
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          rows = [json.loads(line) for line in Path('results/media-trials.jsonl').read_text().splitlines()]
+          trials = [row for row in rows if row['task'] == 'decoder-gap']
+          if len(trials) != 3:
+              raise SystemExit(f"{len(trials)} changement(s) observé(s) sur 3 prévus")
+          first = next(row for row in rows if row['task'] == 'first-live')
+          if not first['ok'] or first.get('tone_at_output') is None or first.get('advancing_ms') is None:
+              raise SystemExit("Son et mouvement du premier Direct non établis")
+          print("Direct A, son (ms)", first['tone_at_output'], "première image correcte (ms)", first['first_correct_ms'], "deux images (ms)", first['advancing_ms'])
+          for row in trials:
+              target = row['expected']
+              visible = [s for s in row['optical'] if s['visible'] and s['visible'][0] == target]
+              if len({s['visible'][1] for s in visible}) < 2 or row['digital_audio_ms'] is None:
+                  raise SystemExit("Image animée ou son de la chaîne cible non établi")
+              print(target, 'son (ms)', row['digital_audio_ms'], 'première image claire observée (ms)', visible[0]['ms'])
+          PY
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: 7motion-0417-chronologie-hls-api35
+          path: results/
+          retention-days: 21
