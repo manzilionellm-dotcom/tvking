@@ -112,7 +112,25 @@ def captions():
 
 def seed_movie():
     db='/data/user/0/'+PACKAGE+'/app_flutter/tv_king.db'
-    adb('shell','am','force-stop',PACKAGE)
+    # The warm-up activity creates this disposable database. On a busy host,
+    # Android can finish the stop after the host-side binder call has timed out.
+    deadline=time.monotonic()+65
+    for attempt in (1,2):
+        try:
+            adb('shell','am','force-stop',PACKAGE,timeout=30)
+        except subprocess.TimeoutExpired:
+            log.emit('fixture-stop-timeout',attempt=attempt)
+        until=min(deadline,time.monotonic()+12)
+        while time.monotonic()<until:
+            probe=subprocess.run(['adb','shell','pidof',PACKAGE],timeout=7,capture_output=True)
+            if probe.returncode==1 and not probe.stdout.strip():
+                break
+            time.sleep(0.5)
+        else:
+            continue
+        break
+    else:
+        raise TimeoutError('Unable to confirm the QA process stopped before seeding')
     # Only a blank, dedicated QA application database is eligible.
     adb('shell','/data/local/tmp/seven-caption-movie',db)
     uid=adb('shell','stat','-c','%u',db); assert uid.isdigit() and int(uid)>=10000
@@ -202,22 +220,27 @@ def enter_movies():
 
 
 def open_movie(source):
+    from poster_probe import poster
+    from seven_film_ui import watch_button
     enter_movies()
-    if not press_composed(r'LABMOVIE','movies',scrolls=4):raise TimeoutError('LABMOVIE title not read on the real category')
-    detail=grab('real-film-action'); word_positions=words(detail)
-    # The actual light Watch pill can be omitted by page-wide OCR on a dark screen.
-    # Its adjacent Download label and the controlled title identify this specific row.
-    download=next(((x,y) for t,x,y in word_positions if re.fullmatch(r'Download|Télécharger',t,re.I)),None)
-    title=next(((x,y) for t,x,y in word_positions if re.fullmatch('LABMOVIE',t,re.I)),None)
-    if title and download and title[1]<download[1]:
-        y=download[1]; w=detail.width
-        bright=[x for x in range(w//24,3*w//5) if min(detail.getpixel((x,y)))>230]
-        if len(bright) > w//4:
-            x=(min(bright)+max(bright))//2
-            adb('shell','input','tap',str(x),str(y));return 'cinema detail, visible Watch button'
-    if not click_visible(r'^(?:Watch|Resume|Regarder|Reprendre|Play)$',detail):
-        raise TimeoutError('movie launch action unavailable')
-    return 'cinema-detail'
+    deadline=time.monotonic()+90
+    next_poster_tap=0
+    while time.monotonic()<deadline:
+        image=grab('actual-film-route')
+        button=watch_button(image)
+        if button is not None:
+            tap(button)
+            log.emit('watch-button-visible',bounds=button.get('bounds'))
+            return 'visible fixture poster and Watch action'
+        # A semantics tree may show the film list while Home or the launch screen is still drawn.
+        # Wait for the authored cover on the compositor before attempting to open its detail.
+        tile=poster(image,'castfilm')
+        if tile is not None and time.monotonic()>=next_poster_tap:
+            tap(tile)
+            log.emit('fixture-poster-visible',bounds=tile.get('bounds'))
+            next_poster_tap=time.monotonic()+5
+        time.sleep(.20)
+    raise TimeoutError('Visible fixture cover / Watch action not confirmed')
 
 
 def open_media_row():
@@ -266,9 +289,21 @@ def inspect_movie(source):
 def inspect_direct(source):
     from labui import open_fixture_group,hit_visible,clear_playback_intros
     from catalog_view import channel_visible
-    home();time.sleep(1)
-    row=open_fixture_group('LABGROUP000',r'LAB00000A')
-    initial,txt=screen_state('direct-initial-list')
+    home()
+    deadline=time.monotonic()+95
+    while time.monotonic()<deadline:
+        try:
+            row=open_fixture_group('LABGROUP000',r'LAB00000A')
+        except (ET.ParseError,TimeoutError,subprocess.SubprocessError):
+            time.sleep(.5)
+            continue
+        initial,txt=screen_state('direct-initial-list')
+        if re.search(r'LABGR[0O]UP',txt,re.I):
+            break
+        time.sleep(.5)
+    else:
+        raise TimeoutError('Could not confirm the rendered fixture category')
+
     hit_visible(row,dock=True);clear_playback_intros(2)
     a=observe('A',25);w,h=grab('direct-A').size
     t=time.monotonic()

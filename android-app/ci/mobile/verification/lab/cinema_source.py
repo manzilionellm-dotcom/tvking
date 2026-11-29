@@ -82,11 +82,20 @@ class CinemaSource:
     def __init__(self,directory):
         self.root=Path(directory); self.events=[]; self.server=None; self.programs=program_times()
     def __enter__(self):
+        from poster_probe import cover
         prepare(self.root); owner=self
+        film_cover=cover("castfilm")
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self,*args): pass
             def serve(self):
                 url=urlsplit(self.path); path=unquote(url.path); query=parse_qs(url.query)
+                if path=="/fixture-cover.png":
+                    self.send_response(200)
+                    self.send_header("Content-Type","image/png")
+                    self.send_header("Content-Length",str(len(film_cover)))
+                    self.end_headers()
+                    if self.command!="HEAD":self.wfile.write(film_cover)
+                    return
                 if path in ("/player_api.php","/xmltv.php"):
                     action=query.get("action",[""])[0]
                     if path.endswith("xmltv.php"):
