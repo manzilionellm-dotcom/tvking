@@ -243,25 +243,30 @@ def paste():
         time.sleep(.5)
     raise AssertionError('Bandeau presse-papiers et son bouton Coller introuvables')
 
-server=http.server.ThreadingHTTPServer(('127.0.0.1',18793),Fixture)
-threading.Thread(target=server.serve_forever,daemon=True).start()
-adb('reverse','tcp:18793','tcp:18793')
-errors = []
-try:
-    share()
-    expected = hashlib.sha256((out / 'assets/Zuno-qa-recu.mp4').read_bytes()).hexdigest()
-    wait_gallery(expected)
-except Exception as error:
-    print('Échec du témoin galerie :', error, flush=True)
-    errors.append(f'Galerie : {error}')
-try:
-    adb('shell', 'am', 'force-stop', PKG)
-    paste()
-except Exception as error:
-    print('Échec du témoin M3U :', error, flush=True)
-    errors.append(f'M3U : {error}')
-    screen_pixels()
-finally:
-    server.shutdown()
-if errors:
-    raise AssertionError('\n'.join(errors))
+def main():
+    server=http.server.ThreadingHTTPServer(('127.0.0.1',18793),Fixture)
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    adb('reverse','tcp:18793','tcp:18793')
+    errors = []
+    try:
+        share()
+        expected = hashlib.sha256((out / 'assets/Zuno-qa-recu.mp4').read_bytes()).hexdigest()
+        wait_gallery(expected)
+    except Exception as error:
+        print('Échec du témoin galerie :', error, flush=True)
+        errors.append(f'Galerie : {error}')
+    try:
+        adb('shell', 'am', 'force-stop', PKG)
+        paste()
+    except Exception as error:
+        print('Échec du témoin M3U :', error, flush=True)
+        errors.append(f'M3U : {error}')
+        screen_pixels()
+    finally:
+        server.shutdown()
+    if errors:
+        raise AssertionError('\n'.join(errors))
+
+
+if __name__ == '__main__':
+    main()
