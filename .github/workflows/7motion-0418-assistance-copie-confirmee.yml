@@ -1,0 +1,132 @@
+name: 7 MOTION LAB 0.4.18 · Assistance et copie exacte
+'on':
+  push:
+    branches:
+    - qa/7motion-0418-assistance-copie-confirmee
+    paths:
+    - .github/workflows/7motion-0418-assistance-copie-confirmee.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  lecture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 2f0e53eca618ab9e807f809772b2f568abb15309
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: '15313949149'
+        run-id: '46271280767'
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/final-pair
+        merge-multiple: true
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier empreinte et certificat du fichier officiel
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP/final-pair"
+        echo "0607bb8aec1faec852d605005fe582053f00aa0884f63ed8240d8a82f076d429  candidate.apk" | sha256sum -c -
+        echo "e1d93cce5be54db5dee029ba7ef7e5c4bafbeadf56d2a73730f9a9cfbf66ce06  candidate-cert.der" | sha256sum -c -
+        sdk=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+        "$sdk/apksigner" verify --print-certs candidate.apk | grep -F "certificate SHA-256 digest: e1d93cce5be54db5dee029ba7ef7e5c4bafbeadf56d2a73730f9a9cfbf66ce06"
+        "$sdk/aapt2" dump badging candidate.apk > "$RUNNER_TEMP/apk-identity.txt"
+        grep -F "versionCode='1795900024' versionName='0.4.18-lab'" "$RUNNER_TEMP/apk-identity.txt"
+
+        grep -Fx "recipe=d94de5799bdaaabedbec9c6765f240e73848ba3d" candidate-source.txt
+    - name: Comparer le contenu du presse-papiers au code affiché après un vrai toucher
+      env:
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        SEVEN_API: ${{ matrix.api }}
+        OMP_THREAD_LIMIT: '1'
+        PYTHONUNBUFFERED: '1'
+        QA_APK_SHA: 0607bb8aec1faec852d605005fe582053f00aa0884f63ed8240d8a82f076d429
+      run: |
+        set -euo pipefail
+        apk="$RUNNER_TEMP/final-pair/candidate.apk"
+        mkdir -p results
+        r=android-app/ci/mobile/verification/lab
+        cp -n android-app/ci/mobile/lab/*.* "$r/"
+        sudo apt-get -qq update
+        sudo apt-get -qq install -y --no-install-recommends tesseract-ocr
+        python - <<'PATCH'
+        from pathlib import Path
+        p=Path('android-app/ci/mobile/verification/lab/device.sh')
+        s=p.read_text();key='bash "$lab/../driver/start.sh"'
+        assert s.count(key)==1
+        s=s.replace(key,key+'\nbash "$lab/contact/install.sh"')
+        p.write_text(s)
+        PATCH
+        python - <<'PREPARE'
+        import ast
+        from pathlib import Path
+        src=Path("android-app/ci/mobile/verification/lab/contact/controle.py")
+        dest=src.parent.parent/"keyboard-device.py"
+        code=src.read_text()
+        old="assert actual=='bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c'"
+        assert code.count(old)==1
+        code=code.replace(old, "assert actual == os.environ['QA_APK_SHA'], 'APK installé différent du candidat vérifié'")
+        start=code.index('def save(stage,**obs):')
+        end=code.index('def nodes():',start)
+        code=code[:start]+"""def save(stage, **obs):
+            # Le dossier exporté ne contient que l’identité de l’APK, le résultat des gestes
+            # et l’égalité/longueur du code. Les valeurs utilisateur ne sont jamais sérialisées.
+            receipt = {"stage": stage}
+            if stage == "installation":
+                receipt.update(digest=obs["digest"], api=obs["api"], api_demandee=obs["api_demandee"])
+            elif stage == "temoin":
+                receipt.update(rotation=obs["rotation"], calibration=obs.get("calibration") == "EXACT-MATCH")
+            elif stage == "assistance":
+                receipt.update(appui=obs.get("libelle_touche") is True,
+                               choix_message_et_appel=obs.get("choix_message_et_appel") is True,
+                               options_cliquables=set(obs.get("options_semantiques_cliquables", [])) == {"message", "appel"},
+                               retour_accueil=obs.get("retour_accueil") is True,
+                               delai_s=obs.get("delai_s"))
+            elif stage == "copie":
+                receipt.update(rotation=obs["rotation"], orientation_observee=obs.get("orientation_observee"),
+                               orientation_conforme=obs.get("orientation_conforme") is True,
+                               commande_touchee=obs.get("commande_touchee") is True,
+                               caracteres=obs.get("caracteres"), egalite=obs.get("egalite") is True)
+            with (out/'contact-et-copie.jsonl').open('a') as f:
+                print(json.dumps(receipt,ensure_ascii=False), file=f)
+        """+code[end:]
+        ast.parse(code)
+        dest.write_text(code)
+        PREPARE
+        bash "$r/device.sh" "$apk" "$apk" keyboard
+        test -s results/contact-et-copie.jsonl
+
+        python - <<'CHECK'
+        import json,os
+        from pathlib import Path
+        rows=[json.loads(x) for x in Path('results/contact-et-copie.jsonl').read_text().splitlines()]
+        identity=next(r for r in rows if r['stage']=='installation')
+        assert identity['api']==os.environ['SEVEN_API'] and identity['digest']==os.environ['QA_APK_SHA']
+        assert {r['rotation'] for r in rows if r['stage']=='temoin' and r['calibration']} == {0,1}
+        copies={r['rotation']:r for r in rows if r['stage']=='copie'}
+        assert set(copies)=={0,1} and all(r.get('egalite') and r.get('caracteres') == 17 and r.get('commande_touchee') and r.get('orientation_conforme') for r in copies.values()), 'Un des deux contrôles du bouton Copier est incomplet'
+        assist=next(r for r in rows if r['stage']=='assistance')
+        assert assist.get('options_cliquables') and assist.get('choix_message_et_appel') and assist.get('retour_accueil'), 'Le panneau Assistance ou son retour est incomplet'
+        CHECK
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0418-assistance-copie-api${{ matrix.api }}
+        path: results/contact-et-copie.jsonl
+        if-no-files-found: error
+        retention-days: 14
+    name: Android API ${{ matrix.api }} · Copier le code et ouvrir Assistance
+    strategy:
+      fail-fast: false
+      matrix:
+        api:
+        - 28
+        - 35
