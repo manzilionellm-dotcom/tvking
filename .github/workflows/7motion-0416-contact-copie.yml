@@ -1,0 +1,108 @@
+name: 7 MOTION LAB · copie exacte sur Android et ouverture de l’assistance
+'on':
+  push:
+    branches:
+    - qa/7motion-0416-contact-copie
+    paths:
+    - .github/workflows/7motion-0416-contact-copie.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  lecture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: '15311027163'
+        run-id: '46262292960'
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/final-pair
+        merge-multiple: true
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier empreinte et certificat du fichier officiel
+      shell: bash
+      run: 'set -euo pipefail
+
+        cd "$RUNNER_TEMP/final-pair"
+
+        echo "bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c  candidate.apk" | sha256sum -c -
+
+        echo "badddd3e989e58bde5ef51bc92a0852a6e43152ae1dcb7013ba395d4b367a4d6  candidate-cert.der" | sha256sum -c -
+
+        sdk=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$sdk/apksigner" verify --print-certs candidate.apk | grep -F "certificate SHA-256 digest: badddd3e989e58bde5ef51bc92a0852a6e43152ae1dcb7013ba395d4b367a4d6"
+
+        "$sdk/aapt2" dump badging candidate.apk > "$RUNNER_TEMP/apk-identity.txt"
+
+        grep -F "versionCode=''1795900022'' versionName=''0.4.16-lab''" "$RUNNER_TEMP/apk-identity.txt"
+
+        '
+    - name: Comparer le contenu du presse-papiers au code affiché après un vrai toucher
+      env:
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        SEVEN_API: ${{ matrix.api }}
+        OMP_THREAD_LIMIT: '1'
+        PYTHONUNBUFFERED: '1'
+      run: 'set -euo pipefail
+
+        apk="$RUNNER_TEMP/final-pair/candidate.apk"
+
+        mkdir -p results
+
+        r=android-app/ci/mobile/verification/lab
+
+        cp -n android-app/ci/mobile/lab/*.* "$r/"
+
+        sudo apt-get -qq update
+
+        sudo apt-get -qq install -y --no-install-recommends tesseract-ocr
+
+        python - <<''PATCH''
+
+        from pathlib import Path
+
+        p=Path(''android-app/ci/mobile/verification/lab/device.sh'')
+
+        s=p.read_text();key=''bash "$lab/../driver/start.sh"''
+
+        assert s.count(key)==1
+
+        s=s.replace(key,key+''\nbash "$lab/contact/install.sh"'')
+
+        p.write_text(s)
+
+        PATCH
+
+        cp "$r/contact/controle.py" "$r/keyboard-device.py"
+
+        bash "$r/device.sh" "$apk" "$apk" keyboard
+
+        test -s results/contact-et-copie.jsonl
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: contact-lecture-et-copie-api${{ matrix.api }}
+        path: 'results/contact-et-copie.jsonl
+
+          results/device.txt'
+        if-no-files-found: error
+        retention-days: 14
+    name: Android 15 · trois ouvertures HLS avec preuve indépendante de la mire et de l’écran
+    strategy:
+      fail-fast: false
+      matrix:
+        api:
+        - 28
+        - 35
