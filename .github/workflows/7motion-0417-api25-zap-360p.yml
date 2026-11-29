@@ -1,0 +1,118 @@
+name: 7 MOTION LAB · son du périphérique Android 7.1.1 sur le Direct 0.4.17
+'on':
+  push:
+    branches: ['qa/7motion-0417-api25-sortie-audio-20261129']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  direct:
+    name: API 25 · 360p · A vers B et son
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Authentifier l’APK officiel, son certificat et le manifeste
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p results "$RUNNER_TEMP/pair"
+          gh run download 46266705766 --repo "$GITHUB_REPOSITORY" -n 7motion-mobile-0417-apk-signe -D "$RUNNER_TEMP/pair"
+          expected=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46266705766" --jq .head_sha)
+          test "$expected" = 'b349f467244bb3203695a24c3b327af87addf7cb'
+          signed="$RUNNER_TEMP/pair"
+          (cd "$signed" && sha256sum --check SHA256SUMS && grep -Fx 'recipe=b349f467244bb3203695a24c3b327af87addf7cb' candidate-source.txt)
+          echo '2d9e409118e21f148d85033ddbe09c281c22019275881dcaf2151828f2b25a98  '"$signed/candidate.apk" | sha256sum --check
+          echo 'ca5d9a2cd4de4e7146160bd73e5c665ae1f119048756bc8f943fca5a82923fe1  '"$signed/candidate-cert.der" | sha256sum --check
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$bt/apksigner" verify --verbose --print-certs "$signed/candidate.apk" > results/signature.txt
+          grep -F 'ca5d9a2cd4de4e7146160bd73e5c665ae1f119048756bc8f943fca5a82923fe1' results/signature.txt
+          "$bt/aapt" dump badging "$signed/candidate.apk" > results/badging.txt
+          grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900023' versionName='0.4.17-lab'" results/badging.txt
+          cp "$signed/SHA256SUMS" "$signed/candidate-source.txt" results/
+      - name: Ouvrir le Direct A et changer une fois vers B
+        env:
+          SEVEN_API: '25'
+          SEVEN_SOURCE_RESOLUTION: '360p'
+          SEVEN_ZAP_ORIENTATION: portrait
+          SEVEN_SEED_VIDEO: '1'
+          SEVEN_LAB_PAIR: '1'
+          LAB_PACKAGE: com.manzilionellm.tvking.lab
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          root=android-app/ci/mobile/verification/lab
+          cp -n android-app/ci/mobile/lab/*.* "$root/"
+          apk="$RUNNER_TEMP/pair/candidate.apk"
+          # Android 7 may take more than 180s for the first install of a large APK.
+          # Use separate transfer and PackageManager operations with explicit traces.
+          python3 - "$root" <<'PY'
+          from pathlib import Path
+          import sys
+          root=Path(sys.argv[1])
+          d=root/'device.sh'
+          source=d.read_text()
+          begin=source.index('for attempt in 1 2 3; do\n  if timeout 145 adb install')
+          end=source.index('export PYTHONPATH="$lab"',begin)
+          install='''
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\\r')" = 25
+          if adb shell pm path "$LAB_PACKAGE" | grep -q '^package:'; then
+            echo 'Expected a new emulator with no LAB package' >&2
+            exit 1
+          fi
+          echo 'package absent before clean install' > "$out/clean-install.txt"
+          timeout 360 adb push "$candidate" /data/local/tmp/seven-signed-0417.apk
+          timeout 600 adb shell pm install /data/local/tmp/seven-signed-0417.apk | tee "$out/package-manager.txt"
+          grep -F Success "$out/package-manager.txt"
+          adb shell rm /data/local/tmp/seven-signed-0417.apk
+          '''
+          d.write_text(source[:begin]+install+'\n'+source[end:])
+          m=root/'media.py'
+          source=m.read_text()
+          old='if not (sys.argv[3] == "decoder-gap" and os.environ.get("SEVEN_API") == "25"):'
+          assert source.count(old)==1
+          m.write_text(source.replace(old,'if sys.argv[3] != "zap" and not (sys.argv[3] == "decoder-gap" and os.environ.get("SEVEN_API") == "25"):'))
+          PY
+          bash "$root/device.sh" "$apk" "$apk" zap
+      - name: Confirmer installation, geste unique, images et son A puis B
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          rows=[json.loads(line) for line in Path('results/media-trials.jsonl').read_text().splitlines()]
+          def one(name):
+              matches=[row for row in rows if row['task']==name]
+              assert len(matches)==1, (name,len(matches))
+              return matches[0]
+          digest=one('apk')['sha256']
+          assert digest=='2d9e409118e21f148d85033ddbe09c281c22019275881dcaf2151828f2b25a98'
+          action=one('single-action')
+          zap=one('zap')
+          assert zap['ok'] and zap['first_motion_verified'] and zap['target']=='B'
+          assert action['gesture_count']==1 and action['target']=='B'
+          for key in ['A_frames','B_frames']:
+              assert len(set(action[key]))==2
+          capture=one('console-audio-witness')
+          audio=capture['recorded_audio']
+          assert audio['stream_decoded'] and min(audio['tone_pairs'][c] for c in 'AB')>0
+          transition=capture['gesture_host_from_console_start_ms']/1000
+          assert audio['first_pairs_recording_s']['A'] < transition < audio['first_pairs_recording_s']['B']
+          payload=dict(apk_sha256=digest,api=25,clean_install=True,gesture=action,
+                       audio=capture,first_live=one('first-live'),zap=zap)
+          Path('results/verified-api25.json').write_text(json.dumps(payload,indent=2)+'\n')
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-0417-api25-son-console
+          path: results/
+          if-no-files-found: error
+          retention-days: 14
