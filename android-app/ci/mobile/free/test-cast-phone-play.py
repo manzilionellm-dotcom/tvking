@@ -31,8 +31,15 @@ def bridge(source):
       return;
     }
     final bool wasOwner = StreamSlot.instance.owns(this);""")
-    source = replace_once(source, "    final CastState st = CastManager.instance.state;", """    final CastState st = this is QAPlayingAfterCastState
-        ? (this as QAPlayingAfterCastState).qaCastState : CastManager.instance.state;""")
+    start = source.index("  void _onCastStateChanged() {")
+    end = source.index("\n  }", start) + len("\n  }")
+    listener = source[start:end].replace("CastManager.instance", "observedManager")
+    listener = listener.replace("    if (!_screenActive) return;", """    if (!_screenActive) return;
+    final qa = this is QAPlayingAfterCastState ? this as QAPlayingAfterCastState : null;
+    final observedManager = qa?.qaManager ?? CastManager.instance;""")
+    listener = replace_once(listener, "final CastState st = observedManager.state;",
+        "final CastState st = qa != null && qa.qaManager == null ? qa.qaCastState : observedManager.state;")
+    source = source[:start] + listener + source[end:]
     choices = re.findall(r": (_PlayPauseButton\(\s*isPlaying: [^,]+,\s*onTap: _togglePlayPause,\s*\)),", source)
     if len(choices) != 1:
         raise ValueError("Branchement du bouton mobile introuvable ou ambigu")

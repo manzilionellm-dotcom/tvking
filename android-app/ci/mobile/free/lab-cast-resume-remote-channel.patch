@@ -1,0 +1,134 @@
+--- a/lib/features/player/presentation/video_player_screen.dart
++++ b/lib/features/player/presentation/video_player_screen.dart
+@@ -259,6 +259,8 @@
+   /// c'est ce qui rouvrait une 2e connexion et cassait la stabilité).
+   /// Le prochain appui sur Lecture relance la chaîne sur le téléphone.
+   bool _castEndedIdle = false;
++  CastState? _observedCastState;
++  Channel? _lastConfirmedRemoteChannel;
+   Future<void>? _castSourceRelease;
+ 
+   // Pour le zapping : la chaîne courante (peut changer dans la session
+@@ -1239,7 +1241,7 @@
+     final list = widget.zapPlaylist;
+     if (list == null || !_ownsPlayback || _zapPageController == null || _audioOnly ||
+         _userPaused || _isRecording || _shieldBlocked || PrivacyShield.instance.blocksNetworkPlayback ||
+-        _hasError || _wasCasting || CastManager.instance.isCasting ||
++        _hasError || _castEndedIdle || _playbackTerminated || _wasCasting || CastManager.instance.isCasting ||
+         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+         widget.overrideUrl != null || _playedChannelId != _currentChannel.id) return;
+     final index = _zapIndex;
+@@ -1311,6 +1313,54 @@
+     }));
+   }
+ 
++  void _selectPlayerChannel(Channel next, {bool buffering = true}) {
++    setState(() {
++      _currentChannel = next;
++      _hasError = false;
++      _errorMessage = null;
++      _isBuffering = buffering;
++      // Nouvelle chaîne → on repart au DIRECT (on n'est plus en différé).
++      _behindLive = false;
++      // La variante de format adoptée était propre à l'ANCIENNE chaîne.
++      _adoptedAltUrl = null;
++      // Le choix de qualité aussi : les variantes HLS (et leurs ids mpv)
++      // appartiennent à l'ancien flux → nouvelle chaîne = retour en Auto.
++      _sessionVideoTrackId = null;
++      _sessionVideoTrackApplied = false;
++      _reconnectGate.reset();
++      _triedEngines.clear();
++      _sawFrame = false;
++      // Nouvelle SESSION de lecture : le drapeau « a réellement joué »
++      // repart à zéro (il ne doit jamais survivre à un zap, même en
++      // revenant sur une chaîne qui avait décodé plus tôt).
++      _playedChannelId = null;
++      // (la chaîne change → on le rapporte juste après le setState)
++    });
++  }
++
++  // La mini-télécommande peut changer de chaîne pendant que le téléphone
++  // est arrêté. Synchroniser sa sélection sans lancer un second zap.
++  void _adoptStoppedCastChannel() {
++    final remote = _lastConfirmedRemoteChannel;
++    _lastConfirmedRemoteChannel = null;
++    final list = widget.zapPlaylist;
++    if (remote == null || list == null || !remote.isLive ||
++        !_currentChannel.isLive || widget.overrideUrl != null) return;
++    final index = list.indexWhere((entry) =>
++        entry.id == remote.id && entry.playlistId == remote.playlistId &&
++        entry.streamUrl == remote.streamUrl);
++    if (index < 0 || _currentChannel.id == remote.id &&
++        _currentChannel.streamUrl == remote.streamUrl) return;
++    _feedIndex = index;
++    _zapAnimationGeneration++;
++    _zapAnimating = false;
++    _zapDebounce?.cancel();
++    _pendingZapChannel = null;
++    _selectPlayerChannel(list[index], buffering: false);
++    final pages = _zapPageController;
++    if (pages != null && pages.hasClients) pages.jumpToPage(index);
++  }
++
+   /// Applique réellement le changement de chaîne. Tirée par `_zapTo`
+   /// directement (mode TV) ou par `onPageChanged` du PageView après
+   /// le snap d'un swipe utilisateur.
+@@ -1353,28 +1403,7 @@
+     // arrivent encore. Elles ne prouvent rien sur la chaîne sélectionnée.
+     _nextOpenGeneration(); // invalide aussi une ouverture encore en attente
+     _playbackEvidence.revoke();
+-    setState(() {
+-      _currentChannel = next;
+-      _hasError = false;
+-      _errorMessage = null;
+-      _isBuffering = true;
+-      // Nouvelle chaîne → on repart au DIRECT (on n'est plus en différé).
+-      _behindLive = false;
+-      // La variante de format adoptée était propre à l'ANCIENNE chaîne.
+-      _adoptedAltUrl = null;
+-      // Le choix de qualité aussi : les variantes HLS (et leurs ids mpv)
+-      // appartiennent à l'ancien flux → nouvelle chaîne = retour en Auto.
+-      _sessionVideoTrackId = null;
+-      _sessionVideoTrackApplied = false;
+-      _reconnectGate.reset();
+-      _triedEngines.clear();
+-      _sawFrame = false;
+-      // Nouvelle SESSION de lecture : le drapeau « a réellement joué »
+-      // repart à zéro (il ne doit jamais survivre à un zap, même en
+-      // revenant sur une chaîne qui avait décodé plus tôt).
+-      _playedChannelId = null;
+-      // (la chaîne change → on le rapporte juste après le setState)
+-    });
++    _selectPlayerChannel(next);
+     RecentlyWatchedRepository.instance.record(next.id);
+     // Zap = nouvelle session côté Hook Model. On ferme l'ancienne et
+     // on en ouvre une nouvelle pour que les durées soient justes.
+@@ -2549,6 +2578,12 @@
+   void _onCastStateChanged() {
+     if (!_screenActive) return;
+     final CastState st = CastManager.instance.state;
++    // Le premier avis de zapCastNext porte sur une chaîne encore provisoire.
++    // Mémoriser la chaîne seulement une fois la nouvelle diffusion établie.
++    if (st == CastState.casting && _observedCastState == CastState.connecting) {
++      _lastConfirmedRemoteChannel = CastManager.instance.currentCastChannel;
++    }
++    _observedCastState = st;
+     final bool engaged = st == CastState.connecting ||
+         st == CastState.casting ||
+         st == CastState.paused;
+@@ -2573,6 +2608,7 @@
+             .setCastPlaylist(widget.zapPlaylist!, _currentChannel);
+       }
+     } else if (st == CastState.error) {
++      _lastConfirmedRemoteChannel = null;
+       // ÉCHEC de cast (revue 2026-07-16) : laisser un lecteur MORT
+       // après un cast raté donnait l'impression que « plus rien ne
+       // marche ». L'utilisateur regardait cette chaîne sur son
+@@ -2589,6 +2625,7 @@
+       // « 1 connexion ». L'appui sur Lecture (ou un zap) relance
+       // explicitement la lecture locale.
+       _castEndedIdle = true;
++      _adoptStoppedCastChannel();
+       // Le Stop distant a déjà fermé le lecteur local. Son dernier événement
+       // playing=false est ignoré pendant le transfert de la connexion.
+       _isPlaying = false;

@@ -1,0 +1,59 @@
+--- a/android-app/ci/mobile/verification/lab/strict_cast.py
++++ b/android-app/ci/mobile/verification/lab/strict_cast.py
+@@ -165,34 +165,38 @@
+         else:
+             display(folder).save(out / f"phone-play-unavailable-{mode}.png")
+             return {"ok": False, "cause": "visible local Play button unconfirmed", "visible_button_tapped": False}
+-        last, opens = None, []
+-        times = iter((0, 1, 4, 8, 16, 26))
+-        next_time = next(times, None)
+-        while time.monotonic() < start + 30:
++        last, opens, verdict = None, [], None
++        observed_at = start
++        deadline = start + 30
++        while time.monotonic() < deadline:
+             im = display(folder)
++            observed_at = time.monotonic()
++            if observed_at > deadline:
++                break
+             frame = witness(im)
+-            if next_time is not None and time.monotonic() >= start + next_time:
+-                try:
+-                    capture(out, mode, next_time, im, templates, start, renderer)
+-                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as err:
+-                    log("post-touch-observer-error", elapsed=next_time, error=type(err).__name__)
+-                next_time = next(times, None)
+             with renderer.lock:
+                 opens = [e for e in renderer.events if e["event"] == "slot-open" and e.get("actor") == "phone"
+-                         and e.get("letter") == "B" and e["t"] >= start]
++                         and e.get("letter") == "B" and start <= e["t"] <= observed_at]
+             if not opens or not frame or frame[0] != "B":
+                 last = None
+                 continue
+             if last is not None and 0 < (frame[1]-last[1]) % 256 <= 126 and foreground():
+                 im.save(out / f"phone-return-{mode}.png")
+-                capture_log(out, android_anchor)
+-                return {"ok": True, "letter": "B", "requested_last": "B", "correct": True,
+-                        "frames": [last[1], frame[1]], "visible_button_tapped": True, "server_phone_open": ["B"],
+-                        "server_phone_open_id": opens[0]["id"], "elapsed_ms": round(1000*(time.monotonic()-start))}
++                verdict = {"ok": True, "letter": "B", "requested_last": "B", "correct": True,
++                           "frames": [last[1], frame[1]], "visible_button_tapped": True, "server_phone_open": ["B"],
++                           "server_phone_open_id": opens[0]["id"], "elapsed_ms": round(1000*(observed_at-start))}
++                break
+             last = frame
+-        capture_log(out, android_anchor)
+-        return {"ok": False, "cause": "new phone B source and two advancing B frames unconfirmed",
+-                "visible_button_tapped": True, "server_phone_open": [e["letter"] for e in opens], "last_marker": last}
++        if verdict is None:
++            verdict = {"ok": False, "cause": "new phone B source and two advancing B frames unconfirmed",
++                       "visible_button_tapped": True, "server_phone_open": [e["letter"] for e in opens], "last_marker": last}
++        # Read Android diagnostics only after the optical verdict. Their overhead must not change the 30 s window.
++        try:
++            capture(out, mode, round(observed_at-start), im, templates, start, renderer)
++            capture_log(out, android_anchor)
++        except (OSError, RuntimeError, ValueError, IndexError, subprocess.SubprocessError) as err:
++            log("post-touch-observer-error", error=type(err).__name__)
++        return verdict
+ 
+ 
+ def proven_return(trace, source):

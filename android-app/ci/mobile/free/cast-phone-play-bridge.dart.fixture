@@ -1,8 +1,13 @@
 
 /// Pont réservé au test compilé sur la copie isolée de la source assemblée.
 class QAPlayingAfterCast extends VideoPlayerScreen {
-  const QAPlayingAfterCast({required super.key})
-    : super(channel: const Channel(id:'B',name:'B',category:'LAB',isLive:true,streamUrl:'http://fixture.invalid/B.ts'));
+  static const a = Channel(id:'A',name:'A',category:'LAB',isLive:true,streamUrl:'http://fixture.invalid/A.ts');
+  static const b = Channel(id:'B',name:'B',category:'LAB',isLive:true,streamUrl:'http://fixture.invalid/B.ts');
+  static const film = Channel(id:'film',name:'Film',category:'Cinema',isLive:false,streamUrl:'http://fixture.invalid/film.mp4');
+  final CastManager? manager;
+  const QAPlayingAfterCast({required super.key, this.manager, Channel selected = b,
+      List<Channel>? playlist, String? overrideUrl})
+      : super(channel:selected, zapPlaylist:playlist, overrideUrl:overrideUrl);
   @override QAPlayingAfterCastState createState() => QAPlayingAfterCastState();
 }
 
@@ -33,13 +38,16 @@ class QAPlayingAfterCastState extends _VideoPlayerScreenState {
   CastState qaCastState = CastState.idle;
   final opened = <String>[];
   @override bool get _ownsPlayback => mounted;
+  CastManager? get qaManager => (widget as QAPlayingAfterCast).manager;
   void qaInit() {
+    qaManager?.addListener(_onCastStateChanged);
     _currentChannel = widget.channel;
     _player = engine;
     _fallback = _QARecovery();
     _attachPlayerListeners();
   }
   void qaDispose() {
+    qaManager?.removeListener(_onCastStateChanged);
     _hideOverlayTimer?.cancel();
     for (final s in _subs) { s.cancel(); }
     engine.events.playingEvents.close();
