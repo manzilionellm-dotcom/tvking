@@ -8,7 +8,7 @@ runner_scripts="$GITHUB_WORKSPACE/candidate-recipe/android-app/ci/mobile/lab"
 delivered="$GITHUB_WORKSPACE/delivered"
 case "$variant" in
     baseline) expected_sha=$BASE_RECIPE; version=0.4.11-lab; version_code=1795900017 ;;
-    candidate) expected_sha=$GITHUB_SHA; version=0.4.16-lab-diagnostic-trame; version_code=1795900022 ;;
+    candidate) expected_sha=$GITHUB_SHA; version=0.4.16-lab-diagnostic-pixels; version_code=1795900022 ;;
     *) exit 2 ;;
 esac
 test "$(git -C "$recipe_root" rev-parse HEAD)" = "$expected_sha"
@@ -24,7 +24,7 @@ def replace_exact(name, original, replacement):
         raise SystemExit(f"Unexpected LAB input in {name}: {original}")
     path.write_text(src.replace(original, replacement))
 replace_exact('android/app/build.gradle.kts', 'applicationIdSuffix = ".qa.swipe"', 'applicationIdSuffix = ".lab"')
-replace_exact('android/app/src/main/AndroidManifest.xml', 'android:label="7 MOTION Test 0.4.4"', 'android:label="7 MOTION LAB DIAGNOSTIC"')
+replace_exact('android/app/src/main/AndroidManifest.xml', 'android:label="7 MOTION Test 0.4.4"', 'android:label="7 MOTION LAB DIAGNOSTIC PIXELS"')
 PY
 
 if [[ "$variant" == candidate ]]; then
@@ -43,6 +43,7 @@ if [[ "$variant" == candidate ]]; then
 fi
 # Instrumentation appliquée après les tests fonctionnels de la recette immuable.
 python3 "$recipe/free/instrument_frame_plane.py" "$phone"
+python3 "$recipe/free/instrument_pixels.py" "$phone"
 flutter build apk --release --no-pub --no-tree-shake-icons \
     --target-platform=android-arm,android-arm64,android-x64 --obfuscate --split-debug-info=build/lab-symbols \
     --build-name="$version" --build-number="$version_code" \
@@ -53,7 +54,7 @@ cp build/app/outputs/flutter-apk/app-release.apk "$apk"
 tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
 "$tools/aapt2" dump badging "$apk" > "$delivered/$variant-badging.txt"
 grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='$version_code' versionName='$version'" "$delivered/$variant-badging.txt"
-grep -Fx "application-label:'7 MOTION LAB DIAGNOSTIC'" "$delivered/$variant-badging.txt"
+grep -Fx "application-label:'7 MOTION LAB DIAGNOSTIC PIXELS'" "$delivered/$variant-badging.txt"
 if grep -Fxq 'application-debuggable' "$delivered/$variant-badging.txt"; then exit 1; fi
 "$tools/apksigner" verify --verbose --print-certs "$apk" > "$delivered/$variant-signature.txt"
 "$tools/apksigner" verify --print-certs-pem "$apk" |
