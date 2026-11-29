@@ -1,6 +1,7 @@
 """Measure the normal M3U/Xtream sheet, SQLite commit and selectable rows on the same AVD."""
 import os,concurrent.futures,hashlib,http.server,json,math,re,statistics,subprocess,sys,threading,time
 from installed_apk import installed_digest
+from catalog_gate import validate
 from pathlib import Path
 from normal_input import open_form,enter_actual,wait_result,find,recover_system_ui,hide_ime
 from urllib.parse import urlsplit,parse_qs
@@ -160,3 +161,9 @@ with http.server.ThreadingHTTPServer(('127.0.0.1',port),Handler) as server:
                     except Exception as e:
                         emit('import',mode=mode,count=n,repeat=k,outcome='failed',reason=str(e) if type(e) in (TimeoutError,RuntimeError) else type(e).__name__,ui=snapshot(),**observed(server.trial))
     finally:server.shutdown()
+
+# La collecte de toutes les tentatives continue après chaque échec. Une fois
+# le serveur arrêté, la CI reçoit le verdict de toute la matrice sélectionnée.
+summary = validate(file, PACKAGE, digest, os.getenv('CATALOG_TEST'), bool(os.getenv('SEVEN_CATALOG_METRICS')))
+print(json.dumps(summary, ensure_ascii=False))
+raise SystemExit(int(bool(summary["failures"])))
