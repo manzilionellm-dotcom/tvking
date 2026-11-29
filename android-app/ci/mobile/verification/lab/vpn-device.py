@@ -104,16 +104,9 @@ def trial(name,first):
         if stopped and closed:break
         time.sleep(.2)
     log.emit('remote-stop',mode=name,soap_stop=stopped,receiver_closed=closed)
-    try:
-        u=observe(active_letter,23)
-        log.emit('phone-after-stop',mode=name,letter=active_letter,frames=[u['previous'],u['frame']])
-    except TimeoutError:
-        # Some sessions leave local playback paused. A visible Play is a separate user action.
-        try:
-            play=locate(r"(?im)^Play$|^Lire$|^Lecture$|^Resume$|^Reprendre$",4)
-            tap(play);u=observe(active_letter,20)
-            log.emit('phone-after-stop',mode=name,letter=active_letter,explicit_play=True,frames=[u['previous'],u['frame']])
-        except TimeoutError:log.emit('phone-after-stop',mode=name,letter=active_letter,frames=None)
+    from phone_cast_return import exercise
+    outcome=exercise(apk,renderer,out,name,active_letter,log.emit)
+    log.emit("phone-after-stop",mode=name,**outcome)
     adb("shell","am","force-stop",PACKAGE);renderer.stop()
     time.sleep(2)
 
