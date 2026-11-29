@@ -127,7 +127,14 @@ def state(root,package,action):
         if dock_fav is None:dock_fav=find([n for n in visible if n.get('clickable')=='true'],favorite)
         if header is not None:return None,destination,True,find(lower,home)
         return dock_fav,False,False,None
-    form=(find(nodes,PERSONAL) is not None and find(nodes,re.compile(r'^M3U URL$|^URL M3U$',re.I)) is not None and find(nodes,re.compile(r'Load my channels|Charger mes cha',re.I)) is not None)
+    # On this sheet, an editable input below its title identifies a real touch destination
+    # even when the soft keyboard puts the submit action below the visible viewport.
+    edit_count=sum(n.get('class')=='android.widget.EditText' and n.get('enabled')=='true' and n.get('bounds')!='[0,0][0,0]' for n in nodes)
+    url_label=find(nodes,re.compile(r'^M3U URL$|^URL M3U$',re.I)) is not None
+    submit=find(nodes,re.compile(r'Load my channels|Charger mes cha',re.I)) is not None
+    form=find(nodes,PERSONAL) is not None and (
+        (url_label and (edit_count>0 or submit)) or
+        (edit_count>=2 and find(nodes,CANCEL) is not None))
     support=find(nodes,MESSAGE) is not None and find(nodes,PHONE) is not None
     group=find(nodes,CHANNEL) is not None and find(nodes,GROUP) is None
     destination={'m3u':form,'support':support,'group':group}[action]
@@ -184,6 +191,14 @@ def poll(package,deadline,check,observation,*,monitor=False):
             observation['hierarchy_errors']+=1
             time.sleep(.12)
             continue
+        rows=list(root.iter('node'))
+        system=[n for n in rows if n.get('package')=='android']
+        if any(re.fullmatch(r"(?:Process system|System UI) isn.t responding",n.get('text',''),re.I) for n in system):
+            wait=next((n for n in system if n.get('text','').casefold()=='wait' or n.get('resource-id','').endswith('/aerr_wait')),None)
+            if wait is not None:
+                labui.tap(wait)
+                observation['system_wait_actions']=observation.get('system_wait_actions',0)+1
+                continue
         result=check(root)
         if result is not None:return result
         time.sleep(.07)
@@ -274,14 +289,23 @@ def one(edition,identity,action,mode,round_index,phase):
             if not focus or focus==package:raise TrialFailure('warm_precondition_foreground_unknown')
         epoch=log_anchor()
         obs['start']=time.monotonic()
+        row['stage']='launch_intent'
         launch(component)
+        row['stage']='find_touch_target'
         target=poll(package,obs['start']+HOME,lambda r:stable_target(r,package,action,obs),obs,monitor=True)
         touch=time.monotonic()
         row['home_target_bounds']=target.get('bounds')
         row['stage']='touch_dispatched'
-        labui.tap(target)
-        poll(package,min(obs['start']+HOME+ACK,touch+ACK),
+        l,t,r,b=map(int,re.findall(r'-?\d+',target.get('bounds')))
+        driver=subprocess.Popen(['adb','shell','input','tap',str((l+r)//2),str((t+b)//2)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        row['stage']='await_touch_destination'
+        try:
+            poll(package,min(obs['start']+HOME+ACK,touch+ACK),
              lambda r:True if state(r,package,action)[1] else None,obs,monitor=True)
+        finally:
+            if driver.poll() is None:
+                try:driver.wait(timeout=2)
+                except subprocess.TimeoutExpired:driver.terminate()
         response=time.monotonic()
         observed=pid(package)
         if not observed:raise TrialFailure('process_disappeared_after_response')
@@ -328,8 +352,16 @@ def fixture_db(mode,identity):
     tool='/data/local/tmp/seven-lab-compat';root='/data/user/0/'+LAB
     if mode=='seed':
         launch(identity['component'])
-        until=time.monotonic()+HOME
-        poll(LAB,until,lambda r:state(r,LAB,'m3u')[0],{'hierarchy_errors':0,'start':time.monotonic()})
+        deadline=time.monotonic()+135
+        while time.monotonic()<deadline:
+            try:
+                rows=adb('shell',tool,'verify',root+'/app_flutter/tv_king.db',timeout=12)
+                prefs=adb('shell','cat',root+'/shared_prefs/FlutterSharedPreferences.xml',timeout=12)
+                if rows=='0,0,0' and ET.fromstring(prefs).tag=='map':break
+            except (OSError,ET.ParseError,subprocess.SubprocessError):
+                pass
+            time.sleep(.75)
+        else:raise RuntimeError('running reference did not create the required SQLite schema and preferences')
     adb('shell','am','force-stop',LAB)
     counts=adb('shell',tool,mode,root+'/app_flutter/tv_king.db')
     if counts!='1,1,1':raise RuntimeError('unexpected persisted lab rows')
