@@ -9,7 +9,7 @@ from pathlib import Path
 
 def fixture_entry():
     from labui import PACKAGE,open_fixture_group,tree,adb,label,clear_playback_intros
-    from catalog_view import channel_visible
+    from catalog_view import CHANNEL,bounds,channel_visible,dock_top
     from ui_state import click
     from extended_ui import now
     from xml.etree import ElementTree as ET
@@ -25,14 +25,21 @@ def fixture_entry():
     for _ in range(6):
         root=tree()
         node=channel_visible(root,PACKAGE,r'LAB00004A','LABGROUP000')
-        if node is not None and label(node).strip().lower()=='lab00004a':break
+        if node is not None and [v.upper() for v in CHANNEL.findall(label(node))]==['LAB00004A']:break
         package_nodes=[n for n in root.iter('node') if n.get('package')==PACKAGE and n.get('bounds')]
         bounds=[list(map(int,re.findall(r'-?\d+',n.get('bounds')))) for n in package_nodes]
         w=max(a[2] for a in bounds);h=max(a[3] for a in bounds)
         adb('shell','input','swipe',str(w//2),str(round(h*.63)),str(w//2),str(round(h*.39)),'280')
         time.sleep(.25)
     else:raise RuntimeError('Exact A4 row unavailable in synthetic eight-entry list')
-    click(node);clear_playback_intros(3)
+    left,top,right,bottom=bounds(node)
+    dock=dock_top(root,PACKAGE)
+    if dock is not None:bottom=min(bottom,dock-8)
+    if right-left<24 or bottom-top<22:raise RuntimeError('A4 is clipped')
+    x=left+(right-left)//3;y=(top+bottom)//2
+    log=Path(os.environ['GITHUB_WORKSPACE'])/'results'/'controlled-entry.jsonl'
+    with log.open('a') as out:print(json.dumps({'stage':'selected-exact-row','row':'LAB00004A','mode':os.environ.get('QA_ACTIVE_VPN'),'bounds':[left,top,right,bottom],'tap':[x,y],'class':node.get('class'),'uptime':time.monotonic()}),file=out)
+    adb('shell','input','tap',str(x),str(y));clear_playback_intros(5)
     return 'LAB00004A'
 def read_title(path):
     from PIL import Image,ImageOps
@@ -89,8 +96,12 @@ def patch(lab):
 """+s[b:]
     once("    from phone_cast_return import exercise\n    outcome=", "    if not (stopped and closed and len(renderer.active)==0):raise RuntimeError('SOAP Stop or receiver slot not closed')\n    from phone_cast_return import exercise\n    outcome=")
     a=s.index('        for i,name in enumerate((os.environ["VPN_SCENARIO"],)):');b=s.index('            success=log.try_stage',a)
-    s=s[:a]+"        for i,name in enumerate(('allow','off')):\n"+s[b:]
+    s=s[:a]+"        for i,name in enumerate(('allow','off')):\n            os.environ['QA_ACTIVE_VPN']=name\n"+s[b:]
     a=s.index('conditions={"android_vpn_verified"');s=s[:a]+"from paired_return import verdict\nverdict(out)\n";dev.write_text(s)
+    ui=lab/'extended_ui.py';s=ui.read_text()
+    a='detail=str(exc) if isinstance(exc,TimeoutError) else None'
+    b='detail=str(exc) if type(exc) in (TimeoutError,RuntimeError) and "http" not in str(exc) else None, stack=[(Path(f.filename).name,f.name,f.lineno) for f in __import__("traceback").extract_tb(exc.__traceback__)[-5:]]'
+    assert s.count(a)==1;ui.write_text(s.replace(a,b))
     renderer=lab/'cast_renderer.py';s=renderer.read_text();a='                owner.emit("soap",action=action)';assert s.count(a)==1
     renderer.write_text(s.replace(a,'                owner.emit("soap",action=action,receiver_transport_state=owner.state if action=="GetTransportInfo" else None)'))
 if __name__=='__main__':
