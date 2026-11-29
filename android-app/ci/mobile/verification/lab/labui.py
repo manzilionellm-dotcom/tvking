@@ -121,10 +121,21 @@ def isolate_app():
                 "-j", "REJECT"]
         # Le service Android et ADB restent connectés, le téléphone LAB accède
         # uniquement au serveur contrôlé du banc via adb reverse.
-        test = subprocess.run(["adb", "shell", tool, "-C", *rule], capture_output=True)
-        if test.returncode:
-            adb("shell", tool, "-I", *rule)
-        adb("shell", tool, "-C", *rule)
+        # The old emulator can briefly lose adbd. Check both the actual UID
+        # rule and transport before ever opening the application.
+        for attempt in range(5):
+            checked=subprocess.run(["adb","shell",tool,"-C",*rule],capture_output=True,timeout=15)
+            if checked.returncode==0:
+                break
+            if checked.returncode==1:
+                subprocess.run(["adb","shell",tool,"-I",*rule],capture_output=True,timeout=15)
+            subprocess.run(["adb","wait-for-device"],timeout=25,check=True)
+            if subprocess.run(["adb","shell","id","-u"],capture_output=True,text=True,timeout=8).stdout.strip()!="0":
+                subprocess.run(["adb","root"],timeout=18,check=False)
+                subprocess.run(["adb","wait-for-device"],timeout=25,check=True)
+            time.sleep(1.5)
+        else:
+            raise RuntimeError("Isolation du paquet non confirmée pour "+tool)
 
 
 def safe_screen():
