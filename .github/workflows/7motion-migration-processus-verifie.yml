@@ -1,0 +1,73 @@
+name: 7 MOTION LAB · vérifier la présence Linux pendant la migration
+'on':
+  push:
+    branches: [qa/7motion-regression-paire-20261129]
+    paths: [.github/workflows/7motion-migration-processus-verifie.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  evidence:
+    if: contains(github.event.head_commit.message, '[confirmer-processus]')
+    name: Android ${{ matrix.api }} · ${{ matrix.suite }} · ${{ matrix.resolution }}
+    timeout-minutes: 295
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {api: 25, suite: pair-upgrade-ab, resolution: 360p}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: matrix.api == 35 && (contains(matrix.suite, 'soak') || contains(matrix.suite, 'zap'))
+        with:
+          ref: b330a4c44a03fa6f448740eb6a345138335ac7ce
+          path: api35-proven
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Relire les deux APK et vérifier leur signature et leur manifeste
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUITE: ${{ matrix.suite }}
+        run: |
+          python3 android-app/ci/mobile/verification/lab/paired-inputs.py "$RUNNER_TEMP/exact" results
+      - name: Mesurer les deux versions sur la même instance Android
+        env:
+          SEVEN_API: ${{ matrix.api }}
+          SEVEN_SOURCE_RESOLUTION: ${{ matrix.resolution }}
+          SUITE: ${{ matrix.suite }}
+          LAB_PACKAGE: com.manzilionellm.tvking.lab
+          SEVEN_LAB_PAIR: '1'
+          SEVEN_SEED_VIDEO: ${{ (contains(matrix.suite, 'zap') || contains(matrix.suite, 'soak')) && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          lab=android-app/ci/mobile/verification/lab
+          if [[ "$SEVEN_API" == 35 && ( "$SUITE" == *soak* || "$SUITE" == *zap* ) ]]; then
+            source=api35-proven/android-app/ci/mobile
+            cp "$lab/device.sh" "$source/verification/lab/device.sh"
+            lab="$source/verification/lab"
+            cp -n "$source/lab/"*.* "$lab/"
+          else
+            cp -n android-app/ci/mobile/lab/*.* "$lab/"
+          fi
+          bash "$lab/device.sh" "$RUNNER_TEMP/exact/before.apk" "$RUNNER_TEMP/exact/after.apk" "$SUITE"
+      - name: Vérifier la complétude à partir des gestes et des images mesurés
+        if: always()
+        env:
+          SEVEN_SOURCE_RESOLUTION: ${{ matrix.resolution }}
+          SUITE: ${{ matrix.suite }}
+        run: python3 android-app/ci/mobile/verification/lab/paired-report.py "$SUITE" results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-paire-processus-api${{ matrix.api }}-${{ matrix.suite }}-${{ matrix.resolution }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 21

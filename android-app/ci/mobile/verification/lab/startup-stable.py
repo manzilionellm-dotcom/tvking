@@ -190,14 +190,39 @@ def stable_target(root,package,action,obs):
     if time.monotonic()-obs['stable_since']>.30:return tar
     return None
 
+def observed_pid(package,previous,observation):
+    current=pid(package)
+    if current or not previous:return current
+    if not previous.isdecimal():raise ValueError('Invalid prior PID')
+    # A single empty pidof result has occurred while the same process and
+    # activity were visible. Check the exact Linux process and re-poll.
+    sources=[]
+    for _ in range(3):
+        try:
+            argv0=adb('shell','cat','/proc/'+previous+'/cmdline',timeout=4).split('\0')[0]
+        except TRANSIENT:
+            argv0=None
+        if argv0==package:
+            observation['proc_pid_confirmations']=observation.get('proc_pid_confirmations',0)+1
+            return previous
+        current=pid(package)
+        if current:return current
+        sources.append(argv0 is not None)
+        time.sleep(.16)
+    observation['pid_absence_probes']=observation.get('pid_absence_probes',0)+len(sources)
+    return None
+
+
 def poll(package,deadline,check,observation,*,monitor=False):
     missing=0
     while time.monotonic()<deadline:
         if monitor:
-            p=pid(package)
+            previous=observation.get('last_pid')
+            p=observed_pid(package,previous,observation)
+            if previous and p and previous!=p:raise TrialFailure('process_replaced')
             if p:observation['last_pid']=p;missing=0
             else:missing+=1
-            if not p and (observation.get('last_pid') or missing>=2) and time.monotonic()-observation['start']>2:
+            if not p and ((previous and missing>=2) or (not previous and missing>=3 and time.monotonic()-observation['start']>8)):
                 raise TrialFailure('process_disappeared')
         try:
             root=labui.tree()
@@ -325,6 +350,8 @@ def one(edition,identity,action,mode,round_index,phase):
         except TRANSIENT as diag_error:row['diagnostic_error']=type(diag_error).__name__
     finally:
         row['hierarchy_errors']=obs['hierarchy_errors']
+        row['proc_pid_confirmations']=obs.get('proc_pid_confirmations',0)
+        row['pid_absence_probes']=obs.get('pid_absence_probes',0)
         # Closing the known destination and verifying that it vanished is outside the timed interval.
         try:
             if pid(package):home_clean(package,component,action,obs)
