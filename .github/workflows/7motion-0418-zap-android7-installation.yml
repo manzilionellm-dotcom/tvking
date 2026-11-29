@@ -1,0 +1,85 @@
+name: 7 MOTION LAB · Android 7.1.1 · 100 zaps et 10 rafales, installation vérifiée
+'on':
+  push:
+    branches:
+    - qa/7motion-0418-zap-android7-installation
+    paths:
+    - .github/workflows/7motion-0418-zap-android7-installation.yml
+permissions:
+  actions: read
+  contents: read
+jobs:
+  api25:
+    name: API 25 · portrait · 360p · .18 puis .17 · 100 zaps et 10 rafales
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      SUITE: pair-zap-${{ matrix.orient }}-${{ matrix.order }}
+      SEVEN_API: ${{ matrix.api }}
+      SEVEN_SOURCE_RESOLUTION: ${{ matrix.res }}
+      LAB_PACKAGE: com.manzilionellm.tvking.lab
+      SEVEN_LAB_PAIR: '1'
+      SEVEN_SEED_VIDEO: '1'
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ee4f235e8a53963d09ba583b23a126cf6a338168
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: 96c43ec1d2f99c09953d2fc61f7e2ed39918fd08
+        path: api25-short
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: qa-current
+        persist-credentials: false
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier indépendamment les APK et le certificat public de la paire
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BEFORE_HASH: 2d9e409118e21f148d85033ddbe09c281c22019275881dcaf2151828f2b25a98
+        AFTER_HASH: 0607bb8aec1faec852d605005fe582053f00aa0884f63ed8240d8a82f076d429
+        CERT_HASH: e1d93cce5be54db5dee029ba7ef7e5c4bafbeadf56d2a73730f9a9cfbf66ce06
+        PAIR_ID: '15313949149'
+      run: "set -euo pipefail\npython3 - <<'PY'\nimport json, os, runpy\nfrom pathlib import Path\nreader=runpy.run_path('android-app/ci/mobile/verification/lab/paired-inputs.py')\ndest=Path(os.environ['RUNNER_TEMP'])/'exact'\ndest.mkdir(parents=True,exist_ok=True)\nout=Path('results')\nout.mkdir(exist_ok=True)\nrun=int(os.environ['GITHUB_RUN_ID'])\nif reader['gh']('actions/runs/'+str(run))['head_sha']!=os.environ['GITHUB_SHA']:\n    raise RuntimeError('Unexpected source commit')\nidentities={}\nfor edition, member, digest, cert, code, version, source_run, artifact in (\n    ('before','candidate.apk','BEFORE_HASH','ca5d9a2cd4de4e7146160bd73e5c665ae1f119048756bc8f943fca5a82923fe1',\n\
+        \     1795900023,'0.4.17-lab',46266705766,15312767814),\n    ('after','candidate.apk','AFTER_HASH',os.environ['CERT_HASH'],1795900024,'0.4.18-lab',46271280767,int(os.environ['PAIR_ID']))\n):\n    info=dict(sha256=os.environ[digest],certificate_sha256=cert,versionCode=code,versionName=version,\n              source=dict(run_id=source_run,artifact_id=artifact,member=member))\n    identities[edition]=reader['get'](edition,info,dest)\nif identities['before']['sha256']==identities['after']['sha256']:\n    raise RuntimeError('Expected distinct APKs')\n(out/'pair-identities.json').write_text(json.dumps(identities,indent=2)+'\\\
+        n')\nPY\n"
+    - name: Mesurer les deux versions sur la même instance Android
+      run: 'set -euo pipefail
+
+        lab=android-app/ci/mobile/verification/lab
+
+        cp -n android-app/ci/mobile/lab/*.* "$lab/"
+
+        python3 qa-current/android-app/ci/mobile/verification/api25-split-install.py "$lab"
+
+        bash -n "$lab/device.sh"
+
+        bash "$lab/device.sh" "$RUNNER_TEMP/exact/before.apk" "$RUNNER_TEMP/exact/after.apk" "$SUITE"
+
+        '
+    - name: Vérifier les observations et les seuils de la suite d'origine
+      if: always()
+      run: python3 android-app/ci/mobile/verification/lab/paired-report.py "$SUITE" results
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0418-api25-portrait-ba-360p-rejeu
+        path: 'results/
+
+          !results/**/*.png'
+        if-no-files-found: warn
+        retention-days: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - api: 25
+          res: 360p
+          orient: portrait
+          order: ba
