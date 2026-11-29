@@ -42,14 +42,20 @@ def public_view(row, dest):
     last_activity = None
     path = dest / f"gallery-{row}.png"
     with tempfile.TemporaryDirectory() as directory:
-        shot = Path(directory) / "display.png"
+        shot = None
         for _ in range(120):
             if time.monotonic() - since > 22:
                 break
-            result = subprocess.run(["adb", "emu", "screenrecord", "screenshot", str(shot)],
+            if shot is not None:
+                shot.unlink(missing_ok=True)
+            result = subprocess.run(["adb", "emu", "screenrecord", "screenshot", directory],
                                     capture_output=True, timeout=5)
-            if result.returncode != 0 or not shot.exists():
-                time.sleep(.1)
+            deadline = time.monotonic() + 1.5
+            shot = next(Path(directory).glob("*.png"), None)
+            while shot is None and time.monotonic() < deadline:
+                time.sleep(.04)
+                shot = next(Path(directory).glob("*.png"), None)
+            if result.returncode != 0 or b"KO" in result.stdout or shot is None:
                 continue
             with Image.open(shot) as image:
                 marker = witness(image)
@@ -72,7 +78,7 @@ def public_view(row, dest):
                 previous = marker[1]
             else:
                 previous = None
-        if shot.exists():
+        if shot is not None and shot.exists():
             shutil.copyfile(shot, path)
     return {"ok": False, "viewer": last_activity, "candidates": candidates,
             "component": player, "markers": marks[:15], "launch": launch[:300]}
