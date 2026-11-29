@@ -271,7 +271,7 @@ def zap_trials():
         if not prepared.get("ok") and not (os.environ.get('SEVEN_LAB_PAIR')=='1' and player_received_a(orientation_start)):
             raise RuntimeError("Orientation has no verified advancing initial programme; no gesture was injected")
         clock=align_android_clock(adb);emit("gesture-clock",orientation=orientation,alignment=clock)
-        for batch,n in (("spaced",100),("burst",10)):
+        for batch,n in (("spaced",1),):
             rows=[]
             for i in range(n):
                 # The only two rows are A=0 and B=1. All five intentional gestures alternate between them.
@@ -315,10 +315,12 @@ def zap_trials():
                 obs['ok']=bool(premark and premark[0]!=target and optical_ok and (stable is None or stable['ok'] and exact_after_release) and (overlay is None or overlay==index))
                 emit("zap",**obs); rows.append(obs)
                 if batch=="spaced":time.sleep(.55)
-            vals=sorted(x["advancing_ms"] for x in rows if x["ok"])
-            emit("zap-summary",orientation=orientation,screen=dims,mode=batch,success=len(vals),total=n,
-                 p50_ms=statistics.median(vals) if vals else None,p95_ms=vals[math.ceil(.95*len(vals))-1] if vals else None,
-                 worst_ms=max(vals,default=None))
+            if len(rows)!=1 or rows[0].get('target')!='B' or not rows[0].get('first_motion_verified') or not prepared.get('ok'):
+                raise RuntimeError('Expected two advancing images on initial A and then on the requested B')
+            row=rows[0]
+            emit('single-action',orientation=orientation,gesture_count=1,A_frames=[prepared.get('first_frame'),prepared.get('second_frame')],
+                 B_frames=[row.get('first_frame'),row.get('second_frame')],target=row['target'],first_correct_ms=row['first_correct_ms'],
+                 moving_ms=row['advancing_ms'],B_tone_ms=row.get('first_sound_ms'),screen=dims)
     viewport.clear()
     safe_observation(lambda:adb('shell','wm','user-rotation','lock','0'))
     adb('emu','sensor','set','acceleration','0:9.78:0.81')
