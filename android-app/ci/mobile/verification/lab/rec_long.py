@@ -3,11 +3,19 @@ import hashlib
 import os
 import re
 import subprocess
+import selectors
 import time
 from pathlib import Path
 
 def run(env):
     adb,tap,now,emit=(env[x] for x in ('adb','tap','now','emit'))
+    condition = os.environ['SEVEN_REC_CONDITION']
+    if condition not in ('notification-denied', 'interrupted'):
+        raise ValueError('Unknown recording condition')
+    if condition == 'notification-denied':
+        permission = 'android.permission.POST_NOTIFICATIONS'
+        adb('shell', 'pm', 'revoke', env['PACKAGE'], permission)
+        adb('shell', 'pm', 'set-permission-flags', env['PACKAGE'], permission, 'user-set', 'user-fixed')
     from public_store import visible as public
     control=env['rec_control']
     pkg=env['PACKAGE'];db='/data/user/0/'+pkg+'/app_flutter/tv_king.db'
@@ -101,7 +109,13 @@ def run(env):
         raise TimeoutError('REC control unavailable after user route')
 
     before=public();created={}
-    for requested in ((8,12,600) if os.getenv('SEVEN_REC_SERIES')=='1' else (600,)):
+    for requested in (8, 12):
+        if condition == 'notification-denied':
+            state_text = adb('shell', 'dumpsys', 'package', pkg)
+            is_denied = 'android.permission.POST_NOTIFICATIONS: granted=false' in state_text
+            emit('permission-before-rec', requested_s=requested, granted=not is_denied)
+            if not is_denied:
+                raise RuntimeError('Notification denial was not confirmed before recording')
         state('before-'+str(requested),now())
         control_node=target(r"(?im)^\s*REC\s*$");start=now();click(control_node)
         # The true REC button has just been touched. Check the application's current recording
@@ -121,7 +135,41 @@ def run(env):
             if now()>=next_sample:
                 state('recording-'+str(requested),start);next_sample+=30
             time.sleep(max(0,min(.25,start+requested-now())))
-        button=target(stop);dispatch=now();click(button);end=now()
+        button = target(stop)
+        watcher = None
+        if condition == 'interrupted' and requested == 12:
+            # Le programme existant vérifie le nom exact du processus isolé. Il
+            # attend la création de son fichier .partial, propre à la sauvegarde.
+            package_pid = adb('shell', 'pidof', pkg).strip()
+            if not package_pid.isdigit():
+                raise RuntimeError('Single application PID required')
+            directory = f'/storage/emulated/0/Android/data/{pkg}/files/Recordings'
+            watcher = subprocess.Popen(
+                ['adb', 'shell', '/data/local/tmp/seven-rec-interrupt', package_pid, directory],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            )
+            with selectors.DefaultSelector() as selector:
+                selector.register(watcher.stdout, selectors.EVENT_READ)
+                armed = bool(selector.select(8)) and watcher.stdout.readline().strip() == 'armed'
+            emit('fault-watcher', armed=armed, previous_publications=len(created))
+            if not armed:
+                watcher.terminate()
+                raise RuntimeError('Recording staging file could not be watched')
+        dispatch = now()
+        click(button)
+        end = now()
+        if watcher is not None:
+            try:
+                text, _ = watcher.communicate(timeout=36)
+                injected = 'interrupted-on-staging-create' in text
+            except subprocess.TimeoutExpired:
+                watcher.terminate()
+                watcher.wait(timeout=5)
+                injected = False
+            emit('interruption-verified', at_partial_create=injected, previous_publications=len(created))
+            if injected:
+                env['launch']()
+
         emit('rec-action',action='stop-touched',requested_s=requested,wall_s=round(end-start,3),stop_dispatch_ms=round(1000*(end-dispatch)))
         last_absent=dispatch;added=set();deadline=end+(330 if requested==600 else 120);next_sample=end
         while now()<deadline:
