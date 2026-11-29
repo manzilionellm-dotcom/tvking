@@ -115,15 +115,19 @@ def seed_movie():
     db='/data/user/0/'+PACKAGE+'/app_flutter/tv_king.db'
     # The warm-up activity creates this disposable database. On a busy host,
     # Android can finish the stop after the host-side binder call has timed out.
-    deadline=time.monotonic()+65
-    for attempt in (1,2):
+    deadline=time.monotonic()+120
+    for attempt in (1,2,3):
         try:
             adb('shell','am','force-stop',PACKAGE,timeout=30)
         except subprocess.TimeoutExpired:
             log.emit('fixture-stop-timeout',attempt=attempt)
-        until=min(deadline,time.monotonic()+12)
+        until=min(deadline,time.monotonic()+30)
         while time.monotonic()<until:
-            probe=subprocess.run(['adb','shell','pidof',PACKAGE],timeout=7,capture_output=True)
+            try:
+                probe=subprocess.run(['adb','shell','pidof',PACKAGE],timeout=12,capture_output=True)
+            except subprocess.TimeoutExpired:
+                log.emit("fixture-pid-query-timeout",attempt=attempt)
+                continue
             if probe.returncode==1 and not probe.stdout.strip():
                 break
             time.sleep(0.5)
