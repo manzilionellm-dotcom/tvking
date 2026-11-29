@@ -1,0 +1,61 @@
+name: 7 MOTION LAB · images composées du plein écran, 0.4.13 et 0.4.14
+'on':
+  push:
+    branches:
+    - qa/7motion-route-ecran-0414-20261129
+permissions:
+  contents: read
+  actions: read
+jobs:
+  captions:
+    name: API 35 · ${{ matrix.edition }} · retour et sous-titres
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - api: 35
+          edition: candidate
+        - api: 35
+          edition: baseline
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Obtenir le fichier LAB signé
+      shell: bash
+      run: "set -euo pipefail\nmkdir -p results\nrun=46237851632\ncommit=f676a9efa8bdbb3564fe37edb5b7b642fa3402a2\nname=7motion-mobile-0414-fullscreen-pair\ntest \"$(gh api \"repos/$GITHUB_REPOSITORY/actions/runs/$run\" --jq .head_sha)\" = \"$commit\"\nfor n in {1..200}; do\n  state=$(gh api \"repos/$GITHUB_REPOSITORY/actions/runs/$run\" --jq '[.status, .conclusion // \"pending\"] | join(\" \")')\n  read -r status conclusion <<< \"$state\"\n  if [[ $status == completed ]]; then [[ $conclusion == success ]]; break; fi\n  sleep 15\ndone\ngh run download \"$run\" --repo \"$GITHUB_REPOSITORY\" -n \"$name\" -D \"$RUNNER_TEMP/pair\"\n(cd \"$RUNNER_TEMP/pair\" && sha256sum -c SHA256SUMS && cmp baseline-cert.der candidate-cert.der && grep -Fx \"after=$commit\" pair-recipes.txt)\ncp \"$RUNNER_TEMP/pair/SHA256SUMS\" \"$RUNNER_TEMP/pair/pair-recipes.txt\" results/\n"
+      env:
+        GH_TOKEN: ${{ github.token }}
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Installer la paire identifiée et mesurer le rendu final
+      shell: bash
+      env:
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        SEVEN_API: ${{ matrix.api }}
+        PYTHONUNBUFFERED: '1'
+        SUITE: cinema-layers
+        EDITION: ${{ matrix.edition }}
+      run: 'set -euo pipefail
+
+        usb=android-app/ci/mobile/verification
+
+        cp -n android-app/ci/mobile/lab/*.* "$usb/lab/"
+
+        apk="$RUNNER_TEMP/pair/$EDITION.apk"
+
+        bash "$usb/lab/device.sh" "$apk" "$apk" "$SUITE"
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0414-root-navigation-${{ matrix.edition }}
+        path: results/
+        if-no-files-found: warn
+        retention-days: 7

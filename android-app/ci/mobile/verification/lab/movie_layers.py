@@ -3,11 +3,13 @@ import csv
 import hashlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
 import tempfile
 import time
+from xml.etree import ElementTree as ET
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -21,23 +23,35 @@ apk, output = map(Path, sys.argv[1:]); output.mkdir(exist_ok=True, parents=True)
 log = Log(output / 'movie-layers.jsonl')
 
 
+from emulator_display import EmulatorDisplay
+clock=EmulatorDisplay(lambda task,**values:log.emit(task,**values))
+
+
 def grab(name):
-    image = Image.open(io.BytesIO(snapshot())).convert('RGB')
-    image.save(output / (name + '.png'))
-    return image
+    for i in range(4):
+        try:
+            image=clock.sample();image.save(output/(name+'.png'));return image
+        except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as ex:
+            log.emit('retry-screen',operation=name,attempt=i+1,error=type(ex).__name__)
+            if i==3:raise
+            time.sleep(.4)
 
 
 def words(image, paragraph=11):
-    # OCR uses only grayscale contrast from the actual composed screenshot.
-    gray = ImageOps.autocontrast(image.convert('L')).resize((image.width * 3, image.height * 3))
-    blob = io.BytesIO(); gray.save(blob, format='PNG')
-    run = subprocess.run(['tesseract','stdin','stdout','--psm',str(paragraph),'tsv'],input=blob.getvalue(),capture_output=True,timeout=12,check=True)
+    scale=min(2.25,1840/max(image.height,image.width))
+    gray=ImageOps.autocontrast(image.convert('L')).resize((round(image.width*scale),round(image.height*scale)))
+    blob=io.BytesIO();gray.save(blob,format='PNG')
+    try:
+        run=subprocess.run(['tesseract','stdin','stdout','--psm',str(paragraph),'tsv'],input=blob.getvalue(),capture_output=True,
+                           timeout=19,check=True,env=dict(os.environ,OMP_THREAD_LIMIT='1'))
+    except (OSError,subprocess.SubprocessError) as err:
+        log.emit('ocr-unavailable',kind=type(err).__name__,size=gray.size);return []
     result=[]
     for row in csv.DictReader(io.StringIO(run.stdout.decode()),delimiter='\t'):
         value=(row['text'] or '').strip()
         if value and float(row['conf']) >= 10:
-            x=(int(row['left'])+int(row['width'])/2)/3
-            y=(int(row['top'])+int(row['height'])/2)/3
+            x=(int(row['left'])+int(row['width'])/2)/scale
+            y=(int(row['top'])+int(row['height'])/2)/scale
             result.append((value,int(x),int(y)))
     return result
 
@@ -48,7 +62,7 @@ def click_visible(pattern, image):
         left,top,right,bottom=map(int,re.findall(r'-?\d+',node.get('bounds','')))
         if 0 <= left < right <= image.width and 0 <= top < bottom <= image.height:
             tap(node); return 'semantic'
-    except (TimeoutError, ValueError):pass
+    except (ET.ParseError, TimeoutError, ValueError, OSError, subprocess.SubprocessError):pass
     for value,x,y in words(image):
         if re.search(pattern,value,re.I):
             adb('shell','input','tap',str(x),str(y)); return 'visible text'
@@ -84,7 +98,11 @@ def captions():
         crop=image.crop((0,cutoff,w,h)); read=' '.join(x[0] for x in words(crop))
         known=re.search(r'LAB\s+SUB\s+(ONE|TWO)',read,re.I)
         if not known:
-            read=' '.join(x[0] for x in words(image));known=re.search(r'LAB\s+SUB\s+(ONE|TWO)',read,re.I)
+            for lo,hi in ((.55,.98),(.72,.98),(.82,.98)):
+                narrow=image.crop((w//9,int(h*lo),w*8//9,int(h*hi)))
+                read=' '.join(x[0] for x in words(narrow,6))
+                known=re.search(r'LAB\s+SUB\s+(ONE|TWO)',read,re.I)
+                if known:break
         checks.append({'marker':witness(image),'cue':known.group(0).upper() if known else None})
         if sum(x['cue'] is not None for x in checks)>=2:break
         time.sleep(.55)
@@ -103,7 +121,14 @@ def seed_movie():
 
 def press_composed(pattern, stage, scrolls=0):
     for k in range(scrolls+2):
-        im=grab(stage+str(k)); seen=words(im)
+        im=grab(stage+str(k))
+        try:
+            node=locate(pattern,1.2)
+            left,top,right,bottom=map(int,re.findall(r'-?\d+',node.get('bounds','')))
+            if left<right and top<bottom and 0<=top<im.height*.88 and 0<=left<im.width:
+                tap(node);time.sleep(.75);return True
+        except (ET.ParseError,ValueError,TimeoutError,OSError,subprocess.SubprocessError):pass
+        seen=words(im)
         for value,x,y in seen:
             if re.search(pattern,value,re.I):
                 adb('shell','input','tap',str(x),str(y)); time.sleep(.75); return True
@@ -111,6 +136,27 @@ def press_composed(pattern, stage, scrolls=0):
             adb('shell','input','swipe',str(im.width//2),str(int(im.height*.74)),str(im.width//2),str(int(im.height*.38)),'315')
         time.sleep(.55)
     return False
+
+
+def observe(expected,timeout=24):
+    from labui import clear_playback_intros
+    start=time.monotonic();old=None;old_time=first=None;handled=False
+    while time.monotonic()-start<timeout:
+        try:image=clock.sample();now=time.monotonic();mark=witness(image)
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):continue
+        if mark and mark[0]==expected:
+            if first is None:first=now
+            if old and old[1]!=mark[1] and 0<(mark[1]-old[1])%256<max(8,24*(now-old_time)+6):
+                return dict(channel=expected,previous=old[1],frame=mark[1],first=first,observed_at=now)
+            old=mark;old_time=now
+        else:
+            old=None
+            if not handled and now-start>1.5:
+                try:clear_playback_intros(1.3)
+                except (OSError,RuntimeError,subprocess.SubprocessError):pass
+                handled=True
+        time.sleep(.10)
+    raise TimeoutError('Two advancing frames not observed in the composed display')
 
 
 def open_movie(source):
