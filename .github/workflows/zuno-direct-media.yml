@@ -1,0 +1,51 @@
+name: ZUNO LAB Direct — galerie Android 11 et retour après refus
+on:
+  push:
+    branches: ['qa/zuno120-direct-media']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          run-id: '46235375159'
+          artifact-ids: '15300310546'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: apk
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Installer et tester le fichier exact sur Android 11
+        run: |
+          set -euo pipefail
+          expected=ee55de24d93d6c2760f6ff33548c576080a394933db859d4af376a859bab0c0f
+          test "$(sha256sum apk/ZUNO-LAB-Direct.apk | awk '{print $1}')" = "$expected"
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libpulse0 tesseract-ocr
+          src=android-app/ci/zuno_import_qa
+          source "$src/boot_lab.sh" 'system-images;android-30;google_apis;x86_64' "$PWD/preuves"
+          # Root concerne seulement adbd sur l'AVD jetable, pour relire le
+          # fichier public et la base de cette installation. ZUNO reste sous son UID.
+          adb root
+          adb wait-for-device
+          adb install -g apk/ZUNO-LAB-Direct.apk
+          installed=$(adb shell pm path com.sevenmotion.tv.seven_tv.lab.direct | tr -d '\r' | sed 's/^package://')
+          test "$(adb shell sha256sum "$installed" | awk '{print $1}')" = "$expected"
+          echo "$expected" > preuves/installed-sha256.txt
+          bash "$src/sender/build.sh" "$PWD/preuves"
+          adb shell settings put secure enabled_accessibility_services test.zuno.sender/.InspectService
+          adb shell settings put secure accessibility_enabled 1
+          python3 "$src/media_return_smoke.py" "$PWD/preuves"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: comparaison-installation-et-imports
+          path: |
+            preuves/auto-*.json
+            preuves/*.txt
+            preuves/*.png
