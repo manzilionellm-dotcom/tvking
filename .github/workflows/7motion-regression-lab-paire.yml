@@ -19,6 +19,7 @@ jobs:
           - {api: 25, suite: pair-zap-portrait-ab, resolution: 360p}
           - {api: 25, suite: pair-zap-landscape-ba, resolution: 360p}
           - {api: 25, suite: pair-zap-landscape-ab, resolution: 1080p}
+          - {api: 35, suite: pair-zap-portrait-ba, resolution: 1080p}
           - {api: 35, suite: pair-home-ba, resolution: 360p}
           - {api: 35, suite: pair-soak-ba, resolution: 360p}
     steps:

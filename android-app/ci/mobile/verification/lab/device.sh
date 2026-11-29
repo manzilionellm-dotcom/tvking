@@ -147,6 +147,10 @@ elif [[ "$suite" == pair-* ]]; then
   for edition in "${editions[@]}"; do
     export LAB_PACKAGE=com.manzilionellm.tvking.lab
     apk="$candidate"
+    if [[ "$edition" == after && "${SEVEN_WAIT_FOR_FINAL:-0}" == 1 ]]; then
+      [[ "$suite" == pair-soak-ab && "${SEVEN_LAB_PAIR:-0}" == 1 ]]
+      python3 "$lab/paired-inputs.py" "$(dirname "$candidate")" "$out" wait-approved
+    fi
     if [[ "$edition" == public ]]; then
       export LAB_PACKAGE=com.manzilionellm.tvking
       apk="$base"

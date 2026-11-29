@@ -1,0 +1,84 @@
+name: 7 MOTION LAB · endurance Android 15 sur le même AVD
+'on':
+  push:
+    branches: [qa/7motion-regression-paire-20261129]
+    paths: [.github/workflows/7motion-paire-endurance-amorce.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  soak:
+    if: contains(github.event.head_commit.message, '[endurance-témoin]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      SEVEN_API: '35'
+      SEVEN_SOURCE_RESOLUTION: 360p
+      SEVEN_WAIT_FOR_FINAL: '1'
+      SEVEN_LAB_PAIR: '1'
+      SEVEN_SEED_VIDEO: '1'
+      LAB_PACKAGE: com.manzilionellm.tvking.lab
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Démarrer le témoin connu et préparer le point de passage
+        run: |
+          set -euo pipefail
+          lab=android-app/ci/mobile/verification/lab
+          cp -n android-app/ci/mobile/lab/*.* "$lab/"
+          python3 "$lab/paired-inputs.py" "$RUNNER_TEMP/exact" results before-only
+          nohup bash -c 'bash "$1" "$2" "$3" pair-soak-ab; code=$?; echo "$code" > "$RUNNER_TEMP/soak-done"' _ "$lab/device.sh" "$RUNNER_TEMP/exact/before.apk" "$RUNNER_TEMP/exact/after.apk" > "$RUNNER_TEMP/soak-console.txt" 2>&1 < /dev/null &
+          for tick in {1..300}; do
+            if [[ -f "$RUNNER_TEMP/soak-done" ]] || grep -qsE '"task": "(soak-sample|failure)"' results/before/media-trials.jsonl; then break; fi
+            sleep 3
+          done
+          mkdir -p before-start
+          cp -a results/. before-start
+          tail -n 3 "$RUNNER_TEMP/soak-console.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-endurance-ab-depart
+          path: before-start/
+          if-no-files-found: warn
+      - name: Garder les preuves du témoin dès la fin de ses quatre parcours
+        run: |
+          for tick in {1..900}; do
+            if [[ -f "$RUNNER_TEMP/soak-done" ]] || grep -qsE '"task": "cut-trace",.*"requested_seconds": 60|"task": "failure"' results/before/media-trials.jsonl; then break; fi
+            sleep 8
+          done
+          mkdir -p before-end
+          cp -a results/. before-end
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-endurance-ab-temoin
+          path: before-end/
+          if-no-files-found: warn
+      - name: Terminer le candidat autorisé dans le même AVD
+        run: |
+          for tick in {1..1500}; do
+            if [[ -f "$RUNNER_TEMP/soak-done" ]]; then
+              tail -n 18 "$RUNNER_TEMP/soak-console.txt"
+              exit "$(cat "$RUNNER_TEMP/soak-done")"
+            fi
+            sleep 8
+          done
+          exit 2
+      - name: Vérifier les deux lectures, les coupures et la sonde indépendante
+        if: always()
+        run: python3 android-app/ci/mobile/verification/lab/paired-report.py pair-soak-ab results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-endurance-ab-final
+          path: results/
+          if-no-files-found: error
+          retention-days: 21
