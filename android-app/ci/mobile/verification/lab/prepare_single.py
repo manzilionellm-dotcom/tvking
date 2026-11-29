@@ -14,3 +14,7 @@ patch('vpn-device.py','enumerate(("off","allow"))','enumerate(("off",))')
 p=root/'device.sh';txt=p.read_text();pivot='export SEVEN_ACCESSIBILITY=1\n'
 assert txt.count(pivot)==1
 p.write_text(txt.split(pivot)[0]+pivot+'bash "$lab/one_session.sh" "$candidate" "$out"\n')
+
+# Both companion installations use one ephemeral key, including after device reboot.
+patch('../driver/start.sh','keytool -genkeypair','[[ -f "$work/key" ]] || keytool -genkeypair')
+patch('../driver/start.sh','adb install "$work/driver.apk"','adb install -r "$work/driver.apk"')
