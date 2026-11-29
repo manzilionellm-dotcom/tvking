@@ -1,115 +1,57 @@
-name: 7 MOTION LAB · Relecture des MP4 dans Galerie après redémarrage
+name: 7 MOTION LAB · Déposer l’APK vérifié
 'on':
   push:
-    branches: [qa/7motion-mobile-gallery-short-search-20261129]
+    branches:
+    - qa/7motion-livraison-verifiee-46234028448
 permissions:
-  actions: read
   contents: read
 jobs:
-  paths:
-    name: Android 35 · Gallery · ${{ matrix.recording }}
+  lab:
+    name: Publier la préversion de laboratoire et relire son fichier
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [rec-after-two]
-        recording: [short]
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
-      - name: Rouvrir le même APK et exercer les commandes visibles
-        env:
-          SUITE: ${{ matrix.suite }}
-          RECORDING: ${{ matrix.recording }}
-          SEVEN_API: '35'
-          SEVEN_SEED_VIDEO: '1'
-          SEVEN_ROUTE_PRESET: '1'
-          LAB_PACKAGE: com.manzilionellm.tvking.lab
-        run: |
-          set -euo pipefail
-          root=android-app/ci/mobile/verification
-          cp -n android-app/ci/mobile/lab/*.* "$root/lab/"
-          mkdir -p results
-          apk="$RUNNER_TEMP/7motion-exact.apk"
-          url="https://github.com/manzilionellm-dotcom/tvking/releases/download/7motion-mobile-lab-46201410182-1/7MOTION-LAB.apk"
-          curl -fsSL --retry 4 --retry-all-errors "$url" -o "$apk"
-          echo "d0048789f0194b25537feab1099ec0e3cc8bd56672fd7b20ac5c583d867d63ce  $apk" | sha256sum --check
-          echo "$url" > results/release-url.txt
-          sha256sum "$apk" | awk '{print $1}' > results/download.sha256
-          d="$root/lab/device.sh"
-          if [[ "$SUITE" == rec-after-two || "$SUITE" == rec-failures ]]; then cp "$root/driver/UiSnapshotLegacy.fixture" "$root/driver/UiSnapshot.java"; fi
-          if [[ "$SUITE" == cast || "$SUITE" == vpn || "$SUITE" == google-cast ]]; then cp "$root/lab/seed-cast.c" "$root/lab/seed-video.c"; fi
-          sed -i '/^bash ".*driver\/start.sh"/i for name in rec-rows seed-cinema; do cc -static -Os "$lab/$name.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/seven-$name"; adb push "$RUNNER_TEMP/seven-$name" "/data/local/tmp/seven-$name"; adb shell chmod 755 "/data/local/tmp/seven-$name"; done' "$d"
-          if [[ "$SUITE" == cinema || "$SUITE" == rec-* ]] && ! command -v tesseract >/dev/null; then
-            sudo apt-get -qq update && sudo apt-get -y -qq install --no-install-recommends tesseract-ocr
-          fi
-          gallery="$RUNNER_TEMP/fossify-gallery.apk"
-          curl -fsSL --retry 3 https://github.com/FossifyOrg/Gallery/releases/download/1.14.3/gallery-54-foss-x86_64-release.apk -o "$gallery"
-          echo "b8c79529cd88edd87972a5d10e4deace6499cf45a4f31a4444535bc0bd4b6507  $gallery" | sha256sum --check
-          sed -i '/^adb install "\$base"/a adb install -g "$RUNNER_TEMP/fossify-gallery.apk"' "$d"
-          actual="$SUITE"
-          if [[ "$SUITE" == rec-after-two ]]; then
-            export SEVEN_REC_SERIES=1
-            if [[ "$RECORDING" == short ]]; then
-              sed -i 's/(8,12,600)/(8,12)/' "$root/lab/rec_long.py"
-            else
-              sed -i 's/(8,12,600)/(600,)/' "$root/lab/rec_long.py"
-            fi
-            sed -i '/^def recordings():/a\    import rec_long; return rec_long.run(globals())' "$root/lab/media.py"
-            actual=rec
-          elif [[ "$SUITE" == google-cast ]]; then
-            cp "$root/lab/chromecast-device.py" "$root/lab/keyboard-device.py"
-            actual=keyboard
-          elif [[ "$SUITE" == cinema ]]; then
-            export SEVEN_CINEMA_SEED=1 SEVEN_REPLAY_FIRST=1
-            cp "$root/lab/cinema-device.py" "$root/lab/keyboard-device.py"
-            actual=keyboard
-          fi
-          nohup bash -c 'bash "$1" "$2" "$2" "$3"; echo "$?" > "$RUNNER_TEMP/7m.exact.status"' _ "$d" "$apk" "$actual" > "$RUNNER_TEMP/7m.exact.log" 2>&1 < /dev/null &
-          for round in $(seq 1 190); do
-            if [[ -s "$RUNNER_TEMP/7m.exact.status" ]]; then break; fi
-            if grep -rqE '"(rec-action|category-channel|phone-before-picker|android-vpn-state|API35-notification-denied)"' results; then break; fi
-            sleep 3
-          done
-          mkdir -p milestone && cp -a results/. milestone/
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: seven-gallery-early-${{ matrix.recording }}
-          path: milestone/
-      - name: Attendre la capture et relire les preuves
-        run: |
-          set -eu
-          for round in $(seq 1 420); do
-            if [[ -s "$RUNNER_TEMP/7m.exact.status" ]]; then
-              rc=$(cat "$RUNNER_TEMP/7m.exact.status")
-              if [[ "$rc" != 0 ]]; then grep -E "Traceback|[A-Za-z]+Error:|error: cannot find symbol" "$RUNNER_TEMP/7m.exact.log" | sed -E "s!https?://[^ ]+![redacted]!g" | tail -6 > results/test-runner-error.txt || true; fi
-              exit "$rc"
-            fi
-            sleep 5
-          done
-          exit 1
-      - name: Vérifier les trois fichiers réellement revus
-        run: |
-          python3 - <<'PYVERIFY'
-          import json
-          from pathlib import Path
-          events = [json.loads(line) for line in Path("results/media-trials.jsonl").read_text().splitlines()]
-          rows = [r for r in events if r["task"] == "device-reboot-play"]
-          for row in rows:
-              print("Gallery relecture", row["requested_s"], row["matched"], row["viewer_advancing"])
-          expected = [8,12] if "${{ matrix.recording }}" == "short" else [600]
-          assert sorted(r["requested_s"] for r in rows if r["matched"] and r["viewer_advancing"]["ok"]) == expected
-          PYVERIFY
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: seven-gallery-reopened-${{ matrix.recording }}
-          path: results/
+    - name: Vérifier l’identité et déposer le fichier exact
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SEVEN_BUILD_RUN: '46234028448'
+        SEVEN_ARTIFACT: 7motion-mobile-0413-upgrade-pair
+        SEVEN_BUILD_COMMIT: 52943b58e3630589c76cce61beffc96a4c4b8d47
+        SEVEN_SOURCE_COMMIT: 0e447ca527f4d9e1bf8fbaf2ab50290267ff1b3f
+        SEVEN_VERSION: 0.4.13-lab
+        SEVEN_CODE: '1795900019'
+        SEVEN_SHA: 019b5cfd81c5a0298613631c90e7292cbd5e199e7176ae5f28db6e338501fe1d
+        SEVEN_CERT: dcaa43e5cd403d019383f136a3a22ef4adfacf4b2957d47d73fffcf710cf5280
+      run: |
+        set -euo pipefail
+        expected_tag="7motion-mobile-lab-$SEVEN_BUILD_RUN-1"
+        lab="$RUNNER_TEMP/7motion"
+        mkdir -p "$lab"
+        cd "$lab"
+        status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SEVEN_BUILD_RUN" --jq '.conclusion + " " + .head_sha')
+        [[ "$status" == "success $SEVEN_BUILD_COMMIT" ]]
+        gh run download "$SEVEN_BUILD_RUN" -R "$GITHUB_REPOSITORY" -n "$SEVEN_ARTIFACT" -D pair
+        (cd pair && sha256sum --check SHA256SUMS)
+        echo "$SEVEN_SHA  pair/candidate.apk" | sha256sum --check
+        echo "$SEVEN_CERT  pair/candidate-cert.der" | sha256sum --check
+        grep -Fx "recipe=$SEVEN_SOURCE_COMMIT" pair/candidate-source.txt
+        sdk="$ANDROID_HOME/build-tools/35.0.0"
+        "$sdk/apksigner" verify --verbose --print-certs-pem pair/candidate.apk > certificate.txt
+        openssl x509 -in certificate.txt -outform DER -out actual.der
+        cmp actual.der pair/candidate-cert.der
+        "$sdk/aapt2" dump badging pair/candidate.apk > actual-manifest.txt
+        grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='$SEVEN_CODE' versionName='$SEVEN_VERSION'" actual-manifest.txt
+        grep -Fx "application-label:'7 MOTION LAB'" actual-manifest.txt
+        cp pair/candidate.apk 7MOTION-LAB.apk
+        gh release create "$expected_tag" 7MOTION-LAB.apk --repo "$GITHUB_REPOSITORY" --target "$SEVEN_BUILD_COMMIT" \
+          --prerelease --latest=false --title "7 MOTION LAB · $SEVEN_VERSION" \
+          --notes "APK Android mobile de laboratoire. Paquet com.manzilionellm.tvking.lab, version $SEVEN_VERSION ($SEVEN_CODE). SHA-256 : $SEVEN_SHA. Disponible pour essais. Compilation $SEVEN_BUILD_RUN."
+        url="https://github.com/$GITHUB_REPOSITORY/releases/download/$expected_tag/7MOTION-LAB.apk"
+        curl -fsSL --retry 5 --retry-all-errors "$url" -o redownloaded.apk
+        cmp redownloaded.apk pair/candidate.apk
+        echo "$url" >> "$GITHUB_STEP_SUMMARY"
+        sha256sum redownloaded.apk >> "$GITHUB_STEP_SUMMARY"
