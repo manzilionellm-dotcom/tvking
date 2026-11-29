@@ -105,57 +105,61 @@ def open_form(mode):
 def hide_ime():
     res=adb('shell','dumpsys','input_method',timeout=16)
     return bool(re.search(r'\bm(?:Is)?Input(?:View)?Shown=true|\bisInputViewShown=true',res,re.I))
-def fixture_paste(value):
-    import json,socket
-    request=(json.dumps(dict(op='fixture-clipboard',content=value))+'\n').encode()
-    with socket.create_connection(('127.0.0.1',18431),6) as client:
-        client.sendall(request)
-        if client.recv(4)!=b'OK':
-            raise RuntimeError('Synthetic clipboard did not acknowledge the test value')
-    adb('shell','input','keyevent','KEYCODE_PASTE')
+def visible_placeholder(mode,timeout=35):
+    """Locate the source URL from the pixels of the real form with its keyboard closed."""
+    import csv,io
+    from PIL import Image
+    deadline=time.monotonic()+timeout
+    logical=adb('shell','wm','size',timeout=10)
+    sizes=re.findall(r'(\d+)x(\d+)',logical)
+    if not sizes:raise RuntimeError('Android did not expose a display size')
+    width,height=map(int,sizes[-1])
+    while time.monotonic()<deadline:
+        try:
+            data=subprocess.check_output(['adb','exec-out','screencap','-p'],timeout=12)
+            img=Image.open(io.BytesIO(data));img.load()
+            if img.width>img.height:raise RuntimeError('Unexpected landscape during the portrait form')
+            words=subprocess.run(['tesseract','stdin','stdout','--psm','6','tsv'],input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8,check=True).stdout.decode(errors='replace')
+            for item in csv.DictReader(io.StringIO(words),delimiter='\t'):
+                label=item['text'].lower()
+                if not any(t in label for t in ('serveur.com','server.com','get.php')):continue
+                x,y=float(item['left']),float(item['top'])
+                if x>img.width*.40 or y<img.height*.10 or y>img.height*.92:continue
+                if mode=='xtream' and 'get.php' in label: continue
+                tx=round((x+min(40,int(item['width'])/2))*width/img.width)
+                ty=round((y+int(item['height'])/2)*height/img.height)
+                return tx,ty
+        except (OSError,subprocess.SubprocessError,ValueError): pass
+        time.sleep(.4)
+    raise TimeoutError('Real visible source URL placeholder not located')
 
-def focused_edit(root):
-    return next((n for n in edit_rows(root) if n.get('focused')=='true'),None)
+def send_editor(op,value=None):
+    args=['shell','am','broadcast','-p','seven.motion.fixtureinput','-a','seven.motion.fixtureinput.FIXTURE','--es','op',op]
+    if value is not None:args+=['--es','value',value]
+    result=adb(*args,timeout=12)
+    return ('fixture-committed' if op=='commit' else 'advanced') in result
 
 def enter_actual(mode,values):
-    from labui import accessibility
-    labels=([r'^M3U URL$|^URL M3U$'] if mode=='m3u' else
-            [r'^Xtream server$|^Serveur Xtream$',r'^Username$|^Utilisateur$',r'^Password$|^Mot de passe$'])
+    if hide_ime():
+        adb('shell','input','keyevent','KEYCODE_BACK')
+    time.sleep(.8)
+    x,y=visible_placeholder(mode)
+    adb('shell','input','tap',str(x),str(y))
+    time.sleep(.8)
     verified=[]
-    for index,(label,value) in enumerate(zip(labels,values)):
-        node=wait_result(lambda r:labelled_field(r,label),22)
-        tap(node)
-        # Re-read the real Android field after the keyboard has moved the sheet.
-        time.sleep(.85)
-        try:
-            focused=wait_result(lambda r:focused_edit(r),5)
-        except TimeoutError:
-            focused=None
-        accepted=False
-        if focused is not None:
-            accepted=accessibility(focused,'set',value)
-        def entered(root):
-            n=focused_edit(root)
-            if n is None:return None
-            text=n.get('text') or n.get('content-desc') or ''
-            if text==value or (n.get('password')=='true' and len(text)==len(value)):
-                return True
-            return None
-        try:
-            ok=bool(wait_result(entered,2)) if accepted else False
-        except (TimeoutError,subprocess.SubprocessError):
-            ok=False
-        if not ok:
-            # Replace the contents when a masked or merged Flutter node hid them.
-            if focused is not None:
-                accessibility(focused,'set','')
-            fixture_paste(value)
-            time.sleep(.55)
-            try:ok=bool(wait_result(entered,2))
-            except (TimeoutError,subprocess.SubprocessError):ok=False
-        verified.append(ok)
-        # Expose the next labelled field or submit without dismissing the sheet.
-        if hide_ime():
-            adb('shell','input','keyevent','KEYCODE_BACK')
-            time.sleep(.7)
+    for k,value in enumerate(values):
+        if k:
+            if not send_editor('next'):raise RuntimeError('Input method could not advance to the next field')
+            time.sleep(.65)
+        ok=False
+        for _ in range(4):
+            if send_editor('commit',value):
+                ok=True
+                break
+            time.sleep(.5)
+        if not ok:raise RuntimeError('No input connection belonging to the LAB form accepted the fixture value')
+        verified.append(True)
+    if hide_ime():
+        adb('shell','input','keyevent','KEYCODE_BACK')
+        time.sleep(.9)
     return verified

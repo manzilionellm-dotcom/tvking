@@ -1,0 +1,93 @@
+name: 7 MOTION LAB · catalogues par le vrai champ Android et un clavier de test
+'on':
+  push:
+    branches:
+    - qa/7motion-0416-catalogues-ime
+    paths:
+    - .github/workflows/7motion-0416-catalogues-ime.yml
+permissions:
+  contents: read
+  actions: read
+env:
+  QA_APK_SHA: bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c
+  QA_CERT_SHA: badddd3e989e58bde5ef51bc92a0852a6e43152ae1dcb7013ba395d4b367a4d6
+  QA_RECIPE_SHA: 6ca1f7b60f2f04a5402144f48edb7a4aedc29f24
+  QA_ARTIFACT: '15311027163'
+  QA_BUILD_RUN: '46262292960'
+jobs:
+  imports:
+    name: Android 9 · vrai champ du lien et du serveur · ${{ matrix.order }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    strategy:
+      fail-fast: false
+      matrix:
+        order:
+        - ba
+        - ab
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Télécharger le témoin 0.4.15 officiel
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: '15309489980'
+        run-id: '46257501294'
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/precedent
+    - name: Télécharger l’APK signé de la 0.4.16
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: '15311027163'
+        run-id: '46262292960'
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/verified-pair
+    - name: Vérifier les octets, le manifeste et la signature
+      shell: bash
+      run: |
+        set -euo pipefail
+        path=android-app/ci/mobile/verification/lab/verify-candidate-device.sh
+        gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$path?ref=d17d38d06796b3f50c050dfe0facf9072041ad4c" > "$RUNNER_TEMP/verify-candidate-device.sh"
+        bash "$RUNNER_TEMP/verify-candidate-device.sh"
+      env:
+        GH_TOKEN: ${{ github.token }}
+    - name: Mesurer les deux éditions depuis le formulaire normal
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SEVEN_API: '28'
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        SEVEN_ORDER: ${{ matrix.order }}
+      shell: bash
+      run: "set -euo pipefail\nr=android-app/ci/mobile/verification\ncp -n android-app/ci/mobile/lab/*.* \"$r/lab/\"\nsudo apt-get -qq update\nsudo apt-get -qq install\
+        \ -y --no-install-recommends tesseract-ocr\nexport SEVEN_CATALOG_REPEATS=1\ntest \"$(sha256sum \"$RUNNER_TEMP/verified-pair/candidate.apk\" | cut -d ' ' -f\
+        \ 1)\" = 'bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c' \npython3 - <<'SEVEN_DEVICE'\nfrom pathlib import Path\np=Path('android-app/ci/mobile/verification/lab/device.sh')\n\
+        s=p.read_text()\nneedle='bash \"$lab/../driver/start.sh\"'\nassert s.count(needle)==1\np.write_text(s.replace(needle,needle+'\\nbash \"$lab/fixture-input/ime-build.sh\"\
+        '))\nSEVEN_DEVICE\nPYTHONUNBUFFERED=1 bash \"$r/lab/device.sh\" \"$RUNNER_TEMP/verified-pair/baseline.apk\" \"$RUNNER_TEMP/verified-pair/candidate.apk\" \"\
+        pair-catalog-$SEVEN_ORDER\""
+    - name: Exiger au moins une relecture du candidat installé
+      run: |
+        test -s results/candidate-installed-identities.jsonl
+    - name: Vérifier que le serveur a reçu la demande et que la base contient le catalogue
+      shell: bash
+      run: |-
+        python3 - <<'PYROWS'
+        import json
+        from pathlib import Path
+        rows=[json.loads(line) for line in Path('results/apres/catalog-ui.jsonl').read_text().splitlines()]
+        target=[x for x in rows if x['task']=='import']
+        for x in target: print(x.get('count'),x.get('mode'),x.get('outcome'),x.get('stage'),x.get('input_fields_confirmed'),x.get('source_start_ms'))
+        if len(target)!=4 or any(x.get('outcome')!='ok' or x.get('source_start_ms') is None for x in target):
+            raise SystemExit('Au moins un geste de formulaire ou un import manque de preuve')
+        PYROWS
+    - if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: 7motion-0416-imports-ime-${{ matrix.order }}
+        path: results/
+        retention-days: 21
