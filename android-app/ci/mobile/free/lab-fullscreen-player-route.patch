@@ -1,0 +1,66 @@
+diff --git a/lib/features/player/presentation/play_channel.dart b/lib/features/player/presentation/play_channel.dart
+--- a/lib/features/player/presentation/play_channel.dart
++++ b/lib/features/player/presentation/play_channel.dart
+@@ -102,7 +102,9 @@
+   // mouvement du capteur — y compris quand l'auto-rotate système
+   // Android est désactivé.
+   if (!context.mounted) return;
+-  await Navigator.of(context).push<void>(
++  // The catalogue has its own Navigator inside the home Scaffold. The player
++  // must also cover its bottom navigation when started from a nested film or channel.
++  await Navigator.of(context, rootNavigator: true).push<void>(
+     MaterialPageRoute<void>(
+       builder: (_) => VideoPlayerScreen(
+         channel: channel,
+diff --git a/test/features/player/remembered_cast_route_test.dart b/test/features/player/remembered_cast_route_test.dart
+--- a/test/features/player/remembered_cast_route_test.dart
++++ b/test/features/player/remembered_cast_route_test.dart
+@@ -37,6 +37,48 @@
+   tearDownAll(() async {
+     PlaylistDatabase.instance.debugUseDatabase(null);
+     await db.close();
++  });
++
++  testWidgets('le lecteur plein écran couvre aussi la barre du catalogue imbriqué',
++      (tester) async {
++    const connectivity = MethodChannel('dev.fluttercommunity.plus/connectivity');
++    tester.binding.defaultBinaryMessenger
++        .setMockMethodCallHandler(connectivity, (_) async => ['wifi']);
++    addTearDown(() => tester.binding.defaultBinaryMessenger
++        .setMockMethodCallHandler(connectivity, null));
++    await CastManager.instance.disconnect();
++
++    final rootObserver = _PushObserver();
++    final catalogueObserver = _PushObserver();
++    late BuildContext filmContext;
++    await tester.pumpWidget(MaterialApp(
++      supportedLocales: AppLocalizations.supportedLocales,
++      localizationsDelegates: AppLocalizations.localizationsDelegates,
++      navigatorObservers: [rootObserver],
++      home: Scaffold(
++        bottomNavigationBar: const Text('Catalogue'),
++        body: Navigator(
++          observers: [catalogueObserver],
++          onGenerateRoute: (_) => MaterialPageRoute<void>(
++            builder: (context) {
++              filmContext = context;
++              return const Text('Film');
++            },
++          ),
++        ),
++      ),
++    ));
++    const film = Channel(id: 'lab-film', name: 'Film', category: 'Cinéma',
++        streamUrl: 'http://127.0.0.1/film.mp4', isLive: false);
++    unawaited(playChannel(filmContext, film));
++    await tester.idle();
++
++    expect(catalogueObserver.routes, hasLength(1));
++    expect(rootObserver.routes, hasLength(2));
++    final route = rootObserver.routes.last as MaterialPageRoute<void>;
++    expect((route.builder(filmContext) as VideoPlayerScreen).channel.id, film.id);
++    Navigator.of(filmContext, rootNavigator: true).removeRoute(route);
++    expect(Navigator.of(filmContext).canPop(), isFalse);
+   });
+
+   for (final kind in [CastDeviceKind.chromecast, CastDeviceKind.dlna]) {
