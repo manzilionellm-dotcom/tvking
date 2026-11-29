@@ -12,6 +12,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.nio.charset.StandardCharsets;
+import java.io.FileOutputStream;
 import java.security.MessageDigest;
 
 public final class Compare extends Activity {
@@ -46,12 +47,22 @@ public final class Compare extends Activity {
         status.postDelayed(this::sample, 250);
     }
 
+    private void publish(String value) {
+        status.setText(value);
+        String operation=getIntent().getStringExtra("operation");
+        if (operation==null || !operation.matches("[a-f0-9]{24}")) return;
+        try (FileOutputStream file=openFileOutput("receipt-"+operation,MODE_PRIVATE)) {
+            file.write(value.getBytes(StandardCharsets.US_ASCII));
+            file.flush();
+        } catch (Exception ignored) {}
+    }
+
     private void again() { status.postDelayed(this::sample, 180); }
 
     private void sample() {
         if (!hasWindowFocus()) {
             if (SystemClock.elapsedRealtime() < deadline) again();
-            else status.setText("CHECK-UNAVAILABLE");
+            else publish("CHECK-UNAVAILABLE");
             return;
         }
         ClipboardManager clipboard = getSystemService(ClipboardManager.class);
@@ -65,9 +76,9 @@ public final class Compare extends Activity {
             try {
                 ClipData c=clipboard.getPrimaryClip();
                 CharSequence value=c!=null && c.getItemCount()==1 ? c.getItemAt(0).getText() : null;
-                if (value!=null && SENTINEL.contentEquals(value)) { status.setText("FIXTURE-READY"); return; }
+                if (value!=null && SENTINEL.contentEquals(value)) { publish("FIXTURE-READY"); return; }
             } catch(Exception ignored) {}
-            if (SystemClock.elapsedRealtime()<deadline) again(); else status.setText("CHECK-UNAVAILABLE");
+            if (SystemClock.elapsedRealtime()<deadline) again(); else publish("CHECK-UNAVAILABLE");
             return;
         }
         String verdict = null;
@@ -89,7 +100,7 @@ public final class Compare extends Activity {
         } catch(Exception ignored) {}
         if (verdict==null && SystemClock.elapsedRealtime()<deadline) { again(); return; }
         if (verdict==null) verdict="CLIPBOARD-EMPTY";
-        status.setText(verdict);
+        publish(verdict);
         if (!"calibration".equals(mode)) clipboard.setPrimaryClip(ClipData.newPlainText("fixture",SENTINEL));
     }
 }
