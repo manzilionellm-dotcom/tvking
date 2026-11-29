@@ -1,17 +1,30 @@
-import re,subprocess,time
+import re,subprocess,time,os,json
+from pathlib import Path
 from xml.etree import ElementTree as ET
 from labui import PACKAGE,adb,accessibility,label,tree,locate,launch,tap
+_last_wait=0
 def attach():
+    global _last_wait
     try:root=tree()
     except (ET.ParseError,OSError,subprocess.SubprocessError):return []
-    return [n for n in root.iter('node') if n.get('package')==PACKAGE]
+    nodes=list(root.iter('node'))
+    android=[n for n in nodes if n.get('package')=='android']
+    wait=next((n for n in android if re.fullmatch(r'Wait|Attendre',label(n),re.I)),None)
+    close=any(re.fullmatch(r'Close app|Fermer l.application',label(n),re.I) for n in android)
+    if wait is not None and close and time.monotonic()-_last_wait>45:
+        text=' '.join(label(n).lower() for n in android)
+        name=next((v for v in ("7 motion","system ui","launcher","google play services") if v in text),None)
+        file=Path(os.environ['GITHUB_WORKSPACE'])/'results'/'anr-dialog.jsonl'
+        with file.open('a') as out:out.write(json.dumps(dict(stage='system-dialog',process_label=name,action='Wait',t=time.monotonic()))+'\n')
+        _last_wait=time.monotonic();tap(wait);time.sleep(.6);return []
+    return [n for n in nodes if n.get('package')==PACKAGE]
 def click(n):
     if n.get('ocr')=='true':tap(n);return
     if accessibility(n,'click'):return
     try:tap(n)
     except subprocess.TimeoutExpired:pass
 def candidate(pattern,timeout=20):
-    deadline=time.monotonic()+timeout;rx=re.compile(pattern,re.I)
+    deadline=time.monotonic()+timeout;rx=re.compile(pattern,re.I);next_ocr=time.monotonic()+1.0
     while time.monotonic()<deadline:
         try:
             ns=attach()
@@ -19,6 +32,13 @@ def candidate(pattern,timeout=20):
             if matches:
                 return next((n for n in matches if n.get('clickable')=='true'),matches[0])
         except (ValueError,subprocess.SubprocessError,OSError):pass
+        if time.monotonic()>=next_ocr:
+            try:
+                from poster_probe import screen,words
+                found=words(screen(),pattern)
+                if found is not None:return found
+            except (OSError,subprocess.SubprocessError):pass
+            next_ocr=time.monotonic()+2
         time.sleep(.2)
     raise TimeoutError('fixture control unavailable '+pattern)
 def curated_state():
