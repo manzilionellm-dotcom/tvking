@@ -1,4 +1,4 @@
-name: 7 MOTION QA .18 · A4 vérifiée et B5 sur le même catalogue avec puis sans VPN, délais de Stop identiques
+name: 7 MOTION QA .18 · témoin sans VPN sur AVD neuf après activation LAN
 'on':
   push:
     branches:
@@ -16,7 +16,7 @@ env:
   QA_BUILD_RUN: '46271280767'
 jobs:
   vpn:
-    name: Android 15 · VPN LAN permis puis désactivé · Stop à ${{ matrix.delay }} secondes
+    name: Android 15 · témoin sans VPN · LAB00004A vers B5 · Stop à ${{ matrix.delay }} s
     runs-on: ubuntu-24.04
     timeout-minutes: 52
     strategy:
@@ -24,7 +24,6 @@ jobs:
       matrix:
         delay:
         - 2
-        - 8
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
@@ -125,7 +124,7 @@ jobs:
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: always()
       with:
-        name: 7motion-0418-vpn-arret-controle-${{ matrix.delay }}s
+        name: 7motion-0418-vpn-temoin-frais-${{ matrix.delay }}s
         path: results/
         if-no-files-found: warn
         retention-days: 14

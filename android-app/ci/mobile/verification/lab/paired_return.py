@@ -27,8 +27,8 @@ def fixture_entry():
         node=channel_visible(root,PACKAGE,r'LAB00004A','LABGROUP000')
         if node is not None and [v.upper() for v in CHANNEL.findall(label(node))]==['LAB00004A']:break
         package_nodes=[n for n in root.iter('node') if n.get('package')==PACKAGE and n.get('bounds')]
-        bounds=[list(map(int,re.findall(r'-?\d+',n.get('bounds')))) for n in package_nodes]
-        w=max(a[2] for a in bounds);h=max(a[3] for a in bounds)
+        rectangles=[list(map(int,re.findall(r'-?\d+',n.get('bounds')))) for n in package_nodes]
+        w=max(a[2] for a in rectangles);h=max(a[3] for a in rectangles)
         adb('shell','input','swipe',str(w//2),str(round(h*.63)),str(w//2),str(round(h*.39)),'280')
         time.sleep(.25)
     else:raise RuntimeError('Exact A4 row unavailable in synthetic eight-entry list')
@@ -61,7 +61,7 @@ def read_title(path):
 def verdict(out):
     log=[json.loads(l) for l in (out/'dlna-vpn.jsonl').read_text().splitlines()]
     result=[]
-    for name in ('allow','off'):
+    for name in ('off',):
         stage={r['stage']:r for r in log if r.get('mode')==name}
         local=stage.get('phone-after-stop',{});title=read_title(out/f'phone-play-{name}.png')
         delay=stage.get('controlled-stop-delay',{});stop=stage.get('remote-stop',{});ret=stage.get('local-return-begin',{})
@@ -70,7 +70,7 @@ def verdict(out):
         strict=bool(local.get('visible_button_tapped') and expected==letter=='B' and len(frames)==2 and 0<(frames[1]-frames[0])%256<=126 and local.get('server_phone_open')==['B'] and title['label']=='LAB00005B')
         paired=bool(stage.get('fixed-entry',{}).get('row')=='LAB00004A' and stage.get('receiver-zap',{}).get('channel')=='B' and stop.get('soap_stop') and stop.get('receiver_closed') and ret.get('active_slots')==0 and delay.get('within_tolerance') and title['label'] is not None and len(frames)==2 and local.get('server_phone_open'))
         result.append({'mode':name,'starting_row':stage.get('fixed-entry',{}),'vpn_verified':stage.get('android-vpn-state',{}),'requested_last':expected,'phone_letter':letter,'frames':frames,'source_phone_slots':local.get('server_phone_open'),'visible_play':local.get('visible_button_tapped'),'button':stage.get('local-play-touch',{}),'title_before_play':title,'delay':delay,'soap_stop':stop,'observation_complete':paired,'returned_to_requested_B':strict if paired else None})
-    (out/'paired-stop-result.json').write_text(json.dumps({'delay_target_s':float(os.environ['STOP_DELAY']),'order':['allow','off'],'entries_total':8,'starting_index':4,'expected_remote_index':5,'scenarios':result},indent=2))
+    (out/'paired-stop-result.json').write_text(json.dumps({'delay_target_s':float(os.environ['STOP_DELAY']),'order':['allow (route vérifiée, sans Cast)','off (mesure)'],'fresh_emulator':True,'entries_total':8,'starting_index':4,'expected_remote_index':5,'scenarios':result},indent=2))
     if not all(r['observation_complete'] and r['returned_to_requested_B'] for r in result):raise SystemExit(1)
 def patch(lab):
     lab=Path(lab);ui=lab/'extended_ui.py';s=ui.read_text()
@@ -103,7 +103,7 @@ def patch(lab):
 """+s[b:]
     once("    from phone_cast_return import exercise\n    outcome=", "    if not (stopped and closed and len(renderer.active)==0):raise RuntimeError('SOAP Stop or receiver slot not closed')\n    from phone_cast_return import exercise\n    outcome=")
     a=s.index('        for i,name in enumerate((os.environ["VPN_SCENARIO"],)):');b=s.index('            success=log.try_stage',a)
-    s=s[:a]+"        for i,name in enumerate(('allow','off')):\n            os.environ['QA_ACTIVE_VPN']=name\n"+s[b:]
+    s=s[:a]+"        log.emit('fresh-off-control',scope='new disposable Android; enable and verify permitted LAN, then turn it off before the single measured session')\n        mode('allow')\n        for i,name in enumerate(('off',)):\n            os.environ['QA_ACTIVE_VPN']=name\n"+s[b:]
     a=s.index('conditions={"android_vpn_verified"');s=s[:a]+"from paired_return import verdict\nverdict(out)\n";dev.write_text(s)
     ui=lab/'extended_ui.py';s=ui.read_text()
     a='detail=str(exc) if isinstance(exc,TimeoutError) else None'
