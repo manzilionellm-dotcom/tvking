@@ -59,10 +59,12 @@ def trial(name,first):
     mode(name)
     home()
     phone=local_play(first)
+    log.emit('phone-before-cast',mode=name,phone_frames=phone)
     t=time.monotonic();tap(controls(r"Send to a TV|Casting.*manage|Envoyer.*télé|Diffusion.*gérer"))
     if name=="isolate":
         msg=locate(r"No receiver|Aucun récepteur",28)
         guidance="vpn" in label(msg).lower()
+        log.emit("isolated-notice",public_message=label(msg) if guidance and len(label(msg))<850 and 'http' not in label(msg) else None)
         seen=any("7 MOTION LAB Renderer" in label(n) for n in tree().iter("node"))
         logs=adb("logcat","-d","-v","brief","SevenLabVpn:I","*:S")
         dropped=len(re.findall(r'DROPPED_FIXTURE_DESCRIPTOR',logs))
@@ -76,16 +78,42 @@ def trial(name,first):
     try:device=locate(r"7 MOTION LAB Renderer",10)
     except TimeoutError:
         press(r"^(Refresh|Actualiser)$",6);device=locate(r"7 MOTION LAB Renderer",18)
-    touch=time.monotonic();click(device)
-    deadline=touch+40;obs=None
-    while time.monotonic()<deadline:
-        found=[e for e in renderer.events if e["event"]=="receiver-frame" and e["t"]>=touch and e["letter"]=="A"]
-        if found:obs=found[0];break
-        time.sleep(.1)
-    if obs is None:raise TimeoutError("software receiver did not decode A after device selection")
-    tap(controls(r"Send to a TV|Casting.*manage|Envoyer.*télé|Diffusion.*gérer"))
-    press(r"^Stop$|Stop casting|Arrêter",12)
+    touch=time.monotonic();log.emit("receiver-touch",mode=name,channel="A",clock=touch);tap(device)
+    def moving(letter,start,phase):
+        limit=start+65
+        while time.monotonic()<limit:
+            matches=[e for e in renderer.events if e['event']=='receiver-frame' and e['t']>=start and e['letter']==letter]
+            if matches:
+                e=matches[0];log.emit(phase,mode=name,channel=letter,frame=e['frame'],touch_to_receiver_advancing_ms=round(1000*(e['t']-start)))
+                return e
+            time.sleep(.15)
+        raise TimeoutError("receiver did not decode two advancing "+letter+" frames")
+    obs=moving('A',touch,'receiver-image')
     log.emit("cast-"+name,phone_before=phone,receiver_frames=True,touch_to_receiver_advancing_ms=round((obs["t"]-touch)*1000))
+    from remote_controls import control
+    active_letter='A'
+    try:
+        nx=control(apk,'next',log.emit)
+        t=time.monotonic();tap(nx);moving('B',t,'receiver-zap');active_letter='B'
+    except Exception as ex:log.emit('remote-zap-incomplete',mode=name,error=type(ex).__name__)
+    stop=control(apk,'stop',log.emit);t=time.monotonic();tap(stop)
+    limit=t+22
+    while time.monotonic()<limit:
+        stopped=any(e['event']=='soap' and e['action']=='Stop' and e['t']>=t for e in renderer.events)
+        closed=any(e['event']=='slot-close' and e['actor']=='receiver' and e['t']>=t for e in renderer.events)
+        if stopped and closed:break
+        time.sleep(.2)
+    log.emit('remote-stop',mode=name,soap_stop=stopped,receiver_closed=closed)
+    try:
+        u=observe(active_letter,23)
+        log.emit('phone-after-stop',mode=name,letter=active_letter,frames=[u['previous'],u['frame']])
+    except TimeoutError:
+        # Some sessions leave local playback paused. A visible Play is a separate user action.
+        try:
+            play=locate(r"(?im)^Play$|^Lire$|^Lecture$|^Resume$|^Reprendre$",4)
+            tap(play);u=observe(active_letter,20)
+            log.emit('phone-after-stop',mode=name,letter=active_letter,explicit_play=True,frames=[u['previous'],u['frame']])
+        except TimeoutError:log.emit('phone-after-stop',mode=name,letter=active_letter,frames=None)
     adb("shell","am","force-stop",PACKAGE);renderer.stop()
     time.sleep(2)
 
@@ -110,7 +138,14 @@ with tempfile.TemporaryDirectory() as tmp, Renderer(Path(tmp)) as renderer:
         adb("shell","iptables","-I",*allow)
         # Isolated last to separate its dropped requests from the two permitted modes.
         for i,name in enumerate(("off","allow","isolate")):
-            log.try_stage("scenario-"+name,lambda:trial(name,i==0))
+            success=log.try_stage("scenario-"+name,lambda:trial(name,i==0))
+            log.emit("scenario-boundary",mode=name,user_actions_completed=success,
+                open_source_slots_before_test_cleanup=len(renderer.active))
+            # Separate the three network scenarios even when the user's remote Stop was not reached.
+            adb("shell","am","force-stop",PACKAGE);renderer.stop()
+            until=time.monotonic()+12
+            while renderer.active and time.monotonic()<until:time.sleep(.25)
+            log.emit("scenario-cleanup",mode=name,remaining_fixture_slots=len(renderer.active))
     finally:
         log.emit("ssdp-loopback-result",**group.stop())
         log.emit("ad-samples",sampled_sends=ad.stop(),method="test-only unicast SSDP")

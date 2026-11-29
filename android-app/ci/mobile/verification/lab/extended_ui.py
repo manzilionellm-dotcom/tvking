@@ -139,13 +139,26 @@ def cast_fixture_phone(url, first=True):
         launch()
     elif first:
         source_form(r"Add an M3U list|Ajouter une liste M3U",[url]);dismiss_calibration(6)
-    try:focus_channel()
-    except TimeoutError:
-        click(open_fixture_group("LABGROUP000",r"LAB00000A"));clear_playback_intros(3)
+    from poster_probe import poster,screen
+    picnode=None;limit=now()+18
+    while now()<limit:
+        try:picnode=poster(screen(),"movie")
+        except (OSError,subprocess.SubprocessError):picnode=None
+        if picnode is not None:break
+        time.sleep(.45)
+    if picnode is not None:
+        tap(picnode);clear_playback_intros(3)
+    else:
+        try:focus_channel()
+        except TimeoutError:
+            click(open_fixture_group("LABGROUP000",r"LAB00000A"));clear_playback_intros(3)
     try:return observe("A",25)
     except TimeoutError:
         # Record optical failure separately then exercise the receiver control if it exists.
-        controls(r"Send to a TV|Casting.*manage|Envoyer.*télé|Diffusion.*gérer")
+        try:controls(r"Send to a TV|Casting.*manage|Envoyer.*télé|Diffusion.*gérer")
+        except TimeoutError:
+            from cast_glyph import find as cast_icon
+            if cast_icon(screen())[0] is None:raise
         return dict(previous=None,frame=None,optical=False)
 def engine_anchor():
     import uuid

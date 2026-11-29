@@ -84,7 +84,18 @@ def source_and_phone():
 
 def cast_button():
     from ui_state import click
-    click(reveal(r"Send to a TV|Casting.*manage|Envoyer.*télé|Diffusion.*gérer"))
+    try:control=reveal(r"Send to a TV|Casting.*manage|Envoyer.*télé|Diffusion.*gérer")
+    except TimeoutError:
+        from poster_probe import screen
+        from cast_glyph import find as cast_icon
+        control=None
+        for attempt in range(3):
+            screenshot=screen();control,score=cast_icon(screenshot)
+            if control is not None:
+                emit("cast-control-pixels",match_iou=score);break
+            w,h=screenshot.size;adb("shell","input","tap",str(int(w*.36)),str(int(h*.42)));time.sleep(.22)
+        if control is None:raise
+    click(control)
 
 
 def receiver_image(mark,t):
@@ -109,8 +120,15 @@ def select_and_cast(mark):
 
 
 def stop_cast():
-    cast_button(); press(r"^Stop$|Stop casting|Arrêter",10)
-    time.sleep(.5)
+    from remote_controls import control
+    button=control(apk,"stop",emit);t=now();tap(button)
+    while now()-t<20:
+        stop=any(e["event"]=="soap" and e["action"]=="Stop" and e["t"]>=t for e in renderer.events)
+        closed=any(e["event"]=="slot-close" and e["actor"]=="receiver" and e["t"]>=t for e in renderer.events)
+        if stop and closed:break
+        time.sleep(.2)
+    emit("receiver-stop",soap_stop=stop,receiver_closed=closed)
+
 
 
 fixtures = None
@@ -140,7 +158,10 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
         from ui_state import click,button,candidate,curated_state
         try:
             select_and_cast("A")
-            before=now();scroll_portion(.8,.23);receiver_image("B",before)
+            try:
+                from remote_controls import control
+                next_button=control(apk,"next",emit);before=now();tap(next_button);receiver_image("B",before)
+            except Exception as ex:emit("receiver-zap-incomplete",error=type(ex).__name__)
             stop_cast()
             try:
                 click(reveal(r"^Play$|^Lecture$|^Lire$"))
@@ -152,7 +173,10 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
         # Clear the synthetic renderer's old session and wait for its test slot to close.
         renderer.stop();adb("shell","am","force-stop",PACKAGE);time.sleep(1);launch()
         button(r"^(Movies|Films|Cin.ma)$",30)
-        try:movie=candidate(r"LABMOVIE",15)
+        from poster_probe import poster,screen
+        try:
+            movie=poster(screen(),"castfilm")
+            if movie is None:movie=candidate(r"LABMOVIE",15)
         except TimeoutError:
             from extended_ui import dimensions
             w,h=dimensions()

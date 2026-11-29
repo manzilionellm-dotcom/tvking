@@ -108,6 +108,10 @@ class Renderer:
 
             def do_GET(self):
                 path=urllib.parse.urlsplit(self.path).path
+                if path in ("/logo-A.png","/logo-B.png","/logo-movie.png"):
+                    from poster_probe import cover
+                    owner.emit("fixture-artwork",kind=path[6:-4])
+                    return self.reply(cover({"/logo-A.png":"movie","/logo-B.png":"series","/logo-movie.png":"castfilm"}[path]),"image/png")
                 if path=="/device.xml": owner.emit("description"); return self.reply(DESC.encode())
                 if path=="/catalog.m3u":
                     text="#EXTM3U\n"+''.join(f'#EXTINF:-1 group-title="LABGROUP",LAB{c}\n{BASE}/{c}.ts\n' for c in "AB")
