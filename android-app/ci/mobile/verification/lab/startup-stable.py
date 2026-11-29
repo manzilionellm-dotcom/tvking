@@ -184,6 +184,14 @@ def poll(package,deadline,check,observation,*,monitor=False):
             observation['hierarchy_errors']+=1
             time.sleep(.12)
             continue
+        rows=list(root.iter('node'))
+        system=[n for n in rows if n.get('package')=='android']
+        if any(re.fullmatch(r"(?:Process system|System UI) isn.t responding",n.get('text',''),re.I) for n in system):
+            wait=next((n for n in system if n.get('text','').casefold()=='wait' or n.get('resource-id','').endswith('/aerr_wait')),None)
+            if wait is not None:
+                labui.tap(wait)
+                observation['system_wait_actions']=observation.get('system_wait_actions',0)+1
+                continue
         result=check(root)
         if result is not None:return result
         time.sleep(.07)
@@ -328,8 +336,16 @@ def fixture_db(mode,identity):
     tool='/data/local/tmp/seven-lab-compat';root='/data/user/0/'+LAB
     if mode=='seed':
         launch(identity['component'])
-        until=time.monotonic()+HOME
-        poll(LAB,until,lambda r:state(r,LAB,'m3u')[0],{'hierarchy_errors':0,'start':time.monotonic()})
+        deadline=time.monotonic()+135
+        while time.monotonic()<deadline:
+            try:
+                rows=adb('shell',tool,'verify',root+'/app_flutter/tv_king.db',timeout=12)
+                prefs=adb('shell','cat',root+'/shared_prefs/FlutterSharedPreferences.xml',timeout=12)
+                if rows=='0,0,0' and ET.fromstring(prefs).tag=='map':break
+            except (OSError,ET.ParseError,subprocess.SubprocessError):
+                pass
+            time.sleep(.75)
+        else:raise RuntimeError('running reference did not create the required SQLite schema and preferences')
     adb('shell','am','force-stop',LAB)
     counts=adb('shell',tool,mode,root+'/app_flutter/tv_king.db')
     if counts!='1,1,1':raise RuntimeError('unexpected persisted lab rows')

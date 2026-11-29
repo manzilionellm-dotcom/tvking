@@ -103,7 +103,16 @@ if [[ "$suite" == startup-* ]]; then
   adb push "$RUNNER_TEMP/seven-lab-compat" /data/local/tmp/seven-lab-compat
   adb shell chmod 0755 /data/local/tmp/seven-lab-compat
   mode=${suite#startup-}
-  if [[ "$mode" == adverse ]]; then
+  if [[ "$mode" == upgrade ]]; then
+    python3 "$lab/capture_anr.py" "$out/trace" &
+    monitor=$!
+    mkdir -p "$out/after"
+    rc=0
+    SEVEN_UPGRADE_EDITION=after python3 "$lab/startup-stable.py" upgrade "$base" "$candidate" "$out/after" || rc=1
+    sleep 10
+    kill "$monitor" || true
+    exit "$rc"
+  elif [[ "$mode" == adverse ]]; then
     python3 "$lab/adverse-start.py" "$base" "$candidate" "$out"
   else
     python3 "$lab/startup-stable.py" "$mode" "$base" "$candidate" "$out"
