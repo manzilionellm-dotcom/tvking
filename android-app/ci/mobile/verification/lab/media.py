@@ -257,9 +257,9 @@ def public_mp4():
 def media_file(id_, expected_duration):
     uri=f"content://media/external/video/media/{id_}"
     local=source_dir/f"saved-{id_}.mp4"
-    with local.open("wb") as f:
-        subprocess.run(["adb","exec-out","content","read","--uri",uri],stdout=f,check=True,timeout=45)
-    meta=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-show_format","-of","json",str(local)]))
+    from public_rec_read import verified_copy, inspect
+    verified_copy(uri,local,emit)
+    meta=json.loads(inspect(local,emit))
     audio=next((s for s in meta['streams'] if s.get('codec_type')=='audio'),{})
     video=next((s for s in meta['streams'] if s.get('codec_type')=='video'),{})
     secs=float(meta["format"]["duration"])
@@ -532,3 +532,4 @@ with tempfile.TemporaryDirectory() as tmp:
         outcomes.append(run_task("recordings",recordings))
         outcomes.append(run_task("player-cycles",player_cycles))
         if not all(outcomes): sys.exit(1)
+
