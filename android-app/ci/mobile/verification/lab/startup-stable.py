@@ -322,7 +322,7 @@ def one(edition,identity,action,mode,round_index,phase):
             if not prepid:raise TrialFailure('warm_precondition_no_process')
             key('KEYCODE_HOME')
             time.sleep(.3)
-            if pid(package)!=prepid:raise TrialFailure('warm_precondition_process_changed')
+            if observed_pid(package,prepid,obs)!=prepid:raise TrialFailure('warm_precondition_process_changed')
             # HOME must actually have moved the measured activity out of the foreground.
             focus=foreground()
             if not focus or focus==package:raise TrialFailure('warm_precondition_foreground_unknown')
@@ -337,7 +337,7 @@ def one(edition,identity,action,mode,round_index,phase):
         poll(package,min(obs['start']+HOME+ACK,touch+ACK),
              lambda r:True if state(r,package,action)[1] else None,obs,monitor=True)
         response=time.monotonic()
-        observed=pid(package)
+        observed=observed_pid(package,obs.get('last_pid') or prepid,obs)
         if not observed:raise TrialFailure('process_disappeared_after_response')
         if mode=='warm' and observed!=prepid:raise TrialFailure('warm_process_restarted')
         row.update(status='pass',home_response_ms=round((response-obs['start'])*1000),

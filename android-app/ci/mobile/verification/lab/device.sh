@@ -120,7 +120,12 @@ adb shell settings put secure show_ime_with_hard_keyboard 0
 adb shell settings put secure immersive_mode_confirmations confirmed
 bash "$lab/../driver/start.sh"
 export SEVEN_ACCESSIBILITY=1
-if [[ "$suite" == startup-* ]]; then
+if [[ "$suite" == android-anr ]]; then
+  cc -Os -static "$lab/seed_upgrade.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/seven-lab-compat"
+  adb push "$RUNNER_TEMP/seven-lab-compat" /data/local/tmp/seven-lab-compat
+  adb shell chmod 0755 /data/local/tmp/seven-lab-compat
+  /usr/bin/python3 "$lab/anr-startup.py" "$base" "$candidate" "$out"
+elif [[ "$suite" == startup-* ]]; then
   cc -Os -static "$lab/seed_upgrade.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/seven-lab-compat"
   adb push "$RUNNER_TEMP/seven-lab-compat" /data/local/tmp/seven-lab-compat
   adb shell chmod 0755 /data/local/tmp/seven-lab-compat
