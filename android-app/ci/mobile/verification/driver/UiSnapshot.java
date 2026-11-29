@@ -34,6 +34,16 @@ public final class UiSnapshot extends Instrumentation {
                     String request=new BufferedReader(new InputStreamReader(client.getInputStream(),StandardCharsets.UTF_8)).readLine();
                     if (request!=null && request.startsWith("{")) {
                         JSONObject action=new JSONObject(request);
+                        if ("fixture-clipboard".equals(action.optString("op"))) {
+                            String value=action.optString("content");
+                            if (value.length()>120 || !value.matches("[A-Za-z0-9:/?.=\\-]+")) throw new IllegalArgumentException("Invalid test value");
+                            android.content.ClipboardManager manager=(android.content.ClipboardManager)
+                                getContext().getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+                            manager.setPrimaryClip(android.content.ClipData.newPlainText("catalogue de test",value));
+                            client.getOutputStream().write("OK".getBytes(StandardCharsets.UTF_8));
+                            client.getOutputStream().flush();
+                            continue;
+                        }
                         boolean ok=false;
                         for(AccessibilityWindowInfo window: automation.getWindows()) {
                             AccessibilityNodeInfo node=window.getRoot();
@@ -139,3 +149,4 @@ public final class UiSnapshot extends Instrumentation {
         xml.endTag(null,"node");
     }
 }
+

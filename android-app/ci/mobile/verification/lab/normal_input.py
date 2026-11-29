@@ -105,23 +105,57 @@ def open_form(mode):
 def hide_ime():
     res=adb('shell','dumpsys','input_method',timeout=16)
     return bool(re.search(r'\bm(?:Is)?Input(?:View)?Shown=true|\bisInputViewShown=true',res,re.I))
+def fixture_paste(value):
+    import json,socket
+    request=(json.dumps(dict(op='fixture-clipboard',content=value))+'\n').encode()
+    with socket.create_connection(('127.0.0.1',18431),6) as client:
+        client.sendall(request)
+        if client.recv(4)!=b'OK':
+            raise RuntimeError('Synthetic clipboard did not acknowledge the test value')
+    adb('shell','input','keyevent','KEYCODE_PASTE')
+
+def focused_edit(root):
+    return next((n for n in edit_rows(root) if n.get('focused')=='true'),None)
+
 def enter_actual(mode,values):
-    labels=([r'^M3U URL$|^URL M3U$'] if mode=='m3u' else [r'^Xtream server$|^Serveur Xtream$',r'^Username$|^Utilisateur$',r'^Password$|^Mot de passe$'])
+    from labui import accessibility
+    labels=([r'^M3U URL$|^URL M3U$'] if mode=='m3u' else
+            [r'^Xtream server$|^Serveur Xtream$',r'^Username$|^Utilisateur$',r'^Password$|^Mot de passe$'])
     verified=[]
-    for label,value in zip(labels,values):
+    for index,(label,value) in enumerate(zip(labels,values)):
         node=wait_result(lambda r:labelled_field(r,label),22)
         tap(node)
-        time.sleep(.4)
-        if not re.fullmatch(r'[A-Za-z0-9:/?.=-]+',value):raise ValueError('unsupported fixture characters')
-        adb('shell','input','text',value,timeout=36)
-        def entered(r):
-            for n in edit_rows(r):
-                if n.get('password')=='true' and n.get('focused')=='true' and len(n.get('text',''))==len(value):return True
-                if n.get('text')==value or n.get('content-desc')==value:return True
+        # Re-read the real Android field after the keyboard has moved the sheet.
+        time.sleep(.85)
+        try:
+            focused=wait_result(lambda r:focused_edit(r),5)
+        except TimeoutError:
+            focused=None
+        accepted=False
+        if focused is not None:
+            accepted=accessibility(focused,'set',value)
+        def entered(root):
+            n=focused_edit(root)
+            if n is None:return None
+            text=n.get('text') or n.get('content-desc') or ''
+            if text==value or (n.get('password')=='true' and len(text)==len(value)):
+                return True
             return None
-        try:ok=bool(wait_result(entered,2))
-        except (TimeoutError,subprocess.SubprocessError):ok=False
-        # Masked and merged accessibility nodes need independent verification.
-        # Only the request made after pressing Load can validate the whole form.
+        try:
+            ok=bool(wait_result(entered,2)) if accepted else False
+        except (TimeoutError,subprocess.SubprocessError):
+            ok=False
+        if not ok:
+            # Replace the contents when a masked or merged Flutter node hid them.
+            if focused is not None:
+                accessibility(focused,'set','')
+            fixture_paste(value)
+            time.sleep(.55)
+            try:ok=bool(wait_result(entered,2))
+            except (TimeoutError,subprocess.SubprocessError):ok=False
         verified.append(ok)
+        # Expose the next labelled field or submit without dismissing the sheet.
+        if hide_ime():
+            adb('shell','input','keyevent','KEYCODE_BACK')
+            time.sleep(.7)
     return verified
