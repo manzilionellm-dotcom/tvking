@@ -104,11 +104,18 @@ def sample(mode,n,k,server):
     trial=server.trial=dict(stage='clean-install-state',mode=mode,id=trial_id,user='user'+trial_id,password='pass'+trial_id,calls=[],denied=0)
     metrics=os.environ.get('SEVEN_CATALOG_METRICS')
     if metrics and Path(metrics).is_file():trial['metrics_offset']=Path(metrics).stat().st_size
-    entries(server,n);adb('shell','pm','clear',PACKAGE);isolate_app()
-    adb('shell','pm','grant',PACKAGE,'android.permission.POST_NOTIFICATIONS')
+    entries(server,n)
+    trial['stage']='reset-test-state'
+    adb('shell','pm','clear',PACKAGE)
+    trial['stage']='isolate-fixture-traffic'
+    isolate_app()
+    if int(adb('shell','getprop','ro.build.version.sdk'))>=33:
+        adb('shell','pm','grant',PACKAGE,'android.permission.POST_NOTIFICATIONS')
     os.environ['SEVEN_CATALOG_STAGE']=trial['stage']='open-form'
     recover_system_ui()
-    launch();open_form(mode)
+    launch()
+    postpone_optimizer()
+    open_form(mode)
     os.environ['SEVEN_CATALOG_STAGE']=trial['stage']='fill-form'
     values=[host+'/list.m3u?trial='+trial_id] if mode=='m3u' else [host,trial['user'],trial['password']]
     trial['verified_fields']=enter_actual(mode,values)
@@ -152,11 +159,15 @@ adb('reverse',f'tcp:{port+1 if os.environ.get("SEVEN_CATALOG_METRICS") else port
 with http.server.ThreadingHTTPServer(('127.0.0.1',port),Handler) as server:
     threading.Thread(target=server.serve_forever,daemon=True).start()
     try:
-        for k in range(2):
+        for k in range(int(os.environ.get("SEVEN_CATALOG_REPEATS","2"))):
             for n in ([5000,20000] if k==0 else [20000,5000]):
                 for mode in (['m3u','xtream'] if k==0 else ['xtream','m3u']):
                     if os.environ.get('CATALOG_TEST') not in (None,'',mode,f'{mode}-{n}'):continue
                     try:sample(mode,n,k,server)
                     except Exception as e:
+                        try:
+                            with (out/(str(mode)+'-'+str(n)+'-'+str(k)+'-dernier-ecran.png')).open('wb') as shot:
+                                subprocess.run(['adb','exec-out','screencap','-p'],stdout=shot,timeout=10)
+                        except (OSError,subprocess.SubprocessError):pass
                         emit('import',mode=mode,count=n,repeat=k,outcome='failed',reason=str(e) if type(e) in (TimeoutError,RuntimeError) else type(e).__name__,ui=snapshot(),**observed(server.trial))
     finally:server.shutdown()
