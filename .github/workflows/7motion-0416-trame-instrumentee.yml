@@ -1,0 +1,195 @@
+name: 7 MOTION LAB DIAGNOSTIC · premier Direct et remontée de la première image Media3
+'on':
+  push:
+    branches:
+    - qa/7motion-0416-trame-instrumentee
+    paths:
+    - .github/workflows/7motion-0416-trame-instrumentee.yml
+permissions:
+  contents: read
+  actions: read
+env:
+  FLUTTER_SUPPRESS_ANALYTICS: 'true'
+  DART_SUPPRESS_ANALYTICS: 'true'
+  PHONE_BASE: 37fdf3305c5de9d35e20fd6567df38008fc7a7ee
+  PLAY_SOURCE: 8ea5a55075d8b5ad334643b780067c486a917f61
+jobs:
+  build:
+    outputs:
+      candidate_sha256: ${{ steps.identity.outputs.candidate_sha256 }}
+      signer_sha256: ${{ steps.identity.outputs.signer_sha256 }}
+      apk_artifact_id: ${{ steps.apks.outputs.artifact-id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: candidate-recipe
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: production-source
+        ref: ${{ env.PLAY_SOURCE }}
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: phone
+        ref: ${{ env.PHONE_BASE }}
+        persist-credentials: false
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+      with:
+        flutter-version: 3.47.7
+        channel: stable
+        cache: true
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Préparer la signature éphémère de diagnostic et les dépendances
+      shell: bash
+      run: "set -euo pipefail\numask 077\nkeytool -genkeypair -alias androiddebugkey -keyalg RSA -keysize 3072 -validity 3650 \\\
+        \n  -keystore \"$RUNNER_TEMP/7motion-qa.jks\" -storetype JKS -storepass android \\\n  -keypass android -dname 'CN=7 MOTION\
+        \ LAB, O=7 MOTION'\npython3 -m venv \"$RUNNER_TEMP/mobile-lab-python\"\n\"$RUNNER_TEMP/mobile-lab-python/bin/pip\" install\
+        \ --disable-pip-version-check PyYAML==6.0.2 numpy==2.2.6\nmkdir -p \"$HOME/.gradle/init.d\" delivered\ncp candidate-recipe/android-app/ci/mobile/lab/central.gradle\
+        \ \"$HOME/.gradle/init.d/mobile-lab-central.gradle\"\necho \"$RUNNER_TEMP/mobile-lab-python/bin\" >> \"$GITHUB_PATH\"\n\
+        echo \"$ANDROID_HOME/cmdline-tools/latest/bin\" >> \"$GITHUB_PATH\"\n"
+    - name: Assembler la .16 de référence et instrumenter les signaux vidéo
+      shell: bash
+      run: 'set -euo pipefail
+
+        bash candidate-recipe/android-app/ci/mobile/lab/build-release.sh candidate phone candidate-recipe
+
+        '
+    - name: Enregistrer le nom dédié, le SHA et le certificat de diagnostic
+      id: identity
+      working-directory: delivered
+      shell: bash
+      run: 'set -euo pipefail
+
+        grep -Fx "recipe=$GITHUB_SHA" candidate-source.txt
+
+        grep -F "package: name=''com.manzilionellm.tvking.lab'' versionCode=''1795900022'' versionName=''0.4.16-lab-diagnostic-trame''"
+        candidate-badging.txt
+
+        grep -Fx "application-label:''7 MOTION LAB DIAGNOSTIC''" candidate-badging.txt
+
+        mv candidate.apk diagnostic-trame.apk
+
+        sha256sum diagnostic-trame.apk > SHA256SUMS
+
+        digest=$(cut -d'' '' -f1 SHA256SUMS)
+
+        signer=$(sha256sum candidate-cert.der | cut -d'' '' -f1)
+
+        [[ "$signer" =~ ^[0-9a-f]{64}$ && "$signer" != badddd3e989e58bde5ef51bc92a0852a6e43152ae1dcb7013ba395d4b367a4d6 && "$digest"
+        != bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c ]]
+
+        echo "candidate_sha256=$digest" >> "$GITHUB_OUTPUT"
+
+        echo "signer_sha256=$signer" >> "$GITHUB_OUTPUT"
+
+        echo "$signer" > certificate.sha256
+
+        printf ''usage=diagnostic uniquement
+
+        reference_recette=6ca1f7b60f2f04a5402144f48edb7a4aedc29f24
+
+        reference_apk=bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c
+
+        source_instrumentee=%s
+
+        '' "$GITHUB_SHA" > diagnostic-provenance.txt
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      id: apks
+      with:
+        name: 7motion-diagnostic-prive-trame-apk
+        path: delivered/
+        if-no-files-found: error
+        retention-days: 4
+        compression-level: 0
+    name: Compiler la variante LAB DIAGNOSTIC de traçage numérique
+  mesures:
+    name: Android 15 · trois ouvertures, vidéo 360p et signaux Android et Flutter
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      LAB_PACKAGE: com.manzilionellm.tvking.lab
+      SEVEN_API: '35'
+      SEVEN_FIXTURE_SD: '1'
+      SEVEN_SEED_VIDEO: '1'
+      PYTHONUNBUFFERED: '1'
+      EXPECTED_APK: ${{ needs.build.outputs.candidate_sha256 }}
+      EXPECTED_CERT: ${{ needs.build.outputs.signer_sha256 }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: 5ad6dbea71b361b7b10dd443763d252d3872cd0c
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: instrumentation
+        persist-credentials: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: 7motion-diagnostic-prive-trame-apk
+        path: ${{ runner.temp }}/diag
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier le binaire DIAGNOSTIC et déclencher les trois ouvertures
+      shell: bash
+      run: 'set -euo pipefail
+
+        cd "$RUNNER_TEMP/diag"
+
+        sha256sum --check SHA256SUMS
+
+        apk="$PWD/diagnostic-trame.apk"
+
+        echo "$EXPECTED_APK  $apk" | sha256sum -c -
+
+        echo "$EXPECTED_CERT  candidate-cert.der" | sha256sum -c -
+
+        sdk=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$sdk/apksigner" verify --print-certs "$apk" | grep -F "certificate SHA-256 digest: $EXPECTED_CERT"
+
+        "$sdk/aapt2" dump badging "$apk" | grep -F "versionName=''0.4.16-lab-diagnostic-trame''"
+
+        cd "$GITHUB_WORKSPACE"
+
+        mkdir -p results
+
+        cp "$RUNNER_TEMP/diag"/{diagnostic-provenance.txt,SHA256SUMS,certificate.sha256,candidate-source.txt} results/
+
+        path=android-app/ci/mobile/verification/lab
+
+        cp -n android-app/ci/mobile/lab/*.* "$path/"
+
+        cp "$GITHUB_WORKSPACE/instrumentation/$path/correlate_frame_plane.py" "$path/"
+
+        python3 "$path/correlate_frame_plane.py" "$path/media.py"
+
+        bash "$path/device.sh" "$apk" "$apk" cycles
+
+        '
+    - name: Vérifier les trois fenêtres collectées
+      if: always()
+      working-directory: .
+      run: "python3 - <<'PYVERIFY'\nimport json,os\nfrom pathlib import Path\nrows=[json.loads(x) for x in Path('results/media-trials.jsonl').read_text().splitlines()]\n\
+        assert any(r.get('task')=='apk' and r.get('sha256')==os.environ['EXPECTED_APK'] for r in rows)\nfor n in (1,2,3):\n   \
+        \ result=json.loads(Path(f'results/frame-plane-{n}.json').read_text())\n    assert result['attempt']==n and result['logcat_returncode']==0\
+        \ and result['events'], n\nPYVERIFY\n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-qa-trame-premier-direct-trois-ouvertures
+        path: results/
+        if-no-files-found: error
+        retention-days: 14
