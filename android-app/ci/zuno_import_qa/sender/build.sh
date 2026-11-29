@@ -10,7 +10,7 @@ ffmpeg -v error -f lavfi -i testsrc2=size=160x90:rate=12 -t 1 -c:v libx264 -pix_
 javac -source 8 -target 8 -classpath "$platform" -d classes "$src"/*.java
 jar cf classes.jar -C classes .
 "$bt/d8" --min-api 24 --lib "$platform" --output . classes.jar
-"$bt/aapt" package -f -M "$src/AndroidManifest.xml" -I "$platform" -A assets -F sender.apk
+"$bt/aapt" package -f -M "$src/AndroidManifest.xml" -I "$platform" -S "$src/res" -A assets -F sender.apk
 "$bt/aapt" add sender.apk classes.dex
 keytool -genkeypair -noprompt -alias fixture -dname 'CN=QA' -keystore fixture.p12 -storepass android -keypass android -keyalg RSA -validity 90
 "$bt/zipalign" -f 4 sender.apk aligned.apk

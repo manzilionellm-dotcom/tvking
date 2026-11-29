@@ -1,4 +1,5 @@
 """Contrôle d'un APK installé, d'un expéditeur distinct et de MediaStore."""
+import csv
 import hashlib
 import http.server
 import re
@@ -44,20 +45,85 @@ def share():
     adb('shell', 'am', 'start', '-W', '-n', SENDER)
 
 def wait_gallery(expected):
-    end = time.monotonic() + 60
-    listing = ''
+    end = time.monotonic() + 45
+    uri = 'content://media/external/video/media'
+    diagnostics = set()
     while time.monotonic() < end:
-        listing = adb('shell','content','query','--uri','content://media/external/video/media','--projection','_id:_display_name:relative_path:is_pending')
+        listing = adb('shell', 'content', 'query', '--uri', uri, '--projection',
+                      '_id:_display_name:_size:relative_path:is_pending')
         for line in listing.splitlines():
-            if 'Movies/ZUNO/' not in line or 'is_pending=0' not in line: continue
-            mid = re.search(r'_id=(\d+)',line)
-            if not mid: continue
-            data = subprocess.check_output(['adb','exec-out','content','read','--uri','content://media/external/video/media/'+mid[1]])
-            if hashlib.sha256(data).hexdigest() == expected:
-                print('MediaStore: vidéo publique, taille',len(data),'SHA-256',expected, flush=True)
+            if 'relative_path=Movies/ZUNO/' not in line or 'is_pending=0' not in line:
+                continue
+            mid = re.search(r'_id=(\d+)', line)
+            name = re.search(r'_display_name=([^,]+)', line)
+            if not mid or not name or not re.fullmatch(r'[\w. ()-]+', name[1]):
+                continue
+            diagnostics.add(line)
+            for path in ('/sdcard/Movies/ZUNO/', '/data/media/0/Movies/ZUNO/'):
+                with tempfile.TemporaryDirectory() as tmp:
+                    local = Path(tmp) / 'video.mp4'
+                    pull = subprocess.run(['adb', 'pull', path + name[1], str(local)],
+                                          capture_output=True, timeout=10)
+                    if pull.returncode == 0 and local.is_file():
+                        data = local.read_bytes()
+                        digest = hashlib.sha256(data).hexdigest()
+                        diagnostics.add(f'{path} : {len(data)} octets, {digest}')
+                        if digest == expected:
+                            (out / 'galerie.txt').write_text('\n'.join(sorted(diagnostics)))
+                            print('MediaStore public + copie relue par adb pull :',
+                                  name[1], len(data), digest, flush=True)
+                            return
+                    else:
+                        diagnostics.add(path + ' : ' + pull.stderr.decode(errors='replace').strip()[:240])
+            # La commande content emploie parfois une sortie texte en cas de refus.
+            # Garder stdout binaire, stderr à part, et diagnostiquer ce cas.
+            read = subprocess.run(['adb', 'shell', '-T', 'content', 'read', '--uri',
+                                   uri + '/' + mid[1]], capture_output=True, timeout=10)
+            digest = hashlib.sha256(read.stdout).hexdigest()
+            diagnostics.add(f'URI : code {read.returncode}, {len(read.stdout)} octets, '
+                            f'{digest}, préfixe {read.stdout[:12].hex()}')
+            if digest == expected:
+                (out / 'galerie.txt').write_text('\n'.join(sorted(diagnostics)))
+                print('MediaStore public et contenu extrait : SHA-256', digest, flush=True)
                 return
-        time.sleep(1)
-    raise AssertionError(listing)
+        time.sleep(.6)
+    message = f'SHA-256 attendu {expected}\n{listing}\n' + '\n'.join(sorted(diagnostics))
+    (out / 'galerie.txt').write_text(message)
+    raise AssertionError(message)
+
+
+def screen_pixels():
+    path = out / 'accueil.png'
+    with path.open('wb') as f:
+        subprocess.run(['adb', 'exec-out', 'screencap', '-p'], stdout=f, check=True, timeout=8)
+    return path
+
+
+def optical_button():
+    # Secours quand le pont d'accessibilité de l'émulateur ne livre qu'une
+    # SurfaceView. Le texte unique de détection ET son bouton sont obligatoires.
+    capture = screen_pixels()
+    result = subprocess.run(['tesseract', str(capture), 'stdout', '--psm', '11', 'tsv'],
+                            capture_output=True, timeout=12)
+    words = []
+    for row in csv.DictReader(result.stdout.decode(errors='replace').splitlines(), delimiter='\t'):
+        label = row.get('text', '').lower().strip(' .·|:!?')
+        if label:
+            x,y,w,h = (int(row[k]) for k in ('left','top','width','height'))
+            words.append((label, x, y, x+w, y+h))
+    (out / 'ecran-texte.txt').write_text(' '.join(word[0] for word in words))
+    for tag in words:
+        if tag[0] not in ('m3u', 'm3u-link'):
+            continue
+        line_height = max(10, tag[4] - tag[2])
+        same_row = [w for w in words if abs(w[2] - tag[2]) < 2.3 * line_height]
+        if not any(w[0] in ('clipboard', 'detected', 'détecté', 'found', 'presse-papiers')
+                   for w in same_row):
+            continue
+        for w in same_row:
+            if w[0] in ('paste', 'coller'):
+                return w[1:]
+    return None
 
 def screen():
     try:
@@ -158,13 +224,16 @@ def paste():
     adb('shell', 'am', 'start', '-W', '-n', SENDER, '--es', 'm3u',
         shlex.quote(CLIPBOARD_URL))
     deadline = time.monotonic() + 100
+    last_ocr = 0
     while time.monotonic() < deadline:
         root = screen()
-        if root is None:
-            continue
-        bounds = banner_button(root)
+        bounds = banner_button(root) if root is not None else None
+        if not bounds and time.monotonic() - last_ocr > 4:
+            last_ocr = time.monotonic()
+            bounds = optical_button()
         if bounds:
             assert not events, 'Connexion avant validation'
+            screen_pixels()
             x1, y1, x2, y2 = bounds
             adb('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
             confirm_import()
@@ -177,8 +246,22 @@ def paste():
 server=http.server.ThreadingHTTPServer(('127.0.0.1',18793),Fixture)
 threading.Thread(target=server.serve_forever,daemon=True).start()
 adb('reverse','tcp:18793','tcp:18793')
-share()
-expected=hashlib.sha256((out/'assets/Zuno-qa-recu.mp4').read_bytes()).hexdigest()
-wait_gallery(expected)
-adb('shell','am','force-stop',PKG)
-paste()
+errors = []
+try:
+    share()
+    expected = hashlib.sha256((out / 'assets/Zuno-qa-recu.mp4').read_bytes()).hexdigest()
+    wait_gallery(expected)
+except Exception as error:
+    print('Échec du témoin galerie :', error, flush=True)
+    errors.append(f'Galerie : {error}')
+try:
+    adb('shell', 'am', 'force-stop', PKG)
+    paste()
+except Exception as error:
+    print('Échec du témoin M3U :', error, flush=True)
+    errors.append(f'M3U : {error}')
+    screen_pixels()
+finally:
+    server.shutdown()
+if errors:
+    raise AssertionError('\n'.join(errors))

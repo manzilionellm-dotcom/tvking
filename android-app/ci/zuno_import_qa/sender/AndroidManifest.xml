@@ -2,6 +2,11 @@
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="30"/>
     <application android:label="Expéditeur de qualification">
         <activity android:name=".Sender" android:exported="true"/>
+        <service android:name=".InspectService" android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/inspect"/>
+        </service>
         <provider android:name=".ClipProvider" android:authorities="test.zuno.source" android:exported="false" android:grantUriPermissions="true"/>
     </application>
 </manifest>
