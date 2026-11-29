@@ -95,15 +95,17 @@ def rendered_labels():
     from PIL import Image
     png=subprocess.check_output(['adb','exec-out','screencap','-p'],timeout=12)
     im=Image.open(io.BytesIO(png));width,height=im.size
-    result=subprocess.run(['tesseract','stdin','stdout','--psm','11','tsv'],input=png,stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL,timeout=14,check=True)
+    im.thumbnail((650,1180));fx=width/im.width;fy=height/im.height
+    scaled=io.BytesIO();im.save(scaled,format='PNG')
+    result=subprocess.run(['tesseract','stdin','stdout','--psm','11','tsv'],input=scaled.getvalue(),stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL,timeout=24,check=True,env=dict(os.environ,OMP_THREAD_LIMIT="1"))
     grouped={}
     for word in csv.DictReader(io.StringIO(result.stdout.decode()),delimiter='\t'):
         label=word['text'].strip()
         if not label:continue
         key=tuple(word[k] for k in ('block_num','par_num','line_num'))
         x,y,dx,dy=[int(word[k]) for k in ('left','top','width','height')]
-        grouped.setdefault(key,[]).append((label,(x,y,x+dx,y+dy)))
+        grouped.setdefault(key,[]).append((label,(round(x*fx),round(y*fy),round((x+dx)*fx),round((y+dy)*fy))))
     found=[]
     for words in grouped.values():
         fields=[t[0] for t in words]
@@ -119,11 +121,19 @@ def rendered_labels():
 
 
 def choose_scrolling(pattern):
+    display=list(map(int,re.findall(r'(\d+)x(\d+)',adb('shell','wm','size'))[-1]))
+    height=display[1]
     for step in range(12):
         try:r=tree()
         except (OSError,ET.ParseError,subprocess.SubprocessError):r=ET.Element('hierarchy')
         node=find(r,pattern)
-        if node is not None:tap(node);return
+        if node is not None:
+            left,top,right,bottom=bounds(node)
+            y=(top+bottom)//2
+            if height*.08<y<height*.87 and bottom>top:
+                adb('shell','input','tap',str((left+right)//2),str(y))
+                note('visible-menu-row-tapped',bounds=[left,top,right,bottom])
+                return
         app=[bounds(n) for n in r.iter('node') if n.get('package')==PACKAGE]
         screen=None
         if not app or step>=2:
@@ -145,7 +155,19 @@ def choose_scrolling(pattern):
     raise TimeoutError('fixture menu missing')
 
 
+def manager_visible():
+    def visible(root):
+        return find(root,r'(?:^|\n)(?:Re-sync|Resynchroniser|Re-synchroniser)(?:$|\n)') is not None and find(root,r'/B\.m3u|(?:^|\n)SevenB(?:$|\n)') is not None
+    try:
+        if wait_result(lambda r:True if visible(r) else None,4):return True
+    except (OSError,TimeoutError,ET.ParseError,subprocess.SubprocessError):pass
+    try:
+        _,_,observed=rendered_labels();labels={s for s,_ in observed}
+        return 'SevenB' in labels and bool(labels.intersection({'My playlists','Mes playlists','Listes de lecture'}))
+    except (OSError,RuntimeError,ValueError,ET.ParseError,subprocess.SubprocessError):return False
+
 def manage():
+    if manager_visible():return
     home()
     root=tree()
     account=find(root,r'(?:^|\n)(?:My account|Mon compte)(?:$|\n)')
@@ -165,8 +187,13 @@ def manage():
         note('open-account',method='compiled-header-right-of-source-switcher',tap=[x,y])
     choose_scrolling(r'(?:^|\n)(?:Settings|Paramètres)(?:$|\n)')
     note('open-settings')
-    choose_scrolling(r'(?:^|\n)(?:Playlists|My playlists|Listes de lecture|Mes (?:listes|playlists))(?:$|\n)')
-    note('open-playlist-manager')
+    row=r"List of IPTV sources|Liste des sources IPTV|(?:^|\n)(?:My playlists|Mes playlists)(?:$|\n)"
+    for attempt in range(3):
+        choose_scrolling(row)
+        if manager_visible():
+            note('open-playlist-manager',verified='actual source B row and manager control');return
+        note('settings-row-still-open',attempt=attempt+1)
+    raise TimeoutError('Tapping My playlists did not reveal the B source manager')
 def write_fixture_field(index,value):
     def ordered(root):
         return sorted((node for node in root.iter('node') if node.get('package')==PACKAGE

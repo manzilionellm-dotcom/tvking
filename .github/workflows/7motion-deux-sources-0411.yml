@@ -50,7 +50,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: 7motion-0414-sources-favori-api${{ matrix.api }}
+          name: 7motion-0414-sources-favori-navigation-api${{ matrix.api }}
           path: results/
           if-no-files-found: error
           retention-days: 14
