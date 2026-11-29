@@ -3,11 +3,15 @@ import hashlib
 import os
 import re
 import subprocess
+import selectors
 import time
 from pathlib import Path
 
 def run(env):
     adb,tap,now,emit=(env[x] for x in ('adb','tap','now','emit'))
+    condition = os.environ['SEVEN_REC_CONDITION']
+    if condition not in ('notification-denied', 'storage-denied', 'interrupted', 'low-space'):
+        raise ValueError('Unknown recording condition')
     from public_store import visible as public
     control=env['rec_control']
     pkg=env['PACKAGE'];db='/data/user/0/'+pkg+'/app_flutter/tv_king.db'
@@ -34,7 +38,7 @@ def run(env):
         data=adb('logcat','-d','-v','brief','*:W',timeout=30)
         terms=['ENOSPC','No space left','FATAL EXCEPTION','OutOfMemory','Permission Denial','FFmpegKit','MediaMuxer','remux','MediaProvider','GalleryExporter','RecForeground']
         return {word:sum(word.lower() in l.lower() for l in data.splitlines()) for word in terms}
-    from ui_state import click,focus_channel,curated_state
+    from ui_state import click,focus_channel,curated_state,attach
     from labui import launch,clear_playback_intros
     # REC has a separate native download and is itself the action under test; standalone optical
     # capture is allowed to fail without concealing the observed REC state or the public MP4.
@@ -42,30 +46,79 @@ def run(env):
     env['reset']()
     from ui_state import wait_for_schema
     wait_for_schema(dbpath)
+    if condition == 'storage-denied':
+        adb('shell','pm','grant',pkg,'android.permission.WRITE_EXTERNAL_STORAGE')
+        if 'android.permission.WRITE_EXTERNAL_STORAGE: granted=true' not in adb('shell','dumpsys','package',pkg):
+            raise RuntimeError('First legacy recording lacks required storage grant')
+    if condition == 'notification-denied':
+        permission = 'android.permission.POST_NOTIFICATIONS'
+        adb('shell', 'pm', 'revoke', env['PACKAGE'], permission)
+        adb('shell', 'pm', 'set-permission-flags', env['PACKAGE'], permission, 'user-set', 'user-fixed')
     adb('shell','am','force-stop',pkg);adb('shell','/data/local/tmp/seven-seed-video',dbpath,'8')
     uid=adb('shell','stat','-c','%u',dbpath);assert uid.isdigit() and int(uid)>=10000
-    adb('shell',f'chown {uid}:{uid} {dbpath}*');launch()
-    try:focus_channel()
-    except TimeoutError:
-        from labui import open_fixture_group
+    adb('shell',f'chown {uid}:{uid} {dbpath}*')
+    from ui_state import attach
+    for attempt in range(3):
+        launch()
+        deadline = now() + 12
+        while now() < deadline and not attach():
+            time.sleep(.35)
+        if attach():
+            break
+    else:
+        raise RuntimeError('No application window after recording fixture setup')
+    def dismiss_known_system_dialog():
+        from labui import tree, label
+        current = list(tree().iter('node'))
+        system = [n for n in current if n.get('package') == 'android']
+        message = '|'.join(label(n) for n in system)
+        if not re.search(r"(?:Pixel Launcher|Permission controller|System UI|Process system).{0,8}(?:isn.t|is not) responding", message, re.I):
+            return
+        action = next((n for n in system if n.get('resource-id','').endswith('/aerr_close') or label(n).strip().lower()=='close app'), None)
+        if action is not None:
+            emit('system-dialog',outside_player=True,action='dismiss identified Android system process')
+            tap(action)
+            time.sleep(.6)
+            launch()
+    def open_live_channel():
         try:
-            click(open_fixture_group('LABGROUP000',r'LAB00000A'))
+            dismiss_known_system_dialog()
+        except (ValueError,OSError,subprocess.SubprocessError):
+            pass
+        try:focus_channel()
         except TimeoutError:
-            from ui_state import candidate
-            from labui import set_field, fields, ime_shown
-            # Recherche par nom dans l'interface quand l'accueil diffère selon
-            # le premier classement des huit chaînes fraîchement indexées.
-            click(candidate(r'(?i)^(Search|Recherche|Rechercher)$',15))
-            entry=fields(minimum=1,timeout=12)[0]
-            set_field(entry,'LAB00000A')
-            if ime_shown():adb('shell','input','keyevent','KEYCODE_BACK')
-            for pattern in (r'(?im)^LAB00000A$',r'(?im)LAB00000A'):
-                try:
-                    row=candidate(pattern,9)
-                    if row.get('class')=='android.widget.EditText':continue
-                    click(row);break
-                except TimeoutError:continue
-            else:raise TimeoutError('exact fixture unavailable in global search')
+            from labui import open_fixture_group
+            try:
+                click(open_fixture_group('LABGROUP000',r'LAB00000A'))
+            except TimeoutError:
+                from ui_state import candidate
+                from labui import set_field, fields, ime_shown
+                # Recherche par nom dans l'interface quand l'accueil diffère selon
+                # le premier classement des huit chaînes fraîchement indexées.
+                if not attach():
+                    launch()
+                search=None
+                for retry in range(3):
+                    try:
+                        search=candidate(r'(?i)^(Search|Recherche|Rechercher)$',12)
+                        break
+                    except TimeoutError:
+                        dismiss_known_system_dialog()
+                        launch()
+                if search is None:
+                    raise TimeoutError('Search control unavailable after three launches')
+                click(search)
+                entry=fields(minimum=1,timeout=12)[0]
+                set_field(entry,'LAB00000A')
+                if ime_shown():adb('shell','input','keyevent','KEYCODE_BACK')
+                for pattern in (r'(?im)^LAB00000A$',r'(?im)LAB00000A'):
+                    try:
+                        row=candidate(pattern,9)
+                        if row.get('class')=='android.widget.EditText':continue
+                        click(row);break
+                    except TimeoutError:continue
+                else:raise TimeoutError('exact fixture unavailable in global search')
+    open_live_channel()
     from labui import permit_cellular
     clear_playback_intros(4);permit_cellular(.7)
     try:first=env['optical']('A',now(),12)
@@ -75,7 +128,7 @@ def run(env):
         from rec_ui import locate as optical_button
         from labui import permit_cellular
         for attempt in range(3):
-            if attempt==1:
+            if attempt == 1 or attempt == 2:
                 try:permit_cellular(.6);n=optical_button(pattern)
                 except (OSError,subprocess.SubprocessError):n=None
                 if n is not None:
@@ -95,13 +148,71 @@ def run(env):
             # vertically presented category and pass the normal player guidance.
             adb('shell','am','force-stop',pkg);launch();time.sleep(1)
             from labui import open_fixture_group,hit_visible
-            channel=open_fixture_group("LABGROUP000",r"LAB00000A");hit_visible(channel,dock=True)
-            clear_playback_intros(5)
-            return control(pattern)
+            open_live_channel()
+            clear_playback_intros(4)
+            for again in range(3):
+                node=optical_button(pattern)
+                if node is not None:
+                    return node
+                try:
+                    return control(pattern)
+                except (TimeoutError,subprocess.TimeoutExpired):
+                    continue
+            raise TimeoutError('Full-screen REC was not observed after reopening the channel')
         raise TimeoutError('REC control unavailable after user route')
 
     before=public();created={}
-    for requested in ((8,12,600) if os.getenv('SEVEN_REC_SERIES')=='1' else (600,)):
+    for requested in (8, 12):
+        if condition == 'low-space' and requested == 12:
+            import shutil, tempfile
+            if len(created) != 1:
+                raise RuntimeError('A previous public recording is required')
+            before_fault=public()
+            old_size=int(adb('shell','df','-k','/data').splitlines()[-1].split()[-3])*1024
+            reserve_bytes=max(0,old_size-420*1024*1024)
+            if reserve_bytes==0 or shutil.disk_usage(tempfile.gettempdir()).free < reserve_bytes+1536*1024*1024:
+                raise RuntimeError('Cannot stage exact storage pressure on this disposable AVD')
+            reserve=adb('shell','mktemp','/data/local/tmp/seven-film-space.XXXXXX')
+            if not re.fullmatch(r'/data/local/tmp/seven-film-space\.[A-Za-z0-9]+',reserve):
+                raise RuntimeError('Unexpected reservation path')
+            try:
+                adb('shell','fallocate','-l',str(reserve_bytes),reserve,timeout=75)
+                available=int(adb('shell','df','-k','/data').splitlines()[-1].split()[-3])*1024
+                if available >= 500*1024*1024:
+                    raise RuntimeError('Insufficient-space condition not present')
+                node=target(r'(?im)^\s*REC\s*$')
+                marker=now()
+                click(node)
+                from labui import tree, label
+                alert=False
+                until=now()+26
+                while now()<until:
+                    try:
+                        alert=alert or any(re.search(r'(?:insufficient|not enough|manque de place|espace insuffisant|stockage.*insuffisant)',label(n),re.I) for n in tree().iter('node'))
+                    except (OSError,ValueError,subprocess.SubprocessError):
+                        pass
+                    time.sleep(.3)
+                emit('low-space-result',available_bytes=available,previous_publications=len(created),public_additions=len(public()-before_fault),user_warning=alert,observed_s=round(now()-marker,3))
+            finally:
+                adb('shell','rm','-f',reserve)
+            continue
+        if condition == 'storage-denied' and requested == 12:
+            permission='android.permission.WRITE_EXTERNAL_STORAGE'
+            adb('shell','pm','revoke',pkg,permission)
+            adb('shell','pm','set-permission-flags',pkg,permission,'user-set','user-fixed')
+            is_denied=permission+': granted=false' in adb('shell','dumpsys','package',pkg)
+            emit('legacy-storage-before-rec',granted=not is_denied,previous_publications=len(created))
+            if not is_denied or len(created)!=1:
+                raise RuntimeError('Legacy storage fault precondition failed')
+            launch()
+            open_live_channel()
+            clear_playback_intros(3)
+        if condition == 'notification-denied':
+            state_text = adb('shell', 'dumpsys', 'package', pkg)
+            is_denied = 'android.permission.POST_NOTIFICATIONS: granted=false' in state_text
+            emit('permission-before-rec', requested_s=requested, granted=not is_denied)
+            if not is_denied:
+                raise RuntimeError('Notification denial was not confirmed before recording')
         state('before-'+str(requested),now())
         control_node=target(r"(?im)^\s*REC\s*$");start=now();click(control_node)
         # The true REC button has just been touched. Check the application's current recording
@@ -121,7 +232,41 @@ def run(env):
             if now()>=next_sample:
                 state('recording-'+str(requested),start);next_sample+=30
             time.sleep(max(0,min(.25,start+requested-now())))
-        button=target(stop);dispatch=now();click(button);end=now()
+        button = target(stop)
+        watcher = None
+        if condition == 'interrupted' and requested == 12:
+            # Le programme existant vérifie le nom exact du processus isolé. Il
+            # attend la création de son fichier .partial, propre à la sauvegarde.
+            package_pid = adb('shell', 'pidof', pkg).strip()
+            if not package_pid.isdigit():
+                raise RuntimeError('Single application PID required')
+            directory = f'/storage/emulated/0/Android/data/{pkg}/files/Recordings'
+            watcher = subprocess.Popen(
+                ['adb', 'shell', '/data/local/tmp/seven-rec-interrupt', package_pid, directory],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            )
+            with selectors.DefaultSelector() as selector:
+                selector.register(watcher.stdout, selectors.EVENT_READ)
+                armed = bool(selector.select(8)) and watcher.stdout.readline().strip() == 'armed'
+            emit('fault-watcher', armed=armed, previous_publications=len(created))
+            if not armed:
+                watcher.terminate()
+                raise RuntimeError('Recording staging file could not be watched')
+        dispatch = now()
+        click(button)
+        end = now()
+        if watcher is not None:
+            try:
+                text, _ = watcher.communicate(timeout=36)
+                injected = 'interrupted-on-staging-create' in text
+            except subprocess.TimeoutExpired:
+                watcher.terminate()
+                watcher.wait(timeout=5)
+                injected = False
+            emit('interruption-verified', at_partial_create=injected, previous_publications=len(created))
+            if injected:
+                env['launch']()
+
         emit('rec-action',action='stop-touched',requested_s=requested,wall_s=round(end-start,3),stop_dispatch_ms=round(1000*(end-dispatch)))
         last_absent=dispatch;added=set();deadline=end+(330 if requested==600 else 120);next_sample=end
         while now()<deadline:
@@ -175,3 +320,5 @@ def run(env):
             from gallery_reopen_qa import public_view
             optical=public_view(row, env['out'])
             emit('device-reboot-play',row=row,requested_s=requested,sha256=digest,matched=digest==expected,read_checks=attempts,viewer_advancing=optical)
+
+        state('after-reboot',now())
