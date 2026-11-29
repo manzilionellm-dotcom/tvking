@@ -1,0 +1,140 @@
+name: 7 MOTION LAB · remise du candidat .18 par Android
+'on':
+  push:
+    branches:
+    - qa/7motion-0418-lien-officiel-telecharge-par-android
+    paths:
+    - .github/workflows/7motion-0418-remise-android.yml
+  workflow_dispatch: {}
+permissions:
+  contents: read
+  actions: read
+jobs:
+  delivery:
+    name: Android 15 · téléchargement par Android, installation et parcours
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      SEVEN_API: '35'
+      SEVEN_SEED_VIDEO: '1'
+      SEVEN_ROUTE_PRESET: '1'
+      SEVEN_REC_SERIES: '1'
+      LAB_PACKAGE: com.manzilionellm.tvking.lab
+      SEVEN_CANDIDATE_SHA256: 0607bb8aec1faec852d605005fe582053f00aa0884f63ed8240d8a82f076d429
+      PYTHONUNBUFFERED: '1'
+      OFFICIAL_ARTIFACT_SHA: 7fcd0256a1c4c0ef6ad168aaf8696ff3aba0544e78a211f7f4ee627c931e8055
+    steps:
+    - name: Banc Android vérifiant les gestes et le retour Cast
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: 61d323db66536b11cc26829754df043140cbc02c
+        persist-credentials: false
+    - name: Charger le protocole du candidat
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: candidate-protocol
+        persist-credentials: false
+        ref: d94de5799bdaaabedbec9c6765f240e73848ba3d
+    - name: Charger uniquement les outils de remise Android
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: delivery-harness
+        ref: ${{ github.sha }}
+        sparse-checkout: android-app/ci/mobile/verification/delivery-http
+        persist-credentials: false
+    - name: Vérifier le ZIP immuable, le manifeste et la signature
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CERT: e1d93cce5be54db5dee029ba7ef7e5c4bafbeadf56d2a73730f9a9cfbf66ce06
+      run: |
+        set -euo pipefail
+        mkdir -p results "$RUNNER_TEMP/pair"
+        archive="$RUNNER_TEMP/official-candidate.zip"
+        gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15313949149/zip" > "$archive"
+        echo "$OFFICIAL_ARTIFACT_SHA  $archive" | sha256sum --check
+        cd "$RUNNER_TEMP/pair"
+        unzip -q "$archive" candidate.apk candidate-cert.der SHA256SUMS candidate-badging.txt candidate-signature.txt candidate-source.txt certificate.sha256
+        sha256sum --check SHA256SUMS
+        echo "$SEVEN_CANDIDATE_SHA256  candidate.apk" | sha256sum --check
+        grep -Fx "recipe=d94de5799bdaaabedbec9c6765f240e73848ba3d" candidate-source.txt
+        grep -Fx "phone=37fdf3305c5de9d35e20fd6567df38008fc7a7ee" candidate-source.txt
+        grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900024' versionName='0.4.18-lab'" candidate-badging.txt
+        echo "$CERT  candidate-cert.der" | sha256sum --check
+        grep -Fx "$CERT" certificate.sha256
+        cp candidate-source.txt certificate.sha256 SHA256SUMS candidate-badging.txt candidate-signature.txt "$GITHUB_WORKSPACE/results"
+        echo "$SEVEN_CANDIDATE_SHA256" > "$GITHUB_WORKSPACE/results/download.sha256"
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Mesurer les gestes sur la même installation vérifiée
+      shell: bash
+      run: |
+        set -euo pipefail
+        root=android-app/ci/mobile/verification
+        cp -n android-app/ci/mobile/lab/*.* "$root/lab/"
+        apk="$RUNNER_TEMP/pair/candidate.apk"
+        sdk="$ANDROID_HOME/build-tools/35.0.0"
+        "$sdk/apksigner" verify --verbose --print-certs-pem "$apk" > results/verified-signature.txt
+        openssl x509 -in results/verified-signature.txt -outform DER -out results/verified-signer.der
+        cmp results/verified-signer.der "$RUNNER_TEMP/pair/candidate-cert.der"
+        "$sdk/aapt2" dump badging "$apk" > results/verified-manifest.txt
+        grep -F "package: name='$LAB_PACKAGE' versionCode='1795900024' versionName='0.4.18-lab'" results/verified-manifest.txt
+        grep -Fx "application-label:'7 MOTION LAB'" results/verified-manifest.txt
+        git apply --check candidate-protocol/android-app/ci/mobile/lab/cast-observe-after-verdict.patch
+        git apply candidate-protocol/android-app/ci/mobile/lab/cast-observe-after-verdict.patch
+        (cd "$root/lab" && python3 -m unittest -v test_strict_cast test_optical_remote)
+        gallery="$RUNNER_TEMP/fossify-gallery.apk"
+        curl -fsSL --retry 4 https://github.com/FossifyOrg/Gallery/releases/download/1.14.3/gallery-54-foss-x86_64-release.apk -o "$gallery"
+        echo "b8c79529cd88edd87972a5d10e4deace6499cf45a4f31a4444535bc0bd4b6507  $gallery" | sha256sum --check
+        mkdir -p "$RUNNER_TEMP/scrcpy"
+        curl -fsSL --retry 4 https://github.com/Genymobile/scrcpy/releases/download/v3.3.4/scrcpy-linux-x86_64-v3.3.4.tar.gz -o "$RUNNER_TEMP/scrcpy.tgz"
+        echo "0305d98c06178c67e12427bbf340c436d0d58c9e2a39bf9ffbbf8f54d7ef95a5  $RUNNER_TEMP/scrcpy.tgz" | sha256sum --check
+        tar xzf "$RUNNER_TEMP/scrcpy.tgz" -C "$RUNNER_TEMP/scrcpy" --strip-components=1
+        export SEVEN_SCRCPY="$RUNNER_TEMP/scrcpy/scrcpy"
+        if ! command -v tesseract >/dev/null; then sudo apt-get -qq update && sudo apt-get -y -qq install tesseract-ocr; fi
+        cp "$root/driver/UiSnapshot.java" "$RUNNER_TEMP/seven-current-driver.java"
+        cp "$root/driver/UiSnapshotLegacy.fixture" "$root/driver/UiSnapshot.java"
+        python3 "$root/lab/prepare_single.py"
+        python3 "$root/lab/project_release_controls.py"
+        # Check the installed APK before the first UI gesture, while the emulator is up.
+        mv "$root/lab/one_session.sh" "$root/lab/one_session_verified.sh"
+        cat > "$root/lab/one_session.sh" <<'VERIFY_INSTALL'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        path=$(adb shell pm path "$LAB_PACKAGE" | tr -d '\r' | sed -n 's/^package://p')
+        [[ "$path" == /data/app/*/base.apk && "$path" != *$'\n'* ]]
+        adb exec-out cat "$path" | sha256sum > "$2/installed.sha256"
+        read -r digest _ < "$2/installed.sha256"
+        [[ "$digest" == "$SEVEN_CANDIDATE_SHA256" ]]
+        adb shell dumpsys package "$LAB_PACKAGE" > "$2/installed-package.txt"
+        grep -F 'versionName=0.4.18-lab' "$2/installed-package.txt"
+        grep -F 'versionCode=1795900024 ' "$2/installed-package.txt"
+        exec bash "$(dirname "$0")/one_session_verified.sh" "$@"
+        VERIFY_INSTALL
+        python3 - "$root/lab/device.sh" <<'INSTALL_FROM_GUEST'
+        from pathlib import Path
+        import sys
+        path = Path(sys.argv[1])
+        text = path.read_text()
+        old = '\nadb install "$base"\n'
+        new = '\nbash "$GITHUB_WORKSPACE/delivery-harness/android-app/ci/mobile/verification/delivery-http/install-downloaded.sh" "$base" "$out"\n'
+        assert text.count(old) == 1
+        path.write_text(text.replace(old, new))
+        INSTALL_FROM_GUEST
+        bash "$root/lab/device.sh" "$apk" "$apk" single-install
+        grep -Fx 'media 0' results/phase-exit.txt
+        grep -Fx 'cast 0' results/phase-exit.txt
+        jq -e 'length == 7 and all(.[]; . == true)' results/one-install-verdict.json
+    - name: Conserver les seules mesures anonymisées
+      if: always()
+      run: python3 delivery-harness/android-app/ci/mobile/verification/delivery-http/receipt.py results delivery-evidence
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0418-remise-android-empreinte-et-parcours
+        path: delivery-evidence/
+        if-no-files-found: error
+        retention-days: 14
