@@ -139,7 +139,13 @@ def trial(name,first):
         log.emit("isolated-network",guidance=guidance,no_receiver_visible=not seen,
                  receiver_description_reached=descriptor,tunnel_receiver_requests_dropped=dropped)
         adb("shell","input","keyevent","KEYCODE_BACK")
-        continued=observe("A",15)
+        try:
+            continued=observe("A",30)
+        except TimeoutError:
+            from phone_cast_return import exercise
+            result=exercise(apk,renderer,out,name,"A",log.emit)
+            log.emit("isolated-manual-phone-action",mode=name,**result)
+            raise TimeoutError("Spontaneous phone continuation not confirmed after closing the receiver sheet")
         log.emit("isolated",guidance=guidance,no_receiver_visible=not seen,receiver_description_reached=descriptor,
                  tunnel_receiver_requests_dropped=dropped,phone_frames=[continued["previous"],continued["frame"]])
         return
@@ -148,6 +154,21 @@ def trial(name,first):
     except TimeoutError:
         press(r"^(Refresh|Actualiser)$",6);device=locate(r"7 MOTION LAB Renderer",18)
     touch=time.monotonic();log.emit("receiver-touch",mode=name,channel="A",clock=touch);tap(device)
+    # On .16 the final captured Android tree still showed the selected receiver row.
+    # Permit the semantic action only while the same target is still visible
+    # and its SOAP endpoint has seen no request following the physical tap.
+    until=touch+9
+    while time.monotonic()<until and not any(e["event"]=="soap" and e["t"]>=touch for e in renderer.events):
+        time.sleep(.18)
+    if not any(e["event"]=="soap" and e["t"]>=touch for e in renderer.events):
+        try:
+            same=locate(r"7 MOTION LAB Renderer",2)
+        except TimeoutError:
+            same=None
+        if same is not None and same.get("package")==PACKAGE:
+            click(same)
+            log.emit("receiver-row-retried",mode=name,action="Android accessibility click on the same visible receiver",
+                     after_ms=round((time.monotonic()-touch)*1000))
     def moving(letter,start,phase):
         limit=start+65
         while time.monotonic()<limit:
