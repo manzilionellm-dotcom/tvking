@@ -89,17 +89,39 @@ jobs:
 
         test -s results/contact-et-copie.jsonl
 
+
+        python - <<''CHECK''
+
+        import json,os
+
+        from pathlib import Path
+
+        rows=[json.loads(x) for x in Path(''results/contact-et-copie.jsonl'').read_text().splitlines()]
+
+        identity=next(r for r in rows if r[''stage'']==''installation'')
+
+        assert identity[''api'']==os.environ[''SEVEN_API'']
+
+        copies={r[''rotation'']:r for r in rows if r[''stage'']==''copie''}
+
+        assert set(copies)=={0,1} and all(r.get(''egalite'') and r.get(''commande_touchee'') and r.get(''orientation_conforme'') for r in copies.values()), ''Un des deux contrôles du
+        bouton Copier est incomplet''
+
+        assist=next(r for r in rows if r[''stage'']==''assistance'')
+
+        assert assist.get(''choix_message_et_appel'') and assist.get(''retour_accueil''), ''Le panneau Assistance ou son retour est incomplet''
+
+        CHECK
+
         '
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: always()
       with:
-        name: contact-lecture-et-copie-api${{ matrix.api }}
-        path: 'results/contact-et-copie.jsonl
-
-          results/device.txt'
+        name: contact-verifie-en-conditions-reelles-api${{ matrix.api }}
+        path: results/contact-et-copie.jsonl
         if-no-files-found: error
         retention-days: 14
-    name: Android 15 · trois ouvertures HLS avec preuve indépendante de la mire et de l’écran
+    name: Android API ${{ matrix.api }} · Copier le code et ouvrir Assistance
     strategy:
       fail-fast: false
       matrix:
