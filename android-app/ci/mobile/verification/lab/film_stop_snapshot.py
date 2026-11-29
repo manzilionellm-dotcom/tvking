@@ -21,8 +21,9 @@ def snapshot(stage, target, apk, out, renderer):
     parse=lambda n:tuple(int(s) for s in re.findall(r"-?\d+",n.get("bounds","")))
     target_box=parse(target)
     x=(target_box[0]+target_box[2])//2;y=(target_box[1]+target_box[3])//2
-    foreground=adb("shell","dumpsys","window","windows",timeout=14)
-    focused=any(PACKAGE+"/" in ln for ln in foreground.splitlines() if "mCurrentFocus" in ln)
+    from film_visible_stop import foreground_evidence
+    indicators=foreground_evidence()
+    focused=any(indicators.values()) if indicators else None
     nodes=[n for n in tree().iter("node") if n.get("package")==PACKAGE]
     visible=[]
     texts=[]
@@ -47,7 +48,8 @@ def snapshot(stage, target, apk, out, renderer):
     im.crop(expanded).save(out/(stage+'-controls.png'))
     im.crop(p).save(out/(stage+'-target.png'))
     with (out/'stop-overlay.jsonl').open('a') as stream:
-        stream.write(json.dumps(dict(stage=stage,at=now,focused=focused,screen_pixels=[w,h],input_frame=frame,
+        stream.write(json.dumps(dict(stage=stage,at=now,focused=focused,focus_indicators=indicators,screen_pixels=[w,h],input_frame=frame,
             target_logical=target_box,target_on_composed_image=p,point_logical=[x,y],
             signed_material_glyph_scores=scores,target_nodes=visible,screen_labels=texts,
             tcp_source_slots=len(renderer.active),soap_counts=statuses,card_crop=card,controls_crop=expanded))+"\n")
+
