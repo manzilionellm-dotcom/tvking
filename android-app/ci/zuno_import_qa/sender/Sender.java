@@ -10,7 +10,7 @@ public class Sender extends Activity {
         super.onWindowFocusChanged(focused);
         if (!focused || sent) return;
         sent = true;
-        String pkg = "com.sevenmotion.tv.seven_tv.lab.imports";
+        String pkg = "com.sevenmotion.tv.seven_tv.lab.direct";
         if (getIntent().hasExtra("m3u")) {
             ClipboardManager cb = (ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
             cb.setPrimaryClip(ClipData.newPlainText("Playlist QA", getIntent().getStringExtra("m3u")));

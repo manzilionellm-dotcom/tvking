@@ -9,7 +9,7 @@ import yaml
 
 APP = Path(__file__).resolve().parents[2]
 RECIPE = APP.parent / ".github/workflows/build-zuno-play-editions.yml"
-LAB = "com.sevenmotion.tv.seven_tv.lab.imports"
+LAB = "com.sevenmotion.tv.seven_tv.lab.direct"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 sys.path.insert(0, str(APP / "ci/mobile/free/ads"))
 from prepare_ads import TEST_APP, TEST_BANNER, install_android
@@ -37,7 +37,7 @@ def prepare():
     app = tree.getroot().find("application")
     if app.get(ANDROID + "label") != "ZUNO":
         raise ValueError("Le manifeste préparé doit être ZUNO adaptatif")
-    app.set(ANDROID + "label", "ZUNO LAB Imports")
+    app.set(ANDROID + "label", "ZUNO LAB Direct")
     tree.write(manifest, encoding="utf-8", xml_declaration=True)
     install_android(APP, (TEST_APP, TEST_BANNER), expected_package=LAB)
 

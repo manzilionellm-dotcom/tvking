@@ -1,7 +1,7 @@
-name: ZUNO LAB 120 — import M3U et galerie
+name: ZUNO LAB Direct — connexion automatique au premier plan
 on:
   push:
-    branches: ['qa/zuno120-clipboard-gallery']
+    branches: ['qa/zuno120-auto-direct']
 permissions:
   contents: read
 jobs:
@@ -47,7 +47,7 @@ jobs:
           cp ci/zuno_import_qa/mirror.gradle "$HOME/.gradle/init.d/lab-central.gradle"
           compile() {
           flutter build apk --release --no-tree-shake-icons --android-skip-build-dependency-validation \
-            --build-number=1794559153 --build-name=120-lab-imports --obfuscate --split-debug-info=build/symbols-lab \
+            --build-number=1794559153 --build-name=120-lab-direct --obfuscate --split-debug-info=build/symbols-lab \
             --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_EDITION=auto \
             --dart-define=GIT_SHA="$GITHUB_SHA" \
             --dart-define=ZUNO_LAB_FAST_ZAP=true --dart-define=ZUNO_LAB_PROGRESSIVE_XTREAM=true \
@@ -60,16 +60,16 @@ jobs:
             compile
           fi
           mkdir -p build/lab
-          cp build/app/outputs/flutter-apk/app-release.apk build/lab/ZUNO-LAB.apk
-          bash ci/mobile/verify_work_database.sh build/lab/ZUNO-LAB.apk
+          cp build/app/outputs/flutter-apk/app-release.apk build/lab/ZUNO-LAB-Direct.apk
+          bash ci/mobile/verify_work_database.sh build/lab/ZUNO-LAB-Direct.apk
           cd build/lab
           bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-          "$bt/apksigner" verify --verbose --print-certs ZUNO-LAB.apk > signature.txt
-          "$bt/aapt" dump badging ZUNO-LAB.apk > badging.txt
-          grep -F "package: name='com.sevenmotion.tv.seven_tv.lab.imports' versionCode='1794559153' versionName='120-lab-imports'" badging.txt
-          grep -F "application-label:'ZUNO LAB Imports'" badging.txt
+          "$bt/apksigner" verify --verbose --print-certs ZUNO-LAB-Direct.apk > signature.txt
+          "$bt/aapt" dump badging ZUNO-LAB-Direct.apk > badging.txt
+          grep -F "package: name='com.sevenmotion.tv.seven_tv.lab.direct' versionCode='1794559153' versionName='120-lab-direct'" badging.txt
+          grep -F "application-label:'ZUNO LAB Direct'" badging.txt
           grep -F "sdkVersion:'24'" badging.txt
-          sha256sum ZUNO-LAB.apk > SHA256SUMS
+          sha256sum ZUNO-LAB-Direct.apk > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -96,7 +96,7 @@ jobs:
       - run: flutter analyze --no-fatal-infos --no-fatal-warnings
       - name: Tester les parcours et leurs anciennes entrées
         run: |
-          flutter test --no-pub --concurrency=2 --reporter expanded --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_EDITION=auto test/features/playlists/ test/features/recordings/ test/features/tv/tv_source_entry_form_test.dart test/features/tv/tv_source_paste_test.dart test/features/tv/tv_clipboard_playlist_test.dart
+          flutter test --no-pub --concurrency=2 --reporter expanded --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_EDITION=auto test/features/playlists/ test/features/recordings/ test/features/tv/tv_source_entry_form_test.dart test/features/tv/tv_source_setup_test.dart test/features/tv/tv_source_paste_test.dart test/features/tv/tv_clipboard*.dart
   android:
     needs: build
     runs-on: ubuntu-24.04
@@ -110,22 +110,32 @@ jobs:
           name: zuno-lab-${{ github.sha }}
           path: apk
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
-      - name: Exercer le presse-papiers et le partage sur Android 11
+      - name: Vérifier la connexion automatique au premier lancement sur Android 11
         run: |
           set -euo pipefail
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libpulse0
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libpulse0 tesseract-ocr
           src=android-app/ci/zuno_import_qa
           source "$src/boot_lab.sh" 'system-images;android-30;google_apis;x86_64' "$PWD/preuves"
           (cd apk && sha256sum -c SHA256SUMS)
-          adb install -g apk/ZUNO-LAB.apk
-          installed=$(adb shell pm path com.sevenmotion.tv.seven_tv.lab.imports | tr -d '\r' | sed 's/^package://')
+          adb root
+          adb wait-for-device
+          adb install -g apk/ZUNO-LAB-Direct.apk
+          installed=$(adb shell pm path com.sevenmotion.tv.seven_tv.lab.direct | tr -d '\r' | sed 's/^package://')
           test "$(adb shell sha256sum "$installed" | awk '{print $1}')" = "$(awk '{print $1}' apk/SHA256SUMS)"
           bash "$src/sender/build.sh" "$PWD/preuves"
-          python3 "$src/smoke.py" "$PWD/preuves"
+          echo "$(awk '{print $1}' apk/SHA256SUMS)" > preuves/installed-sha256.txt
+          adb shell settings put secure enabled_accessibility_services test.zuno.sender/.InspectService
+          adb shell settings put secure accessibility_enabled 1
+          python3 "$src/auto_direct_smoke.py" "$PWD/preuves"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: ecran-et-appareil
           path: |
-            preuves/screen.xml
+            preuves/auto-*.json
+            preuves/auto-*.png
+            preuves/galerie.txt
+            preuves/installed-sha256.txt
             preuves/avd-profile.txt
+            preuves/image.txt
+            preuves/resolution.txt

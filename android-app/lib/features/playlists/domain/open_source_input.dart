@@ -44,13 +44,14 @@ enum OpenSourceKind {
 
 /// Résultat prêt à passer au dépôt de listes. Jamais affiché tel quel.
 class OpenSourceDraft {
-  const OpenSourceDraft.m3u(this.m3uUrl)
+  const OpenSourceDraft.m3u(this.m3uUrl, {this.originalClipboardUrl})
       : kind = OpenSourceKind.m3u,
         serverUrl = null,
         username = null,
         password = null;
 
   const OpenSourceDraft.xtream({
+    this.originalClipboardUrl,
     required this.serverUrl,
     required this.username,
     required this.password,
@@ -58,6 +59,10 @@ class OpenSourceDraft {
         m3uUrl = null;
 
   final OpenSourceKind kind;
+
+  /// Lien d'origine pour restaurer HTTPS si le serveur refuse HTTP.
+  /// Conservé seulement en mémoire durant la connexion.
+  final String? originalClipboardUrl;
 
   /// Adresse complète de la liste, identifiants compris s'il y en a.
   final String? m3uUrl;
@@ -179,18 +184,13 @@ abstract final class OpenSourceInput {
       // Conserver l'adresse complète, même lorsque l'accès à player_api.php
       // est fermé ou qu'un jeton remplace le couple nom/mot de passe.
       if (last.endsWith('.m3u') || last.endsWith('.m3u8') ||
+          (last == 'get.php' && (_detectXtream(uri) != null ||
+            (uri.queryParameters['token']?.isNotEmpty ?? false))) ||
           (last != 'player_api.php' && (type == 'm3u' || type == 'm3u_plus'))) {
-        return OpenSourceDraft.m3u(address);
+        return OpenSourceDraft.m3u(address, originalClipboardUrl: text);
       }
-      if (last == 'get.php' || last == 'player_api.php') {
-        final OpenSourceDraft? account = _detectXtream(uri);
-        if (account == null) return null;
-        final String directory = uri.path.substring(0, uri.path.lastIndexOf('/'));
-        return OpenSourceDraft.xtream(
-          serverUrl: '${uri.origin}$directory',
-          username: account.username!,
-          password: account.password!,
-        );
+      if (last == 'player_api.php') {
+        return clipboardAccount(uri, original: text);
       }
     } on FormatException {
       // Un port ou un échappement invalide n'est pas une proposition.
@@ -198,6 +198,41 @@ abstract final class OpenSourceInput {
       // Le décodage d'un identifiant peut échouer sur un % incomplet.
     }
     return null;
+  }
+
+  /// N'ajoute un type manquant qu'à une requête d'identifiants ordinaire :
+  /// les autres clés peuvent être signées, et les doublons sont ambigus.
+  static String? typedClipboardUrl(String original) {
+    final uri = Uri.parse(original);
+    final params = uri.queryParametersAll;
+    if (!(uri.pathSegments.lastOrNull?.toLowerCase() == 'get.php' && clipboardAccount(uri) != null) ||
+        !params.keys.toSet().containsAll({'username', 'password'}) ||
+        params.entries.any((e) =>
+            !const {'username', 'password', 'output'}.contains(e.key) || e.value.length != 1)) {
+      return null;
+    }
+    final fragment = original.indexOf('#');
+    final end = fragment < 0 ? original.length : fragment;
+    return '${original.substring(0, end)}&type=m3u_plus${original.substring(end)}';
+  }
+
+  /// Garde le préfixe du fournisseur (p. ex. /panel), le port et les deux
+  /// valeurs décodées une seule fois. Le client Xtream les encode pour son API.
+  static OpenSourceDraft? clipboardAccount(Uri uri, {String? original}) {
+    final query = uri.queryParameters;
+    var user = query['username'];
+    var pass = query['password'];
+    if (user == null || user.isEmpty || pass == null || pass.isEmpty) {
+      final colon = uri.userInfo.indexOf(':');
+      if (colon <= 0 || colon == uri.userInfo.length - 1) return null;
+      user = Uri.decodeComponent(uri.userInfo.substring(0, colon));
+      pass = Uri.decodeComponent(uri.userInfo.substring(colon + 1));
+    }
+    final directory = uri.path.substring(0, uri.path.lastIndexOf('/'));
+    return OpenSourceDraft.xtream(
+      serverUrl: '${uri.origin}$directory', username: user, password: pass,
+      originalClipboardUrl: original,
+    );
   }
 
   /// Adresse de lecteur. Un get.php sans identifiants est refusé avec

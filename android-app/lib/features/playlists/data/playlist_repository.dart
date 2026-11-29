@@ -42,6 +42,10 @@ import '../../profiles/data/active_profile.dart';
 import '../../profiles/data/profile_repository.dart';
 import '../../profiles/domain/family_profile.dart';
 import '../domain/playlist.dart';
+import '../domain/open_source_input.dart';
+import 'clipboard_import_failure.dart';
+import 'clipboard_provider_client.dart';
+import 'playlist_import_limits.dart' show PlaylistImportTooLarge;
 import '../domain/source_fingerprint.dart';
 import 'deleted_sources.dart';
 import 'playlist_secret.dart';
@@ -135,7 +139,19 @@ class PlaylistRepository {
 
   /// Charge initialement les chaînes depuis la base et émet sur le stream.
   /// À appeler une fois au démarrage de l'app.
+  static final int _clipboardSession = DateTime.now().microsecondsSinceEpoch;
+  static const _interruptedClipboard = 'clipboard_import_session IS NOT NULL AND '
+      'clipboard_import_session != ? AND last_synced_at IS NULL';
+
   Future<void> initialize({Future<void>? beforeCatalog}) async {
+    // Une mort du processus peut laisser une fiche avant son premier catalogue.
+    // Seul le marqueur écrit par CET import l'autorise à être récupérée.
+    final db = await PlaylistDatabase.instance.database;
+    final abandoned = await db.query('playlists', columns: ['id'],
+        where: _interruptedClipboard, whereArgs: [_clipboardSession]);
+    for (final row in abandoned) {
+      await _deletePlaylist(row['id']! as int, interruptedClipboardOnly: true);
+    }
     // Fuseaux des serveurs Xtream déjà connus (heure du catch-up).
     await XtreamServerClock.load();
     await _completePendingDeletions();
@@ -253,7 +269,8 @@ class PlaylistRepository {
     final List<Map<String, Object?>> activeRows = await db.query(
       'playlists',
       columns: <String>['id'],
-      where: 'is_active = 1',
+      where: 'is_active = 1 AND NOT ($_interruptedClipboard)',
+      whereArgs: [_clipboardSession],
       limit: 1,
     );
 
@@ -403,7 +420,8 @@ class PlaylistRepository {
   Future<List<Playlist>> getAllPlaylists() async {
     final Database db = await PlaylistDatabase.instance.database;
     final List<Map<String, Object?>> rows =
-        await db.query('playlists', orderBy: 'created_at DESC');
+        await db.query('playlists', where: 'NOT ($_interruptedClipboard)',
+            whereArgs: [_clipboardSession], orderBy: 'created_at DESC');
     final List<Playlist> out = <Playlist>[];
     for (final Map<String, Object?> row in rows) {
       out.add(await _playlistFromRow(row));
@@ -419,13 +437,16 @@ class PlaylistRepository {
     // 1) Tente la marquee active
     final List<Map<String, Object?>> active = await db.query(
       'playlists',
-      where: 'is_active = 1',
+      where: 'is_active = 1 AND NOT ($_interruptedClipboard)',
+      whereArgs: [_clipboardSession],
       limit: 1,
     );
     if (active.isNotEmpty) return _playlistFromRow(active.first);
     // 2) Fallback sur la plus ancienne
     final List<Map<String, Object?>> first = await db.query(
       'playlists',
+      where: 'NOT ($_interruptedClipboard)',
+      whereArgs: [_clipboardSession],
       orderBy: 'created_at ASC',
       limit: 1,
     );
@@ -528,6 +549,95 @@ class PlaylistRepository {
   ///
   /// Lance une [Exception] si l'URL est invalide ou si le
   /// téléchargement échoue.
+  /// Importe le fichier exact avant d'envisager l'API du même fournisseur.
+  /// Seules les erreurs de la source autorisent une autre tentative (jamais
+  /// une erreur SQLite). Chaque tentative M3U échouée retire sa fiche.
+  Future<Playlist> importClipboardPlaylist(
+    OpenSourceDraft draft,
+    String name, {
+    http.Client? httpClient,
+  }) async {
+    final original = draft.originalClipboardUrl;
+    if (original == null) throw const ClipboardImportFailure(ClipboardImportReason.invalidPlaylist);
+    final rawHttp = 'http${original.substring(original.indexOf('://'))}';
+    final urls = [rawHttp, if (original.toLowerCase().startsWith('https://')) original];
+    final client = httpClient ?? http.Client();
+    ClipboardImportFailure? last;
+    String? xtreamCandidate;
+    try {
+      for (final url in urls) {
+        try {
+          if (draft.kind == OpenSourceKind.xtream) {
+            return await _importClipboardAccount(name, url, client, playlistLink: false);
+          }
+          return await addM3uPlaylist(
+            name: name, url: url,
+            httpClient: ClipboardProviderClient(client, Uri.parse(url),
+              headersTimeout: urls.length > 1 && url == urls.first
+                  ? const Duration(seconds: 22) : M3uFetcher.headersTimeout),
+          );
+        } on ClipboardImportFailure catch (e) {
+          if (!e.allowRetry) rethrow;
+          last = e;
+          // HTML, 404 ou fichier vide : l'export peut être coupé alors que
+          // player_api.php reste disponible pour ce même compte et dossier.
+          if (draft.kind == OpenSourceKind.m3u &&
+              e.reason == ClipboardImportReason.invalidPlaylist &&
+              _canUseClipboardAccount(Uri.parse(url))) {
+            xtreamCandidate = url;
+          }
+          // Une réponse HTTPS explicite de refus/régulation prime sur HTTP.
+          if (url == urls.last && e.reason == ClipboardImportReason.accessDenied) rethrow;
+        }
+      }
+      if (xtreamCandidate != null) {
+        final typed = OpenSourceInput.typedClipboardUrl(xtreamCandidate);
+        if (typed != null) {
+          try {
+            return await addM3uPlaylist(
+              name: name, url: typed,
+              httpClient: ClipboardProviderClient(client, Uri.parse(typed)),
+            );
+          } on ClipboardImportFailure catch (e) {
+            if (!e.allowRetry || e.reason == ClipboardImportReason.accessDenied) rethrow;
+          }
+        }
+        return await _importClipboardAccount(name, xtreamCandidate, client, playlistLink: true);
+      }
+      throw last ?? const ClipboardImportFailure(ClipboardImportReason.unavailable);
+    } on PlaylistImportTooLarge {
+      throw const ClipboardImportFailure(ClipboardImportReason.tooLarge);
+    } finally {
+      if (httpClient == null) client.close();
+    }
+  }
+
+  static bool _canUseClipboardAccount(Uri uri) =>
+      uri.pathSegments.lastOrNull?.toLowerCase() == 'get.php' &&
+      OpenSourceInput.clipboardAccount(uri) != null;
+
+  Future<Playlist> _importClipboardAccount(
+    String name, String url, http.Client client, {required bool playlistLink},
+  ) async {
+    final uri = Uri.parse(url);
+    final account = OpenSourceInput.clipboardAccount(uri);
+    if (account == null) throw const ClipboardImportFailure(ClipboardImportReason.invalidPlaylist);
+    try {
+      return await addXtreamPlaylist(
+        name: name, serverUrl: account.serverUrl!,
+        username: account.username!, password: account.password!,
+        originM3uUrl: playlistLink ? url : null,
+        httpClient: ClipboardProviderClient(client, uri),
+      );
+    } on XtreamAuthException {
+      throw const ClipboardImportFailure(ClipboardImportReason.accessDenied);
+    } on XtreamException {
+      throw const ClipboardImportFailure(ClipboardImportReason.invalidPlaylist);
+    } on TimeoutException {
+      throw const ClipboardImportFailure(ClipboardImportReason.unreachable);
+    }
+  }
+
   Future<Playlist> addM3uPlaylist({
     required String name,
     required String url,
@@ -552,7 +662,7 @@ class PlaylistRepository {
         epgUrl: epgUrl,
         createdAt: DateTime.now().millisecondsSinceEpoch,
       );
-      playlistId = await _insertPlaylist(newPlaylist);
+      playlistId = await _insertPlaylist(newPlaylist, clipboard: httpClient is ClipboardProviderClient);
 
       // 2) Télécharge le contenu M3U via le fetcher robuste
       //    (User-Agent navigateur + UTF-8 / Latin-1 fallback +
@@ -783,7 +893,7 @@ class PlaylistRepository {
         ),
         createdAt: DateTime.now().millisecondsSinceEpoch,
       );
-      playlistId = await _insertPlaylist(newPlaylist);
+      playlistId = await _insertPlaylist(newPlaylist, clipboard: httpClient is ClipboardProviderClient);
 
       // 3) Les catégories et chaînes sont chargées ensemble par le client,
       // puis insérées, dans une fonction à part : à son retour la liste
@@ -794,6 +904,7 @@ class PlaylistRepository {
         wantEpg: newPlaylist.epgUrl != null,
         onFirstChannels: publish,
         ownerProfileId: ownerProfileId,
+        clipboard: httpClient is ClipboardProviderClient,
       );
       final Playlist saved = newPlaylist.copyWith(
         id: playlistId,
@@ -1135,6 +1246,9 @@ class PlaylistRepository {
       playlistId: playlistId,
     );
     if (parsed.channels.isEmpty) {
+      if (client is ClipboardProviderClient) {
+        throw const ClipboardImportFailure(ClipboardImportReason.invalidPlaylist);
+      }
       // Source invalide → on lève ; le `catch` de l'appelant retire l'orpheline.
       final String hint = parsed.warnings.isEmpty
           ? ''
@@ -1211,6 +1325,7 @@ class PlaylistRepository {
     XtreamClient xtream, {
     required int playlistId,
     required bool wantEpg,
+    bool clipboard = false,
     void Function(List<Channel>)? onFirstChannels,
     String? ownerProfileId,
   }) async {
@@ -1220,6 +1335,9 @@ class PlaylistRepository {
     );
     if (channels.isEmpty) {
       // Compte sans chaîne live → on lève ; le `catch` de l'appelant retire l'orpheline.
+      if (clipboard) {
+        throw const ClipboardImportFailure(ClipboardImportReason.invalidPlaylist);
+      }
       throw Exception(
         'Aucune chaîne live disponible pour ce compte Xtream.',
       );
@@ -1281,7 +1399,7 @@ class PlaylistRepository {
   //  Helpers SQLite internes
   // ============================================================
 
-  Future<int> _insertPlaylist(Playlist playlist) async {
+  Future<int> _insertPlaylist(Playlist playlist, {bool clipboard = false}) async {
     await DeletedSources.migrateLegacy();
     final Database db = await PlaylistDatabase.instance.database;
     // Phase 1+/Multi-serveurs : si c'est la PREMIERE playlist (la
@@ -1297,6 +1415,7 @@ class PlaylistRepository {
     );
     final bool isFirst = existing.isEmpty;
     final Map<String, Object?> map = playlist.toMap();
+    if (clipboard) map['clipboard_import_session'] = _clipboardSession;
     if (isFirst) {
       map['is_active'] = 1;
     }
@@ -1317,7 +1436,7 @@ class PlaylistRepository {
     });
   }
 
-  Future<void> _deletePlaylist(int id, {bool rememberDeletion = false}) async {
+  Future<void> _deletePlaylist(int id, {bool rememberDeletion = false, bool interruptedClipboardOnly = false}) async {
     BlackBox.instance.breadcrumb('Suppression de la liste $id');
     final Database db = await PlaylistDatabase.instance.database;
     final List<Map<String, Object?>> source = await db.query(
@@ -1329,6 +1448,11 @@ class PlaylistRepository {
     // Le refus durable et l'effacement sont validés ensemble : une coupure
     // au milieu ne laisse pas une source supprimée sans sa mémoire de refus.
     await db.transaction((Transaction txn) async {
+      if (interruptedClipboardOnly) {
+        final pending = await txn.query('playlists', columns: ['id'],
+            where: 'id = ? AND $_interruptedClipboard', whereArgs: [id, _clipboardSession]);
+        if (pending.isEmpty) return;
+      }
       await DeletedSources.rememberHashes(txn, keys);
       // Phase 1+/Multi-serveurs : si on delete l'active, on promeut la
       // plus ancienne playlist restante comme nouvelle active. Comme ca
@@ -1545,6 +1669,7 @@ class PlaylistRepository {
       'playlists',
       <String, Object?>{
         'last_synced_at': playlist.lastSyncedAt,
+        'clipboard_import_session': null,
         'channel_count': playlist.channelCount,
       },
       where: 'id = ?',

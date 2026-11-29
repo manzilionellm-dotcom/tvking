@@ -6,7 +6,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:tv_king/features/playlists/data/remote_source_repository.dart';
 import 'package:tv_king/features/playlists/domain/open_source_input.dart';
-import 'package:tv_king/features/tv/presentation/tv_clipboard_playlist_offer.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tv_king/features/playlists/data/clipboard_import_failure.dart';
+import 'package:tv_king/features/tv/presentation/tv_clipboard_auto_import.dart';
 import 'package:tv_king/features/tv/presentation/tv_source_entry_form.dart';
 import 'package:tv_king/l10n/generated/app_localizations.dart';
 
@@ -19,7 +21,7 @@ void main() {
     expect(OpenSourceInput.clipboardPlaylist('  $m3u  ')!.m3uUrl, httpM3u);
     expect(OpenSourceInput.clipboardPlaylist(httpM3u)!.m3uUrl, httpM3u);
     final xtream = OpenSourceInput.clipboardPlaylist(
-      'HTTPS://[::1]:8081/panel/get.php?username=u%2B1&password=P%2Fs');
+      'HTTPS://[::1]:8081/panel/player_api.php?username=u%2B1&password=P%2Fs');
     expect(xtream!.serverUrl, 'http://[::1]:8081/panel');
     expect(xtream.username, 'u+1');
     expect(xtream.password, 'P/s');
@@ -54,13 +56,15 @@ void main() {
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(body: SingleChildScrollView(child: TvSourceEntryForm(
-        acceptedClipboard: OpenSourceInput.clipboardPlaylist(original),
+        readClipboardForTesting: () async => original,
         submitForTesting: (draft, _) async {
           requests.add(draft);
           if (requests.length == 1) throw StateError('refus du fournisseur');
         },
       ))),
     ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('tv-source-paste')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('tv-source-error')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('tv-source-submit')));
@@ -82,75 +86,161 @@ void main() {
     }
   });
 
-  testWidgets('ouverture et reprise proposent le lien sans import, un appui remplit et importe une fois', (tester) async {
-    GoogleFonts.config.allowRuntimeFetching = false;
-    RemoteSourceRepository.resetImportQueueForTesting();
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(1280, 900);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPhysicalSize);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    var clipboard = m3u;
-    int reads = 0;
+  Future<void> flush(WidgetTester t) async {
+    for (var i = 0; i < 8; i++) { await t.pump(const Duration(milliseconds: 40)); }
+  }
+
+  Future<void> setup(WidgetTester t, Future<bool> Function() source,
+      Future<void> Function(OpenSourceDraft, String) submit, Future<String?> Function() clipboard,
+      {bool manualEntry = false, VoidCallback? manual, VoidCallback? added}) async {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       if (call.method != 'Clipboard.getData') return null;
-      reads++;
-      return <String, String>{'text': clipboard};
+      return <String, String?>{'text': await clipboard()};
     });
     addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
-    final calls = <OpenSourceDraft>[];
-    final done = Completer<void>();
-    final nav = GlobalKey<NavigatorState>();
-    await tester.pumpWidget(MaterialApp(
-      navigatorKey: nav,
+    await t.pumpWidget(MaterialApp(
       locale: const Locale('fr'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(body: TvClipboardPlaylistOffer(onPaste: (draft) {
-        nav.currentState!.push<void>(MaterialPageRoute<void>(builder: (_) =>
-          Scaffold(body: SingleChildScrollView(child: TvSourceEntryForm(
-            acceptedClipboard: draft,
-            submitForTesting: (draft, _) {
-              calls.add(draft);
-              return done.future;
-            },
-          )))));
-      })),
+      home: TvClipboardAutoImport(
+        hasSource: source, importSource: submit, manualEntry: manualEntry, onManual: manual, onAdded: added,
+        child: const Material(child: Column(children: [
+          Text('Entrée normale'),
+          TextField(decoration: InputDecoration(hintText: 'Identifiant de démonstration')),
+        ])),
+      ),
     ));
-    await tester.pumpAndSettle();
-    expect(reads, 1);
-    expect(find.textContaining('M3U détecté'), findsOneWidget);
+    await flush(t);
+  }
+
+  Future<void> resume(WidgetTester t) async {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await t.pump();
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await flush(t);
+  }
+
+  testWidgets('un lien reconnu se connecte sans geste ni formulaire, même après reprise et redémarrage', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    RemoteSourceRepository.resetImportQueueForTesting();
+    final requests = <OpenSourceDraft>[];
+    final done = Completer<void>();
+    Future<void> send(OpenSourceDraft d, String _) {
+      requests.add(d);
+      return done.future;
+    }
+    await setup(t, () async => false, send, () async => m3u);
+    expect(requests.single.m3uUrl, httpM3u);
+    expect(find.text('Entrée normale'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.textContaining('example.invalid'), findsNothing);
     expect(find.textContaining('X%2bY'), findsNothing);
-    expect(calls, isEmpty);
-
-    await tester.tap(find.byTooltip('Annuler'));
-    await tester.pump();
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    await tester.pump();
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
-    expect(reads, 2);
-    expect(find.textContaining('M3U détecté'), findsNothing);
-
-    clipboard = 'https://example.invalid:8088/get.php?username=user&password=fake';
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    await tester.pump();
-    expect(reads, 2);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
-    final paste = find.byKey(const ValueKey('clipboard-playlist-paste'));
-    final press = tester.widget<FilledButton>(paste).onPressed!;
-    press();
-    press();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.pump();
-    expect(find.text('http://example.invalid:8088'), findsOneWidget);
-    expect(calls, hasLength(1));
-    expect(calls.single.username, 'user');
-    expect(calls.single.password, 'fake');
+    expect(find.byType(FilledButton), findsNothing);
+    await resume(t);
+    expect(requests, hasLength(1));
     done.complete();
-    await tester.pumpAndSettle();
+    await flush(t);
+    expect(find.text('Entrée normale'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+    await setup(t, () async => false, send, () async => m3u);
+    expect(requests, hasLength(1));
+    final prefs = await SharedPreferences.getInstance();
+    for (final key in prefs.getKeys()) {
+      expect(prefs.get(key).toString(), isNot(contains('example.invalid')));
+    }
+  });
+
+  testWidgets('le refus reste privé et demande une seule relance volontaire', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    RemoteSourceRepository.resetImportQueueForTesting();
+    var attempts = 0;
+    Future<void> send(OpenSourceDraft d, String _) async {
+      if (++attempts == 1) throw const ClipboardImportFailure(ClipboardImportReason.accessDenied);
+    }
+    await setup(t, () async => false, send, () async => m3u);
+    expect(attempts, 1);
+    expect(find.text("Cette liste est refusée"), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.textContaining('example.invalid'), findsNothing);
+    await resume(t);
+    expect(attempts, 1);
+    await t.pumpWidget(const SizedBox());
+    await setup(t, () async => false, send, () async => m3u);
+    expect(attempts, 1);
+    final retry = t.widget<FilledButton>(find.byType(FilledButton)).onPressed!;
+    retry(); retry();
+    await flush(t);
+    expect(attempts, 2);
+    expect(find.text('Entrée normale'), findsOneWidget);
+  });
+
+  testWidgets('une source existante est conservée sans lire le presse-papiers', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    RemoteSourceRepository.resetImportQueueForTesting();
+    var reads = 0;
+    var imports = 0;
+    await setup(t, () async => true, (d, n) async { imports++; }, () async { reads++; return m3u; });
+    await resume(t);
+    expect(imports, 0);
+    expect(reads, 0);
+    expect(find.text('Entrée normale'), findsOneWidget);
+  });
+
+  testWidgets('une page manuelle ouverte conserve la saisie puis importe au retour de copie', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    RemoteSourceRepository.resetImportQueueForTesting();
+    var reads = 0;
+    var imports = 0;
+    var finished = 0;
+    await setup(t, () async => false, (d, n) async { imports++; },
+        () async { reads++; return m3u; },
+        manualEntry: true, added: () { finished++; });
+    expect(reads, 0);
+    expect(find.text('Entrée normale'), findsOneWidget);
+    await resume(t);
+    expect(imports, 1);
+    expect(finished, 1);
+  });
+
+  testWidgets('une source arrivée après lecture empêche tout remplacement', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    RemoteSourceRepository.resetImportQueueForTesting();
+    var reads = 0;
+    var imports = 0;
+    await setup(t, () async => ++reads > 1, (d, n) async { imports++; }, () async => m3u);
+    expect(reads, 2);
+    expect(imports, 0);
+    expect(find.text('Entrée normale'), findsOneWidget);
+  });
+
+  testWidgets('autre méthode ouvre la saisie sans rejouer un lien refusé', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    RemoteSourceRepository.resetImportQueueForTesting();
+    var imports = 0;
+    var other = 0;
+    await setup(t, () async => false, (d, n) async {
+      imports++;
+      throw const ClipboardImportFailure(ClipboardImportReason.unreachable);
+    }, () async => m3u, manual: () { other++; });
+    expect(find.text('Le serveur ne répond pas.'), findsOneWidget);
+    await t.tap(find.text('Autre méthode'));
+    await flush(t);
+    expect(other, 1);
+    expect(find.text('Entrée normale'), findsOneWidget);
+    await resume(t);
+    expect(imports, 1);
+    expect(find.text('Le serveur ne répond pas.'), findsNothing);
+  });
+
+  testWidgets('un presse-papiers ordinaire ouvre directement la saisie manuelle', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    RemoteSourceRepository.resetImportQueueForTesting();
+    var imports = 0;
+    await setup(t, () async => false, (d, n) async { imports++; }, () async => 'message privé');
+    expect(imports, 0);
+    expect(find.text('Entrée normale'), findsOneWidget);
+    expect(find.textContaining('message privé'), findsNothing);
   });
 }
