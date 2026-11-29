@@ -1,0 +1,115 @@
+name: 7 MOTION LAB 0.4.18 · VPN avec réseau local autorisé ou isolé
+'on':
+  push:
+    branches:
+    - qa/7motion-0418-vpn-lan
+permissions:
+  contents: read
+  actions: read
+env:
+  QA_APK_SHA: 0607bb8aec1faec852d605005fe582053f00aa0884f63ed8240d8a82f076d429
+  QA_CERT_SHA: e1d93cce5be54db5dee029ba7ef7e5c4bafbeadf56d2a73730f9a9cfbf66ce06
+  QA_RECIPE_SHA: d94de5799bdaaabedbec9c6765f240e73848ba3d
+  QA_ARTIFACT: '15313949149'
+  QA_BUILD_RUN: '46271280767'
+jobs:
+  vpn:
+    name: Android 15 · VPN et LAN ${{ matrix.policy }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    strategy:
+      fail-fast: false
+      matrix:
+        policy:
+        - allow
+        - isolate
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 1bb882a0480393e4277781000ae7055061d8227d
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Authentifier l’APK officiel, son certificat et le manifeste
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: 'set -euo pipefail
+
+        mkdir -p results "$RUNNER_TEMP/pair"
+
+        gh run download 46271280767 --repo "$GITHUB_REPOSITORY" -n 7motion-mobile-0418-apk-signe -D "$RUNNER_TEMP/pair"
+
+        expected=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46271280767" --jq .head_sha)
+
+        test "$expected" = ''d94de5799bdaaabedbec9c6765f240e73848ba3d''
+
+        signed="$RUNNER_TEMP/pair"
+
+        (cd "$signed" && sha256sum --check SHA256SUMS && grep -Fx ''recipe=d94de5799bdaaabedbec9c6765f240e73848ba3d'' candidate-source.txt)
+
+        echo ''0607bb8aec1faec852d605005fe582053f00aa0884f63ed8240d8a82f076d429  ''"$signed/candidate.apk" | sha256sum --check
+
+        echo ''e1d93cce5be54db5dee029ba7ef7e5c4bafbeadf56d2a73730f9a9cfbf66ce06  ''"$signed/candidate-cert.der" | sha256sum --check
+
+        bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$bt/apksigner" verify --verbose --print-certs "$signed/candidate.apk" > results/signature.txt
+
+        grep -F ''e1d93cce5be54db5dee029ba7ef7e5c4bafbeadf56d2a73730f9a9cfbf66ce06'' results/signature.txt
+
+        "$bt/aapt" dump badging "$signed/candidate.apk" > results/badging.txt
+
+        grep -F "package: name=''com.manzilionellm.tvking.lab'' versionCode=''1795900024'' versionName=''0.4.18-lab''" results/badging.txt
+
+        cp "$signed/SHA256SUMS" "$signed/candidate-source.txt" results/
+
+        '
+    - name: Exercer le récepteur logiciel et les politiques du VPN
+      env:
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        SEVEN_API: '35'
+        SEVEN_SEED_VIDEO: '1'
+        SEVEN_ROUTE_PRESET: '1'
+        PYTHONUNBUFFERED: '1'
+        VPN_SCENARIO: ${{ matrix.policy }}
+      run: 'set -euo pipefail
+
+        root=android-app/ci/mobile/verification
+
+        cp -n android-app/ci/mobile/lab/*.* "$root/lab/"
+
+        python3 - <<''VERIFY''
+
+        import os
+
+        from pathlib import Path
+
+        p=Path(''android-app/ci/mobile/verification/lab/vpn-device.py'')
+
+        s=p.read_text()
+
+        old=''bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c''
+
+        assert s.count(old)==1 and ''digest!=device_hash'' in s
+
+        p.write_text(s.replace(old,os.environ[''QA_APK_SHA'']))
+
+        VERIFY
+
+        cp "$root/lab/seed-cast.c" "$root/lab/seed-video.c"
+
+        apk="$RUNNER_TEMP/pair/candidate.apk"
+
+        bash "$root/lab/device.sh" "$apk" "$apk" vpn
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0418-vpn-verifie-${{ matrix.policy }}
+        path: results/
+        if-no-files-found: warn
+        retention-days: 14
