@@ -1,4 +1,4 @@
-name: 7 MOTION LAB · copie exacte sur Android et ouverture de l’assistance
+name: 7 MOTION LAB · collage Android masqué et accès indépendant à l’assistance
 'on':
   push:
     branches:
@@ -117,7 +117,7 @@ jobs:
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: always()
       with:
-        name: contact-verifie-en-conditions-reelles-api${{ matrix.api }}
+        name: contact-collage-natif-calibre-api${{ matrix.api }}
         path: results/contact-et-copie.jsonl
         if-no-files-found: error
         retention-days: 14
