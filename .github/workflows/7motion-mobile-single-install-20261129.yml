@@ -1,7 +1,7 @@
 name: 7 MOTION LAB 0.4.13 · installation unique et même Direct pour zap puis REC et lecture de bout en bout
 'on':
   push:
-    branches: [qa/7motion-mobile-0413-continuous-ts-20261129]
+    branches: [qa/7motion-mobile-0413-continuous-ts-projected-20261129]
 permissions:
   contents: read
 jobs:
@@ -55,9 +55,10 @@ jobs:
           cp "$root/driver/UiSnapshot.java" "$RUNNER_TEMP/seven-current-driver.java"
           cp "$root/driver/UiSnapshotLegacy.fixture" "$root/driver/UiSnapshot.java"
           python3 "$root/lab/prepare_single.py"
+          python3 "$root/lab/project_release_controls.py"
           bash "$root/lab/device.sh" "$apk" "$apk" single-install
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-mobile-0413-same-programme-${{ matrix.device }}
+          name: seven-mobile-0413-same-input-${{ matrix.device }}
           path: results/
