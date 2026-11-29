@@ -39,3 +39,6 @@ patch('vpn-device.py','        raise RuntimeError("phone had no two verified liv
         return [None,None]''')
 patch('device.sh','adb shell wm size 1080x1920','adb shell wm size 720x1280')
 patch('device.sh','adb shell wm density 420','adb shell wm density 320')
+
+patch('vpn-device.py','    phone=local_play(first)',
+      '    phone=local_play(first)\n    from precast_zap import verify\n    phone=verify(renderer,phone,local_play)')

@@ -156,7 +156,10 @@ def run(env):
              note='actual public rows, never counted pending or private files')
         before|=added
         for row in sorted(added):
-            m=env['media_file'](row,requested);created[row]=(m['sha256'],requested)
+            m=env['media_file'](row,requested)
+            letters={v[0] for v in m.get('markers',[]) if v and v[0] in ('A','B')}
+            letter=next(iter(letters)) if len(letters)==1 else None
+            created[row]=(m['sha256'],requested,letter)
             from aac_proof import cyclic_source
             comparison=cyclic_source(env['source_dir']/'A.mp4',env['source_dir']/f'saved-{row}.mp4')
             emit('public-file-analysis',row=row,aac_packet_proof=comparison,**m)
@@ -171,7 +174,7 @@ def run(env):
             if cmd('getprop','sys.boot_completed')=='1':break
             time.sleep(1)
         adb('shell','input','keyevent','KEYCODE_WAKEUP');adb('shell','wm','dismiss-keyguard')
-        for row,(expected,requested) in created.items():
+        for row,(expected,requested,letter) in created.items():
             uri=f'content://media/external/video/media/{row}'
             # First unlock can precede MediaStore's readiness. Check row, stat, read twice if needed.
             digest=None;length=0;attempts=[];limit=now()+65
@@ -190,5 +193,5 @@ def run(env):
                 except (ValueError,OSError,subprocess.SubprocessError):pass
                 time.sleep(.65)
             from gallery_reopen_qa import public_view
-            optical=public_view(row, env['out'])
+            optical=public_view(row, env['out'],letter)
             emit('device-reboot-play',row=row,requested_s=requested,sha256=digest,matched=digest==expected,read_checks=attempts,viewer_advancing=optical)

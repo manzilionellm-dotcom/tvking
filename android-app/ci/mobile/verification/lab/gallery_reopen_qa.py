@@ -53,7 +53,9 @@ def preview_play(image):
     return None
 
 
-def public_view(row, dest):
+def public_view(row, dest, letter):
+    if letter not in ("A","B"):
+        return {"ok":False,"reason":"recorded programme not identified in file"}
     uri = f"content://media/external/video/media/{row}"
     intent = ["-a", ACTION, "-d", uri, "-t", "video/mp4"]
     handlers = shell("cmd", "package", "query-activities", "--components", *intent)
@@ -70,6 +72,7 @@ def public_view(row, dest):
     button_touch = None
     handled = []
     checked = 0.0
+    reopened = False
     stable_samples = 0
     first = None
     marks = []
@@ -78,7 +81,7 @@ def public_view(row, dest):
     with tempfile.TemporaryDirectory() as directory:
         shot = None
         for _ in range(120):
-            if time.monotonic() - since > 22 + min(2,len(handled))*12:
+            if time.monotonic() - since > 22 + min(2,len(handled))*12 + (14 if reopened else 0):
                 break
             if shot is not None:
                 shot.unlink(missing_ok=True)
@@ -113,7 +116,12 @@ def public_view(row, dest):
                 if marker is None:
                     marker = witness(image.transpose(Image.Transpose.ROTATE_270))
             last_activity = foreground()
-            if marker and marker[0] == "A" and last_activity and last_activity.startswith(GALLERY + "/"):
+            if (not reopened and time.monotonic()-since>6 and last_activity and
+                last_activity.split("/")[0] in ("com.google.android.apps.nexuslauncher","com.android.launcher3")):
+                shell("am", "start", "--grant-read-uri-permission", "-n", player, *intent)
+                reopened=True
+                continue
+            if marker and marker[0] == letter and last_activity and last_activity.startswith(GALLERY + "/"):
                 elapsed = round((time.monotonic() - since)*1000)
                 if first is None:
                     first = elapsed
@@ -133,11 +141,11 @@ def public_view(row, dest):
                     shutil.copyfile(shot, path)
                     return {"ok": True, "viewer": last_activity, "component": player,
                             "candidates": candidates, "first_ms": first,
-                            "advancing_ms": elapsed, "last_two": marks[-2:], "play_touch":button_touch, "external_dialogs":handled}
+                            "advancing_ms": elapsed, "last_two": marks[-2:], "play_touch":button_touch, "external_dialogs":handled, "programme":letter, "reopened_from_launcher":reopened}
                 previous = marker[1]
             else:
                 previous = None
         if shot is not None and shot.exists():
             shutil.copyfile(shot, path)
     return {"ok": False, "viewer": last_activity, "candidates": candidates,
-            "component": player, "play_touch":button_touch, "markers": marks[:15], "launch": launch[:300], "external_dialogs":handled}
+            "component": player, "play_touch":button_touch, "markers": marks[:15], "launch": launch[:300], "external_dialogs":handled, "programme":letter, "reopened_from_launcher":reopened}
