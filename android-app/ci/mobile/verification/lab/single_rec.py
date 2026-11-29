@@ -78,11 +78,6 @@ def run(env):
             else:raise TimeoutError('exact fixture unavailable in global search')
     from labui import permit_cellular
     clear_playback_intros(4);permit_cellular(.7)
-    try:first=env['optical']('A',now(),12)
-    except Exception as ex:first={'observed':False,'error':type(ex).__name__}
-    emit('rec-independent-phone',optical=first)
-    from one_install import zap
-    zap(env)
     def target(pattern):
         from rec_ui import locate as optical_button
         from labui import permit_cellular
@@ -112,6 +107,28 @@ def run(env):
             return control(pattern)
         raise TimeoutError('REC control unavailable after user route')
 
+    from one_install import zap, emit as session_event
+    from emulator_display import EmulatorDisplay
+    env['display']=EmulatorDisplay(lambda task,**values:session_event(task,**values))
+    for attempt in range(3):
+        if attempt==1:
+            try:target(r"(?im)^\s*REC\s*$")
+            except TimeoutError:pass
+        if attempt==2:
+            adb('shell','am','force-stop',pkg);launch()
+            try:
+                from labui import open_fixture_group,hit_visible
+                channel=open_fixture_group('LABGROUP000',r'(?im)^LAB00000A$')
+                hit_visible(channel,dock=True)
+            except TimeoutError:
+                focus_channel()
+        clear_playback_intros(3);permit_cellular(.7)
+        try:first=env['optical']('A',now(),23)
+        except Exception as exc:first={'ok':False,'error':type(exc).__name__}
+        emit('rec-independent-phone',attempt=attempt+1,optical=first)
+        if first.get('ok'):
+            zap(env);break
+    else:session_event('zap-precondition-unavailable',channel='A',trials=3)
     before=public();created={}
     for requested in (10,):
         state('before-'+str(requested),now())

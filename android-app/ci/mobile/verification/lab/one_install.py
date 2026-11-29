@@ -19,7 +19,7 @@ def emit(stage, **values):
 
 def stamp(stage):
     details=adb('shell','dumpsys','package',PACKAGE)
-    stamp={key:re.findall(r'\b'+key+r'=([^\r\n]+)',details) for key in ('firstInstallTime','lastUpdateTime','versionCode')}
+    stamp={key:re.findall(r'\b'+key+r'=([^\r\n]+)',details) for key in ('firstInstallTime','lastUpdateTime','versionCode','versionName')}
     token=adb('shell','cat',TOKEN)
     result=dict(token=token, stamps=stamp, device=adb('get-serialno'), package=PACKAGE)
     reference=OUT/'one-instance.json'
@@ -55,16 +55,17 @@ def initialize():
 
 
 def zap(env):
-    from emulator_display import EmulatorDisplay
-    disp=EmulatorDisplay(lambda task,**v:emit(task,**v))
-    env['display']=disp
     for letter,direction in [('B',1),('A',-1)]:
         try:
             w,h=env['size']()
             t=time.monotonic()
-            env['swipe'](direction,(w,h),185)
+            y0,y1=(.83,.17) if direction==1 else (.17,.83)
+            adb('shell','input','swipe',str(round(.44*w)),str(round(h*y0)),str(round(.44*w)),str(round(h*y1)),'265')
             seen=env['optical'](letter,t,23)
             tone=env['sound'].first(letter,t)
+            end=time.monotonic()+2
+            while seen.get('ok') and tone is None and time.monotonic()<end:
+                time.sleep(.1);tone=env['sound'].first(letter,t)
             emit('one-zap',letter=letter,previous=('A' if direction==1 else 'B'),image=seen,
                  tone_ms=tone,sound_status=env['sound'].status(),passed=bool(seen.get('ok') and tone is not None and env['sound'].routed))
         except Exception as e:emit('one-zap',letter=letter,passed=False,error=type(e).__name__)
