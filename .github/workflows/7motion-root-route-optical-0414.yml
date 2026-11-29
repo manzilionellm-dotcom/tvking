@@ -2,7 +2,7 @@ name: 7 MOTION LAB · images composées du plein écran, 0.4.13 et 0.4.14
 'on':
   push:
     branches:
-    - qa/7motion-route-ecran-0414-20261129
+    - qa/7motion-0414-fullscreen-visible-consent-20261129
 permissions:
   contents: read
   actions: read
@@ -55,7 +55,8 @@ jobs:
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: always()
       with:
-        name: 7motion-0414-root-navigation-${{ matrix.edition }}
+        name: 7motion-0414-fullscreen-visible-consent-${{ matrix.edition }}
         path: results/
         if-no-files-found: warn
         retention-days: 7
+

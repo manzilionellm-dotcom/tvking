@@ -140,7 +140,8 @@ def press_composed(pattern, stage, scrolls=0):
 
 def observe(expected,timeout=24):
     from labui import clear_playback_intros
-    start=time.monotonic();old=None;old_time=first=None;handled=False
+    start=time.monotonic();old=None;old_time=first=None
+    next_dialog_check=start+1.5
     while time.monotonic()-start<timeout:
         try:image=clock.sample();now=time.monotonic();mark=witness(image)
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):continue
@@ -151,27 +152,52 @@ def observe(expected,timeout=24):
             old=mark;old_time=now
         else:
             old=None
-            if not handled and now-start>1.5:
-                try:clear_playback_intros(1.3)
+            # Android's first-stream consent can arrive after the initial transition.
+            # Check again while the expected video is absent, including after a late dialog.
+            if now>=next_dialog_check:
+                try:
+                    handled=clear_playback_intros(2)
+                    if handled:log.emit('playback-consent',dialogs=handled)
                 except (OSError,RuntimeError,subprocess.SubprocessError):pass
-                handled=True
+                next_dialog_check=time.monotonic()+2
         time.sleep(.10)
     raise TimeoutError('Two advancing frames not observed in the composed display')
 
 
 def enter_movies():
-    # Native accessibility nodes exist before the Flutter launch cover releases touches.
-    # Only touch the Movies control after its label is present in the composed output.
-    deadline=time.monotonic()+115;touches=0;last_tap=0.0;seq=0
+    # The emulator's composed screen can lag behind the accessibility tree during launch.
+    # Home's dark Movies chip is legible in its own bounds at native resolution.
+    deadline=time.monotonic()+115
+    touches=0
     while time.monotonic()<deadline:
-        im=grab('enter-catalog-'+str(seq));seq+=1
-        read=words(im); vals={w.lower() for w,x,y in read}
-        if ('downloaded' in vals or 'series' in vals) and ('movies' in vals or 'films' in vals):
-            log.emit('catalog-visible',touches=touches,screens=seq);return
-        pos=next(((x,y) for w,x,y in read if re.fullmatch('Movies|Films',w,re.I) and .12*im.height<y<.86*im.height),None)
-        if pos and time.monotonic()-last_tap>3:
-            adb('shell','input','tap',str(pos[0]),str(pos[1]));touches+=1;last_tap=time.monotonic()
-        time.sleep(.8 if pos else 1.2)
+        image=grab('enter-catalog-latest')
+        try:
+            nodes=[n for n in tree().iter('node') if n.get('package')==PACKAGE]
+        except (ET.ParseError,subprocess.SubprocessError):
+            time.sleep(0.6)
+            continue
+        labels=[label(n).strip() for n in nodes]
+        if any(re.search(r'LABMOVIE',value,re.I) for value in labels):
+            log.emit('catalog-visible',touches=touches)
+            return
+        if any(re.fullmatch(r'Downloaded|Downloaded movies|Series|Séries|Téléchargés',value,re.I) for value in labels) and any(re.fullmatch(r'Movies|Films',value,re.I) for value in labels):
+            log.emit('catalog-visible',touches=touches)
+            return
+        for node in nodes:
+            if not re.fullmatch(r'Movies|Films',label(node).strip(),re.I):
+                continue
+            bounds=tuple(map(int,re.findall(r'-?\d+',node.get('bounds',''))))
+            if len(bounds)!=4:continue
+            left,top,right,bottom=bounds
+            if not (0<=left<right<=image.width and 0<=top<bottom<=image.height):
+                continue
+            if any(re.fullmatch(r'Movies|Films',word,re.I) for word,_,_ in words(image.crop(bounds),7)):
+                tap(node)
+                touches+=1
+                log.emit('catalog-tap',control=label(node),bounds=bounds)
+                time.sleep(1.6)
+                break
+        time.sleep(0.6)
     raise TimeoutError('Movies catalogue did not become visibly interactive')
 
 
@@ -233,7 +259,8 @@ def inspect_movie(source):
             back();returned,text=screen_state('film-return-'+str(i))
             if re.search(r'LABMOVIE',text,re.I) and re.search(r'Download|Watch|Resume',text,re.I):break
         log.emit('film-return',detail=bool(re.search(r'LABMOVIE',text,re.I) and re.search(r'Download|Watch|Resume',text,re.I)),dock=sorted(returned))
-    if dock or not passed or not returned:raise RuntimeError('movie full screen, captions or return failed')
+    if dock or not passed or not returned or not (re.search(r'LABMOVIE',text,re.I) and re.search(r'Download|Watch|Resume',text,re.I)):
+        raise RuntimeError('movie full screen, captions or return failed')
 
 
 def inspect_direct(source):
@@ -260,7 +287,7 @@ def inspect_direct(source):
     log.emit('direct-result',A=a,B=motion,gesture_to_B_ms=delay,controls=sorted(labels),dock=sorted(dock),
              initial_list_dock=sorted(initial),return_dock=sorted(returned),returned_to_exact_group=same,
              http_B=any(e.get('source')=='B' and not e.get('independent') and e['t']>=t for e in source.events))
-    if dock or not same or len(labels)<2:raise RuntimeError('Direct full screen, controls or list return failed')
+    if dock or not same or len(labels)<2 or not any(e.get('source')=='B' and not e.get('independent') and e['t']>=t for e in source.events):raise RuntimeError('Direct full screen, controls or list return failed')
 
 
 if not (adb('shell','getprop','ro.kernel.qemu')=='1' or adb('shell','getprop','ro.boot.qemu')=='1'):
@@ -289,3 +316,4 @@ except Exception as e:
     try:grab('at-failure')
     except Exception:pass
     raise
+
