@@ -68,13 +68,18 @@ def inspect():
  return dict(uid=read('shell','cmd','package','list','packages','-U',pkg), counts=read('shell','/data/local/tmp/seven-lab-compat','verify','/data/user/0/'+pkg+'/app_flutter/tv_king.db'))
 assert read('shell','getprop','ro.build.version.sdk')==os.environ['SEVEN_API']
 read('shell','wm','size','1080x1920');read('shell','wm','density','420');component=stable.activity(pkg)
-for edition,file in [('avant',base),('apres',after)]:
- if edition=='apres':
-  result=subprocess.run(['adb','install','-r',str(file)],capture_output=True,text=True,timeout=150,check=True);assert 'Success' in result.stdout,result.stdout
- ident=dict(package=pkg,component=component);expected=hashlib.file_digest(file.open('rb'),'sha256').hexdigest();assert installed_digest(pkg)==expected
- if edition=='avant':stable.fixture_db('seed',ident)
- emit('identite',edition=edition,digest=expected,computed=installed_digest(pkg),**inspect())
- for n in range(1,int(os.environ.get('SEVEN_TRIALS','3'))+1):
-  for mode in ('cold','warm'):
-   pixel_trial(edition,mode,n,component)
- emit('donnees',edition=edition,**stable.fixture_db('verify',ident),**inspect())
+
+edition=os.environ['QA_EDITION']
+file=base
+ident=dict(package=pkg,component=component)
+expected=hashlib.file_digest(file.open('rb'),'sha256').hexdigest()
+assert installed_digest(pkg)==expected
+stable.fixture_db('seed',ident)
+emit('identite',edition=edition,digest=expected,computed=installed_digest(pkg),**inspect())
+for n in range(1,int(os.environ['SEVEN_TRIALS'])+1):
+ for mode in ('cold','warm'):
+  pixel_trial(edition,mode,n,component)
+emit('donnees',edition=edition,**stable.fixture_db('verify',ident),**inspect())
+rows=[json.loads(line) for line in (out/'optical-startup.jsonl').read_text().splitlines() if line]
+trials=[row for row in rows if row['stage']=='essai']
+if len(trials)!=2*int(os.environ['SEVEN_TRIALS']): raise RuntimeError('Nombre de lancements incomplet')

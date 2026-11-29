@@ -1,0 +1,106 @@
+name: 7 MOTION LAB · 30 lancements à froid et 30 reprises par APK et version Android
+'on':
+  push:
+    branches:
+    - qa/7motion-0416-demarrages-android
+permissions:
+  contents: read
+  actions: read
+jobs:
+  actual:
+    name: API ${{ matrix.api }} · 30 froid + 30 chaud · ${{ matrix.label }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 178
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - api: 25
+          label: 0.4.16
+          run: 46262292960
+          artifact: 15311027163
+          sha: bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c
+          cert: badddd3e989e58bde5ef51bc92a0852a6e43152ae1dcb7013ba395d4b367a4d6
+        - api: 28
+          label: 0.4.16
+          run: 46262292960
+          artifact: 15311027163
+          sha: bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c
+          cert: badddd3e989e58bde5ef51bc92a0852a6e43152ae1dcb7013ba395d4b367a4d6
+        - api: 35
+          label: 0.4.16
+          run: 46262292960
+          artifact: 15311027163
+          sha: bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c
+          cert: badddd3e989e58bde5ef51bc92a0852a6e43152ae1dcb7013ba395d4b367a4d6
+        - api: 25
+          label: 0.4.15
+          run: 46257501294
+          artifact: 15309489980
+          sha: 4d0d410f7134617ed8874809faedef0ea07215a1488851ec7c38528c4dc29cb3
+          cert: 6d6adadda3a62935128a2267aae95b208b3623c8f18f55519ed7e7e54c5f946e
+        - api: 28
+          label: 0.4.15
+          run: 46257501294
+          artifact: 15309489980
+          sha: 4d0d410f7134617ed8874809faedef0ea07215a1488851ec7c38528c4dc29cb3
+          cert: 6d6adadda3a62935128a2267aae95b208b3623c8f18f55519ed7e7e54c5f946e
+        - api: 35
+          label: 0.4.15
+          run: 46257501294
+          artifact: 15309489980
+          sha: 4d0d410f7134617ed8874809faedef0ea07215a1488851ec7c38528c4dc29cb3
+          cert: 6d6adadda3a62935128a2267aae95b208b3623c8f18f55519ed7e7e54c5f946e
+      max-parallel: 6
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Télécharger l’APK historique ou corrigé préconstruit
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: ${{ matrix.artifact }}
+        run-id: ${{ matrix.run }}
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/verified
+        merge-multiple: true
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier le fichier, ouvrir l’accueil et toucher le favori témoin
+      env:
+        QA_EDITION: ${{ matrix.label }}
+        QA_SHA: ${{ matrix.sha }}
+        QA_CERT: ${{ matrix.cert }}
+        SEVEN_API: ${{ matrix.api }}
+        SEVEN_TRIALS: '30'
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        OMP_THREAD_LIMIT: '1'
+        PYTHONUNBUFFERED: '1'
+      shell: bash
+      run: |
+        set -euo pipefail
+        r=android-app/ci/mobile/verification
+        cp -n android-app/ci/mobile/lab/*.* "$r/lab/"
+        cp "$r/lab/home_pixels.py" "$r/lab/adverse-start.py"
+        sudo apt-get -qq update
+        sudo apt-get -qq install -y --no-install-recommends tesseract-ocr
+        dir="$RUNNER_TEMP/verified"
+        apk="$dir/candidate.apk"
+        mkdir -p results
+        echo "$QA_SHA  $apk" | sha256sum -c -
+        echo "$QA_CERT  $dir/candidate-cert.der" | sha256sum -c -
+        sdk=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+        "$sdk/apksigner" verify --print-certs "$apk" | grep -F "certificate SHA-256 digest: $QA_CERT"
+        "$sdk/aapt2" dump badging "$apk" > results/candidate-badging.txt
+        grep -F "versionName='$QA_EDITION-lab'" results/candidate-badging.txt
+        cp "$dir/candidate-source.txt" results/
+        bash "$r/lab/device.sh" "$apk" "$apk" startup-adverse
+    - if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: 7motion-0416-demarrages-api${{ matrix.api }}-${{ matrix.label }}
+        path: results/
+        retention-days: 21
