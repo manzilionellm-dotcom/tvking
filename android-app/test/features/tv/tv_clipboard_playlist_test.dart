@@ -25,6 +25,53 @@ void main() {
     expect(xtream.password, 'P/s');
   });
 
+  test('get.php M3U explicite conserve les paramètres et ne dépend pas de Xtream', () {
+    for (final params in <String>[
+      'token=Q%2B007&type=m3u',
+      'username=qa&password=p%2Bs&type=m3u_plus&output=ts&token=a%2Fb',
+    ]) {
+      final addr = 'example.invalid/get.php?$params';
+      final draft = OpenSourceInput.clipboardPlaylist('https://$addr');
+      expect(draft!.kind, OpenSourceKind.m3u);
+      expect(draft.m3uUrl, 'http://$addr');
+    }
+    final api = OpenSourceInput.clipboardPlaylist(
+      'https://example.invalid/player_api.php?username=qa&password=test&type=m3u');
+    expect(api!.kind, OpenSourceKind.xtream);
+  });
+
+  testWidgets('un nouvel essai garde le lien get.php M3U approuvé après un refus', (tester) async {
+    GoogleFonts.config.allowRuntimeFetching = false;
+    RemoteSourceRepository.resetImportQueueForTesting();
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 900);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final requests = <OpenSourceDraft>[];
+    const original = 'https://example.invalid/get.php?username=test&password=a%2Bb&type=m3u_plus&output=ts';
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('fr'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(body: SingleChildScrollView(child: TvSourceEntryForm(
+        acceptedClipboard: OpenSourceInput.clipboardPlaylist(original),
+        submitForTesting: (draft, _) async {
+          requests.add(draft);
+          if (requests.length == 1) throw StateError('refus du fournisseur');
+        },
+      ))),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tv-source-error')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('tv-source-submit')));
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(2));
+    for (final request in requests) {
+      expect(request.kind, OpenSourceKind.m3u);
+      expect(request.m3uUrl, original.replaceFirst('https:', 'http:'));
+    }
+  });
+
   test('aucun texte, page ordinaire, lien incomplet ou invalide proposé', () {
     for (final raw in <String?>[null, '', 'chat', 'https://example.invalid',
       'https://example.invalid/?username=one&password=secret',
