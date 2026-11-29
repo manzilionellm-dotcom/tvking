@@ -48,7 +48,24 @@ def run(env):
     try:focus_channel()
     except TimeoutError:
         from labui import open_fixture_group
-        click(open_fixture_group('LABGROUP000',r'LAB00000A'))
+        try:
+            click(open_fixture_group('LABGROUP000',r'LAB00000A'))
+        except TimeoutError:
+            from ui_state import candidate
+            from labui import set_field, fields, ime_shown
+            # Recherche par nom dans l'interface quand l'accueil diffère selon
+            # le premier classement des huit chaînes fraîchement indexées.
+            click(candidate(r'(?i)^(Search|Recherche|Rechercher)$',15))
+            entry=fields(minimum=1,timeout=12)[0]
+            set_field(entry,'LAB00000A')
+            if ime_shown():adb('shell','input','keyevent','KEYCODE_BACK')
+            for pattern in (r'(?im)^LAB00000A$',r'(?im)LAB00000A'):
+                try:
+                    row=candidate(pattern,9)
+                    if row.get('class')=='android.widget.EditText':continue
+                    click(row);break
+                except TimeoutError:continue
+            else:raise TimeoutError('exact fixture unavailable in global search')
     from labui import permit_cellular
     clear_playback_intros(4);permit_cellular(.7)
     try:first=env['optical']('A',now(),12)

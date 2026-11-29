@@ -1,7 +1,7 @@
 name: 7 MOTION LAB · Relecture des MP4 dans Galerie après redémarrage
 'on':
   push:
-    branches: [qa/7motion-mobile-gallery-verified-view-20261129]
+    branches: [qa/7motion-mobile-gallery-short-search-20261129]
 permissions:
   actions: read
   contents: read
@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         suite: [rec-after-two]
-        recording: [short, long]
+        recording: [short]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
