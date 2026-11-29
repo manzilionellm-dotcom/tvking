@@ -35,7 +35,17 @@ def run(env):
         terms=['ENOSPC','No space left','FATAL EXCEPTION','OutOfMemory','Permission Denial','FFmpegKit','MediaMuxer','remux','MediaProvider','GalleryExporter','RecForeground']
         return {word:sum(word.lower() in l.lower() for l in data.splitlines()) for word in terms}
     from ui_state import click,focus_channel,curated_state
-    from labui import launch,clear_playback_intros
+    from labui import launch as android_launch, clear_playback_intros
+    def launch():
+        for attempt in range(4):
+            try:
+                return android_launch()
+            except (OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
+                emit('fixture-launch-retry', attempt=attempt+1, error=type(e).__name__)
+                if attempt==3:raise
+                subprocess.run(['adb','wait-for-device'],timeout=30,check=True)
+                time.sleep(1+attempt)
+
     # REC has a separate native download and is itself the action under test; standalone optical
     # capture is allowed to fail without concealing the observed REC state or the public MP4.
     dbpath='/data/user/0/'+pkg+'/app_flutter/tv_king.db'
