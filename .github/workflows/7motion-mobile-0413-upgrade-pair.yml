@@ -1,0 +1,93 @@
+name: 7 MOTION LAB · paire signée 0.4.11 et 0.4.13 pour mise à jour
+'on':
+  push:
+    branches:
+    - lab/7motion-mobile-0413-upgrade-pair-20261129
+permissions:
+  contents: read
+  actions: read
+env:
+  BASE_RECIPE: 3bafcbfd279efcdca39dc1abc1f58206c0db89ca
+  CANDIDATE_RECIPE: 0e447ca527f4d9e1bf8fbaf2ab50290267ff1b3f
+  FLUTTER_SUPPRESS_ANALYTICS: 'true'
+  DART_SUPPRESS_ANALYTICS: 'true'
+  PHONE_BASE: 37fdf3305c5de9d35e20fd6567df38008fc7a7ee
+  PLAY_SOURCE: 8ea5a55075d8b5ad334643b780067c486a917f61
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: candidate-recipe
+        ref: ${{ env.CANDIDATE_RECIPE }}
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: baseline-recipe
+        ref: ${{ env.BASE_RECIPE }}
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: production-source
+        ref: ${{ env.PLAY_SOURCE }}
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: phone
+        ref: ${{ env.PHONE_BASE }}
+        persist-credentials: false
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+      with:
+        flutter-version: 3.47.7
+        channel: stable
+        cache: true
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Préparer la clé de cette paire LAB et les dépendances
+      shell: bash
+      run: |
+        set -euo pipefail
+        umask 077
+        keytool -genkeypair -alias androiddebugkey -keyalg RSA -keysize 3072 -validity 3650 \
+          -keystore "$RUNNER_TEMP/7motion-qa.jks" -storetype JKS -storepass android \
+          -keypass android -dname 'CN=7 MOTION LAB, O=7 MOTION'
+        python3 -m venv "$RUNNER_TEMP/mobile-lab-python"
+        "$RUNNER_TEMP/mobile-lab-python/bin/pip" install --disable-pip-version-check PyYAML==6.0.2 numpy==2.2.6
+        mkdir -p "$HOME/.gradle/init.d" delivered
+        cp candidate-recipe/android-app/ci/mobile/lab/central.gradle "$HOME/.gradle/init.d/mobile-lab-central.gradle"
+        echo "$RUNNER_TEMP/mobile-lab-python/bin" >> "$GITHUB_PATH"
+        echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+    - name: Compiler et contrôler le témoin
+      shell: bash
+      run: bash candidate-recipe/android-app/ci/mobile/lab/build-release.sh baseline phone baseline-recipe
+    - name: Compiler et contrôler le candidat
+      shell: bash
+      run: |
+        set -euo pipefail
+        mv phone "$RUNNER_TEMP/seven-baseline-checkout"
+        git init --quiet phone
+        git -C phone fetch --quiet --depth=1 "$RUNNER_TEMP/seven-baseline-checkout" "$PHONE_BASE"
+        git -C phone checkout --quiet --detach FETCH_HEAD
+        GITHUB_SHA="$CANDIDATE_RECIPE" bash candidate-recipe/android-app/ci/mobile/lab/build-release.sh candidate phone candidate-recipe
+    - name: Vérifier la paire destinée au test de mise à jour
+      working-directory: delivered
+      shell: bash
+      run: |
+        set -euo pipefail
+        cmp baseline-cert.der candidate-cert.der
+        grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900017' versionName='0.4.11-lab'" baseline-badging.txt
+        grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900019' versionName='0.4.13-lab'" candidate-badging.txt
+        sha256sum baseline.apk candidate.apk | tee SHA256SUMS
+        printf 'before=%s\nafter=%s\nworkflow=%s\n' "$BASE_RECIPE" "$CANDIDATE_RECIPE" "$GITHUB_SHA" > pair-recipes.txt
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: 7motion-mobile-0413-upgrade-pair
+        path: delivered/
+        if-no-files-found: error
+        retention-days: 14
+        compression-level: 0
