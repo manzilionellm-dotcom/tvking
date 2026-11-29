@@ -235,6 +235,8 @@ jobs:
           unzip -p "$RUNNER_TEMP/zuno-universal.apks" universal.apk > "$RUNNER_TEMP/zuno-universal.apk"
           bash ci/mobile/verify_work_database.sh "$RUNNER_TEMP/zuno-universal.apk"
           python3 ci/play_editions/verify.py --edition "$ZUNO_EDITION" --manifest build/play/AndroidManifest.xml --bundle "$AAB" --source-sha "$SOURCE_SHA"
+          # Même APK universel déjà contrôlé, signé avec la clé de CE job protégé.
+          python3 ci/play_editions/sign_universal.py --apk "$RUNNER_TEMP/zuno-universal.apk" --bundle "$AAB" --build-tools "$BUILD_TOOLS"
       - name: Conserver le bundle de cette édition
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

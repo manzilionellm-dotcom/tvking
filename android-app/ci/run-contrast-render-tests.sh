@@ -13,7 +13,9 @@ contrast_avd="zuno_contrast_api_$contrast_api"
 contrast_serial=emulator-5554
 contrast_pid=''
 contrast_phase=baseline
-contrast_test_classes=com.manzilionellm.native_video_player.NativeContrastPixelTest,com.manzilionellm.native_video_player.NativeRecoveryPlaybackTest,com.manzilionellm.native_video_player.NativeHybridHdrTest,com.manzilionellm.native_video_player.ai.AiPictureGpuTest
+# Le même appareil vérifie aussi le stockage chiffré du relais : le vrai
+# AndroidKeyStore doit préserver les secrets et refuser un fichier altéré.
+contrast_test_classes=com.manzilionellm.native_video_player.NativeContrastPixelTest,com.manzilionellm.native_video_player.NativeRecoveryPlaybackTest,com.manzilionellm.native_video_player.NativeHybridHdrTest,com.manzilionellm.native_video_player.ai.AiPictureGpuTest,com.manzilionellm.native_video_player.network.SecurePlaybackNetworkStoreTest
 contrast_gate="$contrast_repo/android-app/packages/native_video_player/android/src/main/kotlin/com/manzilionellm/native_video_player/logic/PictureTune.kt"
 contrast_original=''
 mkdir -p "$contrast_out"
@@ -45,6 +47,10 @@ contrast_collect() {
     if [[ -d "$contrast_build/reports/androidTests" ]]; then
       mkdir -p "$contrast_phase_out/reports"
       cp -R "$contrast_build/reports/androidTests/." "$contrast_phase_out/reports/"
+    fi
+    if [[ "$contrast_phase" == baseline && -d "$contrast_build/test-results/testDebugUnitTest" ]]; then
+      mkdir -p "$contrast_phase_out/unit-junit"
+      cp -R "$contrast_build/test-results/testDebugUnitTest/." "$contrast_phase_out/unit-junit/"
     fi
   done
 }
@@ -107,7 +113,7 @@ adb -s "$contrast_serial" shell settings put global animator_duration_scale 0
 adb -s "$contrast_serial" shell svc power stayon true
 adb -s "$contrast_serial" shell input keyevent 82
 # La mire est embarquée ; les erreurs HTTP viennent seulement de 127.0.0.1.
-# Aucun réseau extérieur ni fournisseur n'est nécessaire aux trois classes.
+# Aucun réseau extérieur ni fournisseur n'est nécessaire à ces tests.
 adb -s "$contrast_serial" shell svc wifi disable
 adb -s "$contrast_serial" shell svc data disable
 adb -s "$contrast_serial" shell getprop ro.build.version.sdk > "$contrast_out/api.txt"
@@ -123,7 +129,9 @@ contrast_run() {
     '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g' \
     --max-workers=2 --no-daemon --stacktrace "$@" 2>&1 | tee "$contrast_out/$contrast_phase/gradle.txt"
 }
-contrast_run
+# Les tests de proxy utilisent de vrais serveurs HTTP locaux et le même
+# module Android. Ils complètent le stockage instrumenté sans flux fournisseur.
+contrast_run :native_video_player:testDebugUnitTest
 contrast_collect
 python3 "$contrast_repo/android-app/ci/verify-contrast-results.py" "$contrast_out/baseline" baseline
 python3 "$contrast_repo/android-app/ci/verify-ai-picture-results.py" "$contrast_out/baseline"
