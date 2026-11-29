@@ -3,6 +3,7 @@ from installed_apk import installed_digest
 import hashlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -19,6 +20,8 @@ from labui import permit_cellular
 from screen_audit import snapshot
 
 apk,out = map(Path,sys.argv[1:])
+scenario=os.environ.get('SEVEN_CINEMA_SCENARIO','strict')
+if scenario not in ('strict','refuse','no-receiver'):raise ValueError('unexpected scenario')
 lab=Path(__file__).resolve().parent
 events=out/"dlna-device.jsonl"
 now=time.monotonic
@@ -167,17 +170,30 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
         uid=network_uid()
         rule=["OUTPUT","-p","tcp","-d","10.0.2.2","--dport",str(PORT),"-m","owner","--uid-owner",uid,"-j","ACCEPT"]
         adb("shell","iptables","-I",*rule)
-        group=LocalDiscovery(lab,tmp,'10.0.2.2');emit('ssdp-loopback',**group.start())
-        ad=Ad(lab,tmp,'10.0.2.2');ad.start()
-        home();button(r'^(Movies|Films|Cin.ma)$',40);time.sleep(.9)
-        poster_node=None;deadline=now()+40
-        while poster_node is None and now()<deadline:
-            try:poster_node=poster(screen(),'castfilm')
-            except (OSError,subprocess.SubprocessError):pass
+        if scenario!='no-receiver':
+            group=LocalDiscovery(lab,tmp,'10.0.2.2');emit('ssdp-loopback',**group.start())
+            ad=Ad(lab,tmp,'10.0.2.2');ad.start()
+        from labui import label
+        poster_node=None
+        for n in range(2):
+            home()
+            tab=candidate(r'^(Movies|Films|Cin.ma)$',40)
+            tap(tab)
+            deadline=now()+32;last_retry=now()
+            while poster_node is None and now()<deadline:
+                try:poster_node=poster(screen(),'castfilm')
+                except (OSError,subprocess.SubprocessError):pass
+                if poster_node is not None:break
+                nodes=list(tree().iter('node'))
+                hits=[item for item in nodes if re.search(r'(?im)^LABMOVIE$',label(item)) and item.get('package')==PACKAGE]
+                if hits:poster_node=next((item for item in hits if item.get('clickable')=='true'),hits[0]);break
+                still_home=any(re.search(r'From your channels|Your television|This device.s address|Votre télévision',label(item),re.I) for item in nodes)
+                if still_home and now()-last_retry>4:
+                    again=next((item for item in nodes if re.fullmatch(r'Movies|Films|Cin.ma',label(item),re.I)),None)
+                    if again is not None:tap(again);last_retry=now()
+                time.sleep(.25)
             if poster_node is not None:break
-            try:poster_node=candidate(r'(?i)labmovie',1)
-            except TimeoutError:pass
-            time.sleep(.1)
+            emit('catalogue-entry-retry',attempt=n+1,state=curated_state())
         if poster_node is None:raise TimeoutError('visible controlled film poster unavailable')
         tap(poster_node);emit('actual-film-poster',bounds=poster_node.get('bounds'))
         try:watch=candidate(r'^(Watch( now)?|Play( now)?|Resume|Regarder|Lire|Reprendre)$',12)
@@ -186,11 +202,40 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
         if watch is not None:click(watch)
         phone=optical('A',34)
         emit('on-phone-film',frames=phone,operation_ms=round((now()-t)*1000),engine=player_at(anchor),source_mp4=any(e.get('format')=='mp4' and e.get('actor')=='phone' for e in renderer.events))
-        select_and_cast('A')
-        stop_cast()
-        from phone_cast_return import exercise
-        outcome=exercise(apk,renderer,out,"film","A",emit)
-        emit("phone-after-stop",content="film",**outcome)
+        if scenario=='strict':
+            select_and_cast('A')
+            stop_cast()
+            from phone_cast_return import exercise
+            outcome=exercise(apk,renderer,out,"film","A",emit)
+            emit("phone-after-stop",content="film",**outcome)
+        elif scenario=='no-receiver':
+            cast_button()
+            notice=locate(r'No receiver|Aucun récepteur',32)
+            visible=not any('7 MOTION LAB Renderer' in label(n) for n in tree().iter('node'))
+            adb('shell','input','keyevent','KEYCODE_BACK')
+            seen=optical('A',26)
+            soap=any(e['event']=='soap' for e in renderer.events)
+            emit('without-receiver',guidance_visible=bool(label(notice)),no_receiver=visible,
+                phone_frames=seen,unexpected_soap=soap)
+            if not visible or soap:raise RuntimeError('receiver appeared in empty network')
+        else:
+            cast_button()
+            device=locate(r'7 MOTION LAB Renderer',30)
+            start=now();tap(device)
+            until=now()+35
+            while now()<until:
+                refusals=[e for e in renderer.events if e['event']=='forced-classification-failure' and e['t']>=start]
+                if refusals:break
+                time.sleep(.1)
+            if not refusals:raise TimeoutError('application did not issue classified source request')
+            # Closing only the picker makes the native video visible; do not issue a Play.
+            if any('7 MOTION LAB Renderer' in label(x) for x in tree().iter('node')):
+                adb('shell','input','keyevent','KEYCODE_BACK')
+            seen=optical('A',35);cut=refusals[0]['t']
+            reopened=[e for e in renderer.events if e['event']=='slot-open' and e.get('actor')=='phone' and e['t']>=cut]
+            delegated=any(e['event']=='soap' and e.get('action')=='Play' and e['t']>=start for e in renderer.events)
+            emit('automatic-phone-recovery',phone_frames=seen,accepted_phone_opens=len(reopened),delegated=delegated)
+            if len(reopened)!=1 or delegated:raise RuntimeError('failed handoff did not restore the single phone session')
     except Exception as ex:
         emit('cast-film-incomplete',error=type(ex).__name__,message=str(ex) if isinstance(ex,TimeoutError) else None,ui=curated_state());raise
     finally:

@@ -1,20 +1,23 @@
-name: 7 MOTION LAB 0.4.11 · Cinéma DLNA, sonde Range avant transfert
+name: 7 MOTION LAB · contrôle des échecs et du transfert Cinéma 0.4.13
 'on':
   push:
-    branches: [qa/7motion-mobile-cinema-dlna-source-20261129]
+    branches: [qa/7motion-mobile-0413-cinema-20261129]
 permissions:
   actions: read
   contents: read
 jobs:
   paths:
-    name: Android 35 · Cinéma · ${{ matrix.policy }}
+    name: Android 35 · ${{ matrix.edition }} · ${{ matrix.scenario }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        suite: [cast]
-        policy: [single-all-requests, single-playback-one-byte-probe]
+        include:
+          - {edition: '0411', scenario: strict}
+          - {edition: '0413', scenario: strict}
+          - {edition: '0413', scenario: refuse}
+          - {edition: '0413', scenario: no-receiver}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -26,8 +29,13 @@ jobs:
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
       - name: Rouvrir le même APK et exercer les commandes visibles
         env:
-          SUITE: ${{ matrix.suite }}
-          SEVEN_FILM_SOURCE_POLICY: ${{ matrix.policy }}
+          SUITE: cast
+          GH_TOKEN: ${{ github.token }}
+          SEVEN_EDITION: ${{ matrix.edition }}
+          SEVEN_CINEMA_SCENARIO: ${{ matrix.scenario }}
+          SEVEN_CANDIDATE_BUILD: "46233671076"
+          SEVEN_CANDIDATE_RECIPE: 0e447ca527f4d9e1bf8fbaf2ab50290267ff1b3f
+          SEVEN_FILM_SOURCE_POLICY: single-all-requests
           SEVEN_API: '35'
           SEVEN_SEED_VIDEO: '1'
           SEVEN_ROUTE_PRESET: '1'
@@ -38,10 +46,26 @@ jobs:
           cp -n android-app/ci/mobile/lab/*.* "$root/lab/"
           mkdir -p results
           apk="$RUNNER_TEMP/7motion-exact.apk"
-          url="https://github.com/manzilionellm-dotcom/tvking/releases/download/7motion-mobile-lab-46201410182-1/7MOTION-LAB.apk"
-          curl -fsSL --retry 4 --retry-all-errors "$url" -o "$apk"
-          echo "d0048789f0194b25537feab1099ec0e3cc8bd56672fd7b20ac5c583d867d63ce  $apk" | sha256sum --check
-          echo "$url" > results/release-url.txt
+          if [[ "$SEVEN_EDITION" == '0411' ]]; then
+            url="https://github.com/manzilionellm-dotcom/tvking/releases/download/7motion-mobile-lab-46201410182-1/7MOTION-LAB.apk"
+            curl -fsSL --retry 4 --retry-all-errors "$url" -o "$apk"
+            echo "d0048789f0194b25537feab1099ec0e3cc8bd56672fd7b20ac5c583d867d63ce  $apk" | sha256sum --check
+            echo "$url" > results/source.txt
+          else
+            repo="manzilionellm-dotcom/tvking"
+            for tick in $(seq 1 260); do
+              state=$(gh api "repos/$repo/actions/runs/$SEVEN_CANDIDATE_BUILD" --jq '[.status,.conclusion // "pending",.head_sha] | join(" ")')
+              read -r status conclusion revision <<< "$state"
+              [[ "$revision" == "$SEVEN_CANDIDATE_RECIPE" ]]
+              if [[ "$status" == completed ]]; then [[ "$conclusion" == success ]]; break; fi
+              sleep 12
+            done
+            gh run download "$SEVEN_CANDIDATE_BUILD" --repo "$repo" -n 7motion-mobile-0413-candidate -D "$RUNNER_TEMP/0413"
+            (cd "$RUNNER_TEMP/0413" && sha256sum --check SHA256SUMS)
+            cp "$RUNNER_TEMP/0413/candidate.apk" "$apk"
+            grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900019' versionName='0.4.13-lab'" "$RUNNER_TEMP/0413/candidate-badging.txt"
+            echo "build=$SEVEN_CANDIDATE_BUILD recipe=$revision" > results/source.txt
+          fi
           sha256sum "$apk" | awk '{print $1}' > results/download.sha256
           d="$root/lab/device.sh"
           if [[ "$SUITE" == rec-after-two || "$SUITE" == rec-failures ]]; then cp "$root/driver/UiSnapshotLegacy.fixture" "$root/driver/UiSnapshot.java"; fi
@@ -74,7 +98,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-film-range-early-${{ matrix.policy }}
+          name: seven-cinema-early-${{ matrix.edition }}-${{ matrix.scenario }}
           path: milestone/
       - name: Attendre la capture et relire les preuves
         run: |
@@ -91,5 +115,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-film-range-exact-${{ matrix.policy }}
+          name: seven-cinema-exact-${{ matrix.edition }}-${{ matrix.scenario }}
           path: results/
