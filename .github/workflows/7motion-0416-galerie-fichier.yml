@@ -1,8 +1,8 @@
-name: 7 MOTION LAB · vérifier et relire les octets du film enregistré pendant dix minutes
+name: 7 MOTION LAB · relire dans Galerie le REC long après redémarrage complet
 'on':
   push:
     branches:
-    - qa/7motion-0416-galerie-fichier-public
+    - qa/7motion-0416-rec-long-galerie-apres-reboot
     paths:
     - .github/workflows/7motion-0416-galerie-fichier.yml
 env:
@@ -104,7 +104,7 @@ jobs:
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: always()
       with:
-        name: 7motion-0416-verification-lecture-seven-0416-galerie-etape-${{ matrix.recording }}
+        name: 7motion-0416-rec-long-galerie-optique-etape-${{ matrix.recording }}
         path: milestone/
     - name: Attendre la capture et relire les preuves
       run: |
@@ -128,7 +128,7 @@ jobs:
         for row in rows:
             print("Gallery relecture", row["requested_s"], row["matched"], row["viewer_advancing"])
         expected = [8,12] if "${{ matrix.recording }}" == "short" else [600]
-        assert sorted(r["requested_s"] for r in rows if r["matched"] and r["viewer_advancing"]["ok"]) == expected
+        assert sorted(r["requested_s"] for r in rows if r["matched"] and r["viewer_advancing"]["all_three"]) == expected
         PYVERIFY
     - name: Exiger au moins une relecture du candidat installé
       run: |
@@ -136,5 +136,6 @@ jobs:
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: always()
       with:
-        name: 7motion-0416-verification-lecture-seven-0416-galerie-${{ matrix.recording }}
+        name: 7motion-0416-rec-long-galerie-optique-${{ matrix.recording }}
         path: results/
+
