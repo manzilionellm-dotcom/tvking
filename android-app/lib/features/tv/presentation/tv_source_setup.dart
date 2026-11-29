@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../playlists/data/import_progress.dart';
 import '../../playlists/data/remote_source_repository.dart';
 import 'tv_channel_loading_status.dart';
+import '../../../core/i18n/l10n_extension.dart';
 import 'tv_source_entry_form.dart';
 import 'tv_whatsapp_support_button.dart';
 
@@ -16,12 +17,14 @@ class TvSourceSetup extends StatelessWidget {
     required this.details,
     this.externalBusy = false,
     this.onAdded,
+    this.openManual,
     super.key,
   });
 
   final Widget details;
   final bool externalBusy;
   final VoidCallback? onAdded;
+  final VoidCallback? openManual;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -59,7 +62,11 @@ class TvSourceSetup extends StatelessWidget {
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: <Widget>[
-                              TvSourceEntryForm(
+                              if (openManual != null) ...[
+                                Text(context.l10n.zunoCopyLink, textAlign: TextAlign.center),
+                                const SizedBox(height: 12),
+                                OutlinedButton(onPressed: openManual, child: Text(context.l10n.zunoOtherMethod)),
+                              ] else TvSourceEntryForm(
                                 key: const ValueKey<String>(
                                     'inline-source-entry'),
                                 externalBusy: externalBusy ||

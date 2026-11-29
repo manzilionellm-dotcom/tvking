@@ -51,6 +51,20 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('premier accueil Android : copier le lien, autre méthode et assistance restent accessibles', (tester) async {
+    var opened = 0;
+    await show(tester, TvSourceSetup(
+      details: const Text('Informations de liste'),
+      openManual: () { opened++; },
+    ));
+    expect(find.text('Copie ton lien, puis reviens dans ZUNO.'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Informations de liste'), findsOneWidget);
+    expect(support, findsOneWidget);
+    await tester.tap(find.text('Autre méthode'));
+    expect(opened, 1);
+  });
+
   testWidgets(
       'support : aucun lancement au rendu et message sans données de la liste',
       (tester) async {

@@ -71,6 +71,7 @@ import '../../playlists/data/favorites_repository.dart';
 import '../../playlists/data/playlist_repository.dart';
 import '../../playlists/domain/playlist.dart';
 import 'tv_source_setup.dart';
+import 'tv_add_source_screen.dart';
 import '../../profiles/data/profile_repository.dart';
 import '../../profiles/domain/profile_policies.dart';
 import '../../security/data/parental_controls.dart';
@@ -1434,6 +1435,9 @@ class _TvHubScreenState extends State<TvHubScreen> {
                 ? Padding(
                     padding: const EdgeInsets.all(TvDimens.gutter),
                     child: TvSourceSetup(
+                      openManual: Platform.isAndroid ? () => Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(builder: (_) => const TvShell(child: TvAddSourceScreen())),
+                      ) : null,
                       details: _sourceSetupDetails(context),
                       onAdded: () => unawaited(_lookForLocalSource()),
                     ),

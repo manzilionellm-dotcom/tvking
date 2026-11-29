@@ -30,6 +30,9 @@ sourceSets {
         // Le moteur neuronal Android/GLES est vérifié par instrumentation,
         // la politique pure AiFrameGate reste ici dans le package logic.
         kotlin.exclude("**/ai/**")
+        // Le transport HTTP/Keystore dépend d'Android ; ses tests résident
+        // dans android/src/test et android/src/androidTest du plugin.
+        kotlin.exclude("**/network/**")
     }
 }
 

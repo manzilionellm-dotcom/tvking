@@ -134,6 +134,19 @@ class NativeVideoController extends ChangeNotifier {
   /// Fabrique du moteur hors Android (null sur la box : lecteur natif).
   static NativeVideoBackend Function()? backendFactory;
 
+  /// Connexion choisie pour UNE ouverture de média. Zuno Android renseigne
+  /// ce rappel après avoir chargé ses réglages locaux. Absent (ou null),
+  /// les arguments et la connexion du lecteur restent ceux d'origine.
+  /// La copie empêche un changement de réglage de modifier une ouverture
+  /// déjà en attente d'attachement. Ne jamais journaliser cette carte :
+  /// elle peut contenir les identifiants du relais de la personne.
+  static Map<String, Object?>? Function(String url)? playbackProxyForUrl;
+
+  Map<String, Object?>? _playbackProxy(String url) {
+    final proxy = playbackProxyForUrl?.call(url);
+    return proxy == null ? null : Map<String, Object?>.unmodifiable(proxy);
+  }
+
   /// Préférence chargée au démarrage, avant de créer le premier lecteur.
   /// Android l'applique ; les autres moteurs déclarent leurs propres capacités.
   /// Coupé par défaut : sortie directe du décodeur, sans passe OpenGL.
@@ -429,9 +442,11 @@ class NativeVideoController extends ChangeNotifier {
   /// natif choisisse la voix avant la première image.
   Map<String, dynamic> _openArgs(String url) {
     final String? lang = preferredAudio;
+    final proxy = _playbackProxy(url);
     return <String, dynamic>{
       'url': url,
       'epoch': _epoch,
+      if (proxy != null) 'httpProxy': proxy,
       if (openAsVod) 'vod': true,
       if (lang != null && lang.isNotEmpty) 'preferredAudio': lang,
     };
@@ -713,9 +728,11 @@ class NativeVideoController extends ChangeNotifier {
       cues = '';
     }
     notifyListeners();
+    final proxy = _playbackProxy(url);
     final Map<String, dynamic> args = <String, dynamic>{
       'url': url,
       'epoch': _epoch,
+      if (proxy != null) 'httpProxy': proxy,
       if (vod) 'vod': true,
       if (startAt > Duration.zero) 'startMs': startAt.inMilliseconds,
       if (lang != null && lang.isNotEmpty) 'preferredAudio': lang,

@@ -47,6 +47,9 @@ import '../data/greeting_repository.dart';
 import 'removed_list_prompt.dart';
 import 'tv_activation_screen.dart';
 import 'tv_components.dart';
+import 'tv_clipboard_auto_import.dart';
+import 'tv_add_source_screen.dart';
+import '../../profiles/data/active_profile.dart';
 import 'tv_hub_screen.dart';
 import 'tv_light_intro.dart';
 import 'tv_live_screen.dart';
@@ -602,7 +605,19 @@ class _TvGateState extends State<TvGate> {
             await SystemNavigator.pop();
           }
         },
-        child: home,
+        child: Platform.isAndroid && !suspended && (kFreeZunoPlayer || !mustBlock)
+            ? ValueListenableBuilder<String>(
+                valueListenable: ActiveProfile.instance.listenable,
+                child: home,
+                builder: (_, id, child) => TvClipboardAutoImport(
+                  key: ValueKey(id),
+                  onManual: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(builder: (_) => const TvShell(child: TvAddSourceScreen())),
+                  ),
+                  child: child!,
+                ),
+              )
+            : home,
       ),
     );
   }

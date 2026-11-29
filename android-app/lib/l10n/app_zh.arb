@@ -2135,6 +2135,7 @@
   "tvNoRecordingsBody": "你的录制内容会显示在这里。播放频道时按 REC 键即可录制。",
   "tvMyRecordings": "我的录制",
   "tvDeleteQuestion": "确定删除？",
+  "tvDeleteRecordingAppCopy": "要从应用的录像列表移除“{name}”吗？Movies/ZUNO 中的视频会保留。",
   "tvDeleteRecordingConfirm": "永久删除“{name}”？",
   "@tvDeleteRecordingConfirm": {
     "placeholders": {
@@ -2630,6 +2631,10 @@
   "tvPlayerDisclaimer": "本应用是媒体播放器，不销售、提供或托管任何频道、节目流或 M3U 链接。内容由用户提供，用户负责其合法性。",
   "tvActivationDisclaimer": "媒体播放器 — 不销售或提供频道及 M3U 链接。内容由用户提供。条款：app.7themotion.com/terms",
   "tvSourcePasteHelp": "粘贴链接或登录凭据。支持任意 M3U 或 Xtream 服务商。",
+  "zunoCopyLink": "复制链接，然后返回 ZUNO。",
+  "zunoOtherMethod": "其他方式",
+  "zunoSourceUnreachable": "服务器没有响应。",
+  "zunoListTooLarge": "此列表过大。",
   "tvPasteClipboard": "粘贴",
   "tvPickLocalFile": "文件",
   "tvLocalFileUnavailable": "这台盒子无法打开文件。请粘贴一个 http 链接。",

@@ -584,8 +584,11 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
     // (arrêt du relais + clôture en base), sans toucher au controller détruit.
     if (_activeRecording != null) {
       final Recording rec = _activeRecording!;
-      LocalStreamRelay.instance.stopRecording(rec.streamUrl ?? _playingUrl);
-      RecordingRepository.instance.finishRecording(rec);
+      _activeRecording = null;
+      unawaited(LocalStreamRelay.instance.stopRecording(rec.streamUrl ?? _playingUrl)
+          .then<void>((bytes) async {
+        await RecordingRepository.instance.finishRecording(rec, expectedBytes: bytes);
+      }));
     }
     if (_fastZap) {
       ProfileRepository.instance.removeListener(_coverPrevious);
@@ -1036,7 +1039,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       );
       if (!mounted || !current() || _relayPlayUrl != localUrl) {
         await relay.stopRecording(realUrl);
-        await repo.finishRecording(rec);
+        await repo.finishRecording(rec, publish: false);
         return;
       }
       setState(() => _activeRecording = rec);
@@ -1053,7 +1056,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
             _controller.setUrl(realUrl);
           }
         }
-        await repo.finishRecording(rec);
+        await repo.finishRecording(rec, publish: completed);
         if (mounted && current()) {
           if (completed) {
             final size = await File(rec.filePath).length();
@@ -1095,7 +1098,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
     bool failed = false;
     try {
       bytes = await LocalStreamRelay.instance.stopRecording(realUrl);
-      await RecordingRepository.instance.finishRecording(rec);
+      failed = !await RecordingRepository.instance.finishRecording(rec, expectedBytes: bytes);
     } catch (_) {
       failed = true;
     }

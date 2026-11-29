@@ -2135,6 +2135,7 @@
   "tvNoRecordingsBody": "Le tue registrazioni compariranno qui. Durante la riproduzione di un canale, premi il tasto REC per registrare.",
   "tvMyRecordings": "Le mie registrazioni",
   "tvDeleteQuestion": "Eliminare?",
+  "tvDeleteRecordingAppCopy": "Rimuovere «{name}» dalle registrazioni dell’app? Il video resterà in Movies/ZUNO.",
   "tvDeleteRecordingConfirm": "Eliminare definitivamente « {name} »?",
   "@tvDeleteRecordingConfirm": {
     "placeholders": {
@@ -2630,6 +2631,10 @@
   "tvPlayerDisclaimer": "Questa app è un LETTORE multimediale. Non vende, fornisce né ospita canali, flussi o link M3U. I contenuti provengono dall’utente, responsabile della loro legalità.",
   "tvActivationDisclaimer": "Lettore multimediale — non vende né fornisce canali o link M3U. I contenuti sono forniti dall’utente. Condizioni: app.7themotion.com/terms",
   "tvSourcePasteHelp": "Incolla il link o le credenziali. Qualsiasi fornitore M3U o Xtream.",
+  "zunoCopyLink": "Copia il link e torna su ZUNO.",
+  "zunoOtherMethod": "Altro metodo",
+  "zunoSourceUnreachable": "Il server non risponde.",
+  "zunoListTooLarge": "La lista è troppo grande.",
   "tvPasteClipboard": "Incolla",
   "tvPickLocalFile": "File",
   "tvLocalFileUnavailable": "Questo box non apre i file. Incolla un link http.",

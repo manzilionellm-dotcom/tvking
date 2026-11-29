@@ -705,6 +705,7 @@
   "tvNoRecordingsBody": "Tus grabaciones aparecerán aquí. Mientras ves un canal, pulsa REC para grabar.",
   "tvMyRecordings": "Mis grabaciones",
   "tvDeleteQuestion": "¿Eliminar?",
+  "tvDeleteRecordingAppCopy": "¿Quitar «{name}» de las grabaciones de la aplicación? El vídeo seguirá en Movies/ZUNO.",
   "tvDeleteRecordingConfirm": "¿Eliminar definitivamente «{name}»?",
   "@tvDeleteRecordingConfirm": {
     "placeholders": {
@@ -1200,6 +1201,10 @@
   "tvPlayerDisclaimer": "Esta app es un REPRODUCTOR multimedia. No vende, proporciona ni aloja canales, emisiones o enlaces M3U. El contenido lo aporta el usuario, responsable de su legalidad.",
   "tvActivationDisclaimer": "Reproductor multimedia — no vende ni proporciona canales o enlaces M3U. El usuario aporta el contenido. Condiciones: app.7themotion.com/terms",
   "tvSourcePasteHelp": "Pega tu enlace o tus credenciales. Cualquier proveedor M3U o Xtream.",
+  "zunoCopyLink": "Copia tu enlace y vuelve a ZUNO.",
+  "zunoOtherMethod": "Otro método",
+  "zunoSourceUnreachable": "El servidor no responde.",
+  "zunoListTooLarge": "Esta lista es demasiado grande.",
   "tvPasteClipboard": "Pegar",
   "tvPickLocalFile": "Archivo",
   "tvLocalFileUnavailable": "Este dispositivo no abre archivos. Pega un enlace http.",

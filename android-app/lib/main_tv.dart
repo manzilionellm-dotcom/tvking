@@ -48,6 +48,7 @@ import 'features/recordings/data/recording_repository.dart';
 import 'features/profiles/data/profile_repository.dart';
 import 'features/security/data/parental_controls.dart';
 import 'features/subscription/data/now_playing.dart';
+import 'features/player/data/playback_network_settings.dart';
 import 'features/subscription/data/remote_activation_watch.dart';
 import 'features/subscription/data/subscription_state.dart';
 import 'features/theme/data/remote_theme_repository.dart';
@@ -229,6 +230,13 @@ Future<void> bootstrapZunoTv({Widget Function(Widget app)? wrap}) async {
   await Future.wait<void>(<Future<void>>[
     StartupTrace.step('audioPreferences', AudioDiagPrefs.load),
     StartupTrace.step('imagePreferences', ImagePrefs.load),
+    // Lecture locale seulement : aucune connexion réseau ni service VPN.
+    // Android attend ce choix avant le premier flux, y compris l'aperçu.
+    if (Platform.isAndroid)
+      StartupTrace.step(
+        'playbackNetworkPreferences',
+        PlaybackNetworkSettings.instance.load,
+      ),
     StartupTrace.step('repairFlags', RepairFlags.load),
     // Langue : bloquant, mais en parallèle du reste. Le 1er rendu
     // est déjà dans la bonne langue (pas de flash en français).
@@ -241,6 +249,10 @@ Future<void> bootstrapZunoTv({Widget Function(Widget app)? wrap}) async {
       ]),
     playlistsReady,
   ]);
+  if (Platform.isAndroid) {
+    NativeVideoController.playbackProxyForUrl =
+        PlaybackNetworkSettings.instance.proxyForUrl;
+  }
   StartupTrace.mark('playlists.end');
   // Palette confort : préférence locale (soir par défaut). Lecture
   // disque seulement, avant le premier cadre, pour éviter un flash.

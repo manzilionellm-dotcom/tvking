@@ -43,6 +43,7 @@ import '../../../core/app/repair_flags.dart';
 import '../../../core/blackbox/black_box.dart';
 import '../../channels/domain/channel.dart';
 import 'import_progress.dart';
+import 'clipboard_import_failure.dart';
 import '../../player/data/player_settings.dart';
 import '../../vod/domain/vod_movie.dart';
 import 'json_array_stream.dart';
@@ -100,6 +101,11 @@ class XtreamClient {
   /// d'épisodes (jamais d'URL en dur : tout vient du compte du client).
   String get streamBase => _baseUrl;
 
+  // Un slash ou un dièse dans le mot de passe est une donnée du segment,
+  // jamais un séparateur de chemin ou le début d'un fragment média.
+  String get _credentialPath =>
+      '${Uri.encodeComponent(username)}/${Uri.encodeComponent(password)}';
+
   /// Appel brut `player_api.php?action=…` renvoyant les OCTETS de la réponse
   /// (décodés ensuite en isolate par l'appelant). Même rotation de
   /// signatures et même plafond mémoire que l'import des chaînes.
@@ -134,7 +140,7 @@ class XtreamClient {
     if (status.isNotEmpty &&
         status.toLowerCase() != 'active' &&
         status != '1') {
-      throw XtreamException(
+      throw XtreamAuthException(
         'Compte non-actif côté serveur (status=$status).',
       );
     }
@@ -169,7 +175,7 @@ class XtreamClient {
     void Function(List<Channel>)? onFirstChannels,
   }) async {
     final String host = Uri.tryParse(_baseUrl)?.host ?? _baseUrl;
-    final String prefix = '$_baseUrl/$username/$password/';
+    final String prefix = '$_baseUrl/$_credentialPath/';
     epgChannelIds.clear();
 
     // TOUT EN ISOLATE (performance, 25/09/2026) : décodage JSON directement
@@ -482,7 +488,7 @@ class XtreamClient {
 
   /// URL d'un film VOD au format standard Xtream.
   String _buildVodStreamUrl(String streamId, String ext) {
-    return '$_baseUrl/movie/$username/$password/$streamId.$ext';
+    return '$_baseUrl/movie/$_credentialPath/$streamId.$ext';
   }
 
   /// Ferme proprement le client HTTP. À appeler en fin de cycle.
@@ -588,6 +594,8 @@ class XtreamClient {
         lastError = XtreamException(
           'Erreur HTTP ${resp.statusCode} sur ${uri.host}',
         );
+      } on ClipboardImportFailure {
+        rethrow;
       } on PlaylistImportTooLarge {
         // Taille indépendante de la signature → on remonte l'erreur claire.
         rethrow;

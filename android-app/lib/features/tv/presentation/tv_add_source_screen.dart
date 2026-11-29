@@ -3,10 +3,13 @@
 // =========================================================
 //  Le même formulaire est disponible directement sur l'accueil sans liste.
 //  Ici seulement, un ajout réussi ferme la route et revient à l'appelant.
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 
 import '../../playlists/domain/open_source_input.dart';
 import 'tv_source_entry_form.dart';
+import 'tv_clipboard_auto_import.dart';
 
 class TvAddSourceScreen extends StatefulWidget {
   const TvAddSourceScreen({super.key, this.initialMode = OpenEntryMode.xtream});
@@ -19,8 +22,15 @@ class TvAddSourceScreen extends StatefulWidget {
 }
 
 class _TvAddSourceScreenState extends State<TvAddSourceScreen> {
+  void _finish() {
+    if (ModalRoute.of(context)?.isCurrent == true && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+  }
+
   @override
-  Widget build(BuildContext context) => Padding(
+  Widget build(BuildContext context) {
+    final form = Padding(
         // Le shell TV ne redimensionne pas son contenu quand le clavier mobile
         // s'ouvre. L'inset garde la validation accessible dans cette route aussi.
         padding:
@@ -33,17 +43,14 @@ class _TvAddSourceScreenState extends State<TvAddSourceScreen> {
               child: TvSourceEntryForm(
                 initialMode: widget.initialMode,
                 autofocus: true,
-                onAdded: () {
-                  // Un dialogue peut s'être ouvert pendant l'import. Ne pas le
-                  // fermer à la place de la route qui a lancé cet ajout.
-                  if (ModalRoute.of(context)?.isCurrent == true &&
-                      Navigator.of(context).canPop()) {
-                    Navigator.of(context).pop();
-                  }
-                },
+                onAdded: _finish,
               ),
             ),
           ),
         ),
       );
+    return Platform.isAndroid
+        ? TvClipboardAutoImport(manualEntry: true, onAdded: _finish, child: form)
+        : form;
+  }
 }

@@ -3,7 +3,7 @@
 // =========================================================
 //  Wrapper Dart au-dessus du MethodChannel
 //  `com.manzilionellm.tvking/gallery` (impl Kotlin dans
-//  android_overlay/google_cast/GalleryExporter.kt).
+//  gallery/GalleryExporter.kt pour ZUNO).
 //
 //  Le `RecordingRepository` actuel sauvegarde les .ts dans
 //  `/storage/emulated/0/Android/data/<package>/files/Recordings`
@@ -15,11 +15,7 @@
 //  accessible à toutes les apps (Galerie, YouTube, WhatsApp upload, etc.)
 //  et survit à la désinstallation.
 //
-//  Stratégie : côté natif (GalleryExporter.kt), on REMUXE le MPEG-TS
-//  dans un VRAI conteneur MP4 (MediaExtractor + MediaMuxer, copie des
-//  pistes sans ré-encodage) → fichier accepté par la galerie de la
-//  plupart des téléphones. Repli sur copie brute si un codec n'est pas
-//  muxable. Pas de ffmpeg embarqué, pas de perte de qualité.
+//  Sous ZUNO, le MP4 H.264/AAC validé paraît dans Movies/ZUNO.
 // =========================================================
 
 import 'package:flutter/foundation.dart';
@@ -37,11 +33,15 @@ class GalleryExporter {
   static Future<GalleryExportResult> exportVideo({
     required String srcPath,
     required String displayName,
+    String? recordingKey,
   }) async {
     try {
       final bool? result = await _channel.invokeMethod<bool>(
-        'exportVideo',
+        // Le canal historique mobile conserve sa commande d’export manuel.
+        // La commande LAB reconnaît la même capture après un redémarrage.
+        recordingKey == null ? 'exportVideo' : 'publishRecording',
         <String, dynamic>{
+          if (recordingKey != null) 'recordingKey': recordingKey,
           'srcPath': srcPath,
           'displayName': displayName,
         },

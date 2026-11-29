@@ -67,6 +67,8 @@ import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 import com.manzilionellm.native_video_player.ai.AiPictureEngine
+import com.manzilionellm.native_video_player.network.PlaybackProxyMedia
+import com.manzilionellm.native_video_player.network.PlaybackProxyRoute
 import com.manzilionellm.native_video_player.logic.AppForeground
 import com.manzilionellm.native_video_player.logic.AudioDiagnosis
 import com.manzilionellm.native_video_player.logic.BackgroundGate
@@ -268,6 +270,10 @@ class NativeVideoView(
     @Volatile private var aiTargetHeight = 0
 
     private var currentUrl: String? = null
+    // Route immuable de l'ouverture courante, conservée lors d'une reprise.
+    // Aucun client supplémentaire n'est créé tant que l'option est coupée.
+    private var currentHttpProxy: PlaybackProxyRoute = PlaybackProxyRoute.Direct
+    private val proxyMedia = PlaybackProxyMedia(context.applicationContext)
 
     // Mode film/épisode : la reconnexion reprend à [lastKnownPos].
     private var vodMode = false
@@ -1424,6 +1430,12 @@ class NativeVideoView(
                     result.error("no_url", "setUrl appelé sans url", null)
                     return
                 }
+                // Le choix voyage AVEC l'URL (y compris avant attachement,
+                // Home et Cast). Un argument malformé ne permet jamais une
+                // connexion directe à la place du relais demandé.
+                currentHttpProxy = PlaybackProxyRoute.forMedia(
+                    PlaybackProxyRoute.fromWire(call.argument<Any?>("httpProxy")), url,
+                )
                 if (url != currentUrl) {
                     // Tant que le nouveau format n'est pas identifié, aucun
                     // réseau neuronal ne touche les pixels de cette source.
@@ -1533,7 +1545,7 @@ class NativeVideoView(
                 openCurrent(if (vodMode && startMs > 0L) startMs else null)
                 // 8 s pour que FFmpeg prouve qu'il sait lire CE flux. Sinon on
                 // revient à la box (voir [armFfmpegReadyWatchdog]).
-                armFfmpegReadyWatchdog()
+                if (currentHttpProxy !== PlaybackProxyRoute.Invalid) armFfmpegReadyWatchdog()
                 result.success(null)
             }
             "silence" -> {
@@ -2199,7 +2211,9 @@ class NativeVideoView(
             if (!reconnect.retryPending) {
                 emit("reconnecting", false)
                 emit("holdFrame", false)
-                emit("error", error.message)
+                emit("error", if (currentHttpProxy is PlaybackProxyRoute.HttpProxy) {
+                    "Lecture indisponible via le relais configuré."
+                } else error.message)
             }
             return
         }
@@ -2367,10 +2381,36 @@ class NativeVideoView(
         if (!lang.isNullOrBlank()) params.setPreferredAudioLanguage(lang)
         player.trackSelectionParameters = params.build()
         val item = MediaItem.Builder().setUri(url).setTag(token).build()
-        if (startPositionMs != null && startPositionMs > 0L) {
-            player.setMediaItem(item, startPositionMs)
-        } else {
-            player.setMediaItem(item)
+        when (val route = currentHttpProxy) {
+            PlaybackProxyRoute.Invalid -> {
+                proxyMedia.clear()
+                cancelRetry()
+                emit("reconnecting", false)
+                emit("buffering", false)
+                emit("holdFrame", false)
+                emit("error", "Configuration du relais de lecture invalide.")
+                return
+            }
+            PlaybackProxyRoute.Direct -> {
+                proxyMedia.clear()
+                // Option coupée et fichiers locaux : appels historiques,
+                // même fabrique, même tag de session, mêmes pistes et délais.
+                if (startPositionMs != null && startPositionMs > 0L) {
+                    player.setMediaItem(item, startPositionMs)
+                } else {
+                    player.setMediaItem(item)
+                }
+            }
+            is PlaybackProxyRoute.HttpProxy -> {
+                // Le MediaSource capture CE client ; tous les segments HLS,
+                // CDN et redirections de ce média conservent le même relais.
+                val source = proxyMedia.source(route, item)
+                if (startPositionMs != null && startPositionMs > 0L) {
+                    player.setMediaSource(source, startPositionMs)
+                } else {
+                    player.setMediaSource(source)
+                }
+            }
         }
         // Volume 0 AVANT prepare. Le remettre juste après laissait
         // l'ancien tampon HDMI (AC-3) parler avec le nouveau flux.
@@ -3167,6 +3207,7 @@ class NativeVideoView(
             },
         )
         PlayerCensus.playerReleased()
+        proxyMedia.clear()
         if (playerReleaseConfirmed && (audioDecodersHere > 0 || audioTracksHere > 0)) {
             forceCloseOurAudio("Libération native terminée : compteurs audio soldés après release.")
         }

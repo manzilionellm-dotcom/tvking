@@ -1,5 +1,6 @@
 package com.example.tv_king
 
+import com.example.tv_king.gallery.GalleryExporter
 import android.app.PictureInPictureParams
 import android.app.UiModeManager
 import android.content.Context
@@ -28,6 +29,7 @@ import kotlin.math.roundToInt
  * de garder sa session distante, sans intervenir dans la vidéo locale.
  */
 class MainActivity : FlutterFragmentActivity() {
+    private var gallery: GalleryExporter? = null
     private var pipChannel: MethodChannel? = null
     private var playbackActive = false
     private var activityVisible = false
@@ -48,6 +50,12 @@ class MainActivity : FlutterFragmentActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         Log.i("ZunoStartup", "native.plugins.begin")
         super.configureFlutterEngine(flutterEngine)
+        // Seules les éditions préparées de ZUNO déclarent cette métadonnée.
+        // La même activité peut être compilée par les autres produits.
+        val product = packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
+        if (product.metaData?.containsKey("com.sevenmotion.zuno.EDITION") == true) {
+            gallery = GalleryExporter(flutterEngine.dartExecutor.binaryMessenger, applicationContext, this)
+        }
         flutterEngine.renderer.addIsDisplayingFlutterUiListener(startupUiListener)
         Log.i("ZunoStartup", "native.plugins.end")
         FieldKeyNav.channel = MethodChannel(
@@ -102,12 +110,21 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        gallery?.onRequestPermissionsResult(requestCode, grantResults)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (FieldKeyNav.onKey(event)) return true
         return super.dispatchKeyEvent(event)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        gallery?.detach()
+        gallery = null
         flutterEngine.renderer.removeIsDisplayingFlutterUiListener(startupUiListener)
         flutterUiDisplayed = false
         // Ne jamais retirer le canal historique du service Cast.

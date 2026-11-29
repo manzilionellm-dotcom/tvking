@@ -44,13 +44,14 @@ enum OpenSourceKind {
 
 /// Résultat prêt à passer au dépôt de listes. Jamais affiché tel quel.
 class OpenSourceDraft {
-  const OpenSourceDraft.m3u(this.m3uUrl)
+  const OpenSourceDraft.m3u(this.m3uUrl, {this.originalClipboardUrl})
       : kind = OpenSourceKind.m3u,
         serverUrl = null,
         username = null,
         password = null;
 
   const OpenSourceDraft.xtream({
+    this.originalClipboardUrl,
     required this.serverUrl,
     required this.username,
     required this.password,
@@ -58,6 +59,10 @@ class OpenSourceDraft {
         m3uUrl = null;
 
   final OpenSourceKind kind;
+
+  /// Lien d'origine pour restaurer HTTPS si le serveur refuse HTTP.
+  /// Conservé seulement en mémoire durant la connexion.
+  final String? originalClipboardUrl;
 
   /// Adresse complète de la liste, identifiants compris s'il y en a.
   final String? m3uUrl;
@@ -156,6 +161,78 @@ abstract final class OpenSourceInput {
   /// Une autre adresse http(s) reste une liste M3U, quel que soit l'hôte.
   static OpenSourceParse playlistLink(String raw) {
     return _link(raw, playerOnly: false);
+  }
+
+  /// Reconnaît seulement un lien de playlist dans le presse-papiers.
+  /// La conversion demandée porte sur le schéma extérieur. Réencoder toute
+  /// l'URI modifierait les paramètres signés de certains fournisseurs.
+  static OpenSourceDraft? clipboardPlaylist(String? raw) {
+    final String text = (raw ?? '').trim();
+    if (text.isEmpty || text.length > 16384 ||
+        RegExp(r'[\s\x00-\x1f\x7f\\]').hasMatch(text)) return null;
+    final int schemeEnd = text.indexOf('://');
+    if (schemeEnd < 0) return null;
+    final String scheme = text.substring(0, schemeEnd).toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return null;
+    final String address = 'http${text.substring(schemeEnd)}';
+    try {
+      final Uri uri = Uri.parse(address);
+      if (uri.host.isEmpty || uri.port < 1 || uri.port > 65535) return null;
+      final String last = uri.pathSegments.lastOrNull?.toLowerCase() ?? '';
+      final String? type = uri.queryParameters['type']?.toLowerCase();
+      // Avec un type M3U explicite, get.php est déjà le document demandé.
+      // Conserver l'adresse complète, même lorsque l'accès à player_api.php
+      // est fermé ou qu'un jeton remplace le couple nom/mot de passe.
+      if (last.endsWith('.m3u') || last.endsWith('.m3u8') ||
+          (last == 'get.php' && (_detectXtream(uri) != null ||
+            (uri.queryParameters['token']?.isNotEmpty ?? false))) ||
+          (last != 'player_api.php' && (type == 'm3u' || type == 'm3u_plus'))) {
+        return OpenSourceDraft.m3u(address, originalClipboardUrl: text);
+      }
+      if (last == 'player_api.php') {
+        return clipboardAccount(uri, original: text);
+      }
+    } on FormatException {
+      // Un port ou un échappement invalide n'est pas une proposition.
+    } on ArgumentError {
+      // Le décodage d'un identifiant peut échouer sur un % incomplet.
+    }
+    return null;
+  }
+
+  /// N'ajoute un type manquant qu'à une requête d'identifiants ordinaire :
+  /// les autres clés peuvent être signées, et les doublons sont ambigus.
+  static String? typedClipboardUrl(String original) {
+    final uri = Uri.parse(original);
+    final params = uri.queryParametersAll;
+    if (!(uri.pathSegments.lastOrNull?.toLowerCase() == 'get.php' && clipboardAccount(uri) != null) ||
+        !params.keys.toSet().containsAll({'username', 'password'}) ||
+        params.entries.any((e) =>
+            !const {'username', 'password', 'output'}.contains(e.key) || e.value.length != 1)) {
+      return null;
+    }
+    final fragment = original.indexOf('#');
+    final end = fragment < 0 ? original.length : fragment;
+    return '${original.substring(0, end)}&type=m3u_plus${original.substring(end)}';
+  }
+
+  /// Garde le préfixe du fournisseur (p. ex. /panel), le port et les deux
+  /// valeurs décodées une seule fois. Le client Xtream les encode pour son API.
+  static OpenSourceDraft? clipboardAccount(Uri uri, {String? original}) {
+    final query = uri.queryParameters;
+    var user = query['username'];
+    var pass = query['password'];
+    if (user == null || user.isEmpty || pass == null || pass.isEmpty) {
+      final colon = uri.userInfo.indexOf(':');
+      if (colon <= 0 || colon == uri.userInfo.length - 1) return null;
+      user = Uri.decodeComponent(uri.userInfo.substring(0, colon));
+      pass = Uri.decodeComponent(uri.userInfo.substring(colon + 1));
+    }
+    final directory = uri.path.substring(0, uri.path.lastIndexOf('/'));
+    return OpenSourceDraft.xtream(
+      serverUrl: '${uri.origin}$directory', username: user, password: pass,
+      originalClipboardUrl: original,
+    );
   }
 
   /// Adresse de lecteur. Un get.php sans identifiants est refusé avec

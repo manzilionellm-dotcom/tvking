@@ -98,6 +98,11 @@ class PlaylistDatabase {
     ),
     (
       table: 'playlists',
+      column: 'clipboard_import_session',
+      ddl: 'ALTER TABLE playlists ADD COLUMN clipboard_import_session INTEGER',
+    ),
+    (
+      table: 'playlists',
       column: 'last_synced_at',
       ddl: 'ALTER TABLE playlists ADD COLUMN last_synced_at INTEGER',
     ),
@@ -226,6 +231,7 @@ class PlaylistDatabase {
         epg_url TEXT,
         created_at INTEGER NOT NULL,
         last_synced_at INTEGER,
+        clipboard_import_session INTEGER,
         channel_count INTEGER NOT NULL DEFAULT 0,
         is_active INTEGER NOT NULL DEFAULT 0,
         hidden INTEGER NOT NULL DEFAULT 0
