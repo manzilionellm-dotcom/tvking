@@ -103,7 +103,16 @@ if [[ "$suite" == startup-* ]]; then
   adb push "$RUNNER_TEMP/seven-lab-compat" /data/local/tmp/seven-lab-compat
   adb shell chmod 0755 /data/local/tmp/seven-lab-compat
   mode=${suite#startup-}
-  if [[ "$mode" == adverse ]]; then
+  if [[ "$mode" == upgrade ]]; then
+    order=(before after)
+    [[ "${SEVEN_UPGRADE_EDITION:-ab}" == ba ]] && order=(after before)
+    rc=0
+    for target in "${order[@]}"; do
+      mkdir -p "$out/$target"
+      SEVEN_UPGRADE_EDITION="$target" python3 "$lab/startup-stable.py" upgrade "$base" "$candidate" "$out/$target" || rc=1
+    done
+    exit "$rc"
+  elif [[ "$mode" == adverse ]]; then
     python3 "$lab/adverse-start.py" "$base" "$candidate" "$out"
   else
     python3 "$lab/startup-stable.py" "$mode" "$base" "$candidate" "$out"
