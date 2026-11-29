@@ -31,7 +31,7 @@ def prepare(root):
                         "-vf","setpts=8*PTS,fps=2","-t","124","-c:v","libx264","-threads","2",
                         "-preset","ultrafast","-pix_fmt","yuv420p","-g","4","-keyint_min","4","-sc_threshold","0",
                         "-c:a","aac","-c:s","mov_text","-metadata:s:a:0","language=eng",
-                        "-metadata:s:a:1","language=fra","-metadata:s:s:0","language=eng",
+                        "-metadata:s:a:1","language=fra","-metadata:s:s:0","language=spa",
                         "-movflags","+faststart",str(movie)],check=True)
         subprocess.run(["ffmpeg","-nostdin","-v","error","-y","-i",str(movie),"-map","0:v:0","-map","0:a:0",
                         "-c","copy","-f","mpegts",str(root/f"feature-{letter}.ts")],check=True)
