@@ -1,0 +1,56 @@
+name: 7 MOTION LAB · réponse au toucher après migration selon le rendu Android
+on:
+  push:
+    branches: [qa/7motion-mobile-render-check-20261129]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  demarrage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        gpu: [swiftshader, swangle]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: 7motion-mobile-lab-apks
+          run-id: '46201410182'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/pair
+      - name: Installer le fichier redistribué et confirmer le toucher sur le favori existant
+        env:
+          LAB_PACKAGE: com.manzilionellm.tvking.lab
+          SEVEN_UPGRADE_EDITION: after
+          SEVEN_EMULATOR_GPU: ${{ matrix.gpu }}
+          SEVEN_ROUNDS: '5'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pair="$RUNNER_TEMP/pair"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/7motion-mobile-lab-46201410182-1/7MOTION-LAB.apk"
+          apk="$RUNNER_TEMP/exact.apk"
+          curl --fail --location --silent --show-error --retry 3 "$url" -o "$apk"
+          echo "d0048789f0194b25537feab1099ec0e3cc8bd56672fd7b20ac5c583d867d63ce  $apk" | sha256sum --check
+          echo "a3aa159676a467b477be35192d83fe88ebd38e26c7477a99059c475aedccac30  $pair/baseline.apk" | sha256sum --check
+          cmp "$apk" "$pair/candidate.apk"
+          lab=android-app/ci/mobile/verification/lab
+          cp -n android-app/ci/mobile/lab/*.* "$lab/"
+          bash "$lab/device.sh" "$pair/baseline.apk" "$apk" startup-upgrade
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-retest-0411-${{ matrix.gpu }}
+          path: results/
+          if-no-files-found: warn
+          retention-days: 21

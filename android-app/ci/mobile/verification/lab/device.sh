@@ -36,7 +36,7 @@ if [[ "$suite" != startup-fast && "$suite" != inspection ]]; then
   export PULSE_SINK=seven_lab QEMU_AUDIO_DRV=pa
   audio=()
 fi
-"$ANDROID_HOME/emulator/emulator" -avd sevenlab -no-window "${audio[@]}" -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader -memory "${SEVEN_RAM_MIB:-3072}" -cores 4 -partition-size 3072 >"$RUNNER_TEMP/emulator7.log" 2>&1 &
+"$ANDROID_HOME/emulator/emulator" -avd sevenlab -no-window "${audio[@]}" -no-boot-anim -no-snapshot -no-metrics -gpu "${SEVEN_EMULATOR_GPU:-swiftshader}" -memory "${SEVEN_RAM_MIB:-3072}" -cores 4 -partition-size 3072 >"$RUNNER_TEMP/emulator7.log" 2>&1 &
 trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
 timeout 150 adb wait-for-device
 for ((i=0; i<100; i++)); do [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] && break; sleep 3; done
@@ -66,6 +66,8 @@ fi
   adb shell getprop ro.build.fingerprint
   echo "boot_id=$(adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')"
   echo "runner_job=$GITHUB_JOB; run=$GITHUB_RUN_ID; attempt=$GITHUB_RUN_ATTEMPT"
+  echo "requested_gpu=${SEVEN_EMULATOR_GPU:-swiftshader}"
+  adb shell dumpsys SurfaceFlinger | sed -n '/GLES:/p'
   echo "RAM_requested_MiB=${SEVEN_RAM_MIB:-3072}"
   adb shell getprop ro.product.cpu.abilist
   adb shell wm size
@@ -108,7 +110,7 @@ if [[ "$suite" == startup-* ]]; then
     monitor=$!
     mkdir -p "$out/after"
     rc=0
-    SEVEN_UPGRADE_EDITION=after python3 "$lab/startup-stable.py" upgrade "$base" "$candidate" "$out/after" || rc=1
+    SEVEN_UPGRADE_EDITION=after python3 "$lab/startup-stable.py" upgrade "$base" "$candidate" "$out/after" --rounds "${SEVEN_ROUNDS:-30}" || rc=1
     sleep 10
     kill "$monitor" || true
     exit "$rc"
