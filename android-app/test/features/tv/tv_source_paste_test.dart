@@ -148,7 +148,7 @@ void main() {
       tester,
       submit: (draft, _) async => calls.add(draft),
       readClipboard: () async =>
-          'https://panel.invalid:8080/get.php?username=demo&password=jeton',
+          'https://panel.invalid:8080/player_api.php?username=demo&password=jeton',
     );
     expect(focusedKey(), 'tv-source-server');
 
@@ -211,7 +211,7 @@ void main() {
     await showForm(
       tester,
       readClipboard: () async =>
-          'http://panel.invalid:8080/get.php?username=demo&password=jeton',
+          'http://panel.invalid:8080/player_api.php?username=demo&password=jeton',
       submit: (OpenSourceDraft draft, String name) async =>
           throw StateError('refus du fournisseur'),
     );
@@ -278,7 +278,7 @@ void main() {
               Expanded(
                 child: TvSourceEntryForm(
                   readClipboardForTesting: () async =>
-                      'http://panel.invalid:8080/get.php?username=demo&password=jeton',
+                      'http://panel.invalid:8080/player_api.php?username=demo&password=jeton',
                   submitForTesting: (OpenSourceDraft draft, String name) =>
                       refused.future,
                 ),

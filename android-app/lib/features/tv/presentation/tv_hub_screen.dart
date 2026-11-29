@@ -72,8 +72,6 @@ import '../../playlists/data/playlist_repository.dart';
 import '../../playlists/domain/playlist.dart';
 import 'tv_source_setup.dart';
 import 'tv_add_source_screen.dart';
-import 'tv_clipboard_playlist_offer.dart';
-import '../../playlists/domain/open_source_input.dart';
 import '../../profiles/data/profile_repository.dart';
 import '../../profiles/domain/profile_policies.dart';
 import '../../security/data/parental_controls.dart';
@@ -600,16 +598,6 @@ class _TvHubScreenState extends State<TvHubScreen> {
     if (route != null && !route.isCurrent) return;
     _autoOpened = true;
     _openTile(_Tile.live);
-  }
-
-  Future<void> _importCopiedPlaylist(OpenSourceDraft draft) async {
-    final bool first = PlaylistRepository.instance.currentPlaylists.isEmpty;
-    await Navigator.of(context).push<void>(MaterialPageRoute<void>(
-      builder: (_) => TvShell(child: TvAddSourceScreen(acceptedClipboard: draft)),
-    ));
-    if (mounted && first && PlaylistRepository.instance.currentChannels.isNotEmpty) {
-      _openFreshSource();
-    }
   }
 
   void _onProfileCatalog() {
@@ -1426,7 +1414,7 @@ class _TvHubScreenState extends State<TvHubScreen> {
         _showCards.isNotEmpty ||
         header != null;
 
-    final Widget home = AnnouncementRefresh(
+    return AnnouncementRefresh(
       enabled: _panelReady && _noticeOn,
       child: PopScope(
         canPop: false,
@@ -1447,6 +1435,9 @@ class _TvHubScreenState extends State<TvHubScreen> {
                 ? Padding(
                     padding: const EdgeInsets.all(TvDimens.gutter),
                     child: TvSourceSetup(
+                      openManual: Platform.isAndroid ? () => Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(builder: (_) => const TvShell(child: TvAddSourceScreen())),
+                      ) : null,
                       details: _sourceSetupDetails(context),
                       onAdded: () => unawaited(_lookForLocalSource()),
                     ),
@@ -1681,11 +1672,6 @@ class _TvHubScreenState extends State<TvHubScreen> {
         ),
       ),
     );
-    if (!Platform.isAndroid) return home;
-    return Column(children: <Widget>[
-      TvClipboardPlaylistOffer(onPaste: _importCopiedPlaylist),
-      Expanded(child: home),
-    ]);
   }
 }
 

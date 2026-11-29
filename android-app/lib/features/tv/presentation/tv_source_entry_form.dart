@@ -33,7 +33,6 @@ import '../core/own_list.dart';
 class TvSourceEntryForm extends StatefulWidget {
   const TvSourceEntryForm({
     this.initialMode = OpenEntryMode.xtream,
-    this.acceptedClipboard,
     this.onAdded,
     this.autofocus = false,
     this.externalBusy = false,
@@ -45,7 +44,6 @@ class TvSourceEntryForm extends StatefulWidget {
   });
 
   final OpenEntryMode initialMode;
-  final OpenSourceDraft? acceptedClipboard;
   final VoidCallback? onAdded;
   final bool autofocus;
 
@@ -100,16 +98,7 @@ class _TvSourceEntryFormState extends State<TvSourceEntryForm> {
     _mode = widget.initialMode == OpenEntryMode.xtream
         ? OpenEntryMode.xtream
         : OpenEntryMode.m3u;
-    final OpenSourceDraft? accepted = widget.acceptedClipboard;
-    if (accepted != null) {
-      _fillDraft(accepted);
-      // Le geste « Coller » à l'accueil a déjà autorisé cette connexion.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-          unawaited(_submit(accepted: accepted));
-        }
-      });
-    }
+
   }
 
   @override
@@ -212,6 +201,10 @@ class _TvSourceEntryFormState extends State<TvSourceEntryForm> {
         if (mounted) setState(() => _importStarted = true);
         if (submit != null) {
           await submit(draft, name);
+        } else if (draft.originalClipboardUrl != null) {
+          await ownedByActiveProfile(
+            PlaylistRepository.instance.importClipboardPlaylist(draft, name),
+          );
         } else if (draft.kind == OpenSourceKind.xtream) {
           final early = PlaylistRepository.progressiveXtream;
           final pending = PlaylistRepository.instance.addXtreamPlaylist(
