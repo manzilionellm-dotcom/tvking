@@ -1,7 +1,7 @@
-name: 7 MOTION LAB · film en DLNA et reprise locale 0.4.16
+name: 7 MOTION LAB · film en DLNA et Stop de premier plan 0.4.16
 'on':
   push:
-    branches: ['qa/7motion-0416-film-stop-captures-20261129']
+    branches: ['qa/7motion-0416-film-stop-controle-reel-20261129']
 permissions:
   actions: read
   contents: read
@@ -69,7 +69,8 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: 7motion-0416-film-stop-observation
+          name: 7motion-0416-film-stop-premier-plan
           path: results/
           if-no-files-found: error
           retention-days: 14
+
