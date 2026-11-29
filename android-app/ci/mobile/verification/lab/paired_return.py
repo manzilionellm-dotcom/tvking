@@ -82,6 +82,13 @@ def patch(lab):
         assert s.count(old)==1,old
         s=s.replace(old,new)
     once("    log.emit('phone-before-cast',mode=name,phone_frames=phone)","    if len(phone)!=2:raise RuntimeError('No initial A movement')\n    log.emit('fixed-entry',mode=name,row='LAB00004A',expected_remote='LAB00005B',fixture_size=8)\n    log.emit('phone-before-cast',mode=name,phone_frames=phone)")
+    once('    adb("install",str(work/"companion.apk"))', '''    companion=work/"companion.apk"
+    remote_apk="/data/local/tmp/seven-paired-vpn.apk"
+    adb("push",str(companion),remote_apk,timeout=150)
+    result=adb("shell","pm","install","-r",remote_apk,timeout=240)
+    if "Success" not in result or not adb("shell","pm","path",vpn,timeout=30).strip().startswith("package:"):
+        raise RuntimeError("VPN companion install not confirmed")
+''')
     a=s.index("    active_letter='A'");b=s.index('    limit=t+22',a)
     s=s[:a]+"""    nx=control(apk,'next',log.emit)
     t=time.monotonic();tap(nx)
