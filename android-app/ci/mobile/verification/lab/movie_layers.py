@@ -12,9 +12,10 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 from cinema_source import BASE, PORT, CinemaSource
-from extended_ui import Log, dismiss_calibration, find, observe, snapshot, source_form
+from extended_ui import Log, dismiss_calibration, find, home, observe, snapshot
 from installed_apk import installed_digest
 from labui import PACKAGE, adb, launch, locate, tap
+from normal_input import open_form, enter_actual, wait_result, find as find_field, hide_ime
 from media_fixture import witness
 
 apk, output = map(Path, sys.argv[1:]); output.mkdir(exist_ok=True, parents=True)
@@ -93,7 +94,17 @@ def captions():
 
 
 def inspect_movie(source):
-    source_form(r'^(?:Xtream Codes|Codes Xtream)$',[BASE,'lab','lab']);dismiss_calibration(10)
+    open_form('xtream')
+    observed=enter_actual('xtream',[BASE,'lab','lab'])
+    if hide_ime():adb('shell','input','keyevent','4');time.sleep(.45)
+    grab('filled-personal-form')
+    button=wait_result(lambda root:find_field(root,r'Load my channels|Charger mes cha'),14)
+    tap(button);deadline=time.monotonic()+20
+    while not source.events and time.monotonic()<deadline:time.sleep(.22)
+    log.emit('form',fields_confirmed=observed,supplier=[e['resource'] for e in source.events])
+    if not source.events:raise RuntimeError('normal form produced no request to the controlled Xtream source')
+    dismiss_calibration(14);home()
+    locate(r'^Movies$|^Films$',35)
     tap(find(r'^Movies$|^Films$'));tap(find(r'LABMOVIE'));watch=find(r'^Watch$|^Resume$|^Regarder$|^Reprendre$');tap(watch)
     try: motion=observe('A',20)
     except TimeoutError: motion=None
