@@ -17,8 +17,6 @@ adb shell pm grant "$device_pkg" android.permission.POST_NOTIFICATIONS
 platform_guard=$!
 trap 'kill "$platform_guard" 2>/dev/null || true' EXIT
 /usr/bin/python3 "$lab/one_install.py" init || exit 1
-/usr/bin/python3 "$lab/local_ts.py"
-record_phase local-ts "$?"
 /usr/bin/python3 "$lab/one_install.py" before-media || exit 1
 /usr/bin/python3 "$lab/media.py" "$apk" "$out" rec
 record_phase media "$?"

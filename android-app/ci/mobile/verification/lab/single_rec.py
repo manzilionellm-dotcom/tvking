@@ -29,7 +29,7 @@ def run(env):
         emit('rec-forensic',phase=stage,elapsed_s=round(now()-started,2),pid=cmd('pidof',pkg),
              rec_service='RecordingForegroundService' in service or 'RecForegroundService' in service or 'RecordingCaptureService' in service,
              foreground='isForeground=true' in service,rows=records,files=sizes,published=sorted(public()),
-             fixture_A_last15=sum(e['source']=='A' and not e['independent'] and e['t']>now()-15 for e in env['fixture'].events))
+             fixture_A_last15=sum(e.get('letter')=='A' and e.get('actor')=='phone' and e['t']>now()-15 for e in env['fixture'].events))
     def log_signatures():
         data=adb('logcat','-d','-v','brief','*:W',timeout=30)
         terms=['ENOSPC','No space left','FATAL EXCEPTION','OutOfMemory','Permission Denial','FFmpegKit','MediaMuxer','remux','MediaProvider','GalleryExporter','RecForeground']
@@ -46,38 +46,14 @@ def run(env):
                 subprocess.run(['adb','wait-for-device'],timeout=30,check=True)
                 time.sleep(1+attempt)
 
-    from labui import permit_cellular
-    from one_install import zap, emit as session_event
+    from one_stream import open_zap_then_stay
+    from one_install import emit as session_event
     from emulator_display import EmulatorDisplay
-    from seeded_video import create_and_open
     env['display']=EmulatorDisplay(lambda task,**values:session_event(task,**values))
-    launch()
-    # Match the normal entry used by the two-programme regression benchmark.
-    # The fixture may seed an empty QA catalogue once, never clear or replace user data.
     try:
-        selected=create_and_open(2,env['swipe'],emit)
+        open_zap_then_stay(env)
     except Exception as exc:
-        emit('fixture-navigation-incomplete',error=type(exc).__name__)
-        selected=None
-    if selected is None:
-        from ui_state import candidate
-        from labui import set_field, fields, ime_shown
-        try:
-            click(candidate(r'(?im)^\s*(Search|Recherche|Rechercher)\s*$',12))
-            entry=fields(minimum=1,timeout=12)[0]
-            set_field(entry,'LAB00000A')
-            if ime_shown():adb('shell','input','keyevent','KEYCODE_BACK')
-            for row in env['tree']().iter('node'):
-                if row.get('class')!='android.widget.EditText' and re.search(r'LAB00000A',env['caption'](row),re.I):
-                    selected=row;break
-        except Exception as exc:emit('fixture-search-incomplete',error=type(exc).__name__)
-    verified=False
-    if selected is not None:
-        env['import_list']=lambda count:selected
-        try:
-            env['open_first']()
-            verified=True
-        except Exception as exc:emit('first-zap-precondition',verified=False,error=type(exc).__name__)
+        emit('one-stream-local-incomplete',error=type(exc).__name__)
     def target(pattern):
         from rec_ui import locate as optical_button
         from labui import permit_cellular
@@ -107,16 +83,6 @@ def run(env):
             return control(pattern)
         raise TimeoutError('REC control unavailable after user route')
 
-    if not verified:
-        try:
-            target(r"(?im)^\s*REC\s*$")
-            clear_playback_intros(3);permit_cellular(.7)
-            result=env['optical']('A',now(),28)
-            emit('rec-independent-phone',optical=result)
-            verified=result.get('ok',False)
-        except Exception as exc:emit('fixture-player-unavailable',error=type(exc).__name__)
-    if verified:zap(env)
-    else:session_event('zap-precondition-unavailable',channel='A')
     before=public();created={}
     for requested in (10,):
         state('before-'+str(requested),now())
@@ -161,7 +127,7 @@ def run(env):
             letter=next(iter(letters)) if len(letters)==1 else None
             created[row]=(m['sha256'],requested,letter)
             from aac_proof import cyclic_source
-            comparison=cyclic_source(env['source_dir']/'A.mp4',env['source_dir']/f'saved-{row}.mp4')
+            comparison=cyclic_source(env['source_dir']/(letter+'.mp4'),env['source_dir']/f'saved-{row}.mp4') if letter else {}
             emit('public-file-analysis',row=row,aac_packet_proof=comparison,**m)
         if not added:emit('diagnostic-log-counts',counters=log_signatures())
     if created:

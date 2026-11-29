@@ -42,3 +42,8 @@ patch('device.sh','adb shell wm density 420','adb shell wm density 320')
 
 patch('vpn-device.py','    phone=local_play(first)',
       '    phone=local_play(first)\n    from precast_zap import verify\n    phone=verify(renderer,phone,local_play)')
+
+patch('media.py','        from recording_probe import fixture as fixture_factory','        from one_stream import Source as fixture_factory')
+patch('media.py','self-authored 1080p16 HLS, A=440 Hz, B=880 Hz','self-authored 1080p16 continuous MPEG-TS, A=440 Hz, B=880 Hz')
+
+patch('media.py','hls_segment_seconds=1','transport="continuous MPEG-TS"')
