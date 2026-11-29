@@ -1,0 +1,103 @@
+name: 7 MOTION LAB 0.4.16 · capter le téléphone après le véritable appui sur Lecture
+on:
+  push:
+    branches: [qa/7motion-0416-diagnostic-apres-lecture-46262292960]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  smoke:
+    name: Android 15 · APK 0.4.16 exact, démarrage, zap, REC et DLNA
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      SEVEN_API: '35'
+      SEVEN_SEED_VIDEO: '1'
+      SEVEN_ROUTE_PRESET: '1'
+      SEVEN_REC_SERIES: '1'
+      LAB_PACKAGE: com.manzilionellm.tvking.lab
+      SEVEN_CANDIDATE_SHA256: bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c
+      PYTHONUNBUFFERED: '1'
+    steps:
+    - name: Banc Android vérifiant les gestes et le retour Cast
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Récupérer et vérifier le candidat de cette exécution
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CERT: badddd3e989e58bde5ef51bc92a0852a6e43152ae1dcb7013ba395d4b367a4d6
+      run: |
+        set -euo pipefail
+        [[ "$SEVEN_CANDIDATE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+        mkdir -p results "$RUNNER_TEMP/pair"
+        gh run download 46262292960 --repo "$GITHUB_REPOSITORY" -n 7motion-mobile-0416-apk-signe -D "$RUNNER_TEMP/pair"
+        cd "$RUNNER_TEMP/pair"
+        sha256sum --check SHA256SUMS
+        echo "$SEVEN_CANDIDATE_SHA256  candidate.apk" | sha256sum --check
+        grep -Fx "recipe=6ca1f7b60f2f04a5402144f48edb7a4aedc29f24" candidate-source.txt
+        grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900022' versionName='0.4.16-lab'" candidate-badging.txt
+        echo "$CERT  candidate-cert.der" | sha256sum --check
+        cp candidate-source.txt certificate.sha256 SHA256SUMS candidate-badging.txt candidate-signature.txt "$GITHUB_WORKSPACE/results"
+        echo "$SEVEN_CANDIDATE_SHA256" > "$GITHUB_WORKSPACE/results/download.sha256"
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Mesurer les gestes sur la même installation vérifiée
+      shell: bash
+      run: |
+        set -euo pipefail
+        root=android-app/ci/mobile/verification
+        cp -n android-app/ci/mobile/lab/*.* "$root/lab/"
+        apk="$RUNNER_TEMP/pair/candidate.apk"
+        sdk="$ANDROID_HOME/build-tools/35.0.0"
+        "$sdk/apksigner" verify --verbose --print-certs-pem "$apk" > results/verified-signature.txt
+        openssl x509 -in results/verified-signature.txt -outform DER -out results/verified-signer.der
+        cmp results/verified-signer.der "$RUNNER_TEMP/pair/candidate-cert.der"
+        "$sdk/aapt2" dump badging "$apk" > results/verified-manifest.txt
+        grep -F "package: name='$LAB_PACKAGE' versionCode='1795900022' versionName='0.4.16-lab'" results/verified-manifest.txt
+        grep -Fx "application-label:'7 MOTION LAB'" results/verified-manifest.txt
+        (cd "$root/lab" && python3 -m unittest -v test_strict_cast)
+        gallery="$RUNNER_TEMP/fossify-gallery.apk"
+        curl -fsSL --retry 4 https://github.com/FossifyOrg/Gallery/releases/download/1.14.3/gallery-54-foss-x86_64-release.apk -o "$gallery"
+        echo "b8c79529cd88edd87972a5d10e4deace6499cf45a4f31a4444535bc0bd4b6507  $gallery" | sha256sum --check
+        mkdir -p "$RUNNER_TEMP/scrcpy"
+        curl -fsSL --retry 4 https://github.com/Genymobile/scrcpy/releases/download/v3.3.4/scrcpy-linux-x86_64-v3.3.4.tar.gz -o "$RUNNER_TEMP/scrcpy.tgz"
+        echo "0305d98c06178c67e12427bbf340c436d0d58c9e2a39bf9ffbbf8f54d7ef95a5  $RUNNER_TEMP/scrcpy.tgz" | sha256sum --check
+        tar xzf "$RUNNER_TEMP/scrcpy.tgz" -C "$RUNNER_TEMP/scrcpy" --strip-components=1
+        export SEVEN_SCRCPY="$RUNNER_TEMP/scrcpy/scrcpy"
+        if ! command -v tesseract >/dev/null; then sudo apt-get -qq update && sudo apt-get -y -qq install tesseract-ocr; fi
+        cp "$root/driver/UiSnapshot.java" "$RUNNER_TEMP/seven-current-driver.java"
+        cp "$root/driver/UiSnapshotLegacy.fixture" "$root/driver/UiSnapshot.java"
+        python3 "$root/lab/prepare_single.py"
+        python3 "$root/lab/project_release_controls.py"
+        # Check the installed APK before the first UI gesture, while the emulator is up.
+        mv "$root/lab/one_session.sh" "$root/lab/one_session_verified.sh"
+        cat > "$root/lab/one_session.sh" <<'VERIFY_INSTALL'
+        #!/usr/bin/env bash
+        set -euo pipefail
+        path=$(adb shell pm path "$LAB_PACKAGE" | tr -d '\r' | sed -n 's/^package://p')
+        [[ "$path" == /data/app/*/base.apk && "$path" != *$'\n'* ]]
+        adb exec-out cat "$path" | sha256sum > "$2/installed.sha256"
+        read -r digest _ < "$2/installed.sha256"
+        [[ "$digest" == "$SEVEN_CANDIDATE_SHA256" ]]
+        adb shell dumpsys package "$LAB_PACKAGE" > "$2/installed-package.txt"
+        grep -F 'versionName=0.4.16-lab' "$2/installed-package.txt"
+        grep -F 'versionCode=1795900022 ' "$2/installed-package.txt"
+        exec bash "$(dirname "$0")/one_session_verified.sh" "$@"
+        VERIFY_INSTALL
+        bash "$root/lab/device.sh" "$apk" "$apk" single-install
+        grep -Fx 'media 0' results/phase-exit.txt
+        grep -Fx 'cast 0' results/phase-exit.txt
+        jq -e 'length == 7 and all(.[]; . == true)' results/one-install-verdict.json
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-mobile-0416-diagnostic-apres-lecture
+        path: results/
+        if-no-files-found: warn
+        retention-days: 14
+

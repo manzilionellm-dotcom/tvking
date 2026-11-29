@@ -125,7 +125,9 @@ def phone_return(apk, renderer, out, mode, log):
     from phone_cast_return import display, foreground, play_icon
     from remote_controls import masks
 
-    template = masks(apk)["play"]
+    from cast_tap_scan import capture, capture_log
+    templates = masks(apk)
+    template = templates["play"]
     with tempfile.TemporaryDirectory() as folder:
         deadline = time.monotonic() + 18
         revealed = False
@@ -143,6 +145,7 @@ def phone_return(apk, renderer, out, mode, log):
                 iou, px, py = hit
                 x, y = project((px, py), im.size)
                 im.save(out / f"phone-play-{mode}.png")
+                android_anchor = adb("shell", "date", "+%s.%3N").strip()
                 start = time.monotonic()
                 adb("shell", "input", "tap", str(x), str(y))
                 log("local-play-touch", mode=mode, method="visible signed Material play_arrow_rounded",
@@ -158,9 +161,17 @@ def phone_return(apk, renderer, out, mode, log):
             display(folder).save(out / f"phone-play-unavailable-{mode}.png")
             return {"ok": False, "cause": "visible local Play button unconfirmed", "visible_button_tapped": False}
         last, opens = None, []
+        times = iter((0, 1, 4, 8, 16, 26))
+        next_time = next(times, None)
         while time.monotonic() < start + 30:
             im = display(folder)
             frame = witness(im)
+            if next_time is not None and time.monotonic() >= start + next_time:
+                try:
+                    capture(out, mode, next_time, im, templates, start, renderer)
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as err:
+                    log("post-touch-observer-error", elapsed=next_time, error=type(err).__name__)
+                next_time = next(times, None)
             with renderer.lock:
                 opens = [e for e in renderer.events if e["event"] == "slot-open" and e.get("actor") == "phone"
                          and e.get("letter") == "B" and e["t"] >= start]
@@ -169,10 +180,12 @@ def phone_return(apk, renderer, out, mode, log):
                 continue
             if last is not None and 0 < (frame[1]-last[1]) % 256 <= 126 and foreground():
                 im.save(out / f"phone-return-{mode}.png")
+                capture_log(out, android_anchor)
                 return {"ok": True, "letter": "B", "requested_last": "B", "correct": True,
                         "frames": [last[1], frame[1]], "visible_button_tapped": True, "server_phone_open": ["B"],
                         "server_phone_open_id": opens[0]["id"], "elapsed_ms": round(1000*(time.monotonic()-start))}
             last = frame
+        capture_log(out, android_anchor)
         return {"ok": False, "cause": "new phone B source and two advancing B frames unconfirmed",
                 "visible_button_tapped": True, "server_phone_open": [e["letter"] for e in opens], "last_marker": last}
 
