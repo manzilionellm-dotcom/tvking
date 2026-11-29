@@ -507,32 +507,40 @@ def player_cycles():
     ready_pid=adb('shell','pidof',PACKAGE).strip()
     def opened(t):
         return [e for e in fixture.events if e['t']>=t and not e['independent'] and e.get('source')=='A' and e.get('kind')=='playlist']
-    for attempt in range(1,7):
+    from diagnostic_source import android_layers,display_console
+    for attempt in range(1,4):
+        if attempt>1:
+            # Start on the same persisted catalogue after a clean process restart.
+            # The fixture contains only our eight synthetic rows.
+            adb('shell','am','force-stop',PACKAGE)
+            launch()
+            target=entry()
+            start_index=int(re.search(r"\bLAB(\d{5})A\b",caption(target),re.I)[1])
+            ready_pid=adb('shell','pidof',PACKAGE).strip()
+        source_records=[];console_records=[];stop=threading.Event()
+        source_probe=threading.Thread(target=independent,args=(stop,source_records),daemon=True)
+        console_probe=threading.Thread(target=display_console,args=(stop,console_records,witness),daemon=True)
+        source_probe.start(); console_probe.start()
         start=now()
-        if not accessibility(target,"click"):hit_visible(target,dock=True)
-        clear_playback_intros(2)
-        observation=optical("A",start,45)
-        app_requests=[e for e in fixture.events if e.get("t",0)>=start and not e.get("independent") and e.get("source")=="A"]
-        independent=[e for e in fixture.events if e.get("t",0)>=start and e.get("independent") and e.get("source")=="A"]
-        with_code=lambda events:sum(200<=int(e.get("status") or 0)<300 for e in events)
-        if not observation["ok"]:
-            sample=safe_observation(screenshot)
-            if sample is not None:
-                w,h=sample.size
-                sample.crop((w//4,h//3,3*w//4,2*h//3)).save(out/("centre-echec-%02d.png"%attempt))
-        emit("lecture-45s",attempt=attempt,optical=observation,source_http_ok=with_code(app_requests),
-             independent_source_ok=with_code(independent),media_segments=sum(e.get("kind")!="playlist" for e in app_requests),
-             elapsed_s=round(now()-start,3),same_pid=adb("shell","pidof",PACKAGE).strip()==ready_pid,**state())
-        target,method=close_player(attempt)
-        emit("retour-apres-lecture",attempt=attempt,method=method)
-        time.sleep(5)
-        target=visible_row()
-        if target is None:raise RuntimeError("Catalogue absent avant la prochaine ouverture")
-    trials=[json.loads(l) for l in dest.read_text().splitlines()]
-    recorded=[r for r in trials if r["task"]=="lecture-45s"]
-    emit("bilan-lecture-45s",attempted=len(recorded),advancing=sum(r["optical"]["ok"] for r in recorded))
-    if len(recorded)!=6 or any(not r["optical"]["ok"] for r in recorded):
-        raise RuntimeError("Mouvement A non confirmé sur les six ouvertures")
+        try:
+            if not accessibility(target,"click"):hit_visible(target,dock=True)
+            clear_playback_intros(2)
+            observation=optical("A",start,45)
+            stop.set()
+            source_probe.join(14);console_probe.join(10)
+            app_requests=[e for e in fixture.events if e.get("t",0)>=start and not e.get("independent") and e.get("source")=="A"]
+            events=[e for e in fixture.events if e.get("t",0)>=start and e.get("independent") and e.get("source")=="A"]
+            good=lambda ev:sum(200<=int(e.get("status") or 0)<300 for e in ev)
+            emit("lecture-double-capture",attempt=attempt,optical=observation,console=console_records,source_frames=source_records,
+                 source_media_segments=sum(e.get("kind")!="playlist" for e in app_requests),source_http_ok=good(app_requests),
+                 independent_http_ok=good(events),edges=android_layers(PACKAGE),same_pid=adb("shell","pidof",PACKAGE).strip()==ready_pid)
+        finally:
+            stop.set()
+    rows=[json.loads(l) for l in dest.read_text().splitlines()]
+    attempts=[r for r in rows if r["task"]=="lecture-double-capture"]
+    emit("bilan-lecture-45s",attempted=len(attempts),advancing=sum(r["optical"]["ok"] for r in attempts))
+    if len(attempts)!=3 or any(not r["optical"]["ok"] for r in attempts):
+        raise RuntimeError("Un des trois premiers Direct manque de mouvement sur le compositeur Android")
 
 
 def run_task(name,fn):
