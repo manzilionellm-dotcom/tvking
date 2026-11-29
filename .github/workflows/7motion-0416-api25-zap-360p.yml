@@ -1,0 +1,62 @@
+name: 7 MOTION LAB · Android 7.1.1, un Direct et un zap 360p sur 0.4.16
+'on':
+  push:
+    branches: ['qa/7motion-0416-api25-zap-360p-20261129']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  direct:
+    name: API 25 · 360p · A vers B et son
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Authentifier l’APK officiel, son certificat et le manifeste
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p results "$RUNNER_TEMP/pair"
+          gh run download 46262292960 --repo "$GITHUB_REPOSITORY" -n 7motion-mobile-0416-apk-signe -D "$RUNNER_TEMP/pair"
+          expected=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46262292960" --jq .head_sha)
+          test "$expected" = '6ca1f7b60f2f04a5402144f48edb7a4aedc29f24'
+          signed="$RUNNER_TEMP/pair"
+          (cd "$signed" && sha256sum --check SHA256SUMS && grep -Fx 'recipe=6ca1f7b60f2f04a5402144f48edb7a4aedc29f24' candidate-source.txt)
+          echo 'bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c  '"$signed/candidate.apk" | sha256sum --check
+          echo 'badddd3e989e58bde5ef51bc92a0852a6e43152ae1dcb7013ba395d4b367a4d6  '"$signed/candidate-cert.der" | sha256sum --check
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$bt/apksigner" verify --verbose --print-certs "$signed/candidate.apk" > results/signature.txt
+          grep -F 'badddd3e989e58bde5ef51bc92a0852a6e43152ae1dcb7013ba395d4b367a4d6' results/signature.txt
+          "$bt/aapt" dump badging "$signed/candidate.apk" > results/badging.txt
+          grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900022' versionName='0.4.16-lab'" results/badging.txt
+          cp "$signed/SHA256SUMS" "$signed/candidate-source.txt" results/
+      - name: Ouvrir le Direct A et changer une fois vers B
+        env:
+          SEVEN_API: '25'
+          SEVEN_SOURCE_RESOLUTION: '360p'
+          SEVEN_ZAP_ORIENTATION: portrait
+          SEVEN_SEED_VIDEO: '1'
+          SEVEN_LAB_PAIR: '1'
+          LAB_PACKAGE: com.manzilionellm.tvking.lab
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          root=android-app/ci/mobile/verification/lab
+          cp -n android-app/ci/mobile/lab/*.* "$root/"
+          apk="$RUNNER_TEMP/pair/candidate.apk"
+          bash "$root/device.sh" "$apk" "$apk" zap
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: 7motion-0416-api25-360p-un-zap
+          path: results/
+          if-no-files-found: error
+          retention-days: 14
