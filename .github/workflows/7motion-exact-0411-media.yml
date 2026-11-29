@@ -1,20 +1,20 @@
-name: 7 MOTION LAB · Relecture des MP4 dans Galerie après redémarrage
+name: 7 MOTION LAB · Permission de notification et interruption de sauvegarde
 'on':
   push:
-    branches: [qa/7motion-mobile-gallery-short-search-20261129]
+    branches: [qa/7motion-rec-rupture-et-permission-20261129]
 permissions:
   actions: read
   contents: read
 jobs:
   paths:
-    name: Android 35 · Gallery · ${{ matrix.recording }}
+    name: Android 35 · REC · ${{ matrix.recording }}
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
         suite: [rec-after-two]
-        recording: [short]
+        recording: [notification-denied, interrupted]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -27,7 +27,7 @@ jobs:
       - name: Rouvrir le même APK et exercer les commandes visibles
         env:
           SUITE: ${{ matrix.suite }}
-          RECORDING: ${{ matrix.recording }}
+          SEVEN_REC_CONDITION: ${{ matrix.recording }}
           SEVEN_API: '35'
           SEVEN_SEED_VIDEO: '1'
           SEVEN_ROUTE_PRESET: '1'
@@ -57,11 +57,7 @@ jobs:
           actual="$SUITE"
           if [[ "$SUITE" == rec-after-two ]]; then
             export SEVEN_REC_SERIES=1
-            if [[ "$RECORDING" == short ]]; then
-              sed -i 's/(8,12,600)/(8,12)/' "$root/lab/rec_long.py"
-            else
-              sed -i 's/(8,12,600)/(600,)/' "$root/lab/rec_long.py"
-            fi
+            sed -i '/^bash ".*driver\/start.sh"/i cc -Os -static "$lab/interruption.c" -o "$RUNNER_TEMP/seven-rec-interrupt"; adb push "$RUNNER_TEMP/seven-rec-interrupt" /data/local/tmp/seven-rec-interrupt; adb shell chmod 755 /data/local/tmp/seven-rec-interrupt' "$d"
             sed -i '/^def recordings():/a\    import rec_long; return rec_long.run(globals())' "$root/lab/media.py"
             actual=rec
           elif [[ "$SUITE" == google-cast ]]; then
@@ -82,7 +78,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-gallery-early-${{ matrix.recording }}
+          name: seven-rec-refus-early-${{ matrix.recording }}
           path: milestone/
       - name: Attendre la capture et relire les preuves
         run: |
@@ -105,11 +101,17 @@ jobs:
           rows = [r for r in events if r["task"] == "device-reboot-play"]
           for row in rows:
               print("Gallery relecture", row["requested_s"], row["matched"], row["viewer_advancing"])
-          expected = [8,12] if "${{ matrix.recording }}" == "short" else [600]
-          assert sorted(r["requested_s"] for r in rows if r["matched"] and r["viewer_advancing"]["ok"]) == expected
+          if "${{ matrix.recording }}" == "notification-denied":
+              assert [r["granted"] for r in events if r["task"] == "permission-before-rec"] == [False,False]
+              assert sorted(r["requested_s"] for r in rows if r["matched"] and r["viewer_advancing"]["ok"]) == [8,12]
+          else:
+              assert any(r["at_partial_create"] and r["previous_publications"] == 1 for r in events if r["task"] == "interruption-verified")
+              assert any(r["requested_s"] == 8 and r["matched"] and r["viewer_advancing"]["ok"] for r in rows)
+              assert all(r["public_items"] <= 1 for r in events if r["task"] == "REC")
+              assert any(r["phase"] == "after-reboot" for r in events if r["task"] == "rec-forensic")
           PYVERIFY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-gallery-reopened-${{ matrix.recording }}
+          name: seven-rec-refus-${{ matrix.recording }}
           path: results/
