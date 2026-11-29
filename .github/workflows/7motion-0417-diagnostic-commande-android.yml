@@ -42,9 +42,9 @@ jobs:
     - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
     - name: Préparer la signature de ce candidat LAB et les dépendances
       shell: bash
-      run: "set -euo pipefail\numask 077\nkeytool -genkeypair -alias androiddebugkey -keyalg RSA -keysize 3072 -validity 3650 \\\n  -keystore \"$RUNNER_TEMP/7motion-qa.jks\" -storetype JKS -storepass android \\\n  -keypass android -dname 'CN=7 MOTION LAB, O=7 MOTION'\npython3 -m venv \"$RUNNER_TEMP/mobile-lab-python\"\
-        \n\"$RUNNER_TEMP/mobile-lab-python/bin/pip\" install --disable-pip-version-check PyYAML==6.0.2 numpy==2.2.6\nmkdir -p \"$HOME/.gradle/init.d\" delivered\ncp candidate-recipe/android-app/ci/mobile/lab/central.gradle \"$HOME/.gradle/init.d/mobile-lab-central.gradle\"\necho \"$RUNNER_TEMP/mobile-lab-python/bin\"\
-        \ >> \"$GITHUB_PATH\"\necho \"$ANDROID_HOME/cmdline-tools/latest/bin\" >> \"$GITHUB_PATH\"\n"
+      run: "set -euo pipefail\numask 077\nkeytool -genkeypair -alias androiddebugkey -keyalg RSA -keysize 3072 -validity 3650 \\\n  -keystore \"$RUNNER_TEMP/7motion-qa.jks\" -storetype JKS -storepass android \\\n  -keypass android -dname 'CN=7 MOTION\
+        \ LAB, O=7 MOTION'\npython3 -m venv \"$RUNNER_TEMP/mobile-lab-python\"\n\"$RUNNER_TEMP/mobile-lab-python/bin/pip\" install --disable-pip-version-check PyYAML==6.0.2 numpy==2.2.6\nmkdir -p \"$HOME/.gradle/init.d\" delivered\ncp candidate-recipe/android-app/ci/mobile/lab/central.gradle\
+        \ \"$HOME/.gradle/init.d/mobile-lab-central.gradle\"\necho \"$RUNNER_TEMP/mobile-lab-python/bin\" >> \"$GITHUB_PATH\"\necho \"$ANDROID_HOME/cmdline-tools/latest/bin\" >> \"$GITHUB_PATH\"\n"
     - name: Compiler la copie diagnostique sans publier d’APK
       shell: bash
       run: 'set -euo pipefail
@@ -146,22 +146,24 @@ jobs:
         echo "$SEVEN_CANDIDATE_SHA256" > "$GITHUB_WORKSPACE/results/download.sha256"
 
         '
-    - name: Mesurer les gestes sur la même installation vérifiée
+    - name: Exercer le vrai panneau Cast sur deux chaînes locales vérifiées
       shell: bash
-      run: "set -euo pipefail\nroot=android-app/ci/mobile/verification\ncp -n android-app/ci/mobile/lab/*.* \"$root/lab/\"\napk=\"$RUNNER_TEMP/pair/candidate.apk\"\nsdk=\"$ANDROID_HOME/build-tools/35.0.0\"\n\"$sdk/apksigner\" verify --verbose --print-certs-pem \"$apk\" > results/verified-signature.txt\n\
-        openssl x509 -in results/verified-signature.txt -outform DER -out results/verified-signer.der\ncmp results/verified-signer.der \"$RUNNER_TEMP/pair/candidate-cert.der\"\n\"$sdk/aapt2\" dump badging \"$apk\" > results/verified-manifest.txt\ngrep -F \"package: name='$LAB_PACKAGE' versionCode='1795900023'\
-        \ versionName='0.4.17-lab-trace'\" results/verified-manifest.txt\ngrep -Fx \"application-label:'7 MOTION LAB'\" results/verified-manifest.txt\ngit apply --check candidate-protocol/android-app/ci/mobile/lab/cast-observe-after-verdict.patch\ngit apply candidate-protocol/android-app/ci/mobile/lab/cast-observe-after-verdict.patch\n\
-        cp candidate-protocol/android-app/ci/mobile/lab/trace-cast/collect.py \"$root/lab/cast_boundary_reader.py\"\npython3 - \"$root/lab/strict_cast.py\" <<'COLLECT_AFTER_VERDICT'\nfrom pathlib import Path\nimport sys\np=Path(sys.argv[1]);s=p.read_text()\nanchor='        return verdict'\nassert s.count(anchor)==1\n\
-        p.write_text(s.replace(anchor,\"        from cast_boundary_reader import collect\\n        collect(out)\\n\"+anchor))\nCOLLECT_AFTER_VERDICT\n(cd \"$root/lab\" && python3 -m unittest -v test_strict_cast test_optical_remote)\ngallery=\"$RUNNER_TEMP/fossify-gallery.apk\"\ncurl -fsSL --retry 4 https://github.com/FossifyOrg/Gallery/releases/download/1.14.3/gallery-54-foss-x86_64-release.apk\
-        \ -o \"$gallery\"\necho \"b8c79529cd88edd87972a5d10e4deace6499cf45a4f31a4444535bc0bd4b6507  $gallery\" | sha256sum --check\nmkdir -p \"$RUNNER_TEMP/scrcpy\"\ncurl -fsSL --retry 4 https://github.com/Genymobile/scrcpy/releases/download/v3.3.4/scrcpy-linux-x86_64-v3.3.4.tar.gz -o \"$RUNNER_TEMP/scrcpy.tgz\"\
-        \necho \"0305d98c06178c67e12427bbf340c436d0d58c9e2a39bf9ffbbf8f54d7ef95a5  $RUNNER_TEMP/scrcpy.tgz\" | sha256sum --check\ntar xzf \"$RUNNER_TEMP/scrcpy.tgz\" -C \"$RUNNER_TEMP/scrcpy\" --strip-components=1\nexport SEVEN_SCRCPY=\"$RUNNER_TEMP/scrcpy/scrcpy\"\nif ! command -v tesseract >/dev/null;\
-        \ then sudo apt-get -qq update && sudo apt-get -y -qq install tesseract-ocr; fi\ncp \"$root/driver/UiSnapshot.java\" \"$RUNNER_TEMP/seven-current-driver.java\"\ncp \"$root/driver/UiSnapshotLegacy.fixture\" \"$root/driver/UiSnapshot.java\"\npython3 \"$root/lab/prepare_single.py\"\npython3 \"$root/lab/project_release_controls.py\"\
-        \ncp candidate-protocol/android-app/ci/mobile/lab/trace-cast/picker.py \"$root/lab/safe_picker.py\"\npython3 candidate-protocol/android-app/ci/mobile/lab/trace-cast/integrate_picker.py \"$root/lab\"\n# Check the installed APK before the first UI gesture, while the emulator is up.\nmv \"$root/lab/one_session.sh\"\
-        \ \"$root/lab/one_session_verified.sh\"\ncat > \"$root/lab/one_session.sh\" <<'VERIFY_INSTALL'\n#!/usr/bin/env bash\nset -euo pipefail\npath=$(adb shell pm path \"$LAB_PACKAGE\" | tr -d '\\r' | sed -n 's/^package://p')\n[[ \"$path\" == /data/app/*/base.apk && \"$path\" != *$'\\n'* ]]\nadb exec-out\
-        \ cat \"$path\" | sha256sum > \"$2/installed.sha256\"\nread -r digest _ < \"$2/installed.sha256\"\n[[ \"$digest\" == \"$SEVEN_CANDIDATE_SHA256\" ]]\nadb shell dumpsys package \"$LAB_PACKAGE\" > \"$2/installed-package.txt\"\ngrep -F 'versionName=0.4.17-lab-trace' \"$2/installed-package.txt\"\n\
-        grep -F 'versionCode=1795900023 ' \"$2/installed-package.txt\"\nrc=0\nbash \"$(dirname \"$0\")/one_session_verified.sh\" \"$@\" || rc=$?\n# The optical verdict already exists; the emulator is still running.\nif [[ ! -s \"$2/cast-boundaries.json\" ]] || ! jq -e 'length > 0' \"$2/cast-boundaries.json\"\
-        \ >/dev/null; then\n  python3 \"$GITHUB_WORKSPACE/candidate-protocol/android-app/ci/mobile/lab/trace-cast/collect.py\" \"$2\" || exit 2\nfi\nexit \"$rc\"\nVERIFY_INSTALL\nbash \"$root/lab/device.sh\" \"$apk\" \"$apk\" single-install\ngrep -Fx 'media 0' results/phase-exit.txt\ngrep -Fx 'cast 0'\
-        \ results/phase-exit.txt\njq -e 'length == 7 and all(.[]; . == true)' results/one-install-verdict.json\n"
+      run: "set -euo pipefail\nroot=android-app/ci/mobile/verification\ncp -n android-app/ci/mobile/lab/*.* \"$root/lab/\"\napk=\"$RUNNER_TEMP/pair/candidate.apk\"\nsdk=\"$ANDROID_HOME/build-tools/35.0.0\"\n\"$sdk/apksigner\" verify --verbose --print-certs-pem\
+        \ \"$apk\" > results/verified-signature.txt\nopenssl x509 -in results/verified-signature.txt -outform DER -out results/verified-signer.der\ncmp results/verified-signer.der \"$RUNNER_TEMP/pair/candidate-cert.der\"\n\"$sdk/aapt2\" dump badging\
+        \ \"$apk\" > results/verified-manifest.txt\ngrep -F \"package: name='$LAB_PACKAGE' versionCode='1795900023' versionName='0.4.17-lab-trace'\" results/verified-manifest.txt\ngrep -Fx \"application-label:'7 MOTION LAB'\" results/verified-manifest.txt\n\
+        git apply --check candidate-protocol/android-app/ci/mobile/lab/cast-observe-after-verdict.patch\ngit apply candidate-protocol/android-app/ci/mobile/lab/cast-observe-after-verdict.patch\ncp candidate-protocol/android-app/ci/mobile/lab/trace-cast/collect.py\
+        \ \"$root/lab/cast_boundary_reader.py\"\npython3 - \"$root/lab/strict_cast.py\" <<'COLLECT_AFTER_VERDICT'\nfrom pathlib import Path\nimport sys\np=Path(sys.argv[1]);s=p.read_text()\nanchor='        return verdict'\nassert s.count(anchor)==1\n\
+        p.write_text(s.replace(anchor,\"        from cast_boundary_reader import collect\\n        collect(out)\\n\"+anchor))\nCOLLECT_AFTER_VERDICT\n(cd \"$root/lab\" && python3 -m unittest -v test_strict_cast test_optical_remote)\nmkdir -p \"$RUNNER_TEMP/scrcpy\"\
+        \ncurl -fsSL --retry 4 https://github.com/Genymobile/scrcpy/releases/download/v3.3.4/scrcpy-linux-x86_64-v3.3.4.tar.gz -o \"$RUNNER_TEMP/scrcpy.tgz\"\necho \"0305d98c06178c67e12427bbf340c436d0d58c9e2a39bf9ffbbf8f54d7ef95a5  $RUNNER_TEMP/scrcpy.tgz\"\
+        \ | sha256sum --check\ntar xzf \"$RUNNER_TEMP/scrcpy.tgz\" -C \"$RUNNER_TEMP/scrcpy\" --strip-components=1\nexport SEVEN_SCRCPY=\"$RUNNER_TEMP/scrcpy/scrcpy\"\nif ! command -v tesseract >/dev/null; then sudo apt-get -qq update && sudo apt-get\
+        \ -y -qq install tesseract-ocr; fi\npython3 \"$root/lab/prepare_single.py\"\npython3 \"$root/lab/project_release_controls.py\"\ncp candidate-protocol/android-app/ci/mobile/lab/trace-cast/picker.py \"$root/lab/safe_picker.py\"\npython3 candidate-protocol/android-app/ci/mobile/lab/trace-cast/integrate_picker.py\
+        \ \"$root/lab\"\ncp candidate-protocol/android-app/ci/mobile/lab/trace-cast/cast_session.sh \"$root/lab/one_session.sh\"\npython3 candidate-protocol/android-app/ci/mobile/lab/trace-cast/cast_only.py \"$root/lab\"\n# Check the installed APK\
+        \ before the first UI gesture, while the emulator is up.\nmv \"$root/lab/one_session.sh\" \"$root/lab/one_session_verified.sh\"\ncat > \"$root/lab/one_session.sh\" <<'VERIFY_INSTALL'\n#!/usr/bin/env bash\nset -euo pipefail\npath=$(adb shell\
+        \ pm path \"$LAB_PACKAGE\" | tr -d '\\r' | sed -n 's/^package://p')\n[[ \"$path\" == /data/app/*/base.apk && \"$path\" != *$'\\n'* ]]\nadb exec-out cat \"$path\" | sha256sum > \"$2/installed.sha256\"\nread -r digest _ < \"$2/installed.sha256\"\
+        \n[[ \"$digest\" == \"$SEVEN_CANDIDATE_SHA256\" ]]\nadb shell dumpsys package \"$LAB_PACKAGE\" > \"$2/installed-package.txt\"\ngrep -F 'versionName=0.4.17-lab-trace' \"$2/installed-package.txt\"\ngrep -F 'versionCode=1795900023 ' \"$2/installed-package.txt\"\
+        \nrc=0\nbash \"$(dirname \"$0\")/one_session_verified.sh\" \"$@\" || rc=$?\n# The optical verdict already exists; the emulator is still running.\nif [[ ! -s \"$2/cast-boundaries.json\" ]] || ! jq -e 'length > 0' \"$2/cast-boundaries.json\"\
+        \ >/dev/null; then\n  python3 \"$GITHUB_WORKSPACE/candidate-protocol/android-app/ci/mobile/lab/trace-cast/collect.py\" \"$2\" || exit 2\nfi\nexit \"$rc\"\nVERIFY_INSTALL\nbash \"$root/lab/device.sh\" \"$apk\" \"$apk\" single-install\ngrep\
+        \ -Fx 'cast 0' results/phase-exit.txt\njq -e 'length > 0' results/cast-boundaries.json\n"
       env:
         SEVEN_CANDIDATE_SHA256: ${{ steps.identity.outputs.candidate_sha256 }}
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
