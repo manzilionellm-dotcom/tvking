@@ -175,9 +175,20 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
             ad=Ad(lab,tmp,'10.0.2.2');ad.start()
         from labui import label
         poster_node=None
-        for n in range(2):
-            home()
-            tab=candidate(r'^(Movies|Films|Cin.ma)$',40)
+        for n in range(3):
+            if n==0:launch()
+            else:home()
+            time.sleep(1.5)
+            from extended_ui import dismiss_calibration
+            postpone_optimizer()
+            try:
+                tab=candidate(r'^(Movies|Films|Cin.ma)$',22)
+            except TimeoutError:
+                screen().save(out/f'before-film-nav-{n}.png')
+                emit('film-navigation-absence',attempt=n+1,state=curated_state())
+                # Only dismiss the observed empty modal before relaunching the same app.
+                adb('shell','input','keyevent','KEYCODE_BACK')
+                continue
             tap(tab)
             deadline=now()+32;last_retry=now()
             while poster_node is None and now()<deadline:
@@ -196,18 +207,43 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
             emit('catalogue-entry-retry',attempt=n+1,state=curated_state())
         if poster_node is None:raise TimeoutError('visible controlled film poster unavailable')
         tap(poster_node);emit('actual-film-poster',bounds=poster_node.get('bounds'))
-        try:watch=candidate(r'^(Watch( now)?|Play( now)?|Resume|Regarder|Lire|Reprendre)$',12)
-        except TimeoutError:watch=None
+        watch_pattern=r'(?im)^\s*(Watch( now)?|Play( now)?|Resume|Regarder|Lire|Reprendre)\s*$'
         anchor=engine_anchor();t=now()
-        if watch is not None:click(watch)
+        def watch_detail(timeout):
+            button=candidate(watch_pattern,timeout)
+            emit('film-watch-control',bounds=button.get('bounds'),method='physical coordinates')
+            tap(button)
+        watch_detail(22)
+        until=now()+10
+        def full_get(since):
+            return any(e['event']=='mp4-request' and e.get('range_header')!='bytes=0-0'
+                       and e.get('agent')!='SevenMotionReceiver' and e['t']>=since for e in renderer.events)
+        while now()<until and not full_get(t):
+            time.sleep(.2)
+        if not full_get(t):
+            try:watch_detail(8)
+            except TimeoutError:pass
+        from labui import clear_playback_intros
+        clear_playback_intros(2);permit_cellular(.8)
         phone=optical('A',34)
         emit('on-phone-film',frames=phone,operation_ms=round((now()-t)*1000),engine=player_at(anchor),source_mp4=any(e.get('format')=='mp4' and e.get('actor')=='phone' for e in renderer.events))
         if scenario=='strict':
             select_and_cast('A')
             stop_cast()
             from phone_cast_return import exercise
-            outcome=exercise(apk,renderer,out,"film","A",emit)
+            try:
+                detail=candidate(watch_pattern,12)
+            except TimeoutError:
+                outcome=exercise(apk,renderer,out,"film","A",emit)
+            else:
+                start=now();tap(detail)
+                frames=optical("A",32)
+                outcome=dict(ok=full_get(start),letter="A",frames=frames,
+                  elapsed_ms=round((now()-start)*1000),server_phone_open=full_get(start),
+                  visible_button_tapped=True,control="Watch/Resume on the film detail",bounds=detail.get("bounds"))
             emit("phone-after-stop",content="film",**outcome)
+            if not outcome.get("ok") or not outcome.get("server_phone_open"):
+                raise RuntimeError('voluntary film return not confirmed')
         elif scenario=='no-receiver':
             cast_button()
             notice=locate(r'No receiver|Aucun récepteur',32)
@@ -221,7 +257,7 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
         else:
             cast_button()
             device=locate(r'7 MOTION LAB Renderer',30)
-            start=now();tap(device)
+            start=now();renderer.refuse_classification=True;tap(device)
             until=now()+35
             while now()<until:
                 refusals=[e for e in renderer.events if e['event']=='forced-classification-failure' and e['t']>=start]

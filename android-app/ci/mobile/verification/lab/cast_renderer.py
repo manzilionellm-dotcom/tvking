@@ -147,7 +147,7 @@ class Renderer:
                     user_agent=self.headers.get('User-Agent','')
                     family=next((name for name in ('ExoPlayer','stagefright','Dart','SevenMotionReceiver','Lavf','VLC','Mozilla') if name.lower() in user_agent.lower()),'other')
                     owner.emit('mp4-request',method=self.command,range_header=rng if re.fullmatch(r'bytes=\d+-\d*',rng) else ('none' if not rng else 'other'),agent=family,open_transfers=len(owner.active),policy=policy)
-                    if os.environ.get('SEVEN_CINEMA_SCENARIO')=='refuse' and rng=='bytes=0-0':
+                    if os.environ.get('SEVEN_CINEMA_SCENARIO')=='refuse' and getattr(owner,'refuse_classification',False) and rng=='bytes=0-0':
                         owner.emit('forced-classification-failure',status=503,range_header=rng,open_transfers=len(owner.active))
                         return self.reply(b'fixture unavailable',kind,503)
                     if rng=='bytes=0-0' and policy=='single-playback-one-byte-probe':

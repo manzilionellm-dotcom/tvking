@@ -1,7 +1,7 @@
-name: 7 MOTION LAB · contrôle Cinéma du candidat appartenant à la paire 0.4.13
+name: 7 MOTION LAB · bouton de la fiche film, absence de récepteur et restitution 0.4.13
 'on':
   push:
-    branches: [qa/7motion-mobile-0413-pair-cinema-20261129]
+    branches: [qa/7motion-mobile-0413-film-watch-20261129]
 permissions:
   actions: read
   contents: read
@@ -14,9 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {edition: '0413', scenario: strict}
-          - {edition: '0413', scenario: refuse}
-          - {edition: '0413', scenario: no-receiver}
+          - {edition: exploratory, scenario: strict}
+          - {edition: pair, scenario: strict}
+          - {edition: pair, scenario: no-receiver}
+          - {edition: pair, scenario: refuse}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -46,26 +47,28 @@ jobs:
           cp -n android-app/ci/mobile/lab/*.* "$root/lab/"
           mkdir -p results
           apk="$RUNNER_TEMP/7motion-exact.apk"
-          if [[ "$SEVEN_EDITION" == '0411' ]]; then
-            url="https://github.com/manzilionellm-dotcom/tvking/releases/download/7motion-mobile-lab-46201410182-1/7MOTION-LAB.apk"
-            curl -fsSL --retry 4 --retry-all-errors "$url" -o "$apk"
-            echo "d0048789f0194b25537feab1099ec0e3cc8bd56672fd7b20ac5c583d867d63ce  $apk" | sha256sum --check
-            echo "$url" > results/source.txt
-          else
-            repo="manzilionellm-dotcom/tvking"
-            for tick in $(seq 1 260); do
-              state=$(gh api "repos/$repo/actions/runs/$SEVEN_CANDIDATE_BUILD" --jq '[.status,.conclusion // "pending",.head_sha] | join(" ")')
-              read -r status conclusion revision <<< "$state"
-              [[ "$revision" == "$SEVEN_BUILD_WORKFLOW" ]]
-              if [[ "$status" == completed ]]; then [[ "$conclusion" == success ]]; break; fi
-              sleep 12
-            done
-            gh run download "$SEVEN_CANDIDATE_BUILD" --repo "$repo" -n 7motion-mobile-0413-upgrade-pair -D "$RUNNER_TEMP/0413"
-            (cd "$RUNNER_TEMP/0413" && sha256sum --check SHA256SUMS && grep -Fx "after=$SEVEN_CANDIDATE_RECIPE" pair-recipes.txt && cmp candidate-cert.der baseline-cert.der)
-            cp "$RUNNER_TEMP/0413/candidate.apk" "$apk"
-            grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900019' versionName='0.4.13-lab'" "$RUNNER_TEMP/0413/candidate-badging.txt"
-            echo "build=$SEVEN_CANDIDATE_BUILD recipe=$revision" > results/source.txt
+          repo="manzilionellm-dotcom/tvking"
+          artifact="7motion-mobile-0413-upgrade-pair"
+          if [[ "$SEVEN_EDITION" == exploratory ]]; then
+            SEVEN_CANDIDATE_BUILD=46233671076
+            SEVEN_BUILD_WORKFLOW="$SEVEN_CANDIDATE_RECIPE"
+            artifact="7motion-mobile-0413-candidate"
           fi
+          for tick in $(seq 1 260); do
+            state=$(gh api "repos/$repo/actions/runs/$SEVEN_CANDIDATE_BUILD" --jq '[.status,.conclusion // "pending",.head_sha] | join(" ")')
+            read -r status conclusion revision <<< "$state"
+            [[ "$revision" == "$SEVEN_BUILD_WORKFLOW" ]]
+            if [[ "$status" == completed ]]; then [[ "$conclusion" == success ]]; break; fi
+            sleep 12
+          done
+          gh run download "$SEVEN_CANDIDATE_BUILD" --repo "$repo" -n "$artifact" -D "$RUNNER_TEMP/0413"
+          (cd "$RUNNER_TEMP/0413" && sha256sum --check SHA256SUMS)
+          if [[ "$SEVEN_EDITION" == pair ]]; then
+            (cd "$RUNNER_TEMP/0413" && grep -Fx "after=$SEVEN_CANDIDATE_RECIPE" pair-recipes.txt && cmp candidate-cert.der baseline-cert.der)
+          fi
+          cp "$RUNNER_TEMP/0413/candidate.apk" "$apk"
+          grep -F "package: name='com.manzilionellm.tvking.lab' versionCode='1795900019' versionName='0.4.13-lab'" "$RUNNER_TEMP/0413/candidate-badging.txt"
+          echo "build=$SEVEN_CANDIDATE_BUILD recipe=$SEVEN_CANDIDATE_RECIPE" > results/source.txt
           sha256sum "$apk" | awk '{print $1}' > results/download.sha256
           d="$root/lab/device.sh"
           if [[ "$SUITE" == rec-after-two || "$SUITE" == rec-failures ]]; then cp "$root/driver/UiSnapshotLegacy.fixture" "$root/driver/UiSnapshot.java"; fi
@@ -98,7 +101,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-cinema-pair-early-${{ matrix.edition }}-${{ matrix.scenario }}
+          name: seven-watch-early-${{ matrix.edition }}-${{ matrix.scenario }}
           path: milestone/
       - name: Attendre la capture et relire les preuves
         run: |
@@ -115,5 +118,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-cinema-pair-exact-${{ matrix.edition }}-${{ matrix.scenario }}
+          name: seven-watch-exact-${{ matrix.edition }}-${{ matrix.scenario }}
           path: results/
