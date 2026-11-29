@@ -1,0 +1,1390 @@
+name: 7 MOTION LAB 0.4.19 · accueil, défilement, catalogues, Cinéma, réseau et enregistrements
+'on':
+  push:
+    branches:
+    - qa/7motion-0419-parcours-application
+permissions:
+  contents: read
+  actions: read
+env:
+  QA_APK_SHA: 0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c
+  QA_CERT_SHA: 4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b
+  QA_RECIPE_SHA: 5ed1d29eefd2503a727cc37dd5d223efcb98854a
+  QA_ARTIFACT: '15316074174'
+  QA_BUILD_RUN: '46277144510'
+jobs:
+  usage:
+    name: API ${{ matrix.api }} · ${{ matrix.suite }} ${{ matrix.catalog }}${{ matrix.keyboard }}${{ matrix.population }}${{ matrix.condition
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 255
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        include:
+        - api: 35
+          suite: pair-scroll-ab
+        - api: 35
+          suite: pair-scroll-ba
+        - api: 35
+          suite: keyboard
+          keyboard: m3u-docked
+        - api: 35
+          suite: keyboard
+          keyboard: xtream-floating
+        - api: 35
+          suite: startup-adverse
+          condition: after-ads
+        - api: 35
+          suite: startup-adverse
+          condition: after-offline
+        - api: 35
+          suite: lifecycle
+        - api: 35
+          suite: keyboard
+          keyboard: m3u-floating
+        - api: 35
+          suite: keyboard
+          keyboard: xtream-docked
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 60f85a5ec780b2f0c85bf70c528b2506ccf78e08
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      if: startsWith(matrix.suite,'pair-') || matrix.suite == 'startup-fresh'
+      with:
+        artifact-ids: '15016270576'
+        path: ${{ runner.temp }}/public
+        github-token: ${{ github.token }}
+        run-id: '45597012864'
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Télécharger le témoin 0.4.18 officiel
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: '15313949149'
+        run-id: '46271280767'
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/precedent
+      if: matrix.suite == 'startup-adverse'
+    - name: Télécharger l’APK signé de la 0.4.19
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: '15316074174'
+        run-id: '46277144510'
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/verified-pair
+    - name: Vérifier les octets, le manifeste et la signature
+      shell: bash
+      run: 'set -euo pipefail
+
+        path=android-app/ci/mobile/verification/lab/verify-final-0419.sh
+
+        gh api -H ''Accept: application/vnd.github.raw+json'' "repos/$GITHUB_REPOSITORY/contents/$path?ref=$GITHUB_SHA" > "$RUNNER_TEMP/verify-final.sh"
+
+        bash "$RUNNER_TEMP/verify-final.sh"
+
+        '
+      env:
+        GH_TOKEN: ${{ github.token }}
+    - name: Télécharger, comparer, installer et mesurer
+      env:
+        SUITE: ${{ matrix.suite }}
+        SEVEN_ADVERSE_CASE: ${{ matrix.condition }}
+        SEVEN_UPGRADE_EDITION: ${{ matrix.population }}
+        SEVEN_KEYBOARD_CASE: ${{ matrix.keyboard }}
+        CATALOG_TEST: ${{ matrix.catalog }}
+        SEVEN_API: ${{ matrix.api }}
+        GH_TOKEN: ${{ github.token }}
+      shell: bash
+      run: "set -euo pipefail\nusb=android-app/ci/mobile/verification\ncp -n android-app/ci/mobile/lab/*.* \"$usb/lab/\"\nmkdir -p results\napk=\"\
+        $RUNNER_TEMP/verified-pair/candidate.apk\"\nexport LAB_PACKAGE=com.manzilionellm.tvking.lab\nbefore=\"$apk\"\nif [[ \"$SUITE\" == pair-*\
+        \ || \"$SUITE\" == startup-fresh ]]; then\n  before=$(python3 \"$usb/lab/play-reference.py\" \"$RUNNER_TEMP/public\" public results)\n\
+        \  export LAB_PACKAGE=com.manzilionellm.tvking\nelif [[ \"$SUITE\" == startup-upgrade || \"$SUITE\" == startup-adverse ]]; then\n  before=\"\
+        $RUNNER_TEMP/verified-pair/baseline.apk\"\nfi\ncase \"$SUITE\" in\n  smoke|*lifecycle*|*cycles*|rec|soak|pair-soak-*|pair-zap-*|pair-scroll-*)\
+        \ export SEVEN_SEED_VIDEO=1;;\nesac\nif [[ \"$SUITE\" == *cycles* ]]; then export SEVEN_FIXTURE_SD=1; fi\nexport SEVEN_FRAME_PROBE=0 SEVEN_SCROLL_ROUNDS=5\
+        \ PYTHONUNBUFFERED=1 SEVEN_FIXTURE_CACHE=\"$RUNNER_TEMP/7motion-shared-clips\"\ncase \"$SUITE\" in\n  *soak*|*zap*|*scroll*|rec|smoke|*cycles*|*lifecycle*|startup-*|*catalog*)\
+        \ ;;\n  *) bash \"$usb/lab/device.sh\" \"$before\" \"$apk\" \"$SUITE\"; exit 0;;\nesac\nnohup bash -c 'bash \"$1\" \"$2\" \"$3\" \"$4\"\
+        ; rc=$?; echo \"$rc\" > \"$RUNNER_TEMP/7m.complete\"' _ \"$usb/lab/device.sh\" \"$before\" \"$apk\" \"$SUITE\" > \"$RUNNER_TEMP/7m-console.log\"\
+        \ 2>&1 < /dev/null &\nmkdir -p milestone\nfor delay in {1..300}; do\n  if [[ -f \"$RUNNER_TEMP/7m.complete\" ]]; then break; fi\n  if\
+        \ [[ \"$SUITE\" == *soak* ]]; then\n    if grep -rqs '\"task\": \"soak-sample\"' results; then break; fi\n  elif [[ \"$SUITE\" == startup-*\
+        \ ]] && { [[ -s results/startup-trials.jsonl ]] || [[ -s results/adverse.json ]]; }; then break\n  elif [[ \"$SUITE\" == *catalog* ]]\
+        \ && grep -rqs '\"task\": \"import\"' results; then break\n  elif grep -rqsE '\"task\": \"(first-live|scroll-frametimeline|failure)\"\
+        ' results; then break; fi\n  sleep 3\ndone\npython3 - <<'PYTHON'\nfrom pathlib import Path\nimport json,shutil\nbase=Path('results')\n\
+        for p in base.rglob('*'):\n    if p.is_file() and p.suffix in ('.jsonl','.json','.txt','.sha256'):\n        target=Path('milestone')/p.relative_to(base)\n\
+        \        target.parent.mkdir(parents=True,exist_ok=True)\n        if p.suffix=='.jsonl':\n            with target.open('w') as out:\n\
+        \                for line in p.open():\n                    try:row=json.loads(line)\n                    except ValueError:continue\n\
+        \                    print(json.dumps(row),file=out)\n        else:shutil.copyfile(p,target)\nPYTHON\n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always() && (contains(matrix.suite,'soak') || contains(matrix.suite,'zap') || contains(matrix.suite,'scroll') || matrix.suite == 'rec'
+        || matrix.suite == 'smoke' || contains(matrix.suite,'cycles') || contains(matrix.suite,'lifecycle') || startsWith(matrix.suite,'startup-')
+        || contains(matrix.suite,'catalog'))
+      with:
+        name: seven-0419-etape-api${{ matrix.api }}-${{ matrix.suite }}${{ matrix.catalog }}${{ matrix.keyboard }}${{ matrix.population }}${{
+          matrix.condition }}
+        path: milestone/
+        if-no-files-found: warn
+        retention-days: 7
+    - name: Terminer les mesures dans le même AVD
+      if: success() && (contains(matrix.suite,'soak') || contains(matrix.suite,'zap') || contains(matrix.suite,'scroll') || matrix.suite == 'rec'
+        || matrix.suite == 'smoke' || contains(matrix.suite,'cycles') || contains(matrix.suite,'lifecycle') || startsWith(matrix.suite,'startup-')
+        || contains(matrix.suite,'catalog'))
+      shell: bash
+      run: "for tick in {1..3500}; do\n  if [[ -f \"$RUNNER_TEMP/7m.complete\" ]]; then\n    tail -n 30 \"$RUNNER_TEMP/7m-console.log\"\n    exit\
+        \ \"$(cat \"$RUNNER_TEMP/7m.complete\")\"\n  fi\n  sleep 4\ndone\nexit 2\n"
+    - name: Exiger au moins une relecture du candidat installé
+      run: 'test -s results/candidate-installed-identities.jsonl
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: seven-0419-parcours-api${{ matrix.api }}-${{ matrix.suite }}${{ matrix.catalog }}${{ matrix.keyboard }}${{ matrix.population }}${{
+          matrix.condition }}
+        path: results/
+        if-no-files-found: warn
+        retention-days: 21
+  demarrage-25:
+    name: API ${{ matrix.api }} · 30 froid + 30 chaud · ${{ matrix.label }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 178
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - api: 25
+          label: 0.4.19
+          run: 46277144510
+          artifact: 15316074174
+          sha: 0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c
+          cert: 4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b
+      max-parallel: 6
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 6b872c14bdb038216130e7c480cd2b29b9430d1e
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        path: verified-start
+        ref: 12bb894cd293f5de18e30dec6d85c05bb24f2189
+    - name: Préparer la liste, la chaîne et le favori de la série de démarrages
+      run: 'cp verified-start/android-app/ci/mobile/verification/lab/device-startup25-retry.sh android-app/ci/mobile/verification/lab/device.sh
+
+        python3 - <<''PATCH''
+
+        from pathlib import Path
+
+        p=Path(''android-app/ci/mobile/verification/lab/startup-stable.py'')
+
+        s=p.read_text()
+
+        anchor="    if counts!=''1,1,1'':raise RuntimeError(''unexpected persisted lab rows'')"
+
+        suffix="    return {''playlist_channel_favorite_counts'':counts}"
+
+        assert s.count(anchor)==1 and "def fixture_db(mode,identity):" in s
+
+        p.write_text(s.replace(anchor,anchor+''\n''+suffix))
+
+        PATCH
+
+        '
+    - name: Télécharger l’APK historique ou corrigé préconstruit
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: ${{ matrix.artifact }}
+        run-id: ${{ matrix.run }}
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/verified
+        merge-multiple: true
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier le fichier, ouvrir l’accueil et toucher le favori témoin
+      env:
+        QA_EDITION: ${{ matrix.label }}
+        QA_SHA: ${{ matrix.sha }}
+        QA_CERT: ${{ matrix.cert }}
+        SEVEN_API: ${{ matrix.api }}
+        SEVEN_TRIALS: '30'
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        OMP_THREAD_LIMIT: '1'
+        PYTHONUNBUFFERED: '1'
+      shell: bash
+      run: 'set -euo pipefail
+
+        r=android-app/ci/mobile/verification
+
+        cp -n android-app/ci/mobile/lab/*.* "$r/lab/"
+
+        cp "$r/lab/home_pixels.py" "$r/lab/adverse-start.py"
+
+        sudo apt-get -qq update
+
+        sudo apt-get -qq install -y --no-install-recommends tesseract-ocr
+
+        dir="$RUNNER_TEMP/verified"
+
+        apk="$dir/candidate.apk"
+
+        mkdir -p results
+
+        echo "$QA_SHA  $apk" | sha256sum -c -
+
+        echo "$QA_CERT  $dir/candidate-cert.der" | sha256sum -c -
+
+        sdk=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$sdk/apksigner" verify --print-certs "$apk" | grep -F "certificate SHA-256 digest: $QA_CERT"
+
+        "$sdk/aapt2" dump badging "$apk" > results/candidate-badging.txt
+
+        grep -F "versionName=''$QA_EDITION-lab''" results/candidate-badging.txt
+
+        cp "$dir/candidate-source.txt" results/
+
+        bash "$r/lab/device.sh" "$apk" "$apk" startup-adverse
+
+        '
+    - if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: 7motion-0419-favori-android7
+        path: results/
+        retention-days: 21
+  demarrage-9-15:
+    name: API ${{ matrix.api }} · 30 froid + 30 chaud · ${{ matrix.label }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 178
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - api: 28
+          label: 0.4.19
+          run: 46277144510
+          artifact: 15316074174
+          sha: 0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c
+          cert: 4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b
+        - api: 35
+          label: 0.4.19
+          run: 46277144510
+          artifact: 15316074174
+          sha: 0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c
+          cert: 4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b
+      max-parallel: 6
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 73253663703afccb683f5e405951583792ad3826
+    - name: Télécharger l’APK historique ou corrigé préconstruit
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: ${{ matrix.artifact }}
+        run-id: ${{ matrix.run }}
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/verified
+        merge-multiple: true
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier le fichier, ouvrir l’accueil et toucher le favori témoin
+      env:
+        QA_EDITION: ${{ matrix.label }}
+        QA_SHA: ${{ matrix.sha }}
+        QA_CERT: ${{ matrix.cert }}
+        SEVEN_API: ${{ matrix.api }}
+        SEVEN_TRIALS: '30'
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        OMP_THREAD_LIMIT: '1'
+        PYTHONUNBUFFERED: '1'
+      shell: bash
+      run: 'set -euo pipefail
+
+        r=android-app/ci/mobile/verification
+
+        cp -n android-app/ci/mobile/lab/*.* "$r/lab/"
+
+        cp "$r/lab/home_pixels.py" "$r/lab/adverse-start.py"
+
+        sudo apt-get -qq update
+
+        sudo apt-get -qq install -y --no-install-recommends tesseract-ocr
+
+        dir="$RUNNER_TEMP/verified"
+
+        apk="$dir/candidate.apk"
+
+        mkdir -p results
+
+        echo "$QA_SHA  $apk" | sha256sum -c -
+
+        echo "$QA_CERT  $dir/candidate-cert.der" | sha256sum -c -
+
+        sdk=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$sdk/apksigner" verify --print-certs "$apk" | grep -F "certificate SHA-256 digest: $QA_CERT"
+
+        "$sdk/aapt2" dump badging "$apk" > results/candidate-badging.txt
+
+        grep -F "versionName=''$QA_EDITION-lab''" results/candidate-badging.txt
+
+        cp "$dir/candidate-source.txt" results/
+
+        bash "$r/lab/device.sh" "$apk" "$apk" startup-adverse
+
+        '
+    - if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: 7motion-0419-demarrages-api${{ matrix.api }}-${{ matrix.label }}
+        path: results/
+        retention-days: 21
+  catalogue:
+    name: Android 9 · vrai champ du lien et du serveur · ${{ matrix.order }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    strategy:
+      fail-fast: false
+      matrix:
+        order:
+        - ba
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 821f6c31ffd35a3be832d6eef64e4bcbd5bef65c
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Télécharger le témoin 0.4.18 officiel
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: '15313949149'
+        run-id: '46271280767'
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/precedent
+    - name: Télécharger l’APK signé de la 0.4.19
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: '15316074174'
+        run-id: '46277144510'
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/verified-pair
+    - name: Vérifier les octets, le manifeste et la signature
+      shell: bash
+      run: 'set -euo pipefail
+
+        path=android-app/ci/mobile/verification/lab/verify-final-0419.sh
+
+        gh api -H ''Accept: application/vnd.github.raw+json'' "repos/$GITHUB_REPOSITORY/contents/$path?ref=$GITHUB_SHA" > "$RUNNER_TEMP/verify-final.sh"
+
+        bash "$RUNNER_TEMP/verify-final.sh"
+
+        '
+      env:
+        GH_TOKEN: ${{ github.token }}
+    - name: Mesurer les deux éditions depuis le formulaire normal
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SEVEN_API: '28'
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        SEVEN_ORDER: ${{ matrix.order }}
+      shell: bash
+      run: "set -euo pipefail\nr=android-app/ci/mobile/verification\ncp -n android-app/ci/mobile/lab/*.* \"$r/lab/\"\nsudo apt-get -qq update\n\
+        sudo apt-get -qq install -y --no-install-recommends tesseract-ocr\nexport SEVEN_CATALOG_REPEATS=1\ntest \"$(sha256sum \"$RUNNER_TEMP/verified-pair/candidate.apk\"\
+        \ | cut -d ' ' -f 1)\" = '0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c' \npython3 - <<'SEVEN_DEVICE'\nfrom pathlib\
+        \ import Path\np=Path('android-app/ci/mobile/verification/lab/device.sh')\ns=p.read_text()\nneedle='bash \"$lab/../driver/start.sh\"'\n\
+        assert s.count(needle)==1\np.write_text(s.replace(needle,needle+'\\nbash \"$lab/fixture-input/ime-build.sh\"'))\nSEVEN_DEVICE\nPYTHONUNBUFFERED=1\
+        \ bash \"$r/lab/device.sh\" \"$RUNNER_TEMP/verified-pair/baseline.apk\" \"$RUNNER_TEMP/verified-pair/candidate.apk\" \"pair-catalog-$SEVEN_ORDER\""
+    - name: Exiger au moins une relecture du candidat installé
+      run: 'test -s results/candidate-installed-identities.jsonl
+
+        '
+    - name: Vérifier que le serveur a reçu la demande et que la base contient le catalogue
+      shell: bash
+      run: "python3 - <<'PYROWS'\nimport json\nfrom pathlib import Path\nrows=[json.loads(line) for line in Path('results/apres/catalog-ui.jsonl').read_text().splitlines()]\n\
+        target=[x for x in rows if x['task']=='import']\nfor x in target: print(x.get('count'),x.get('mode'),x.get('outcome'),x.get('stage'),x.get('input_fields_confirmed'),x.get('source_start_ms'))\n\
+        if len(target)!=4 or any(x.get('outcome')!='ok' or x.get('source_start_ms') is None for x in target):\n    raise SystemExit('Au moins\
+        \ un geste de formulaire ou un import manque de preuve')\nPYROWS"
+    - if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: 7motion-0419-imports-clavier-${{ matrix.order }}
+        path: 'results/
+
+          !results/**/*.png'
+        retention-days: 21
+  enregistrement-long:
+    name: Android 35 · Gallery · ${{ matrix.recording }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+        - rec-after-two
+        recording:
+        - long
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 61a3b849dd7324edf2e874858d22f92a2d2f3d6c
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Télécharger l’APK signé de la 0.4.19
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: '15316074174'
+        run-id: '46277144510'
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/verified-pair
+    - name: Vérifier les octets, le manifeste et la signature
+      shell: bash
+      run: 'set -euo pipefail
+
+        path=android-app/ci/mobile/verification/lab/verify-final-0419.sh
+
+        gh api -H ''Accept: application/vnd.github.raw+json'' "repos/$GITHUB_REPOSITORY/contents/$path?ref=$GITHUB_SHA" > "$RUNNER_TEMP/verify-final.sh"
+
+        bash "$RUNNER_TEMP/verify-final.sh"
+
+        '
+      env:
+        GH_TOKEN: ${{ github.token }}
+    - name: Rouvrir le même APK et exercer les commandes visibles
+      env:
+        SUITE: ${{ matrix.suite }}
+        RECORDING: ${{ matrix.recording }}
+        SEVEN_API: '35'
+        SEVEN_SEED_VIDEO: '1'
+        SEVEN_ROUTE_PRESET: '1'
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+      run: "set -euo pipefail\nroot=android-app/ci/mobile/verification\ncp -n android-app/ci/mobile/lab/*.* \"$root/lab/\"\nmkdir -p results\n\
+        apk=\"$RUNNER_TEMP/verified-pair/candidate.apk\"\nd=\"$root/lab/device.sh\"\nif [[ \"$SUITE\" == rec-after-two || \"$SUITE\" == rec-failures\
+        \ ]]; then cp \"$root/driver/UiSnapshotLegacy.fixture\" \"$root/driver/UiSnapshot.java\"; fi\nif [[ \"$SUITE\" == cast || \"$SUITE\" ==\
+        \ vpn || \"$SUITE\" == google-cast ]]; then cp \"$root/lab/seed-cast.c\" \"$root/lab/seed-video.c\"; fi\nsed -i '/^bash \".*driver\\/start.sh\"\
+        /i for name in rec-rows seed-cinema; do cc -static -Os \"$lab/$name.c\" -lsqlite3 -lm -lz -ldl -lpthread -o \"$RUNNER_TEMP/seven-$name\"\
+        ; adb push \"$RUNNER_TEMP/seven-$name\" \"/data/local/tmp/seven-$name\"; adb shell chmod 755 \"/data/local/tmp/seven-$name\"; done' \"\
+        $d\"\nif [[ \"$SUITE\" == cinema || \"$SUITE\" == rec-* ]] && ! command -v tesseract >/dev/null; then\n  sudo apt-get -qq update && sudo\
+        \ apt-get -y -qq install --no-install-recommends tesseract-ocr\nfi\ngallery=\"$RUNNER_TEMP/fossify-gallery.apk\"\ncurl -fsSL --retry 3\
+        \ https://github.com/FossifyOrg/Gallery/releases/download/1.14.3/gallery-54-foss-x86_64-release.apk -o \"$gallery\"\necho \"b8c79529cd88edd87972a5d10e4deace6499cf45a4f31a4444535bc0bd4b6507\
+        \  $gallery\" | sha256sum --check\nsed -i '/^adb install \"\\$base\"/a adb install -g \"$RUNNER_TEMP/fossify-gallery.apk\"' \"$d\"\nactual=\"\
+        $SUITE\"\nif [[ \"$SUITE\" == rec-after-two ]]; then\n  export SEVEN_REC_SERIES=1\n  if [[ \"$RECORDING\" == short ]]; then\n    sed -i\
+        \ 's/(8,12,600)/(8,12)/' \"$root/lab/rec_long.py\"\n  else\n    sed -i 's/(8,12,600)/(600,)/' \"$root/lab/rec_long.py\"\n  fi\n  sed -i\
+        \ '/^def recordings():/a\\    import rec_long; return rec_long.run(globals())' \"$root/lab/media.py\"\n  actual=rec\nelif [[ \"$SUITE\"\
+        \ == google-cast ]]; then\n  cp \"$root/lab/chromecast-device.py\" \"$root/lab/keyboard-device.py\"\n  actual=keyboard\nelif [[ \"$SUITE\"\
+        \ == cinema ]]; then\n  export SEVEN_CINEMA_SEED=1 SEVEN_REPLAY_FIRST=1\n  cp \"$root/lab/cinema-device.py\" \"$root/lab/keyboard-device.py\"\
+        \n  actual=keyboard\nfi\nnohup bash -c 'bash \"$1\" \"$2\" \"$2\" \"$3\"; echo \"$?\" > \"$RUNNER_TEMP/7m.exact.status\"' _ \"$d\" \"\
+        $apk\" \"$actual\" > \"$RUNNER_TEMP/7m.exact.log\" 2>&1 < /dev/null &\nfor round in $(seq 1 190); do\n  if [[ -s \"$RUNNER_TEMP/7m.exact.status\"\
+        \ ]]; then break; fi\n  if grep -rqE '\"(rec-action|category-channel|phone-before-picker|android-vpn-state|API35-notification-denied)\"\
+        ' results; then break; fi\n  sleep 3\ndone\nmkdir -p milestone && cp -a results/. milestone/\n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0419-rec-long-galerie-optique-etape-${{ matrix.recording }}
+        path: milestone/
+    - name: Attendre la capture et relire les preuves
+      run: "set -eu\nfor round in $(seq 1 420); do\n  if [[ -s \"$RUNNER_TEMP/7m.exact.status\" ]]; then\n    rc=$(cat \"$RUNNER_TEMP/7m.exact.status\"\
+        )\n    if [[ \"$rc\" != 0 ]]; then grep -E \"Traceback|[A-Za-z]+Error:|error: cannot find symbol\" \"$RUNNER_TEMP/7m.exact.log\" | sed\
+        \ -E \"s!https?://[^ ]+![redacted]!g\" | tail -6 > results/test-runner-error.txt || true; fi\n    exit \"$rc\"\n  fi\n  sleep 5\ndone\n\
+        exit 1\n"
+    - name: Vérifier les trois fichiers réellement revus
+      run: "python3 - <<'PYVERIFY'\nimport json\nfrom pathlib import Path\nevents = [json.loads(line) for line in Path(\"results/media-trials.jsonl\"\
+        ).read_text().splitlines()]\nrows = [r for r in events if r[\"task\"] == \"device-reboot-play\"]\nfor row in rows:\n    print(\"Gallery\
+        \ relecture\", row[\"requested_s\"], row[\"matched\"], row[\"viewer_advancing\"])\nexpected = [8,12] if \"${{ matrix.recording }}\" ==\
+        \ \"short\" else [600]\nassert sorted(r[\"requested_s\"] for r in rows if r[\"matched\"] and r[\"viewer_advancing\"][\"all_three\"]) ==\
+        \ expected\nPYVERIFY\n"
+    - name: Exiger au moins une relecture du candidat installé
+      run: 'test -s results/candidate-installed-identities.jsonl
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0419-rec-long-galerie-optique-${{ matrix.recording }}
+        path: results/
+  enregistrement-court:
+    name: Android 35 · Gallery · ${{ matrix.recording }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+        - rec-after-two
+        recording:
+        - short
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 063dd44f99f3ea8863baf43ae22ff0826fe520ad
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Télécharger l’APK signé de la 0.4.19
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: '15316074174'
+        run-id: '46277144510'
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/verified-pair
+    - name: Vérifier les octets, le manifeste et la signature
+      shell: bash
+      run: 'set -euo pipefail
+
+        path=android-app/ci/mobile/verification/lab/verify-final-0419.sh
+
+        gh api -H ''Accept: application/vnd.github.raw+json'' "repos/$GITHUB_REPOSITORY/contents/$path?ref=$GITHUB_SHA" > "$RUNNER_TEMP/verify-final.sh"
+
+        bash "$RUNNER_TEMP/verify-final.sh"
+
+        '
+      env:
+        GH_TOKEN: ${{ github.token }}
+    - name: Rouvrir le même APK et exercer les commandes visibles
+      env:
+        SUITE: ${{ matrix.suite }}
+        RECORDING: ${{ matrix.recording }}
+        SEVEN_API: '35'
+        SEVEN_SEED_VIDEO: '1'
+        SEVEN_ROUTE_PRESET: '1'
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+      run: "set -euo pipefail\nroot=android-app/ci/mobile/verification\ncp -n android-app/ci/mobile/lab/*.* \"$root/lab/\"\nmkdir -p results\n\
+        apk=\"$RUNNER_TEMP/verified-pair/candidate.apk\"\nd=\"$root/lab/device.sh\"\nif [[ \"$SUITE\" == rec-after-two || \"$SUITE\" == rec-failures\
+        \ ]]; then cp \"$root/driver/UiSnapshotLegacy.fixture\" \"$root/driver/UiSnapshot.java\"; fi\nif [[ \"$SUITE\" == cast || \"$SUITE\" ==\
+        \ vpn || \"$SUITE\" == google-cast ]]; then cp \"$root/lab/seed-cast.c\" \"$root/lab/seed-video.c\"; fi\nsed -i '/^bash \".*driver\\/start.sh\"\
+        /i for name in rec-rows seed-cinema; do cc -static -Os \"$lab/$name.c\" -lsqlite3 -lm -lz -ldl -lpthread -o \"$RUNNER_TEMP/seven-$name\"\
+        ; adb push \"$RUNNER_TEMP/seven-$name\" \"/data/local/tmp/seven-$name\"; adb shell chmod 755 \"/data/local/tmp/seven-$name\"; done' \"\
+        $d\"\nif [[ \"$SUITE\" == cinema || \"$SUITE\" == rec-* ]] && ! command -v tesseract >/dev/null; then\n  sudo apt-get -qq update && sudo\
+        \ apt-get -y -qq install --no-install-recommends tesseract-ocr\nfi\ngallery=\"$RUNNER_TEMP/fossify-gallery.apk\"\ncurl -fsSL --retry 3\
+        \ https://github.com/FossifyOrg/Gallery/releases/download/1.14.3/gallery-54-foss-x86_64-release.apk -o \"$gallery\"\necho \"b8c79529cd88edd87972a5d10e4deace6499cf45a4f31a4444535bc0bd4b6507\
+        \  $gallery\" | sha256sum --check\nsed -i '/^adb install \"\\$base\"/a adb install -g \"$RUNNER_TEMP/fossify-gallery.apk\"' \"$d\"\nactual=\"\
+        $SUITE\"\nif [[ \"$SUITE\" == rec-after-two ]]; then\n  export SEVEN_REC_SERIES=1\n  if [[ \"$RECORDING\" == short ]]; then\n    sed -i\
+        \ 's/(8,12,600)/(8,12)/' \"$root/lab/rec_long.py\"\n  else\n    sed -i 's/(8,12,600)/(600,)/' \"$root/lab/rec_long.py\"\n  fi\n  sed -i\
+        \ '/^def recordings():/a\\    import rec_long; return rec_long.run(globals())' \"$root/lab/media.py\"\n  actual=rec\nelif [[ \"$SUITE\"\
+        \ == google-cast ]]; then\n  cp \"$root/lab/chromecast-device.py\" \"$root/lab/keyboard-device.py\"\n  actual=keyboard\nelif [[ \"$SUITE\"\
+        \ == cinema ]]; then\n  export SEVEN_CINEMA_SEED=1 SEVEN_REPLAY_FIRST=1\n  cp \"$root/lab/cinema-device.py\" \"$root/lab/keyboard-device.py\"\
+        \n  actual=keyboard\nfi\nnohup bash -c 'bash \"$1\" \"$2\" \"$2\" \"$3\"; echo \"$?\" > \"$RUNNER_TEMP/7m.exact.status\"' _ \"$d\" \"\
+        $apk\" \"$actual\" > \"$RUNNER_TEMP/7m.exact.log\" 2>&1 < /dev/null &\nfor round in $(seq 1 190); do\n  if [[ -s \"$RUNNER_TEMP/7m.exact.status\"\
+        \ ]]; then break; fi\n  if grep -rqE '\"(rec-action|category-channel|phone-before-picker|android-vpn-state|API35-notification-denied)\"\
+        ' results; then break; fi\n  sleep 3\ndone\nmkdir -p milestone && cp -a results/. milestone/\n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: seven-0419-galerie-etape-${{ matrix.recording }}
+        path: milestone/
+    - name: Attendre la capture et relire les preuves
+      run: "set -eu\nfor round in $(seq 1 420); do\n  if [[ -s \"$RUNNER_TEMP/7m.exact.status\" ]]; then\n    rc=$(cat \"$RUNNER_TEMP/7m.exact.status\"\
+        )\n    if [[ \"$rc\" != 0 ]]; then grep -E \"Traceback|[A-Za-z]+Error:|error: cannot find symbol\" \"$RUNNER_TEMP/7m.exact.log\" | sed\
+        \ -E \"s!https?://[^ ]+![redacted]!g\" | tail -6 > results/test-runner-error.txt || true; fi\n    exit \"$rc\"\n  fi\n  sleep 5\ndone\n\
+        exit 1\n"
+    - name: Vérifier les trois fichiers réellement revus
+      run: "python3 - <<'PYVERIFY'\nimport json\nfrom pathlib import Path\nevents = [json.loads(line) for line in Path(\"results/media-trials.jsonl\"\
+        ).read_text().splitlines()]\nrows = [r for r in events if r[\"task\"] == \"device-reboot-play\"]\nfor row in rows:\n    print(\"Gallery\
+        \ relecture\", row[\"requested_s\"], row[\"matched\"], row[\"viewer_advancing\"])\nexpected = [8,12] if \"${{ matrix.recording }}\" ==\
+        \ \"short\" else [600]\nassert sorted(r[\"requested_s\"] for r in rows if r[\"matched\"] and r[\"viewer_advancing\"][\"ok\"]) == expected\n\
+        PYVERIFY\n"
+    - name: Exiger au moins une relecture du candidat installé
+      run: 'test -s results/candidate-installed-identities.jsonl
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: seven-0419-galerie-${{ matrix.recording }}
+        path: results/
+  cinema:
+    name: Android 15 · film et sous-titres
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: a04013b5cb4aa992f21becac6552b48a08fb6310
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Authentifier l’APK officiel, son certificat et le manifeste
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: 'set -euo pipefail
+
+        mkdir -p results "$RUNNER_TEMP/pair"
+
+        gh run download 46277144510 --repo "$GITHUB_REPOSITORY" -n 7motion-mobile-0419-apk-signe -D "$RUNNER_TEMP/pair"
+
+        expected=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46277144510" --jq .head_sha)
+
+        test "$expected" = ''5ed1d29eefd2503a727cc37dd5d223efcb98854a''
+
+        signed="$RUNNER_TEMP/pair"
+
+        (cd "$signed" && sha256sum --check SHA256SUMS && grep -Fx ''recipe=5ed1d29eefd2503a727cc37dd5d223efcb98854a'' candidate-source.txt)
+
+        echo ''0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c  ''"$signed/candidate.apk" | sha256sum --check
+
+        echo ''4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b  ''"$signed/candidate-cert.der" | sha256sum --check
+
+        bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$bt/apksigner" verify --verbose --print-certs "$signed/candidate.apk" > results/signature.txt
+
+        grep -F ''4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b'' results/signature.txt
+
+        "$bt/aapt" dump badging "$signed/candidate.apk" > results/badging.txt
+
+        grep -F "package: name=''com.manzilionellm.tvking.lab'' versionCode=''1795900025'' versionName=''0.4.19-lab''" results/badging.txt
+
+        cp "$signed/SHA256SUMS" "$signed/candidate-source.txt" results/
+
+        '
+    - name: Exercer le retour et les sous-titres du film de laboratoire
+      env:
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        SEVEN_API: '35'
+        PYTHONUNBUFFERED: '1'
+        EDITION: candidate
+      run: 'set -euo pipefail
+
+        root=android-app/ci/mobile/verification
+
+        cp -n android-app/ci/mobile/lab/*.* "$root/lab/"
+
+        apk="$RUNNER_TEMP/pair/candidate.apk"
+
+        bash "$root/lab/device.sh" "$apk" "$apk" cinema-layers
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0419-film-et-sous-titres-reperes
+        path: results/
+        if-no-files-found: warn
+        retention-days: 14
+  cinema-dlna:
+    name: Android 15 · film → DLNA logiciel → téléphone
+    timeout-minutes: 48
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: eae59635b2bd255e092d2398aa9958a3aa5d3e3f
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Authentifier l’APK officiel, son certificat et le manifeste
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: 'set -euo pipefail
+
+        mkdir -p results "$RUNNER_TEMP/pair"
+
+        gh run download 46277144510 --repo "$GITHUB_REPOSITORY" -n 7motion-mobile-0419-apk-signe -D "$RUNNER_TEMP/pair"
+
+        expected=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46277144510" --jq .head_sha)
+
+        test "$expected" = ''5ed1d29eefd2503a727cc37dd5d223efcb98854a''
+
+        signed="$RUNNER_TEMP/pair"
+
+        (cd "$signed" && sha256sum --check SHA256SUMS && grep -Fx ''recipe=5ed1d29eefd2503a727cc37dd5d223efcb98854a'' candidate-source.txt)
+
+        echo ''0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c  ''"$signed/candidate.apk" | sha256sum --check
+
+        echo ''4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b  ''"$signed/candidate-cert.der" | sha256sum --check
+
+        bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$bt/apksigner" verify --verbose --print-certs "$signed/candidate.apk" > results/signature.txt
+
+        grep -F ''4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b'' results/signature.txt
+
+        "$bt/aapt" dump badging "$signed/candidate.apk" > results/badging.txt
+
+        grep -F "package: name=''com.manzilionellm.tvking.lab'' versionCode=''1795900025'' versionName=''0.4.19-lab''" results/badging.txt
+
+        cp "$signed/SHA256SUMS" "$signed/candidate-source.txt" results/
+
+        '
+    - name: Ouvrir le film, l’envoyer au récepteur puis reprendre sur le mobile
+      env:
+        SEVEN_CINEMA_SCENARIO: strict
+        SEVEN_FILM_SOURCE_POLICY: single-all-requests
+        SEVEN_API: '35'
+        SEVEN_SEED_VIDEO: '1'
+        SEVEN_ROUTE_PRESET: '1'
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        PYTHONUNBUFFERED: '1'
+      run: 'set -euo pipefail
+
+        root=android-app/ci/mobile/verification
+
+        lab="$root/lab"
+
+        cp -n android-app/ci/mobile/lab/*.* "$lab/"
+
+        cp "$lab/seed-cast.c" "$lab/seed-video.c"
+
+        if ! command -v tesseract >/dev/null; then sudo apt-get -qq update && sudo apt-get -y -qq install --no-install-recommends tesseract-ocr;
+        fi
+
+        sed -i ''/^bash ".*driver\/start.sh"/i for name in rec-rows seed-cinema; do cc -static -Os "$lab/$name.c" -lsqlite3 -lm -lz -ldl -lpthread
+        -o "$RUNNER_TEMP/seven-$name"; adb push "$RUNNER_TEMP/seven-$name" "/data/local/tmp/seven-$name"; adb shell chmod 755 "/data/local/tmp/seven-$name";
+        done'' "$lab/device.sh"
+
+        apk="$RUNNER_TEMP/pair/candidate.apk"
+
+        bash "$lab/device.sh" "$apk" "$apk" cast
+
+        python3 - <<''PY''
+
+        import json
+
+        from pathlib import Path
+
+        rows=[json.loads(s) for s in Path("results/dlna-device.jsonl").read_text().splitlines()]
+
+        stops=[s for s in rows if s["stage"]=="receiver-stop"]
+
+        phones=[s for s in rows if s["stage"]=="phone-after-stop"]
+
+        assert stops and stops[-1]["soap_stop"] and stops[-1]["receiver_closed"], "Receiver Stop or close unconfirmed"
+
+        assert phones and phones[-1]["ok"] and phones[-1]["server_phone_open"] and len(phones[-1]["frames"])>=2, "Phone resumption unconfirmed"
+
+        PY
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0419-film-stop-premier-plan
+        path: results/
+        if-no-files-found: error
+        retention-days: 14
+  code-assistance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 2f0e53eca618ab9e807f809772b2f568abb15309
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: '15316074174'
+        run-id: '46277144510'
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/final-pair
+        merge-multiple: true
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier empreinte et certificat du fichier officiel
+      shell: bash
+      run: 'set -euo pipefail
+
+        cd "$RUNNER_TEMP/final-pair"
+
+        echo "0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c  candidate.apk" | sha256sum -c -
+
+        echo "4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b  candidate-cert.der" | sha256sum -c -
+
+        sdk=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$sdk/apksigner" verify --print-certs candidate.apk | grep -F "certificate SHA-256 digest: 4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b"
+
+        "$sdk/aapt2" dump badging candidate.apk > "$RUNNER_TEMP/apk-identity.txt"
+
+        grep -F "versionCode=''1795900025'' versionName=''0.4.19-lab''" "$RUNNER_TEMP/apk-identity.txt"
+
+
+        grep -Fx "recipe=5ed1d29eefd2503a727cc37dd5d223efcb98854a" candidate-source.txt
+
+        '
+    - name: Comparer le contenu du presse-papiers au code affiché après un vrai toucher
+      env:
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        SEVEN_API: ${{ matrix.api }}
+        OMP_THREAD_LIMIT: '1'
+        PYTHONUNBUFFERED: '1'
+        QA_APK_SHA: 0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c
+      run: "set -euo pipefail\napk=\"$RUNNER_TEMP/final-pair/candidate.apk\"\nmkdir -p results\nr=android-app/ci/mobile/verification/lab\ncp -n\
+        \ android-app/ci/mobile/lab/*.* \"$r/\"\nsudo apt-get -qq update\nsudo apt-get -qq install -y --no-install-recommends tesseract-ocr\n\
+        python - <<'PATCH'\nfrom pathlib import Path\np=Path('android-app/ci/mobile/verification/lab/device.sh')\ns=p.read_text();key='bash \"\
+        $lab/../driver/start.sh\"'\nassert s.count(key)==1\ns=s.replace(key,key+'\\nbash \"$lab/contact/install.sh\"')\np.write_text(s)\nPATCH\n\
+        python - <<'PREPARE'\nimport ast\nfrom pathlib import Path\nsrc=Path(\"android-app/ci/mobile/verification/lab/contact/controle.py\")\n\
+        dest=src.parent.parent/\"keyboard-device.py\"\ncode=src.read_text()\nold=\"assert actual=='bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c'\"\
+        \nassert code.count(old)==1\ncode=code.replace(old, \"assert actual == os.environ['QA_APK_SHA'], 'APK installé différent du candidat vérifié'\"\
+        )\nstart=code.index('def save(stage,**obs):')\nend=code.index('def nodes():',start)\ncode=code[:start]+\"\"\"def save(stage, **obs):\n\
+        \    # Le dossier exporté ne contient que l’identité de l’APK, le résultat des gestes\n    # et l’égalité/longueur du code. Les valeurs\
+        \ utilisateur ne sont jamais sérialisées.\n    receipt = {\"stage\": stage}\n    if stage == \"installation\":\n        receipt.update(digest=obs[\"\
+        digest\"], api=obs[\"api\"], api_demandee=obs[\"api_demandee\"])\n    elif stage == \"temoin\":\n        receipt.update(rotation=obs[\"\
+        rotation\"], calibration=obs.get(\"calibration\") == \"EXACT-MATCH\")\n    elif stage == \"assistance\":\n        receipt.update(appui=obs.get(\"\
+        libelle_touche\") is True,\n                       choix_message_et_appel=obs.get(\"choix_message_et_appel\") is True,\n             \
+        \          options_cliquables=set(obs.get(\"options_semantiques_cliquables\", [])) == {\"message\", \"appel\"},\n                    \
+        \   retour_accueil=obs.get(\"retour_accueil\") is True,\n                       delai_s=obs.get(\"delai_s\"))\n    elif stage == \"copie\"\
+        :\n        receipt.update(rotation=obs[\"rotation\"], orientation_observee=obs.get(\"orientation_observee\"),\n                      \
+        \ orientation_conforme=obs.get(\"orientation_conforme\") is True,\n                       commande_touchee=obs.get(\"commande_touchee\"\
+        ) is True,\n                       caracteres=obs.get(\"caracteres\"), egalite=obs.get(\"egalite\") is True)\n    with (out/'contact-et-copie.jsonl').open('a')\
+        \ as f:\n        print(json.dumps(receipt,ensure_ascii=False), file=f)\n\"\"\"+code[end:]\nast.parse(code)\ndest.write_text(code)\nPREPARE\n\
+        bash \"$r/device.sh\" \"$apk\" \"$apk\" keyboard\ntest -s results/contact-et-copie.jsonl\n\npython - <<'CHECK'\nimport json,os\nfrom pathlib\
+        \ import Path\nrows=[json.loads(x) for x in Path('results/contact-et-copie.jsonl').read_text().splitlines()]\nidentity=next(r for r in\
+        \ rows if r['stage']=='installation')\nassert identity['api']==os.environ['SEVEN_API'] and identity['digest']==os.environ['QA_APK_SHA']\n\
+        assert {r['rotation'] for r in rows if r['stage']=='temoin' and r['calibration']} == {0,1}\ncopies={r['rotation']:r for r in rows if r['stage']=='copie'}\n\
+        assert set(copies)=={0,1} and all(r.get('egalite') and r.get('caracteres') == 17 and r.get('commande_touchee') and r.get('orientation_conforme')\
+        \ for r in copies.values()), 'Un des deux contrôles du bouton Copier est incomplet'\nassist=next(r for r in rows if r['stage']=='assistance')\n\
+        assert assist.get('options_cliquables') and assist.get('choix_message_et_appel') and assist.get('retour_accueil'), 'Le panneau Assistance\
+        \ ou son retour est incomplet'\nCHECK\n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0419-assistance-copie-api${{ matrix.api }}
+        path: results/contact-et-copie.jsonl
+        if-no-files-found: error
+        retention-days: 14
+    name: Android API ${{ matrix.api }} · Copier le code et ouvrir Assistance
+    strategy:
+      fail-fast: false
+      matrix:
+        api:
+        - 28
+        - 35
+  zaps-multi-android:
+    name: Android API ${{ matrix.api }} · ${{ matrix.orient }} · ${{ matrix.res }} · ${{ matrix.order }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 295
+    env:
+      SUITE: pair-zap-${{ matrix.orient }}-${{ matrix.order }}
+      SEVEN_API: ${{ matrix.api }}
+      SEVEN_SOURCE_RESOLUTION: ${{ matrix.res }}
+      LAB_PACKAGE: com.manzilionellm.tvking.lab
+      SEVEN_LAB_PAIR: '1'
+      SEVEN_SEED_VIDEO: '1'
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ee4f235e8a53963d09ba583b23a126cf6a338168
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: b330a4c44a03fa6f448740eb6a345138335ac7ce
+        path: api35-proven
+        persist-credentials: false
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier indépendamment les APK et le certificat public de la paire
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BEFORE_HASH: 0607bb8aec1faec852d605005fe582053f00aa0884f63ed8240d8a82f076d429
+        AFTER_HASH: 0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c
+        CERT_HASH: 4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b
+        PAIR_ID: '15316074174'
+      run: "set -euo pipefail\npython3 - <<'PY'\nimport json, os, runpy\nfrom pathlib import Path\nreader=runpy.run_path('android-app/ci/mobile/verification/lab/paired-inputs.py')\n\
+        dest=Path(os.environ['RUNNER_TEMP'])/'exact'\ndest.mkdir(parents=True,exist_ok=True)\nout=Path('results')\nout.mkdir(exist_ok=True)\n\
+        run=int(os.environ['GITHUB_RUN_ID'])\nif reader['gh']('actions/runs/'+str(run))['head_sha']!=os.environ['GITHUB_SHA']:\n    raise RuntimeError('Unexpected\
+        \ source commit')\nidentities={}\nfor edition, member, digest, cert, code, version, source_run, artifact in (\n    ('before','candidate.apk','BEFORE_HASH','e1d93cce5be54db5dee029ba7ef7e5c4bafbeadf56d2a73730f9a9cfbf66ce06',\n\
+        \     1795900024,'0.4.18-lab',46271280767,15313949149),\n    ('after','candidate.apk','AFTER_HASH',os.environ['CERT_HASH'],1795900025,'0.4.19-lab',46277144510,int(os.environ['PAIR_ID']))\n\
+        ):\n    info=dict(sha256=os.environ[digest],certificate_sha256=cert,versionCode=code,versionName=version,\n              source=dict(run_id=source_run,artifact_id=artifact,member=member))\n\
+        \    identities[edition]=reader['get'](edition,info,dest)\nif identities['before']['sha256']==identities['after']['sha256']:\n    raise\
+        \ RuntimeError('Expected distinct APKs')\n(out/'pair-identities.json').write_text(json.dumps(identities,indent=2)+'\\n')\nPY\n"
+    - name: Mesurer les deux versions sur la même instance Android
+      run: "set -euo pipefail\nlab=android-app/ci/mobile/verification/lab\nif [[ \"$SEVEN_API\" == 35 && ( \"$SUITE\" == *soak* || \"$SUITE\"\
+        \ == *zap* ) ]]; then\n  source=api35-proven/android-app/ci/mobile\n  cp \"$lab/device.sh\" \"$source/verification/lab/device.sh\"\n \
+        \ cp \"$lab/visible_channel.py\" \"$source/verification/lab/visible_channel.py\"\n  cp \"$lab/rendered-seeded-video.py\" \"$source/verification/lab/seeded_video.py\"\
+        \n  if ! command -v tesseract >/dev/null; then\n    sudo apt-get -qq update\n    sudo apt-get -qq install -y --no-install-recommends tesseract-ocr\
+        \ tesseract-ocr-eng\n  fi\n  cp \"$lab/soak-opening-dialogs.py\" \"$source/verification/lab/opening_dialogs.py\"\n  cp \"$lab/soak-labui.py\"\
+        \ \"$source/verification/lab/labui.py\"\n  export SEVEN_HANDLE_LAUNCHER=1 SEVEN_DIALOG_JOURNAL=\"$GITHUB_WORKSPACE/results/launcher-actions.jsonl\"\
+        \n\n  lab=\"$source/verification/lab\"\n  cp -n \"$source/lab/\"*.* \"$lab/\"\nelse\n  cp -n android-app/ci/mobile/lab/*.* \"$lab/\"\n\
+        fi\nbash \"$lab/device.sh\" \"$RUNNER_TEMP/exact/before.apk\" \"$RUNNER_TEMP/exact/after.apk\" \"$SUITE\"\n"
+    - name: Vérifier les observations et les seuils de la suite d'origine
+      if: always()
+      run: python3 android-app/ci/mobile/verification/lab/paired-report.py "$SUITE" results
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0419-api${{ matrix.api }}-${{ matrix.orient }}-${{ matrix.order }}-${{ matrix.res }}
+        path: 'results/
+
+          !results/**/*.png'
+        if-no-files-found: warn
+        retention-days: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - api: 28
+          res: 360p
+          orient: portrait
+          order: ab
+        - api: 35
+          res: 1080p
+          orient: portrait
+          order: ab
+        - api: 35
+          res: 1080p
+          orient: landscape
+          order: ba
+  vpn:
+    name: Android 15 · VPN et LAN ${{ matrix.policy }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    strategy:
+      fail-fast: false
+      matrix:
+        policy:
+        - isolate
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 1bb882a0480393e4277781000ae7055061d8227d
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Authentifier l’APK officiel, son certificat et le manifeste
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: 'set -euo pipefail
+
+        mkdir -p results "$RUNNER_TEMP/pair"
+
+        gh run download 46277144510 --repo "$GITHUB_REPOSITORY" -n 7motion-mobile-0419-apk-signe -D "$RUNNER_TEMP/pair"
+
+        expected=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46277144510" --jq .head_sha)
+
+        test "$expected" = ''5ed1d29eefd2503a727cc37dd5d223efcb98854a''
+
+        signed="$RUNNER_TEMP/pair"
+
+        (cd "$signed" && sha256sum --check SHA256SUMS && grep -Fx ''recipe=5ed1d29eefd2503a727cc37dd5d223efcb98854a'' candidate-source.txt)
+
+        echo ''0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c  ''"$signed/candidate.apk" | sha256sum --check
+
+        echo ''4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b  ''"$signed/candidate-cert.der" | sha256sum --check
+
+        bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$bt/apksigner" verify --verbose --print-certs "$signed/candidate.apk" > results/signature.txt
+
+        grep -F ''4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b'' results/signature.txt
+
+        "$bt/aapt" dump badging "$signed/candidate.apk" > results/badging.txt
+
+        grep -F "package: name=''com.manzilionellm.tvking.lab'' versionCode=''1795900025'' versionName=''0.4.19-lab''" results/badging.txt
+
+        cp "$signed/SHA256SUMS" "$signed/candidate-source.txt" results/
+
+        '
+    - name: Exercer le récepteur logiciel et les politiques du VPN
+      env:
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        SEVEN_API: '35'
+        SEVEN_SEED_VIDEO: '1'
+        SEVEN_ROUTE_PRESET: '1'
+        PYTHONUNBUFFERED: '1'
+        VPN_SCENARIO: ${{ matrix.policy }}
+      run: 'set -euo pipefail
+
+        root=android-app/ci/mobile/verification
+
+        cp -n android-app/ci/mobile/lab/*.* "$root/lab/"
+
+        python3 - <<''VERIFY''
+
+        import os
+
+        from pathlib import Path
+
+        p=Path(''android-app/ci/mobile/verification/lab/vpn-device.py'')
+
+        s=p.read_text()
+
+        old=''bffa21d59ecd0826540486c179a493f7d75368c525bffcd0747c1eaa69c4ac4c''
+
+        assert s.count(old)==1 and ''digest!=device_hash'' in s
+
+        p.write_text(s.replace(old,os.environ[''QA_APK_SHA'']))
+
+        VERIFY
+
+        cp "$root/lab/seed-cast.c" "$root/lab/seed-video.c"
+
+        apk="$RUNNER_TEMP/pair/candidate.apk"
+
+        bash "$root/lab/device.sh" "$apk" "$apk" vpn
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0419-vpn-verifie-${{ matrix.policy }}
+        path: results/
+        if-no-files-found: warn
+        retention-days: 14
+  listes-personnelles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        api:
+        - 28
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 8e6bbec4f3b5c0a688e90f67b44d1a210d08c365
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: '15316074174'
+        run-id: '46277144510'
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/final-pair
+        merge-multiple: true
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier empreinte et certificat du fichier officiel
+      shell: bash
+      run: 'set -euo pipefail
+
+        cd "$RUNNER_TEMP/final-pair"
+
+        echo "0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c  candidate.apk" | sha256sum -c -
+
+        echo "4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b  candidate-cert.der" | sha256sum -c -
+
+        sdk=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$sdk/apksigner" verify --print-certs candidate.apk | grep -F "certificate SHA-256 digest: 4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b"
+
+        "$sdk/aapt2" dump badging candidate.apk > "$RUNNER_TEMP/apk-identity.txt"
+
+        grep -F "versionCode=''1795900025'' versionName=''0.4.19-lab''" "$RUNNER_TEMP/apk-identity.txt"
+
+        '
+    - name: Reprendre l’APK signé et vérifier les deux sources personnelles
+      env:
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        SEVEN_API: ${{ matrix.api }}
+        PYTHONUNBUFFERED: '1'
+      run: "set -euo pipefail\nmkdir -p results\nif ! command -v tesseract >/dev/null; then\n  sudo apt-get -qq update\n  sudo apt-get -qq install\
+        \ -y --no-install-recommends tesseract-ocr tesseract-ocr-eng\nfi\napk=\"$RUNNER_TEMP/final-pair/candidate.apk\"\necho \"0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c\
+        \  $apk\" | sha256sum -c -\necho \"0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c  candidate.apk\" > results/download.sha256\n\
+        path=android-app/ci/mobile/verification/lab\ncp -n android-app/ci/mobile/lab/*.* \"$path/\"\nbash \"$path/device.sh\" \"$apk\" \"$apk\"\
+        \ sources\n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: mobile-0419-7motion-sources-favori-final-visuel-api${{ matrix.api }}
+        path: results/
+        if-no-files-found: error
+        retention-days: 14
+  ressources-lecteur:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: f9d44e14eb26c07b84a5859e2913468ea87df42b
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: '15316074174'
+        run-id: '46277144510'
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/final-pair
+        merge-multiple: true
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier empreinte et certificat du fichier officiel
+      shell: bash
+      run: 'set -euo pipefail
+
+        cd "$RUNNER_TEMP/final-pair"
+
+        echo "0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c  candidate.apk" | sha256sum -c -
+
+        echo "4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b  candidate-cert.der" | sha256sum -c -
+
+        sdk=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$sdk/apksigner" verify --print-certs candidate.apk | grep -F "certificate SHA-256 digest: 4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b"
+
+        "$sdk/aapt2" dump badging candidate.apk > "$RUNNER_TEMP/apk-identity.txt"
+
+        grep -F "versionCode=''1795900025'' versionName=''0.4.19-lab''" "$RUNNER_TEMP/apk-identity.txt"
+
+        '
+    - name: Reprendre l’APK signé et vérifier chaque retour à la liste
+      env:
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        SEVEN_FIXTURE_SD: '1'
+        SEVEN_SEED_VIDEO: '1'
+        PYTHONUNBUFFERED: '1'
+      run: 'set -euo pipefail
+
+        mkdir -p results
+
+        apk="$RUNNER_TEMP/final-pair/candidate.apk"
+
+        echo "0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c  $apk" | sha256sum -c -
+
+        path=android-app/ci/mobile/verification/lab
+
+        cp -n android-app/ci/mobile/lab/*.* "$path/"
+
+        bash "$path/device.sh" "$apk" "$apk" cycles
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: mobile-0419-7motion-cycles-memoire-0419
+        path: results/
+        if-no-files-found: error
+        retention-days: 14
+  sauvegarde-interrompue:
+    name: Android ${{ matrix.api }} · REC · ${{ matrix.recording }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - suite: rec-after-two
+          api: 28
+          recording: storage-denied
+        - suite: rec-after-two
+          api: 35
+          recording: low-space
+        - suite: rec-after-two
+          api: 35
+          recording: notification-denied
+        - suite: rec-after-two
+          api: 35
+          recording: interrupted
+      max-parallel: 2
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: fce9977961911646f0bd1af02f90fbe30ecd810c
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: '15316074174'
+        run-id: '46277144510'
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/final-pair
+        merge-multiple: true
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Vérifier empreinte et certificat du fichier officiel
+      shell: bash
+      run: 'set -euo pipefail
+
+        cd "$RUNNER_TEMP/final-pair"
+
+        echo "0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c  candidate.apk" | sha256sum -c -
+
+        echo "4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b  candidate-cert.der" | sha256sum -c -
+
+        sdk=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$sdk/apksigner" verify --print-certs candidate.apk | grep -F "certificate SHA-256 digest: 4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b"
+
+        "$sdk/aapt2" dump badging candidate.apk > "$RUNNER_TEMP/apk-identity.txt"
+
+        grep -F "versionCode=''1795900025'' versionName=''0.4.19-lab''" "$RUNNER_TEMP/apk-identity.txt"
+
+        '
+    - name: Rouvrir le même APK et exercer les commandes visibles
+      env:
+        SUITE: ${{ matrix.suite }}
+        SEVEN_REC_CONDITION: ${{ matrix.recording }}
+        SEVEN_API: ${{ matrix.api }}
+        SEVEN_SEED_VIDEO: '1'
+        SEVEN_ROUTE_PRESET: '1'
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+      run: "set -euo pipefail\nroot=android-app/ci/mobile/verification\ncp -n android-app/ci/mobile/lab/*.* \"$root/lab/\"\nmkdir -p results\n\
+        apk=\"$RUNNER_TEMP/final-pair/candidate.apk\"\nurl=\"https://github.com/manzilionellm-dotcom/tvking/actions/runs/46277144510/artifacts/15316074174\"\
+        \necho \"0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c  $apk\" | sha256sum --check\necho \"$url\" > results/release-url.txt\n\
+        sha256sum \"$apk\" | awk '{print $1}' > results/download.sha256\nd=\"$root/lab/device.sh\"\nif [[ \"$SUITE\" == rec-after-two || \"$SUITE\"\
+        \ == rec-failures ]]; then cp \"$root/driver/UiSnapshotLegacy.fixture\" \"$root/driver/UiSnapshot.java\"; fi\nif [[ \"$SUITE\" == cast\
+        \ || \"$SUITE\" == vpn || \"$SUITE\" == google-cast ]]; then cp \"$root/lab/seed-cast.c\" \"$root/lab/seed-video.c\"; fi\nsed -i '/^bash\
+        \ \".*driver\\/start.sh\"/i for name in rec-rows seed-cinema; do cc -static -Os \"$lab/$name.c\" -lsqlite3 -lm -lz -ldl -lpthread -o \"\
+        $RUNNER_TEMP/seven-$name\"; adb push \"$RUNNER_TEMP/seven-$name\" \"/data/local/tmp/seven-$name\"; adb shell chmod 755 \"/data/local/tmp/seven-$name\"\
+        ; done' \"$d\"\nif [[ \"$SUITE\" == cinema || \"$SUITE\" == rec-* ]] && ! command -v tesseract >/dev/null; then\n  sudo apt-get -qq update\
+        \ && sudo apt-get -y -qq install --no-install-recommends tesseract-ocr\nfi\ngallery=\"$RUNNER_TEMP/fossify-gallery.apk\"\ncurl -fsSL --retry\
+        \ 3 https://github.com/FossifyOrg/Gallery/releases/download/1.14.3/gallery-54-foss-x86_64-release.apk -o \"$gallery\"\necho \"b8c79529cd88edd87972a5d10e4deace6499cf45a4f31a4444535bc0bd4b6507\
+        \  $gallery\" | sha256sum --check\nsed -i '/^adb install \"\\$base\"/a adb install -g \"$RUNNER_TEMP/fossify-gallery.apk\"' \"$d\"\nactual=\"\
+        $SUITE\"\nif [[ \"$SUITE\" == rec-after-two ]]; then\n  export SEVEN_REC_SERIES=1\n  sed -i '/^bash \".*driver\\/start.sh\"/i cc -Os -static\
+        \ \"$lab/interruption.c\" -o \"$RUNNER_TEMP/seven-rec-interrupt\"; adb push \"$RUNNER_TEMP/seven-rec-interrupt\" /data/local/tmp/seven-rec-interrupt;\
+        \ adb shell chmod 755 /data/local/tmp/seven-rec-interrupt' \"$d\"\n  sed -i '/^def recordings():/a\\    import rec_long; return rec_long.run(globals())'\
+        \ \"$root/lab/media.py\"\n  actual=rec\nelif [[ \"$SUITE\" == google-cast ]]; then\n  cp \"$root/lab/chromecast-device.py\" \"$root/lab/keyboard-device.py\"\
+        \n  actual=keyboard\nelif [[ \"$SUITE\" == cinema ]]; then\n  export SEVEN_CINEMA_SEED=1 SEVEN_REPLAY_FIRST=1\n  cp \"$root/lab/cinema-device.py\"\
+        \ \"$root/lab/keyboard-device.py\"\n  actual=keyboard\nfi\nnohup bash -c 'bash \"$1\" \"$2\" \"$2\" \"$3\"; echo \"$?\" > \"$RUNNER_TEMP/7m.exact.status\"\
+        ' _ \"$d\" \"$apk\" \"$actual\" > \"$RUNNER_TEMP/7m.exact.log\" 2>&1 < /dev/null &\nfor round in $(seq 1 190); do\n  if [[ -s \"$RUNNER_TEMP/7m.exact.status\"\
+        \ ]]; then break; fi\n  if grep -rqE '\"(rec-action|category-channel|phone-before-picker|android-vpn-state|API35-notification-denied)\"\
+        ' results; then break; fi\n  sleep 3\ndone\nmkdir -p milestone && cp -a results/. milestone/\n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: mobile-0419-seven-rec-version-controlee-early-${{ matrix.recording }}
+        path: milestone/
+    - name: Attendre la capture et relire les preuves
+      run: "set -eu\nfor round in $(seq 1 420); do\n  if [[ -s \"$RUNNER_TEMP/7m.exact.status\" ]]; then\n    rc=$(cat \"$RUNNER_TEMP/7m.exact.status\"\
+        )\n    if [[ \"$rc\" != 0 ]]; then grep -E \"Traceback|[A-Za-z]+Error:|error: cannot find symbol\" \"$RUNNER_TEMP/7m.exact.log\" | sed\
+        \ -E \"s!https?://[^ ]+![redacted]!g\" | tail -6 > results/test-runner-error.txt || true; fi\n    exit \"$rc\"\n  fi\n  sleep 5\ndone\n\
+        exit 1\n"
+    - name: Vérifier les trois fichiers réellement revus
+      run: "python3 - <<'PYVERIFY'\nimport json\nfrom pathlib import Path\nevents = [json.loads(line) for line in Path(\"results/media-trials.jsonl\"\
+        ).read_text().splitlines()]\nrows = [r for r in events if r[\"task\"] == \"device-reboot-play\"]\nfor row in rows:\n    print(\"Gallery\
+        \ relecture\", row[\"requested_s\"], row[\"matched\"], row[\"viewer_advancing\"])\nif \"${{ matrix.recording }}\" == \"notification-denied\"\
+        :\n    assert [r[\"granted\"] for r in events if r[\"task\"] == \"permission-before-rec\"] == [False,False]\n    assert sorted(r[\"requested_s\"\
+        ] for r in rows if r[\"matched\"] and r[\"viewer_advancing\"][\"ok\"]) == [8,12]\nelif \"${{ matrix.recording }}\" == \"low-space\":\n\
+        \    assert any(r[\"available_bytes\"]<500*1024*1024 and r[\"public_additions\"]==0 and r[\"previous_publications\"]==1 for r in events\
+        \ if r[\"task\"]==\"low-space-result\")\n    assert any(r[\"requested_s\"]==8 and r[\"matched\"] and r[\"viewer_advancing\"][\"ok\"] for\
+        \ r in rows)\nelif \"${{ matrix.recording }}\" == \"storage-denied\":\n    assert any(not r[\"granted\"] and r[\"previous_publications\"\
+        ]==1 for r in events if r[\"task\"]==\"legacy-storage-before-rec\")\n    assert any(r[\"requested_s\"]==8 and r[\"matched\"] and r[\"\
+        viewer_advancing\"][\"ok\"] for r in rows)\n    assert any(r[\"requested_s\"]==12 and r[\"public_items\"]==0 for r in events if r[\"task\"\
+        ]==\"REC\")\nelse:\n    assert any(r[\"at_partial_create\"] and r[\"previous_publications\"] == 1 for r in events if r[\"task\"] == \"\
+        interruption-verified\")\n    assert any(r[\"requested_s\"] == 8 and r[\"matched\"] and r[\"viewer_advancing\"][\"ok\"] for r in rows)\n\
+        \    assert all(r[\"public_items\"] <= 1 for r in events if r[\"task\"] == \"REC\")\n    assert any(r[\"phase\"] == \"after-reboot\" for\
+        \ r in events if r[\"task\"] == \"rec-forensic\")\nPYVERIFY\n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: mobile-0419-seven-rec-version-controlee-${{ matrix.recording }}
+        path: results/
+  direct-court-android7:
+    name: API 25 · 360p · A vers B et son
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: 96c43ec1d2f99c09953d2fc61f7e2ed39918fd08
+    - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Authentifier l’APK officiel, son certificat et le manifeste
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: 'set -euo pipefail
+
+        mkdir -p results "$RUNNER_TEMP/pair"
+
+        gh run download 46277144510 --repo "$GITHUB_REPOSITORY" -n 7motion-mobile-0419-apk-signe -D "$RUNNER_TEMP/pair"
+
+        expected=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/46277144510" --jq .head_sha)
+
+        test "$expected" = ''5ed1d29eefd2503a727cc37dd5d223efcb98854a''
+
+        signed="$RUNNER_TEMP/pair"
+
+        (cd "$signed" && sha256sum --check SHA256SUMS && grep -Fx ''recipe=5ed1d29eefd2503a727cc37dd5d223efcb98854a'' candidate-source.txt)
+
+        echo ''0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c  ''"$signed/candidate.apk" | sha256sum --check
+
+        echo ''4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b  ''"$signed/candidate-cert.der" | sha256sum --check
+
+        bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$bt/apksigner" verify --verbose --print-certs "$signed/candidate.apk" > results/signature.txt
+
+        grep -F ''4132554cc9390bc772574a48a6137f677bf8c911accc05074d5f3955170a373b'' results/signature.txt
+
+        "$bt/aapt" dump badging "$signed/candidate.apk" > results/badging.txt
+
+        grep -F "package: name=''com.manzilionellm.tvking.lab'' versionCode=''1795900025'' versionName=''0.4.19-lab''" results/badging.txt
+
+        cp "$signed/SHA256SUMS" "$signed/candidate-source.txt" results/
+
+        '
+    - name: Ouvrir le Direct A et changer une fois vers B
+      env:
+        SEVEN_API: '25'
+        SEVEN_SOURCE_RESOLUTION: 360p
+        SEVEN_ZAP_ORIENTATION: portrait
+        SEVEN_SEED_VIDEO: '1'
+        SEVEN_LAB_PAIR: '1'
+        LAB_PACKAGE: com.manzilionellm.tvking.lab
+        PYTHONUNBUFFERED: '1'
+      run: "set -euo pipefail\nroot=android-app/ci/mobile/verification/lab\ncp -n android-app/ci/mobile/lab/*.* \"$root/\"\napk=\"$RUNNER_TEMP/pair/candidate.apk\"\
+        \n# Android 7 may take more than 180s for the first install of a large APK.\n# Use separate transfer and PackageManager operations with\
+        \ explicit traces.\npython3 - \"$root\" <<'PY'\nfrom pathlib import Path\nimport sys\nroot=Path(sys.argv[1])\nd=root/'device.sh'\nsource=d.read_text()\n\
+        begin=source.index('for attempt in 1 2 3; do\\n  if timeout 145 adb install')\nend=source.index('export PYTHONPATH=\"$lab\"',begin)\n\
+        install='''\ntest \"$(adb shell getprop ro.build.version.sdk | tr -d '\\\\r')\" = 25\nif adb shell pm path \"$LAB_PACKAGE\" | grep -q\
+        \ '^package:'; then\n  echo 'Expected a new emulator with no LAB package' >&2\n  exit 1\nfi\necho 'package absent before clean install'\
+        \ > \"$out/clean-install.txt\"\ntimeout 360 adb push \"$candidate\" /data/local/tmp/seven-signed-0419.apk\ntimeout 600 adb shell pm install\
+        \ /data/local/tmp/seven-signed-0419.apk | tee \"$out/package-manager.txt\"\ngrep -F Success \"$out/package-manager.txt\"\nadb shell rm\
+        \ /data/local/tmp/seven-signed-0419.apk\n'''\nd.write_text(source[:begin]+install+'\\n'+source[end:])\nm=root/'media.py'\nsource=m.read_text()\n\
+        old='if not (sys.argv[3] == \"decoder-gap\" and os.environ.get(\"SEVEN_API\") == \"25\"):'\nassert source.count(old)==1\nm.write_text(source.replace(old,'if\
+        \ sys.argv[3] != \"zap\" and not (sys.argv[3] == \"decoder-gap\" and os.environ.get(\"SEVEN_API\") == \"25\"):'))\nPY\nbash \"$root/device.sh\"\
+        \ \"$apk\" \"$apk\" zap\n"
+    - name: Confirmer installation, geste unique, images et son A puis B
+      run: "python3 - <<'PY'\nimport json\nfrom pathlib import Path\nrows=[json.loads(line) for line in Path('results/media-trials.jsonl').read_text().splitlines()]\n\
+        def one(name):\n    matches=[row for row in rows if row['task']==name]\n    assert len(matches)==1, (name,len(matches))\n    return matches[0]\n\
+        digest=one('apk')['sha256']\nassert digest=='0b5e073495b6837168129cc5ddd63045d5bfabc9d871099fa21b425664eea06c'\naction=one('single-action')\n\
+        zap=one('zap')\nassert zap['ok'] and zap['first_motion_verified'] and zap['target']=='B'\nassert action['gesture_count']==1 and action['target']=='B'\n\
+        for key in ['A_frames','B_frames']:\n    assert len(set(action[key]))==2\ncapture=one('console-audio-witness')\naudio=capture['recorded_audio']\n\
+        assert audio['stream_decoded'] and min(audio['tone_pairs'][c] for c in 'AB')>0\ntransition=capture['gesture_host_from_console_start_ms']/1000\n\
+        assert audio['first_pairs_recording_s']['A'] < transition < audio['first_pairs_recording_s']['B']\npayload=dict(apk_sha256=digest,api=25,clean_install=True,gesture=action,\n\
+        \             audio=capture,first_live=one('first-live'),zap=zap)\nPath('results/verified-api25.json').write_text(json.dumps(payload,indent=2)+'\\\
+        n')\nPY\n"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: 7motion-0419-api25-son-console
+        path: results/
+        if-no-files-found: error
+        retention-days: 14
