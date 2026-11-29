@@ -1,0 +1,123 @@
+import json,hashlib,re,selectors,shutil,subprocess,time
+from pathlib import Path
+from audio_probe import AudioProbe
+from labui import PACKAGE,adb,launch,press,tap,locate
+from extended_ui import now,Log
+from media_fixture import witness
+from public_store import visible as video_ids
+START=r"(?im)^\s*REC\s*$"
+STOP=r"(?im)^\s*(?:STOP|REC\s*·\s*(?:tap to stop|appuie pour arrêter))\s*$"
+here=Path(__file__).resolve().parent
+def start_rec():
+    tap(rec_button(START));time.sleep(.5)
+    rec_button(STOP)
+
+def stop_rec():
+    control=rec_button(STOP);before=now();tap(control);return before
+
+def await_file(before,timeout=60):
+    t=now()
+    while now()-t<timeout:
+        created=video_ids()-before
+        if created:return created
+        time.sleep(.7)
+    return set()
+
+def prove_file(index):
+    path=work/f"rec-{index}.mp4"
+    uri=f"content://media/external/video/media/{index}"
+    with path.open("wb") as f:
+        subprocess.run(["adb","exec-out","content","read","--uri",uri],stdout=f,check=True,timeout=60)
+    with path.open("rb") as f:sha=hashlib.file_digest(f,"sha256").hexdigest()
+    meta=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_format","-show_streams","-of","json",str(path)]))
+    streams={s['codec_type']:s for s in meta['streams']}
+    checks=[]
+    for instant in (.25,1.4):
+        raw=subprocess.check_output(["ffmpeg","-v","error","-ss",str(instant),"-i",str(path),"-frames:v","1",
+                                     "-c:v","png","-threads","1","-f","image2pipe","pipe:1"])
+        checks.append(witness(raw))
+    tones=[]
+    for instant in (.25,.75,1.25,1.75):
+        pcm=subprocess.check_output(["ffmpeg","-v","error","-ss",str(instant),"-i",str(path),"-map","0:a:0","-t","0.2",
+                                     "-ar","16000","-ac","1","-f","s16le","pipe:1"])
+        tone=AudioProbe.classify(pcm)
+        if tone:tones.append(tone)
+    audio=tones[0] if len(tones)>=2 and len(set(tones))==1 else None
+    result=dict(hash=sha,seconds=float(meta['format']['duration']),video=streams.get('video',{}).get('codec_name'),
+                audio=streams.get('audio',{}).get('codec_name'),first_pts_av_s={s:streams[s].get('start_time') for s in streams},
+                optical=checks,tone=audio,moving=all(checks) and checks[0]!=checks[1],valid_mp4='mp4' in meta['format']['format_name'])
+    from aac_proof import cyclic_source
+    result['aac_packet_proof']=cyclic_source(work/'A.mp4',path)
+    return result
+
+def low_storage():
+    before=video_ids()
+    from low_space import recording_volume
+    def press_low(actual,mode):
+        tap(rec_button(START))
+        saw_warning=False
+        try:locate(r"space|storage|espace|stockage",2);saw_warning=True
+        except TimeoutError:pass
+        stayed=False
+        try:rec_button(START);stayed=True
+        except TimeoutError:pass
+        log.emit("low-space-REC",method=mode,remaining_bytes=actual,low_storage_message=saw_warning,
+                 REC_still_available=stayed,new_mp4=len(video_ids()-before))
+    with recording_volume() as available:
+        if available is not None:
+            press_low(available,"400 MiB filesystem measured at the exact app recording directory")
+    if available is None:
+        avail=int(adb("shell","df","-k","/data").splitlines()[-1].split()[-3])*1024
+        release=avail-420*1024**2
+        if release<=0 or shutil.disk_usage(work).free<release+1536*1024**2:
+            log.emit("low-storage",blocked="isolated mount or safe reservation unavailable",available=avail);return
+        reserve=adb("shell","mktemp","/data/local/tmp/seven-lab-space.XXXXXX")
+        if not re.fullmatch(r"/data/local/tmp/seven-lab-space\.[a-zA-Z0-9]+",reserve):raise RuntimeError("unexpected reservation path")
+        try:
+            adb("shell","fallocate","-l",str(release),reserve,timeout=45)
+            actual=int(adb("shell","df","-k","/data").splitlines()[-1].split()[-3])*1024
+            if actual>=500*1024**2:raise RuntimeError("low-space condition not reached")
+            press_low(actual,"disposable emulator data volume")
+        finally:
+            adb("shell","rm","-f",reserve)
+    intact=bool(saved) and all(i in video_ids() and prove_file(i)['hash']==h for i,h in saved.items())
+    log.emit("older-files-after-low-space",verified=len(saved),byte_identical=intact)
+
+def interrupt_save():
+    before=video_ids(); start_rec();time.sleep(14)
+    binary=work/"seven-rec-interrupt"
+    subprocess.run(["cc","-Os","-s","-static",str(here/"interruption.c"),"-o",str(binary)],check=True)
+    adb("push",str(binary),"/data/local/tmp/seven-rec-interrupt")
+    adb("shell","chmod","755","/data/local/tmp/seven-rec-interrupt")
+    folder=f"/storage/emulated/0/Android/data/{PACKAGE}/files/Recordings"
+    pid=adb("shell","pidof",PACKAGE).split()[0]
+    proc=subprocess.Popen(["adb","shell","/data/local/tmp/seven-rec-interrupt",pid,folder],
+                          text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=1)
+    try:
+        with selectors.DefaultSelector() as poll:
+            poll.register(proc.stdout,selectors.EVENT_READ)
+            if not poll.select(8) or proc.stdout.readline().strip()!="armed":raise RuntimeError("staging watcher could not arm")
+        stop_rec()
+        line=proc.communicate(timeout=36)[0].strip()
+        if line!="interrupted-on-staging-create":
+            log.emit("interruption",injected=False,reason="No observed staging-file creation");return
+        log.emit("interruption",injected=True,trigger="inotify IN_CREATE on private FFmpeg partial, verified LAB PID")
+        launch();new=await_file(before)
+        results=[prove_file(i) for i in sorted(new)]
+        log.emit("interrupted-save-recovery",public_mp4=len(new),files=results)
+        if len(new)==1:saved.update({next(iter(new)):results[0]['hash']})
+    finally:
+        if proc.poll() is None:proc.terminate()
+        subprocess.run(["adb","shell","pkill","-x","seven-rec-inter"],capture_output=True)
+def run(env,created,target,state):
+    global log,work,saved,rec_button
+    import sys
+    rec_button=target
+    log=Log(Path(sys.argv[2])/'faults-after-REC.jsonl')
+    work=env['source_dir'];saved={row:hash_and_requested[0]for row,hash_and_requested in created.items()}
+    status=adb("shell","dumpsys","package",PACKAGE)
+    log.emit('actual-permission',post_notifications_denied=bool(re.search(r'android\.permission\.POST_NOTIFICATIONS: granted=false',status)))
+    log.try_stage('actual-low-storage',low_storage)
+    log.try_stage('actual-interrupted-save',interrupt_save)
+    for row,digest in saved.items():
+        if row not in created:created[row]=(digest,14)

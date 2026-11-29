@@ -24,7 +24,7 @@ int main(int argc,char **argv) {
       "CASE WHEN i<5000 THEN printf('LABGROUP%%03d',i/35) ELSE printf('Movies LAB%%03d',(i-5000)/30) END,"
       "CASE WHEN i<5000 THEN printf('http://127.0.0.1:18749/%%s/live.m3u8?entry=%%d',CASE WHEN i%%2=0 THEN 'A' ELSE 'B' END,i) "
       "ELSE printf('http://127.0.0.1:18749/movie/%%s.mp4',CASE WHEN i%%2=0 THEN 'A' ELSE 'B' END) END,"
-      "CASE WHEN %d=6000 THEN printf('http://127.0.0.1:18749/logo/%%d.png',i) END,CASE WHEN i<5000 THEN 1 ELSE 0 END,printf('LAB%%05d',i) FROM nums;COMMIT;",
+      "CASE WHEN %d=8 THEN printf('http://127.0.0.1:18749/mark-art-%%s.png',CASE WHEN i%%2=0 THEN 'A' ELSE 'B' END) ELSE printf('http://127.0.0.1:18749/logo/%%d.png',i) END,CASE WHEN i<5000 THEN 1 ELSE 0 END,printf('LAB%%05d',i) FROM nums;COMMIT;",
       count,count,count,count);
     char *error=0; int rc=sqlite3_exec(db,sql,0,0,&error);
     if(rc!=SQLITE_OK && error) fprintf(stderr,"Fixture SQL: %s\n",error);

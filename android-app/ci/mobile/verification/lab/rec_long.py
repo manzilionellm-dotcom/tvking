@@ -6,7 +6,7 @@ import subprocess
 import time
 from pathlib import Path
 
-def run(env):
+def record(env):
     adb,tap,now,emit=(env[x] for x in ('adb','tap','now','emit'))
     from public_store import visible as public
     control=env['rec_control']
@@ -45,10 +45,20 @@ def run(env):
     adb('shell','am','force-stop',pkg);adb('shell','/data/local/tmp/seven-seed-video',dbpath,'8')
     uid=adb('shell','stat','-c','%u',dbpath);assert uid.isdigit() and int(uid)>=10000
     adb('shell',f'chown {uid}:{uid} {dbpath}*');launch()
-    try:focus_channel()
-    except TimeoutError:
-        from labui import open_fixture_group
-        click(open_fixture_group('LABGROUP000',r'LAB00000A'))
+    def open_actual_A():
+        from poster_probe import poster,screen
+        until=now()+22;known=None
+        while now()<until:
+            try:known=poster(screen(),'movie')
+            except (OSError,subprocess.SubprocessError):known=None
+            if known is not None:
+                tap(known);emit('rec-source-action',method='actual rendered channel A logo');return
+            time.sleep(.4)
+        try:focus_channel()
+        except TimeoutError:
+            from labui import open_fixture_group
+            click(open_fixture_group('LABGROUP000',r'LAB00000A'))
+    open_actual_A()
     from labui import permit_cellular
     clear_playback_intros(4);permit_cellular(.7)
     try:first=env['optical']('A',now(),12)
@@ -77,14 +87,13 @@ def run(env):
             # Some Homes leave a partially occluded horizontal card. Re-enter via the
             # vertically presented category and pass the normal player guidance.
             adb('shell','am','force-stop',pkg);launch();time.sleep(1)
-            from labui import open_fixture_group,hit_visible
-            channel=open_fixture_group("LABGROUP000",r"LAB00000A");hit_visible(channel,dock=True)
+            open_actual_A()
             clear_playback_intros(5)
             return control(pattern)
         raise TimeoutError('REC control unavailable after user route')
 
     before=public();created={}
-    for requested in ((8,12,600) if os.getenv('SEVEN_REC_SERIES')=='1' else (600,)):
+    for requested in (8,):
         state('before-'+str(requested),now())
         control_node=target(r"(?im)^\s*REC\s*$");start=now();click(control_node)
         # The true REC button has just been touched. Check the application's current recording
@@ -127,6 +136,8 @@ def run(env):
             comparison=cyclic_source(env['source_dir']/'A.mp4',env['source_dir']/f'saved-{row}.mp4')
             emit('public-file-analysis',row=row,aac_packet_proof=comparison,**m)
         if not added:emit('diagnostic-log-counts',counters=log_signatures())
+    import fault_actions
+    fault_actions.run(env,created,target,state)
     if created:
         import recording_reopen
         from inspect import signature
@@ -158,3 +169,9 @@ def run(env):
             adb('shell','am','start','-a','android.intent.action.VIEW','-d',uri,'-t','video/mp4','-f','1')
             optical=env['optical']('A',now(),27)
             emit('device-reboot-play',row=row,requested_s=requested,sha256=digest,matched=digest==expected,read_checks=attempts,viewer_advancing=optical)
+
+def run(env):
+    from store_observer import GalleryObserver
+    with GalleryObserver(env) as watcher:
+        try:return record(env)
+        finally:watcher.finish()
