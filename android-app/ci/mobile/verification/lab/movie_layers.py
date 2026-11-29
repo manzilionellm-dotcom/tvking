@@ -14,7 +14,7 @@ from PIL import Image, ImageOps
 from cinema_source import BASE, PORT, CinemaSource
 from extended_ui import Log, dismiss_calibration, find, home, observe, snapshot
 from installed_apk import installed_digest
-from labui import PACKAGE, adb, launch, locate, tap
+from labui import PACKAGE, adb, label, launch, locate, tap, tree
 from normal_input import open_form, enter_actual, wait_result, find as find_field, hide_ime
 from media_fixture import witness
 
@@ -93,7 +93,7 @@ def captions():
     return any(x['cue'] for x in checks)
 
 
-def inspect_movie(source):
+def import_personal(source):
     open_form('xtream')
     observed=enter_actual('xtream',[BASE,'lab','lab'])
     if hide_ime():adb('shell','input','keyevent','4');time.sleep(.45)
@@ -105,7 +105,37 @@ def inspect_movie(source):
     if not source.events:raise RuntimeError('normal form produced no request to the controlled Xtream source')
     dismiss_calibration(14);home()
     locate(r'^Movies$|^Films$',35)
-    tap(find(r'^Movies$|^Films$'));tap(find(r'LABMOVIE'));watch=find(r'^Watch$|^Resume$|^Regarder$|^Reprendre$');tap(watch)
+
+
+def seed_movie():
+    db='/data/user/0/'+PACKAGE+'/app_flutter/tv_king.db'
+    adb('shell','am','force-stop',PACKAGE)
+    # Only a blank, dedicated QA application database is eligible.
+    adb('shell','/data/local/tmp/seven-caption-movie',db)
+    uid=adb('shell','stat','-c','%u',db); assert uid.isdigit() and int(uid)>=10000
+    adb('shell',f'chown {uid}:{uid} {db}*');launch()
+
+
+def movie_button():
+    try:
+        category=find(r'^Movies$|^Films$',limit=3);tap(category)
+        tap(find(r'LABMOVIE',limit=3));return find(r'^Watch$|^Resume$|^Regarder$|^Reprendre$',limit=2)
+    except TimeoutError:
+        home();tap(find(r'^Search$|^Recherche$|^Rechercher$',limit=2))
+        from extended_ui import cells, write_field
+        write_field(cells()[0],'LABMOVIE')
+        result=next((n for n in tree().iter('node') if n.get('class')!='android.widget.EditText' and 'LABMOVIE' in label(n) and n.get('enabled')=='true'),None)
+        if result is None:raise TimeoutError('controlled movie title unavailable in search')
+        tap(result);return find(r'^Watch$|^Resume$|^Regarder$|^Reprendre$',limit=3)
+
+
+def inspect_movie(source):
+    try:
+        import_personal(source);log.emit('fixture-route',mode='personal-Xtream-input')
+    except (RuntimeError,TimeoutError,subprocess.SubprocessError) as error:
+        grab('personal-import-outcome');log.emit('personal-form-failure',reason=str(error)[:130],requests=[e['resource'] for e in source.events])
+        seed_movie();log.emit('fixture-route',mode='seeded blank catalogue; actual movie screen')
+    button=movie_button();tap(button)
     try: motion=observe('A',20)
     except TimeoutError: motion=None
     log.emit('movie',motion=motion,source_count=sum(e['resource']=='movie' for e in source.events));grab('movie')

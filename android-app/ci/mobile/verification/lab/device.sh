@@ -117,6 +117,9 @@ adb shell settings put secure immersive_mode_confirmations confirmed
 bash "$lab/../driver/start.sh"
 export SEVEN_ACCESSIBILITY=1
 if [[ "$suite" == cinema-layers ]]; then
+  cc -Os -static "$lab/seed-caption-movie.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/seed-caption-movie"
+  adb push "$RUNNER_TEMP/seed-caption-movie" /data/local/tmp/seven-caption-movie
+  adb shell chmod 755 /data/local/tmp/seven-caption-movie
   /usr/bin/python3 "$lab/movie_layers.py" "$candidate" "$out"
 elif [[ "$suite" == startup-* ]]; then
   cc -Os -static "$lab/seed_upgrade.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/seven-lab-compat"

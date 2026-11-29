@@ -118,4 +118,7 @@ def enter_actual(mode,values):
         # Masked and merged accessibility nodes need independent verification.
         # Only the request made after pressing Load can validate the whole form.
         verified.append(ok)
+        if hide_ime():
+            adb('shell','input','keyevent','4')
+            time.sleep(.5)
     return verified
