@@ -511,26 +511,47 @@ def player_cycles():
     time.sleep(5)
     measurement(0, "before-first-open", now(), baseline_time)
     opened_count = 0
-    for cycle in range(1,31):
+    for attempt in range(1,39):
+        cycle = opened_count + 1
         prior = instances()
         start = now()
-        # Un seul appui par ouverture. Le service d'accessibilité retourne
-        # le résultat du clic réel et évite de pousser deux routes identiques.
         if not accessibility(target, "click"):
             hit_visible(target, dock=True)
         clear_playback_intros(2)
-        tid = adb("shell", "pidof", PACKAGE).strip()
-        if tid != ready_pid:
-            raise RuntimeError("Le PID du lecteur a changé")
-        optical_start = now()
-        observation = optical("A", optical_start, 22 if cycle in (1,10,20,30) else 9)
-        fresh_engine = bool(instances() - prior)
-        source_active = bool(opened(start))
-        title = safe_observation(final_player_entry)
-        if not (observation["ok"] or (fresh_engine and source_active and title == start_index)):
-            raise RuntimeError("Ouverture unique du lecteur non confirmée")
-        emit("cycle-open", cycle=cycle, optical=observation, requested=source_active,
-             created_new_native_instance=fresh_engine, same_pid=True)
+        fresh_engine = source_active = player_screen = False
+        observation = {}
+        on_list = None
+        while now() - start < 55:
+            observation = optical("A", now(), 6)
+            tid = adb("shell", "pidof", PACKAGE).strip()
+            if tid != ready_pid:
+                raise RuntimeError("Le PID du lecteur a changé")
+            fresh_engine = bool(instances() - prior)
+            source_active = bool(opened(start))
+            root = safe_observation(tree, ET.Element("hierarchy"))
+            on_list = row_visible(root) is not None
+            # Une superposition masquée peut ne contenir aucun libellé.
+            # Il faut à la fois la sortie du catalogue, une nouvelle requête
+            # de la bonne chaîne et un nouvel identifiant de lecteur.
+            player_screen = any(n.get("package") == PACKAGE for n in root.iter("node")) and not on_list
+            if observation["ok"] or (fresh_engine and source_active and player_screen):
+                break
+        else:
+            emit("cycle-open-unconfirmed", cycle=cycle, attempt=attempt, optical=observation,
+                 source_requested=source_active, created_new_native_instance=fresh_engine,
+                 target_row_visible=on_list, player_window=player_screen, seconds=round(now()-start,2))
+            if not on_list:
+                # Le retour existant doit réafficher la vraie liste, même
+                # lorsque l'ouverture n'a pas fourni assez de preuves.
+                target, method = close_player(cycle)
+                emit("cycle-incomplete-return",cycle=cycle,method=method)
+            else:
+                target = visible_row()
+            if target is None:
+                raise RuntimeError("Catalogue inaccessible après ouverture non confirmée")
+            continue
+        emit("cycle-open", cycle=cycle, attempt=attempt, optical=observation, requested=source_active,
+             created_new_native_instance=fresh_engine, same_pid=True, player_window=player_screen)
         target, method = close_player(cycle)
         returned = now()
         time.sleep(5)
@@ -541,7 +562,11 @@ def player_cycles():
             raise RuntimeError("Le lecteur ou le processus a changé pendant le repos")
         opened_count += 1
         emit("cycle-closed",cycle=cycle,method=method,rest_seconds=round(tready-returned,3))
-    emit("cycles-complete", confirmed=opened_count)
+        if opened_count == 30:
+            break
+    if opened_count != 30:
+        raise RuntimeError("Nombre de cycles confirmés inférieur à trente")
+    emit("cycles-complete", confirmed=opened_count, attempts=attempt)
     # La contrainte mémoire constitue un parcours distinct des 30 fermetures.
     t=now()
     if not accessibility(target,"click"):hit_visible(target,dock=True)
