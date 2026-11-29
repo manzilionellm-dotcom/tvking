@@ -533,7 +533,11 @@ def run_task(name,fn):
 
 with tempfile.TemporaryDirectory() as tmp:
     source_dir=Path(tmp)
-    adb("install","-r",str(apk),timeout=120); isolate_app()
+    # Ce banc API 25 a déjà installé le candidat exact dans device.sh.
+    # Le contrôle de contenu immédiatement ci-dessous reste obligatoire.
+    if not (sys.argv[3] == "decoder-gap" and os.environ.get("SEVEN_API") == "25"):
+        adb("install", "-r", str(apk), timeout=180)
+    isolate_app()
 
     with apk.open("rb") as f: expected=hashlib.file_digest(f,"sha256").hexdigest()
     installed_sha=installed_digest(PACKAGE,expected,apk.stat().st_size)

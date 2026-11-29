@@ -66,7 +66,7 @@ def case(mode,open_player,frame,fixture,sound,emit,out):
     time.sleep(.09)
    emit('api25-phase',mode=mode,phase=phase,started_s=begin,finished_s=now(),samples=n,counts=counts,first=first,first_consecutive_advance=moving,mostly_black_samples=black,frequent_composed_hashes=most.most_common(3),tones=sound.since(begin))
   observe('pre',5)
-  c=clocks();network=len(fixture.events);post_t=now();coords=[240,547,240,201]
+  c=safe(clocks,{});network=len(fixture.events);post_t=now();coords=[240,547,240,201]
   adb('shell','input','touchscreen','swipe',*map(str,coords),'170',timeout=12);release=now()
   emit('api25-input',mode=mode,gesture='48pct 170ms',coords=coords,host_before=post_t,host_after=release,command_queue_bound_ms=round(1000*(release-post_t)),record_command_bounds=[record0,record1],clocks=c)
   def mid_sample():
