@@ -175,9 +175,20 @@ with tempfile.TemporaryDirectory() as tmp,Renderer(Path(tmp)) as renderer:
             ad=Ad(lab,tmp,'10.0.2.2');ad.start()
         from labui import label
         poster_node=None
-        for n in range(2):
-            home()
-            tab=candidate(r'^(Movies|Films|Cin.ma)$',40)
+        for n in range(3):
+            if n==0:launch()
+            else:home()
+            time.sleep(1.5)
+            from extended_ui import dismiss_calibration
+            postpone_optimizer()
+            try:
+                tab=candidate(r'^(Movies|Films|Cin.ma)$',22)
+            except TimeoutError:
+                screen().save(out/f'before-film-nav-{n}.png')
+                emit('film-navigation-absence',attempt=n+1,state=curated_state())
+                # Only dismiss the observed empty modal before relaunching the same app.
+                adb('shell','input','keyevent','KEYCODE_BACK')
+                continue
             tap(tab)
             deadline=now()+32;last_retry=now()
             while poster_node is None and now()<deadline:

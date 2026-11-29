@@ -1,23 +1,21 @@
-name: 7 MOTION LAB · contrôle des échecs et du transfert Cinéma 0.4.13
+name: 7 MOTION LAB 0.4.11 · répétition stricte Cinéma avec requêtes Range
 'on':
   push:
-    branches: [qa/7motion-mobile-0413-cinema-20261129]
+    branches: [qa/7motion-mobile-0411-strict-film-repeats-20261129]
 permissions:
   actions: read
   contents: read
 jobs:
   paths:
-    name: Android 35 · ${{ matrix.edition }} · ${{ matrix.scenario }}
+    name: Android 35 · strict · ${{ matrix.repetition }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {edition: '0411', scenario: strict}
-          - {edition: '0413', scenario: strict}
-          - {edition: '0413', scenario: refuse}
-          - {edition: '0413', scenario: no-receiver}
+          - {edition: '0411', scenario: strict, repetition: 1}
+          - {edition: '0411', scenario: strict, repetition: 2}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -98,7 +96,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-cinema-early-${{ matrix.edition }}-${{ matrix.scenario }}
+          name: seven-strict-0411-early-${{ matrix.repetition }}
           path: milestone/
       - name: Attendre la capture et relire les preuves
         run: |
@@ -115,5 +113,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-cinema-exact-${{ matrix.edition }}-${{ matrix.scenario }}
+          name: seven-strict-0411-exact-${{ matrix.repetition }}
           path: results/
