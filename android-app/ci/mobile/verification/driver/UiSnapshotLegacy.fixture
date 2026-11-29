@@ -32,6 +32,16 @@ public final class UiSnapshot extends Instrumentation {
             for (;;) {
                 try (LocalSocket client = server.accept()) {
                     String request=new BufferedReader(new InputStreamReader(client.getInputStream(),StandardCharsets.UTF_8)).readLine();
+                    if ("LEGACY_STORAGE_PERMISSION".equals(request)) {
+                        int grant = getContext().getPackageManager().checkPermission(
+                            android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                            "com.manzilionellm.tvking.lab");
+                        String state = grant == android.content.pm.PackageManager.PERMISSION_GRANTED
+                            ? "GRANTED" : "DENIED";
+                        client.getOutputStream().write(state.getBytes(StandardCharsets.UTF_8));
+                        client.getOutputStream().flush();
+                        continue;
+                    }
                     if (request!=null && request.startsWith("{")) {
                         JSONObject action=new JSONObject(request);
                         boolean ok=false;
