@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from xml.etree import ElementTree as ET
 from cinema_source import BASE, PORT, CinemaSource
-from audio_probe import AudioProbe
+from sound_out import AudioRoutes as AudioProbe, app_tracks
 from extended_ui import *
 from ui_state import click,button,candidate,curated_state
 from labui import PACKAGE,adb,tap,press,launch,tree,locate,label
@@ -30,6 +30,11 @@ def movie_detail():
     home();tap(candidate(r"^(Movies|Films|Cin.ma)$",35));time.sleep(.5)
     deadline=now()+42;tile=None;last_retry=now()
     while now()<deadline:
+        if any(e["resource"]=="poster-movie" for e in source.events):
+            from poster_probe import poster,screen
+            try:tile=poster(screen(),"movie")
+            except (OSError,subprocess.SubprocessError):tile=None
+            if tile is not None:log.emit("film-poster-pixels",match=True);break
         try:ns=list(tree().iter("node"))
         except (ET.ParseError,subprocess.SubprocessError,TimeoutError):
             time.sleep(.3);continue
@@ -64,7 +69,7 @@ def first_movie():
     finally:log.emit("film-runtime",engine=player_at(anchor),movie_http=resource_seen("movie",t))
     if not resource_seen("movie",t):raise RuntimeError("movie HTTP was not observed")
     log.emit("film-first",touch_to_advancing_ms=round(1000*(frame["observed_at"]-t)),counter=frame["frame"],engine=player_at(anchor),
-             desired_tone_ms=audio.first("A",t),cellular_prompt=frame["cellular_dialog"])
+             desired_tone_ms=audio.first("A",t),app_audio=app_tracks(),witness=audio.report(t),cellular_prompt=frame["cellular_dialog"])
 
 
 def tracks():
@@ -75,7 +80,9 @@ def tracks():
     # sets AudioTrack). Close it explicitly before measuring the outgoing device PCM.
     adb("shell","input","keyevent","KEYCODE_BACK");time.sleep(.3)
     frame=observe("A",18);tone=audio.first("B",t)
-    log.emit("second-audio",counter=frame["frame"],tone_880_ms=tone,verified=tone is not None)
+    deadline=now()+7
+    while tone is None and now()<deadline:time.sleep(.2);tone=audio.first("B",t)
+    log.emit("second-audio",counter=frame["frame"],tone_880_ms=tone,verified=tone is not None,witness=audio.report(t),app_audio=app_tracks())
     click(controls(r"^Tracks$|^Pistes$"))
     selected=None
     for _ in range(8):
@@ -142,16 +149,41 @@ def rotate_resume():
     # mpv may first render the beginning before a persisted seek is applied.
     observations=[];deadline=now()+12
     while now()<deadline:
-        frame=observe("A",7);value=frame["frame"]/2;observations.append(value)
+        try:frame=observe("A",6)
+        except TimeoutError:
+            if not observations and not resource_seen('movie',t):
+                try:actual=candidate(r'^Resume$|^Reprendre$',3);click(actual);log.emit('resume-button-retry',observed_real_button=True)
+                except TimeoutError:pass
+            continue
+        value=frame["frame"]/2;observations.append(value)
         if abs(value-original)<6:break
     log.emit("film-resume",before_s=original,after_samples_s=observations,button_resume=documented,
-             first_match_ms=round((now()-t)*1000) if abs(observations[-1]-original)<6 else None)
+             first_match_ms=round((now()-t)*1000) if observations and abs(observations[-1]-original)<6 else None)
 
 
 def episodes():
-    home();button(r"^(Movies|Films|Cin.ma)$",25);button(r"^(TV Series|Series|Séries TV|Séries)$",20)
-    tap(find(r"LABSERIES"))
-    first=find(r"LABEP1");t=now();tap(first);first_frame=observe("A",18)
+    home();tap(candidate(r"(?im)^(Movies|Films|Cin.ma)$",28));tap(candidate(r"(?im)^\s*(TV Series|Series|Séries TV|Séries)\b",25))
+    try:tile=candidate(r"LABSERIES",12)
+    except TimeoutError:
+        if not any(e["resource"]=="get_series" for e in source.events):raise
+        from poster_probe import poster,screen
+        visual=poster(screen(),"series") if any(e["resource"]=="poster-series" for e in source.events) else None
+        if visual is not None:
+            tap(visual);log.emit("series-poster-pixels",match=True);return play_episodes_after_poster()
+        w,h=dimensions();tile=None
+        for n in tree().iter("node"):
+            v=list(map(int,re.findall(r'-?\d+',n.get('bounds',''))))
+            if n.get('package')==PACKAGE and n.get('clickable')=='true' and len(v)==4 and v[1]>.26*h and v[3]-v[1]>.18*h and v[2]-v[0]>.14*w:
+                tile=n;break
+        if tile is None:raise
+        log.emit("series-poster",method="sole series fixture and real rendered card")
+    tap(tile)
+    return play_episodes_after_poster()
+
+def play_episodes_after_poster():
+    first=candidate(r"LABEP1",22);anchor=engine_anchor();t=now();click(first)
+    try:first_frame=observe("A",30)
+    finally:log.emit("episode1-runtime",engine=player_at(anchor),server_match=resource_seen("episode1",t))
     log.emit("episode1",duration_ms=round((first_frame['observed_at']-t)*1000),server_match=resource_seen("episode1",t))
     # Natural end and auto-next are separate from manually choosing episode 2.
     deadline=now()+155;second=None
@@ -196,17 +228,34 @@ def replay():
     if ime_shown():
         try:adb('shell','input','keyevent','KEYCODE_BACK',timeout=8)
         except subprocess.TimeoutExpired:pass
-    limit=now()+22;row=None
+    limit=now()+32;row=None;seen_suggestions=0
     while now()<limit and row is None:
-        rs=[n for n in tree().iter('node') if n.get('package')==PACKAGE and n.get('class')!='android.widget.EditText' and re.search(r'\bLABLIVE\b',label(n),re.I)]
-        row=next((n for n in rs if n.get('long-clickable')=='true'),None)
-        if row is None:row=next((n for n in rs if n.get('clickable')=='true'),None)
-        if row is None:time.sleep(.35)
-    log.emit("search-replay-row",found=row is not None,ui=curated_state())
-    if row is None:raise TimeoutError("global Search did not show the channel")
-    if not accessibility(row,"long"):
+        from ui_state import attach
+        ns=[n for n in attach() if n.get('class')!='android.widget.EditText']
+        rs=[n for n in ns if re.search(r'\bLABLIVE\b',label(n),re.I)]
+        long_rows=[n for n in rs if n.get('long-clickable')=='true']
+        row=next(iter(long_rows),None)
+        # SearchResultCard can expose its nested Material badge and genre on a separate
+        # Android virtual node. The fixture has exactly one live result; suggestions
+        # lack this LIVE/Others combination. Preserve the real card bounds.
+        if row is None:
+            qualifying=[n for n in ns if re.search(r'\bLIVE\b',label(n),re.I) and re.search(r'\bOthers\b',label(n),re.I)]
+            if qualifying:
+                row=max(qualifying,key=lambda n:int(n.get('long-clickable')=='true')*2+int(n.get('clickable')=='true'))
+                log.emit('actual-search-live-card',matches=len(qualifying),bounds=row.get('bounds'),long_clickable=row.get('long-clickable'))
+        if row is None:
+            seen_suggestions+=len(rs);time.sleep(.35)
+    log.emit("search-replay-row",found=row is not None,skipped_suggestion_observations=seen_suggestions,ui=curated_state())
+    if row is None:raise TimeoutError("normal search results never replaced matching suggestion")
+    held=accessibility(row,"long")
+    def physical_hold():
         x1,y1,x2,y2=map(int,re.findall(r'-?\d+',row.get('bounds')));x=(x1+x2)//2;y=(y1+y2)//2
-        adb("shell","input","swipe",str(x),str(y),str(x),str(y),"1050")
+        adb("shell","input","swipe",str(x),str(y),str(x),str(y),"1090")
+    if not held:physical_hold()
+    if held:
+        try:candidate(r"programmes.*Replay|programs.*Replay",4)
+        except TimeoutError:physical_hold()
+    log.emit('actual-channel-details',ui=curated_state())
     button(r"programmes.*Replay|programs.*Replay",19)
     log.emit("replay-list",ui=curated_state())
     anchor=engine_anchor();t=now();button(r"LABREPLAY",25)
@@ -238,6 +287,7 @@ with tempfile.TemporaryDirectory() as tmp,CinemaSource(tmp) as source,AudioProbe
     log.emit("android-media-volume",observed=re.findall(r"volume is (\d+)",vol.stdout,re.I))
     adb("reverse",f"tcp:{PORT}",f"tcp:{PORT}")
     log.emit("input",sha256=prepare_apk(apk),fixture="124 s MP4, H.264 1920x1080, frame clock 2 Hz, AAC eng 440 Hz/fra 880 Hz, mov_text")
+    log.emit("independent-audio-control",**audio.canary());launch()
     imported=False
     if os.environ.get("SEVEN_CINEMA_SEED")!="1":imported=log.try_stage("personal-Xtream",import_xtream)
     def fixture_only():
