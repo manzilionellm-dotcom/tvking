@@ -85,14 +85,21 @@ record_diag() {
 } > "$out/device.txt"
 timeout 40 adb wait-for-device
 # L'application ne démarre qu'une fois son UID limité à la boucle locale.
+# API25 can leave host streamed-install blocked without ever starting PackageManager.
+# Verify the byte count in /data/local/tmp before asking the guest to install locally.
+stage=/data/local/tmp/seven-caption-signed.apk
+expected_bytes=$(stat -c %s "$base")
 for attempt in 1 2 3; do
-  if timeout 145 adb install -r "$base"; then break; fi
-  if [[ "$attempt" == 3 ]]; then
-    tail -n 35 "$RUNNER_TEMP/emulator7.log"
-    exit 1
-  fi
-  timeout 30 adb wait-for-device || true
+  if timeout 60 adb push "$base" "$stage" &&
+      [[ "$(timeout 6 adb shell stat -c %s "$stage" | tr -d '\r')" == "$expected_bytes" ]] &&
+      timeout 90 adb shell pm install -r "$stage" | tr -d '\r' | grep -qxF Success; then break; fi
+  if [[ "$attempt" == 3 ]]; then echo 'Package transfer or guest installation failed'; exit 1; fi
+  adb kill-server
+  adb start-server
+  timeout 40 adb wait-for-device
+  sleep 2
 done
+adb shell rm -f "$stage"
 export PYTHONPATH="$lab"
 python3 -c 'from labui import isolate_app; isolate_app()'
 if [[ "${SEVEN_SEED_VIDEO:-0}" == 1 ]]; then

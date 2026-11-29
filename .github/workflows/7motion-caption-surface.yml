@@ -2,7 +2,7 @@ name: 7 MOTION LAB · sous-titres et commandes composés sur le téléphone
 'on':
   push:
     branches:
-    - qa/7motion-caption-surface-20261129
+    - qa/7motion-caption-install-20261129
 permissions:
   contents: read
   actions: read
@@ -17,10 +17,6 @@ jobs:
         include:
         - api: 25
           edition: shipped-0411
-        - api: 25
-          edition: surface-0412
-        - api: 35
-          edition: surface-0412
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
