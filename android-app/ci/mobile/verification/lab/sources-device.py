@@ -62,30 +62,37 @@ def home():
     postpone_optimizer()
     wait_result(lambda root:find(root,r'^(?:Add an M3U list|My own source|Ma source perso|Ajouter une liste M3U|Favorites|Favoris|Support|Assistance)$'),48)
 def choose_scrolling(pattern):
-    for _ in range(8):
+    for step in range(12):
         r=tree();node=find(r,pattern)
         if node is not None:tap(node);return
         app=[bounds(n) for n in r.iter('node') if n.get('package')==PACKAGE]
-        if not app:time.sleep(.4);continue
+        if not app:time.sleep(.6);continue
+        if step==0:time.sleep(.8);continue
         w=max(q[2] for q in app);h=max(q[3] for q in app)
         adb('shell','input','swipe',str(w//2),str(h*75//100),str(w//2),str(h*38//100),'370')
     raise TimeoutError('fixture menu missing')
 def manage():
     home()
-    found=None
-    for _ in range(3):
-        root=tree()
-        found=find(root,r'^My account$|^Mon compte$')
-        if found is not None:break
+    root=tree()
+    account=find(root,r'(?:^|\n)(?:My account|Mon compte)(?:$|\n)')
+    if account is not None:
+        tap(account);note('open-account',method='semantic-button')
+    else:
+        # Actual compiled header ends immediately above the device actions,
+        # with the account icon at the far right (12dp inset + 24dp radius).
+        # The next route must independently expose the Settings entry.
+        device=exact(r"This device.s address|Adresse .*appareil")
         boxes=[bounds(n) for n in root.iter('node') if n.get('package')==PACKAGE]
-        if boxes:
-            width=max(b[2] for b in boxes);height=max(b[3] for b in boxes)
-            adb('shell','input','swipe',str(width//2),str(height//3),str(width//2),str(height*2//3),'350')
-        time.sleep(.4)
-    tap(found if found is not None else exact(r'^My account$|^Mon compte$'))
+        width=max(b[2] for b in boxes)
+        density=int(re.findall(r'\d+',adb('shell','wm','density'))[-1])/160
+        x=round(width-36*density);y=round(bounds(device)[1]-36*density)
+        if y<round(24*density) or y>round(100*density):raise RuntimeError('Header geometry not verified')
+        adb('shell','input','tap',str(x),str(y))
+        note('open-account',method='compiled-header-right-of-source-switcher',tap=[x,y])
     choose_scrolling(r'(?:^|\n)(?:Settings|Paramètres)(?:$|\n)')
+    note('open-settings')
     choose_scrolling(r'(?:^|\n)(?:Playlists|My playlists|Listes de lecture|Mes (?:listes|playlists))(?:$|\n)')
-    exact(r'^Add a playlist$|^Ajouter une (?:liste|playlist)$')
+    note('open-playlist-manager')
 def write_fixture_field(index,value):
     def ordered(root):
         return sorted((node for node in root.iter('node') if node.get('package')==PACKAGE
@@ -166,20 +173,20 @@ def pick_b():
     wait_for(lambda:expected()==[('B','HD')],18)
     note('favorite-B-HD',rows=disk())
 def refresh_b():
-    # Le RefreshIndicator de la liste appelle refreshAll pour toutes les
-    # sources privées. Réussite uniquement si le serveur a reçu la requête B.
-    home()
-    exact(r'^Home$|^Accueil$')
-    root=tree()
-    boxes=[bounds(n) for n in root.iter('node') if n.get('package')==PACKAGE]
-    width=max(b[2] for b in boxes);height=max(b[3] for b in boxes)
-    for i in range(3):
-        adb('shell','input','swipe',str(width//3),str(height*37//100),
-            str(width//3),str(height*84//100),'620')
-        if any(phase==v[0] and v[1]=='B-list' for v in data['requests']):break
-        time.sleep(2)
-    wait_for(lambda:any(phase==v[0] and v[1]=='B-list' for v in data['requests']),30)
-    time.sleep(3)
+    manage()
+    def matching(root):
+        target=find(root,r'/B\.m3u|(?:^|\n)SevenB(?:$|\n)')
+        if target is None:return None
+        choices=[n for n in root.iter('node') if n.get('package')==PACKAGE and re.search(r'(?:^|\n)(?:Re-sync|Resynchroniser|Re-synchroniser)(?:$|\n)',known(n),re.I)]
+        if not choices:return None
+        centre=lambda n:(bounds(n)[1]+bounds(n)[3])/2
+        selected=min(choices,key=lambda n:abs(centre(n)-centre(target)))
+        return selected if abs(centre(selected)-centre(target))<180 else None
+    button=wait_result(matching,24)
+    note('requested-replacement',source='B',phase=phase,bounds=bounds(button),old=disk())
+    tap(button)
+    wait_for(lambda:any(phase==v[0] and v[1]=='B-list' for v in data['requests']),55)
+    time.sleep(4)
 def play_favorite():
     home()
     navigation=exact(r'^Favorites$|^Favoris$')
