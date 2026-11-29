@@ -11,12 +11,16 @@ recipe="$GITHUB_WORKSPACE/recipe/android-app/ci/mobile"
 cd "$GITHUB_WORKSPACE/phone"
 bash "$recipe/free/assemble-qa-sources.sh" "$recipe" "$GITHUB_WORKSPACE/production-source"
 python3 "$recipe/free/prepare_qa_android.py" --mode debug
+git apply "$recipe/free/lab-cinema-dlna-handoff.patch"
+if [[ -f "$recipe/free/lab-fullscreen-player-route.patch" ]]; then
+    git apply "$recipe/free/lab-fullscreen-player-route.patch"
+fi
 sed -i 's/applicationIdSuffix = ".qa"/applicationIdSuffix = ".qa.atlas"/' android/app/build.gradle.kts
 cp "$q/entry.dart" lib/atlas_lab_temp.dart
 flutter build apk --debug --no-pub --target-platform=android-x64 --dart-define=PLAY_BUILD=true --target=lib/atlas_lab_temp.dart
 apk=build/app/outputs/flutter-apk/app-debug.apk
 sha256sum "$apk" | cut -d' ' -f1 > "$out/instrumented-apk.sha256"
-echo 3bafcbfd279efcdca39dc1abc1f58206c0db89ca > "$out/source.txt"
+git -C "$GITHUB_WORKSPACE/recipe" rev-parse HEAD > "$out/source.txt"
 sudo apt-get -qq update
 sudo apt-get -qq install -y libsqlite3-dev
 cc -Os -static "$q/read.c" -lsqlite3 -lm -lz -ldl -lpthread -o "$RUNNER_TEMP/read-panel"

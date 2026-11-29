@@ -1,18 +1,27 @@
 name: 7 MOTION LAB · traçage Atlas sur stockage Android
 'on':
   push:
-    branches: [qa/7motion-atlas-android-0411-20261128]
+    branches: [qa/7motion-atlas-revision-42-mobile-20261129]
 permissions: {contents: read}
 jobs:
   android:
-    name: Android 15 · panel isolé · révision 42
+    name: Android 15 · panel isolé · ${{ matrix.edition }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {edition: '0.4.13', source: '0e447ca527f4d9e1bf8fbaf2ab50290267ff1b3f'}
+          - {edition: '0.4.14', source: 'f676a9efa8bdbb3564fe37edb5b7b642fa3402a2'}
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {path: qa, persist-credentials: false}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: {path: recipe, ref: 3bafcbfd279efcdca39dc1abc1f58206c0db89ca, persist-credentials: false}
+        with:
+          path: recipe
+          ref: ${{ matrix.source }}
+          persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {path: phone, ref: 37fdf3305c5de9d35e20fd6567df38008fc7a7ee, persist-credentials: false}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -27,6 +36,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: seven-atlas-android-0411
+          name: seven-atlas-revision-42-${{ matrix.edition }}
           path: results/
           retention-days: 21
