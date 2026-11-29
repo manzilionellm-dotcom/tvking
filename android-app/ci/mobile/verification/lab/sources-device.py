@@ -20,6 +20,7 @@ def note(k,**vals):
     file.write_text(json.dumps(data,indent=2))
 phase='original'
 source_pid=None
+launch_epoch=None
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def do_GET(self):
@@ -57,10 +58,39 @@ def wait_for(test,seconds=48):
 def exact(pattern):
     return wait_result(lambda r:find(r,pattern),25)
 def home():
+    global source_pid,launch_epoch
     adb('shell','am','force-stop',PACKAGE)
+    # Logcat's own clock identifies every short-lived launch, even if pidof
+    # is already empty when Accessibility reports a return to the launcher.
+    token='sources_'+str(time.monotonic_ns())
+    adb('shell','log','-t','SevenSourcesTrial',token)
+    anchors=adb('logcat','-d','-v','epoch','-s','SevenSourcesTrial:I','*:S')
+    launch_epoch=next((re.match(r'\s*(\d+\.\d+)',line)[1] for line in reversed(anchors.splitlines())
+                       if token in line and re.match(r'\s*\d+\.\d+',line)),None)
     launch()
+    source_pid=None
+    for attempt in range(12):
+        proc=subprocess.run(['adb','shell','pidof',PACKAGE],capture_output=True,text=True,timeout=5)
+        if proc.stdout.strip().isdecimal():
+            source_pid=proc.stdout.strip();break
+        time.sleep(.12)
     postpone_optimizer()
     wait_result(lambda root:find(root,r'^(?:Add an M3U list|My own source|Ma source perso|Ajouter une liste M3U|Favorites|Favoris|Support|Assistance)$'),48)
+
+
+def launch_detail():
+    if not launch_epoch:return {}
+    events=subprocess.run(['adb','logcat','-b','events','-d','-v','epoch','-T',launch_epoch,'am_proc_start:I','am_proc_died:I','am_crash:I','am_anr:I','*:S'],capture_output=True,text=True,timeout=15).stdout
+    observed=[]
+    for l in events.splitlines():
+        if not re.search(re.escape(PACKAGE)+r'(?=[,\]\s])',l):continue
+        m=re.search(r'\b(am_proc_start|am_proc_died|am_crash|am_anr)\s*:\s*\[\d+,(\d+)',l)
+        if m:observed.append(dict(event=m[1],pid=m[2],epoch=l.split()[0]))
+    candidates=[e['pid'] for e in observed if e['event']=='am_proc_start']
+    p=candidates[-1] if candidates else source_pid
+    return dict(from_epoch=launch_epoch,scoped_events=observed,process=guest_exit(adb,PACKAGE,p))
+
+
 def choose_scrolling(pattern):
     for step in range(12):
         r=tree();node=find(r,pattern)
@@ -125,7 +155,17 @@ def health():
 
 def enter(s):
     global source_pid
-    home()
+    if s=='A':
+        home()
+    else:
+        # The normal customer action adds the second source from the populated
+        # Home without a force-stop between successive submissions.
+        try:
+            exact(r'^Add$|^Ajouter$')
+            note('same-home-before-B',process=adb('shell','pidof',PACKAGE))
+        except (TimeoutError,subprocess.SubprocessError,ET.ParseError) as error:
+            note('second-source-home-recovery',reason=type(error).__name__,diagnostic=launch_detail())
+            home()
     source_pid=adb("shell","pidof",PACKAGE).strip()
     # L'accueil déjà peuplé remplace la grande tuile M3U par l'action
     # Ajouter dans la barre du bas. C'est elle qui rouvre la même feuille.
@@ -215,7 +255,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1',port),H) as server:
             return True
         except Exception as error:
             stack=[dict(file=Path(x.filename).name,line=x.lineno,method=x.name) for x in traceback.extract_tb(error.__traceback__)[-5:]]
-            note('incomplete',attempt=stage,error=type(error).__name__,stack=stack,screen=snapshot(),activity=forensic_state(),
+            note('incomplete',attempt=stage,error=type(error).__name__,stack=stack,screen=snapshot(),activity=forensic_state(),scoped_launch=launch_detail(),
                  process=guest_exit(adb,PACKAGE,source_pid),fixture_http=health())
             capture_masked(stage)
             return False
