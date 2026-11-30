@@ -58,6 +58,12 @@ class EditionTests(unittest.TestCase):
         report = verify_manifest(ET.tostring(root), 'auto')
         self.assertEqual(report['sender_device_scope'], 'handset-only')
 
+    def test_auto_upgrades_the_officially_signed_117_test_release(self):
+        # L’APK zuno-tv-test 117-test.621 utilise le paquet et la clé officiels.
+        # Android compare son code interne, même si le nom « 120 » paraît supérieur.
+        signed_test_code = 1794577504
+        self.assertGreater(version_for('auto')[0], signed_test_code)
+
     def test_auto_cannot_silently_filter_out_existing_phone_installs(self):
         root = self.merged('auto')
         for feature in root.findall('uses-feature'):
