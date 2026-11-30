@@ -83,7 +83,7 @@ jobs:
           mkdir fixture
           ffmpeg -nostdin -loglevel error -y -f lavfi \
             -i "nullsrc=size=320x180:rate=24,format=gbrp,geq=r='if(lt(mod(T,4),2),245,4)':g=12:b='if(lt(mod(T,4),2),4,245)'" \
-            -f lavfi -i 'sine=frequency=440:sample_rate=44100' -t 56 -c:v libx264 -preset ultrafast \
+            -f lavfi -i 'sine=frequency=440:sample_rate=44100' -t 96 -c:v libx264 -preset ultrafast \
             -pix_fmt yuv420p -g 48 -keyint_min 48 -sc_threshold 0 -c:a aac -b:a 64k -f hls -hls_list_size 0 \
             -hls_time 2 -hls_playlist_type vod -hls_segment_filename 'fixture/segment-%02d.ts' fixture/stream.m3u8
           printf '#EXTM3U\n#EXTINF:-1 tvg-id="m3u-82001-0" group-title="QA",Zuno visual proof\nhttp://127.0.0.1:18223/stream.m3u8\n' > fixture/list.m3u
@@ -115,7 +115,9 @@ jobs:
           adb shell svc data disable
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
+          adb shell settings put secure immersive_mode_confirmations confirmed
           adb install prior.apk
+          if (( API >= 33 )); then adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true; fi
           launch() {
             local activity
             activity=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$PKG" | tr -d '\r' | tail -1)
@@ -128,6 +130,12 @@ jobs:
             sed -n "s/^package:.*versionCode='\([0-9]*\)'.*/\1/p" "$1.badging"
           }
           launch
+          # The first frame precedes the Flutter database and preferences initialization.
+          for i in {1..45}; do
+            if adb shell test -s "/data/user/0/$PKG/app_flutter/tv_king.db" && \
+               adb shell test -s "/data/user/0/$PKG/shared_prefs/FlutterSharedPreferences.xml"; then break; fi
+            sleep 2
+          done
           adb shell am force-stop "$PKG"
           /usr/bin/python3 "$probe" seed
           store="/data/user/0/$PKG"
