@@ -80,7 +80,7 @@ def run(adb,out,find,tap,player):
         (old_storage/f"missing-{target}.json").write_text(json.dumps(labels,indent=2))
         raise RuntimeError(f"target channel {target} unavailable in visible navigation")
     with tempfile.TemporaryDirectory() as work:
-        plan=[(1,i,1 if i%2 else 3,3 if i%2 else 1) for i in range(1,101)] if adjacent else transitions()
+        plan=[(1,i,1 if i%2 else 3,3 if i%2 else 1) for i in range(1,1+int(os.environ.get("BENCH_ADJACENT_COUNT","100")))] if adjacent else transitions()
         for block,step,_,target,*flags in plan:
             if step==1 and current!=1:
                 adb("shell","input","keyevent","KEYCODE_BACK")
@@ -109,6 +109,9 @@ def run(adb,out,find,tap,player):
             track(clip,datafile)
             rows=list(csv.DictReader(datafile.open()))
             offset,anchors=clock_offset(clip,rows)
+            if offset is None:
+                from overlay_clock import read_clock
+                offset,anchors=read_clock(clip,rows,lo)
             data=dict(block=block,step=step,previous=current,target=target,press_lo_s=lo,press_hi_s=hi,
                       calibration=anchors,offset_s=offset,status="capture_invalid",source="display recording")
             report.append(data)
