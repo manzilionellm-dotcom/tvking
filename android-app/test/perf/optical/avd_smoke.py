@@ -106,12 +106,20 @@ def main():
     if not any("127.0.0.1:18223/list.m3u" in n[0] for n in controls()):
         raise RuntimeError("field did not retain synthetic URL")
     event("M3U URL entered")
-    ime=adb("shell","dumpsys","input_method").decode(errors="replace")
-    if "mInputShown=true" in ime:
-        adb("shell","input","keyevent","BACK")
-    tap(find(r"connect|connexion|ajouter|^add$|continuer|continue|import|sauvegarder|enregistrer|^save$"))
-    event("source submitted")
-    tap(find(r"(?:^|\n)(?:live(?: tv)?|direct)(?:\n|$)",90))
+    # The M3U TextField implements TextInputAction.done and onSubmitted.
+    adb("shell","input","keyevent","KEYCODE_ENTER")
+    event("M3U keyboard submission sent")
+    try:
+        live=find(r"(?:^|\n)(?:live(?: tv)?|direct)(?:\n|$)",45)
+        event("M3U catalogue opened through user interface")
+    except RuntimeError as err:
+        event("manual import unconfirmed",reason=str(err))
+        from seed_avd import seed
+        seed()
+        adb("shell","am","start","-W","-n",PKG+"/com.example.tv_king.MainActivity",timeout=120)
+        live=find(r"(?:^|\n)(?:live(?: tv)?|direct)(?:\n|$)",90)
+        event("catalogue diagnostic fallback")
+    tap(live)
     event("live opened")
     target=find(r"bench 00001",55)
     proc,remote,file=capture("first-channel-screen.mp4",18)
@@ -122,6 +130,40 @@ def main():
         raise RuntimeError("Android screenrecord failed")
     adb("pull",remote,str(file))
     event("capture saved; score only after visible touch and moving channel are confirmed")
+    # Inspect the composited output before attempting any subsequent zap.
+    from PIL import Image
+    from locate import locate
+    def witness():
+        return locate(Image.open(io.BytesIO(adb("exec-out","screencap","-p",timeout=35))))
+    held=[]
+    for _ in range(3):
+        held.append(witness())
+        time.sleep(.15)
+    event("composition sampled",markers=held)
+    if len({m["frame"] for m in held if m and m["channel"]==1})>=2:
+        # Keep sender and observer bounds on one host clock. This is diagnostic
+        # only; replay an external recording for exact touch-to-image timings.
+        for n in range(1,5):
+            expected=1+n%4
+            proc,remote,file=capture(f"zap-{n:02}.mp4",18)
+            time.sleep(2)
+            before=time.monotonic_ns()
+            adb("shell","input","keyevent","KEYCODE_CHANNEL_DOWN")
+            after=time.monotonic_ns()
+            event("channel command",trial=n,target=expected,host_before_ns=before,host_after_ns=after)
+            if proc.wait(timeout=45)!=0: raise RuntimeError("screenrecord failed")
+            adb("pull",remote,str(file))
+            visible=[witness(),witness()]
+            event("target witnesses",trial=n,markers=visible)
+            if not all(m and m["channel"]==expected for m in visible): break
+    else:
+        event("video layer unqualified",reason="no two moving CH01 markers in three screenshots")
+        # A second emulator rendering path may distinguish black Android captures.
+        result=subprocess.run(["adb","emu","screenrecord","screenshot",str(out/"emulator-display.png")],capture_output=True,timeout=20)
+        if (out/"emulator-display.png").is_file():
+            event("emulator framebuffer",marker=locate(Image.open(out/"emulator-display.png")))
+        else:
+            event("emulator framebuffer unavailable",returncode=result.returncode)
     adb("shell","input","keyevent","BACK")
     event("back sent")
 

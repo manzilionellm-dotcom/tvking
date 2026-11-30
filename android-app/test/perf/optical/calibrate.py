@@ -19,5 +19,10 @@ for name, target in [("silent-freeze",1),("audio-only",1),("wrong-channel",1),("
         assert r["channels_seen"]==[2] and r["zap_s"] is None, r
     else:
         assert abs(r["zap_s"]-.6)<.041 and abs(r["audio"]["first_target_tone_pts_s"]-1)<.041, r
+# Press while the requested channel is already frozen. A stale copy must not
+# become the candidate onset just because its pixels were recently sampled.
+stale=analyze(root/"audio-only.mp4",1,2.4,15,root/"stale-at-press-frames.csv")
+assert stale["first_moving_target_pts_s"]==4.0,stale
+results["stale-at-press"]=stale
 (root/"calibration.json").write_text(json.dumps(results,indent=2)+"\n")
-print("4 controls passed")
+print("4 fixtures and stale-frame control passed")

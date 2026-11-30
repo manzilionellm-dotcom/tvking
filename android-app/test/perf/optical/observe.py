@@ -67,6 +67,7 @@ def analyze(path, expected, press, timeout, out, crop=None):
     good = bad = unknown = 0
     onset = last = first_at = last_pts = None
     history = []
+    excluded_frame = None
     def finish_hold(stop):
         if last is None or stop - first_at < 0.24:
             return
@@ -101,9 +102,12 @@ def analyze(path, expected, press, timeout, out, crop=None):
                 else:
                     good += 1
                     if onset is None and press <= t <= end:
-                        if history and (t-history[-1][0] > .12 or value[1] < history[-1][1]):
+                        if history and t-history[-1][0] > .12:
+                            excluded_frame = history[-1][1]
                             history.clear()
-                        if not history or value[1] > history[-1][1]:
+                        if history and value[1] < history[-1][1]:
+                            history.clear()
+                        if value[1] != excluded_frame and (not history or value[1] > history[-1][1]):
                             history.append((t,value[1]))
                             if len(history) >= 3 and history[-1][0]-history[-3][0] <= .20:
                                 onset = history[-3][0]
