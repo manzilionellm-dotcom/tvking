@@ -1,4 +1,4 @@
-name: ZUNO · four calibrated blocks of 25 adjacent fullscreen zaps
+name: ZUNO · 100 adjacent zaps with declared recording drops accounted
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]
