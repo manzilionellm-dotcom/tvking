@@ -6,6 +6,8 @@ restent en mémoire et ne sont transmis qu'à l'environnement enfant d'apksigner
 Les sorties des outils sont capturées : une erreur ne doit pas les divulguer.
 """
 import argparse
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -164,6 +166,41 @@ def verify_apk(apk, tools, report, libraries):
         raise DeliveryError('Les bibliothèques ou architectures APK et AAB diffèrent.')
 
 
+def verify_signing_certificate(output, expected_cert, tools):
+    # Depuis build-tools 37, « Signer #1 » est devenu « V3.0 Signer: ».
+    # L'identité vient du certificat DER exporté par apksigner, jamais de ce
+    # libellé humain. Son succès est déjà imposé par run_tool ; on exige aussi
+    # un signataire déclaré, un seul PEM complet et l'empreinte officielle.
+    counts = re.findall(r'^Number of signers: ([0-9]+)\r?$', output, re.MULTILINE)
+    begin = r'^[ \t]*-----BEGIN CERTIFICATE-----[ \t]*\r?$'
+    end = r'^[ \t]*-----END CERTIFICATE-----[ \t]*\r?$'
+    blocks = re.findall(begin + r'\n(.*?)' + end, output, re.MULTILINE | re.DOTALL)
+    begins = len(re.findall(begin, output, re.MULTILINE))
+    ends = len(re.findall(end, output, re.MULTILINE))
+    hashes = []
+    invalid = False
+    for block in blocks:
+        try:
+            der = base64.b64decode(re.sub(r'\s+', '', block), validate=True)
+            if not der:
+                raise ValueError()
+            hashes.append(hashlib.sha256(der).hexdigest())
+        except (ValueError, binascii.Error):
+            invalid = True
+    if (counts != ['1'] or begins != 1 or ends != 1 or len(blocks) != 1 or
+            invalid or hashes != [expected_cert]):
+        # Diagnostic public et borné : pas de DN, PEM, sortie brute, commande
+        # ni chemin de clé. Le nom de dossier SDK suffit à distinguer 36/37
+        # (apksigner version annonce 0.9 pour les deux).
+        sdk = tools.name if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-rc[0-9]+)?', tools.name) else 'inconnue'
+        declared = ','.join(counts[:2]) or 'inconnu'
+        observed = ','.join(hashes[:2]) or 'indisponible'
+        raise DeliveryError(
+            'L’APK ne porte pas l’unique certificat officiel attendu '
+            f'(build-tools={sdk}; signataires={declared}; PEM={len(blocks)}; SHA-256={observed}).'
+        )
+
+
 def sign_universal(apk, bundle, tools, properties, environment):
     expected_cert = environment.get('EXPECTED_CERT', '')
     if (environment.get('SIGNING') != 'release' or
@@ -197,14 +234,10 @@ def sign_universal(apk, bundle, tools, properties, environment):
             signing_env.pop('ZUNO_APK_KEY_PASSWORD', None)
             settings.clear()
         certificate = run_tool([
-            tools / 'apksigner', 'verify', '--verbose', '--print-certs', signed,
+            tools / 'apksigner', 'verify', '--verbose', '--print-certs',
+            '--print-certs-pem', signed,
         ])
-        certificates = re.findall(
-            r'^Signer #([0-9]+) certificate SHA-256 digest: ([0-9a-fA-F]{64})$',
-            certificate, re.MULTILINE,
-        )
-        if [(number, value.lower()) for number, value in certificates] != [('1', expected_cert)]:
-            raise DeliveryError('L’APK ne porte pas l’unique certificat officiel attendu.')
+        verify_signing_certificate(certificate, expected_cert, tools)
         verify_apk(signed, tools, report, libraries)
         checksum = digest(signed)
         provenance = {

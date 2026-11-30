@@ -1,4 +1,6 @@
 """Livraison APK : faux outils, fichiers temporaires et secrets de test seulement."""
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,7 +11,22 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from sign_universal import DeliveryError, digest, sign_universal, signing_properties
+from sign_universal import (DeliveryError, digest, sign_universal,
+                            signing_properties, verify_signing_certificate)
+
+
+# Ici apksigner est simulé : ces octets représentent le DER qu'il a déjà
+# vérifié. Les essais réels 36/37 utilisent une clé et un certificat jetables.
+CERTIFICATE = b'fixture-certificate-der'
+CERTIFICATE_SHA256 = hashlib.sha256(CERTIFICATE).hexdigest()
+
+
+def certificate_output(der=CERTIFICATE, *, label='Signer #1', signers=1):
+    encoded = base64.encodebytes(der).decode('ascii')
+    checksum = hashlib.sha256(der).hexdigest()
+    return (f'Number of signers: {signers}\n'
+            f'{label} certificate SHA-256 digest: {checksum}\n'
+            f'-----BEGIN CERTIFICATE-----\n{encoded}-----END CERTIFICATE-----\n')
 
 
 class UniversalApkTests(unittest.TestCase):
@@ -27,7 +44,7 @@ class UniversalApkTests(unittest.TestCase):
         self.archive(self.bundle, 'base/lib/')
         self.archive(self.apk, 'lib/')
         self.environment = {
-            'SIGNING': 'release', 'EXPECTED_CERT': 'a1' * 32,
+            'SIGNING': 'release', 'EXPECTED_CERT': CERTIFICATE_SHA256,
             'SOURCE_SHA': 'c0' * 20, 'ZUNO_EDITION': 'auto',
             'PLAY_VERSION_CODE': '1794559153', 'PLAY_VERSION_NAME': '120',
         }
@@ -50,7 +67,7 @@ class UniversalApkTests(unittest.TestCase):
             "package: name='com.sevenmotion.tv.seven_tv' versionCode='1794559153' versionName='120'\n"
             "sdkVersion:'24'\ntargetSdkVersion:'36'\n"
         )
-        self.certificates = f"Signer #1 certificate SHA-256 digest: {'A1' * 32}\n"
+        self.certificates = certificate_output()
         self.signing_failure = False
         self.calls = []
 
@@ -98,12 +115,14 @@ class UniversalApkTests(unittest.TestCase):
         self.assertNotIn('fixture-store-secret', ' '.join(args))
         self.assertNotIn('fixture-key-secret', ' '.join(args))
         self.assertTrue(all(env is None for args, env in self.calls if args[1] != 'sign'))
+        verify_args, = [args for args, _ in self.calls if args[1] == 'verify']
+        self.assertIn('--print-certs-pem', verify_args)
         self.assertNotIn('ZUNO_APK_STORE_PASSWORD', self.environment)
         provenance_text = self.output.with_suffix('.apk.json').read_text()
         provenance = json.loads(provenance_text)
         self.assertEqual(provenance['sha256'], digest(self.output))
         self.assertEqual(provenance['bundle_sha256'], digest(self.bundle))
-        self.assertEqual(provenance['signing_certificate_sha256'], 'a1' * 32)
+        self.assertEqual(provenance['signing_certificate_sha256'], CERTIFICATE_SHA256)
         self.assertEqual(provenance['source_sha'], self.environment['SOURCE_SHA'])
         self.assertEqual(provenance['sender_device_scope'], 'handset-only')
         self.assertEqual(provenance['abis'], self.abis)
@@ -116,9 +135,13 @@ class UniversalApkTests(unittest.TestCase):
         self.assertFalse(list(self.build.glob('.zuno-apk-*')))
 
     def test_wrong_or_additional_certificate_never_enters_delivery(self):
+        other = certificate_output(b'other-certificate-der')
         for certificates in [
-            f"Signer #1 certificate SHA-256 digest: {'b2' * 32}\n",
-            self.certificates + f"Signer #2 certificate SHA-256 digest: {'a1' * 32}\n",
+            other,
+            # Un bon digest dans le texte humain ne remplace pas le vrai DER.
+            other.replace(hashlib.sha256(b'other-certificate-der').hexdigest(), CERTIFICATE_SHA256),
+            certificate_output(signers=2),
+            self.certificates + self.certificates,
             '',
         ]:
             with self.subTest(certificates=bool(certificates)):
@@ -128,6 +151,48 @@ class UniversalApkTests(unittest.TestCase):
                 self.assertFalse(self.output.exists())
                 self.assertFalse(self.output.with_suffix('.apk.json').exists())
                 self.assertFalse(list(self.build.glob('.zuno-apk-*')))
+
+    def test_real_36_and_37_certificate_labels_use_the_same_der(self):
+        # Libellés effectivement observés sur les outils Google 36.0.0/37.0.0.
+        for version, label in [('36.0.0', 'Signer #1'), ('37.0.0', 'V3.0 Signer:')]:
+            with self.subTest(version=version):
+                self.certificates = certificate_output(label=label)
+                self.tools = self.root / 'build-tools' / version
+                self.deliver()
+                self.assertEqual(json.loads(self.output.with_suffix('.apk.json').read_text())
+                                 ['signing_certificate_sha256'], CERTIFICATE_SHA256)
+
+    def test_missing_duplicate_or_malformed_pem_and_signer_count_fail_closed(self):
+        valid = certificate_output(label='V3.0 Signer:')
+        pem = valid[valid.index('-----BEGIN CERTIFICATE-----'):]
+        encoded = base64.encodebytes(CERTIFICATE).decode('ascii')
+        for output in [
+            valid.replace(pem, ''),
+            valid + pem,
+            valid + '-----BEGIN CERTIFICATE-----\n',
+            valid.replace('-----END CERTIFICATE-----', ''),
+            valid.replace(encoded, 'invalid!base64\n'),
+            valid.replace(encoded, ''),
+            valid.replace('Number of signers: 1\n', ''),
+            valid + 'Number of signers: 1\n',
+            valid.replace('Number of signers: 1', 'Number of signers: 2'),
+        ]:
+            with self.subTest(output=output):
+                with self.assertRaises(DeliveryError):
+                    verify_signing_certificate(output, CERTIFICATE_SHA256, self.tools)
+
+    def test_certificate_failure_diagnostic_contains_only_public_measurements(self):
+        sensitive = 'fixture-store-secret /private/signing-key.jks CN=private-name'
+        with self.assertRaises(DeliveryError) as failure:
+            verify_signing_certificate(sensitive + '\nNumber of signers: 2\n',
+                                       CERTIFICATE_SHA256, Path('/sdk/37.0.0'))
+        message = str(failure.exception)
+        self.assertIn('build-tools=37.0.0', message)
+        self.assertIn('signataires=2', message)
+        self.assertIn('PEM=0', message)
+        self.assertNotIn(sensitive, message)
+        self.assertNotIn('signing-key', message)
+        self.assertNotIn('private-name', message)
 
     def test_signer_error_is_generic_and_preserves_previous_delivery(self):
         self.output.write_bytes(b'previous-verified-delivery')
