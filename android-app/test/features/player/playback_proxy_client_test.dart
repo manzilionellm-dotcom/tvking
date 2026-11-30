@@ -171,6 +171,48 @@ void main() {
     },
   );
 
+  test('REC distingue les réponses vides via le proxy, un arrêt manuel et un fichier inaccessible', () async {
+    final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final dir = await Directory.systemTemp.createTemp('zuno-relais-rec-');
+    final relay = LocalStreamRelay.instance;
+    const source = 'http://source.example.invalid';
+    var emptyRequests = 0;
+    final liveReady = Completer<void>();
+    proxy.listen((request) async {
+      if (request.uri.path == '/live.ts') {
+        request.response.bufferOutput = false;
+        request.response.add([0x47]);
+        await request.response.flush();
+        liveReady.complete();
+      } else {
+        emptyRequests++;
+        await request.response.close();
+      }
+    });
+    try {
+      await settings.save(PlaybackNetworkConfig(enabled: true, host: '127.0.0.1', port: proxy.port));
+      expect(await relay.startRecording(realUrl: '$source/disk.ts', filePath: dir.path), isFalse);
+      expect(await relay.recordingResult('$source/disk.ts'), RelayRecordingResult.stopped);
+      expect(emptyRequests, 0);
+      expect(await relay.startRecording(realUrl: '$source/live.ts', filePath: '${dir.path}/live.ts'), isTrue);
+      final manualStop = relay.recordingResult('$source/live.ts');
+      await liveReady.future.timeout(const Duration(seconds: 5));
+      await relay.stopRecording('$source/live.ts');
+      expect(await manualStop, RelayRecordingResult.stopped);
+      expect(await relay.startRecording(realUrl: '$source/empty.ts', filePath: '${dir.path}/empty.ts'), isTrue);
+      final failed = relay.recordingResult('$source/empty.ts');
+      // La session conserve la route choisie au départ malgré ce changement.
+      await settings.reset();
+      expect(await failed.timeout(const Duration(seconds: 15)), RelayRecordingResult.proxyStreamUnavailable);
+      expect(emptyRequests, 3);
+    } finally {
+      await relay.stopRecording('$source/live.ts');
+      await relay.stopRecording('$source/empty.ts');
+      await proxy.close(force: true);
+      await dir.delete(recursive: true);
+    }
+  });
+
   test('le relais REC reste local et ses segments HLS passent tous par le proxy', () async {
     final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final directory = await Directory.systemTemp.createTemp(

@@ -2575,6 +2575,11 @@
     }
   },
   "tvPlayerLoading": "Kanaalka ayaa la rarayaa…",
+  "playbackProxyConfigurationError": "Ka hubi dejinta wakiilka shabakadda qaybta Playback connection.",
+  "playbackProxyAuthenticationError": "Wakiilka shabakaddu wuxuu dalbanayaa aqoonsi. Hubi magaca isticmaalaha iyo erayga sirta ah.",
+  "playbackProxyConnectionError": "Lama xiriiri karo wakiilka shabakadda. Hubi cinwaankiisa iyo lambarka dekedda.",
+  "recordingProxyStreamError": "Duubistii way joogsatay. Baahinta lagama heli karo wakiilka shabakadda ee la dejiyey.",
+  "playbackProxyStreamError": "Baahintan lagama daawan karo wakiilka shabakadda ee la dejiyey. Hubi in wakiilka iyo baahintuba shaqaynayaan.",
   "tvPlayerFatalDown": "Kanaalkani hadda kama jawaabayo.",
   "tvPlayerFatalEmpty": "Kanaalkani hadda kama la heli karo isha.",
   "tvPlayerFatalNav": "Kor / Hoos: kanaal kale",

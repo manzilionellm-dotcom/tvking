@@ -40,6 +40,7 @@ import '../../player/domain/reconnect_plan.dart';
 
 import '../../../core/blackbox/black_box.dart';
 import '../../../core/i18n/l10n_extension.dart';
+import '../../player/presentation/playback_proxy_failure_text.dart';
 import '../../cinema/data/cinema_downloads.dart';
 import '../../cinema/data/watch_progress.dart';
 import '../../cinema/domain/cinema_language.dart';
@@ -380,6 +381,12 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
   void _onPlayer() {
     if (!mounted) return;
     _updatePip();
+    if (_c.proxyNeedsUserAction) {
+      _vodTimer?.cancel();
+      _vodArmed = false;
+      _fatal = true;
+      _overlay = true;
+    }
     // Moteur épuisé (matériel, logiciel, FFmpeg) : plus de tentative.
     // Une erreur de flux, elle, attend 1 s, 2 s, 4 s, 8 s et garde
     // l'image. Le message « lecture impossible » part quand ce budget
@@ -1390,7 +1397,8 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
           ),
           const SizedBox(height: 12),
           Text(
-            context.l10n.tvPlaybackImpossible,
+            playbackProxyFailureText(context.l10n, _c.proxyFailure) ??
+                context.l10n.tvPlaybackImpossible,
             style: TvAppTokens.playbackOf(context)
                 .display(28, color: TvAppTokens.playbackOf(context).text),
           ),

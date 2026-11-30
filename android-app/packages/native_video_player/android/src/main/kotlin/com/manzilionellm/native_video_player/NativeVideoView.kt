@@ -2151,6 +2151,16 @@ class NativeVideoView(
         if (refuseReopen()) return
         val token = sessions.generation
         val exo = error as? ExoPlaybackException
+        val proxyFailure = if (currentHttpProxy is PlaybackProxyRoute.HttpProxy) {
+            PlaybackProxyMedia.failureCode(error)
+        } else null
+        if (proxyFailure == "authentication") {
+            cancelRetry()
+            emit("reconnecting", false)
+            emit("holdFrame", false)
+            emit("error", mapOf("proxyFailure" to proxyFailure))
+            return
+        }
         // Une panne du processeur de trames n'est pas une panne du serveur.
         // Au maximum un repli direct par adresse, sans changer de décodeur.
         val contrastReason = exo?.rendererFormat?.let(::contrastDirectReason)
@@ -2212,7 +2222,7 @@ class NativeVideoView(
                 emit("reconnecting", false)
                 emit("holdFrame", false)
                 emit("error", if (currentHttpProxy is PlaybackProxyRoute.HttpProxy) {
-                    "Lecture indisponible via le relais configuré."
+                    proxyFailure?.let { mapOf("proxyFailure" to it) }
                 } else error.message)
             }
             return
@@ -2388,7 +2398,7 @@ class NativeVideoView(
                 emit("reconnecting", false)
                 emit("buffering", false)
                 emit("holdFrame", false)
-                emit("error", "Configuration du relais de lecture invalide.")
+                emit("error", mapOf("proxyFailure" to "configuration"))
                 return
             }
             PlaybackProxyRoute.Direct -> {

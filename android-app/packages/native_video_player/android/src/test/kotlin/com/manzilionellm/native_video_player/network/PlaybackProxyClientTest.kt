@@ -55,8 +55,10 @@ class PlaybackProxyClientTest {
         repeat(2) {
             proxy.enqueue(MockResponse().setResponseCode(407).setHeader("Proxy-Authenticate", "Basic realm=\"relay\""))
         }
-        client(proxy, "élise", "clé").newCall(Request.Builder().url("http://origin.example/live.ts").build())
-            .execute().use { assertEquals(407, it.code) }
+        assertThrows(PlaybackProxyClient.AuthenticationRequired::class.java) {
+            client(proxy, "élise", "clé").newCall(Request.Builder().url("http://origin.example/live.ts").build())
+                .execute().close()
+        }
         assertNull(proxy.takeRequest().getHeader("Proxy-Authorization"))
         assertEquals(Credentials.basic("élise", "clé", Charsets.UTF_8),
             proxy.takeRequest().getHeader("Proxy-Authorization"))
@@ -110,7 +112,10 @@ class PlaybackProxyClientTest {
         try {
             client.newCall(Request.Builder().url("http://origin.example:${origin.port}/live").build())
                 .execute().use { fail("Le relais refusé ne doit pas ouvrir la source directement") }
-        } catch (_: IOException) { /* Échec fermé attendu. */ }
+        } catch (failure: IOException) {
+            assertTrue(generateSequence<Throwable>(failure) { it.cause }
+                .any { it.suppressed.any { marker -> marker is PlaybackProxyClient.EndpointUnreachable } })
+        }
         assertEquals(0, origin.requestCount)
     }
 
@@ -142,5 +147,34 @@ class PlaybackProxyClientTest {
         assertEquals("GET", origin.method)
         assertNull(origin.getHeader("Proxy-Authorization"))
         assertEquals("bytes=128-255", origin.getHeader("Range"))
+    }
+
+    @Test fun realTunnelChallengeWithoutCredentialsHasExplicitAuthenticationError() {
+        val proxy = server()
+        proxy.enqueue(MockResponse().setResponseCode(407).setHeader("Proxy-Authenticate", "Basic realm=\"relay\""))
+        assertThrows(PlaybackProxyClient.AuthenticationRequired::class.java) {
+            client(proxy).newCall(Request.Builder().url("https://origin.example/media.ts").build()).execute().close()
+        }
+        assertEquals("CONNECT", proxy.takeRequest().method)
+        assertEquals(1, proxy.requestCount)
+    }
+
+    @Test fun origin407InsideTlsIsNotReportedAsProxyAuthentication() {
+        val certificate = HeldCertificate.Builder().addSubjectAlternativeName("origin.example").build()
+        val serverTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val clientTls = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        val proxy = server()
+        proxy.useHttps(serverTls.sslSocketFactory(), true)
+        proxy.enqueue(MockResponse().setSocketPolicy(SocketPolicy.UPGRADE_TO_SSL_AT_END))
+        proxy.enqueue(MockResponse().setResponseCode(407).setHeader("Proxy-Authenticate", "Basic realm=\"origin\""))
+        val secure = client(proxy, "alice", "fixture").newBuilder()
+            .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager)
+            .callTimeout(5, TimeUnit.SECONDS)
+            .build().also { clients += it }
+        secure.newCall(Request.Builder().url("https://origin.example/media.ts").build())
+            .execute().use { assertEquals(407, it.code) }
+        assertEquals("CONNECT", proxy.takeRequest().method)
+        assertNull(proxy.takeRequest().getHeader("Proxy-Authorization"))
+        assertEquals(2, proxy.requestCount)
     }
 }

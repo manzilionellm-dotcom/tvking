@@ -24,6 +24,8 @@ import 'video_quality.dart';
 
 export 'video_quality.dart';
 
+enum NativeProxyFailure { configuration, authentication, connection, stream }
+
 /// Une piste audio ou de sous-titres proposée par le fichier en cours.
 @immutable
 class NativeTrack {
@@ -334,6 +336,10 @@ class NativeVideoController extends ChangeNotifier {
 
   /// Erreur de lecture remontée par ExoPlayer (l'écran déclenche _recover).
   bool hasError = false;
+  NativeProxyFailure? proxyFailure;
+  bool get proxyNeedsUserAction =>
+      proxyFailure == NativeProxyFailure.configuration ||
+      proxyFailure == NativeProxyFailure.authentication;
 
   /// true : le natif garde la dernière image. L'écran ne pose pas
   /// de panneau opaque par-dessus (ce panneau faisait un écran noir
@@ -576,6 +582,13 @@ class NativeVideoController extends ChangeNotifier {
         videoQuality = videoQuality.withAiPicture(null);
       case 'error':
         hasError = true;
+        proxyFailure = switch (call.arguments) {
+          {'proxyFailure': 'configuration'} => NativeProxyFailure.configuration,
+          {'proxyFailure': 'authentication'} => NativeProxyFailure.authentication,
+          {'proxyFailure': 'connection'} => NativeProxyFailure.connection,
+          {'proxyFailure': 'stream'} => NativeProxyFailure.stream,
+          _ => null,
+        };
         nativeRetrying = false;
         videoQuality = videoQuality.withAiPicture(null).withCadence(null);
       case 'holdFrame':
@@ -597,6 +610,7 @@ class NativeVideoController extends ChangeNotifier {
         firstFrame = false;
         isBuffering = true;
         hasError = false;
+        proxyFailure = null;
         reopenCount++;
       case 'engineExhausted':
         engineExhausted = true;
@@ -700,6 +714,7 @@ class NativeVideoController extends ChangeNotifier {
     }
     final String? lang = _preferredAudio ?? appAudioLanguage;
     hasError = false;
+    proxyFailure = null;
     videoWidth = 0;
     videoHeight = 0;
     videoQuality = const NativeVideoQuality();

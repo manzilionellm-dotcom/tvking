@@ -64,6 +64,8 @@ import 'playback_proxy_client.dart';
 const int _kMaxReconnectFailures = 12;
 const int _kMaxEmptyStarts = 3;
 
+enum RelayRecordingResult { completed, stopped, proxyStreamUnavailable }
+
 /// Relais singleton. Une instance pour toute l'app : un seul serveur HTTP
 /// local, qui multiplexe N chaînes (sessions) si besoin.
 class LocalStreamRelay {
@@ -83,14 +85,20 @@ class LocalStreamRelay {
       _sessions[realUrl]?.recordSink != null;
 
   /// Se termine après fermeture du fichier, y compris lors d'un arrêt amont.
-  Future<bool> recordingFinished(String realUrl) async {
+  Future<bool> recordingFinished(String realUrl) async =>
+      await recordingResult(realUrl) == RelayRecordingResult.completed;
+
+  Future<RelayRecordingResult> recordingResult(String realUrl) async {
     final session = _sessions[realUrl];
+    final sink = session?.recordSink;
+    if (session == null || sink == null) return RelayRecordingResult.stopped;
     try {
-      await session?.recordSink?.done;
-      return session?.finishedHls ?? false;
+      await sink.done;
     } on IOException {
-      return false;
+      return RelayRecordingResult.stopped;
     }
+    if (identical(session.failedProxyRecording, sink)) return RelayRecordingResult.proxyStreamUnavailable;
+    return session.finishedHls ? RelayRecordingResult.completed : RelayRecordingResult.stopped;
   }
 
   /// Démarre le serveur local si besoin et renvoie l'URL LOCALE que le
@@ -392,7 +400,8 @@ class LocalStreamRelay {
           if (error is FormatException) {
             _closeSession(session);
           } else {
-            unawaited(_scheduleReconnect(session));
+            unawaited(_scheduleReconnect(session,
+                upstreamFailure: error is IOException || error is TimeoutException));
           }
         },
         onDone: () {
@@ -419,7 +428,7 @@ class LocalStreamRelay {
             event: 'relay.empty_source',
             ctx: <String, Object?>{'attempts': session.emptyStarts},
           );
-          _closeSession(session);
+          _closeSession(session, upstreamFailure: true);
           return;
         }
         if (kDebugMode) {
@@ -477,7 +486,7 @@ class LocalStreamRelay {
 
   /// Reconnexion upstream avec back-off, tant qu'il reste des
   /// consommateurs et qu'on n'a pas trop échoué d'affilée.
-  Future<void> _scheduleReconnect(_RelaySession session) async {
+  Future<void> _scheduleReconnect(_RelaySession session, {bool upstreamFailure = true}) async {
     if (session.closed || session.retryTimer != null) return;
     // Plus personne n'écoute → inutile de reconnecter.
     if (!session.hasConsumers) {
@@ -501,7 +510,7 @@ class LocalStreamRelay {
         event: 'relay.upstream_dead',
         ctx: <String, Object?>{'failures': session.reconnectFailures},
       );
-      _closeSession(session);
+      _closeSession(session, upstreamFailure: upstreamFailure);
       return;
     }
 
@@ -518,11 +527,16 @@ class LocalStreamRelay {
     _closeSession(session);
   }
 
-  void _closeSession(_RelaySession session) {
+  void _closeSession(_RelaySession session, {bool upstreamFailure = false}) {
     // Une ancienne réponse locale peut se terminer après le démarrage
     // d'une nouvelle session sur la même URL.
     if (session.closed) return;
     session.closed = true;
+    if (upstreamFailure && session.httpProxy != null) {
+      // L'arrêt manuel détache le fichier avant sa fermeture. Seule la
+      // capture encore branchée au moment de la panne reçoit ce diagnostic.
+      session.failedProxyRecording = session.recordSink;
+    }
     session.hls?.close();
     session.lastHlsSegment = null;
     session.retryTimer?.cancel();
@@ -607,6 +621,7 @@ class _RelaySession {
 
   /// Destination d'enregistrement (null = pas d'enregistrement en cours).
   IOSink? recordSink;
+  IOSink? failedProxyRecording;
   String? recordPath;
   int recordBytes = 0;
 

@@ -51,6 +51,7 @@ import '../../player/domain/reconnect_plan.dart';
 
 import '../../../core/app/repair_flags.dart';
 import '../../../core/i18n/l10n_extension.dart';
+import '../../player/presentation/playback_proxy_failure_text.dart';
 import 'tv_localized_format.dart';
 import 'tv_playback_quality.dart';
 import '../../../core/blackbox/black_box.dart';
@@ -643,6 +644,10 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       }
     }
     if (_zapHolding) return;
+    if (_controller.proxyNeedsUserAction) {
+      if (!_fatal) _showFatal();
+      return;
+    }
     // Replay : l'archive n'a JAMAIS montré d'image et le lecteur est déjà
     // en échec ou en train de réessayer → elle n'existe pas chez le
     // fournisseur. Avant, on attendait la fin de tous les essais (environ
@@ -1029,7 +1034,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
         }
         return;
       }
-      final closed = relay.recordingFinished(realUrl);
+      final closed = relay.recordingResult(realUrl);
       final rec = await repo.startRecording(
         channelId: channel.id,
         channelName: channel.cleanName,
@@ -1046,7 +1051,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       _flash(context.l10n.tvRecordingStarted);
       // Un arrêt automatique de la source ou du disque clôt aussi la fiche.
       // Un stop manuel a déjà détaché la fiche avant de fermer le fichier.
-      unawaited(closed.then((completed) async {
+      unawaited(closed.then((result) async {
         if (!mounted || !identical(_activeRecording, rec)) return;
         setState(() => _activeRecording = null);
         if (_relayPlayUrl == localUrl) {
@@ -1056,11 +1061,14 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
             _controller.setUrl(realUrl);
           }
         }
+        final completed = result == RelayRecordingResult.completed;
         await repo.finishRecording(rec, publish: completed);
         if (mounted && current()) {
           if (completed) {
             final size = await File(rec.filePath).length();
             if (mounted && current()) _flash(context.l10n.tvRecordingSaved(_humanSize(size)));
+          } else if (result == RelayRecordingResult.proxyStreamUnavailable) {
+            _flash(context.l10n.recordingProxyStreamError);
           } else {
             _flash(context.l10n.tvRecordingError);
           }
@@ -2261,9 +2269,10 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
               ),
               const SizedBox(height: 10),
               Text(
-                _everShownFrame
+                playbackProxyFailureText(context.l10n, _controller.proxyFailure) ??
+                    (_everShownFrame
                     ? context.l10n.tvPlayerFatalDown
-                    : context.l10n.tvPlayerFatalEmpty,
+                    : context.l10n.tvPlayerFatalEmpty),
                 textAlign: TextAlign.center,
                 style: TvAppTokens.playbackOf(context).ui(
                   TvDimens.body,

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
@@ -17,6 +18,19 @@ import okhttp3.OkHttpClient
  */
 @UnstableApi
 internal class PlaybackProxyMedia(private val context: Context) {
+    companion object {
+        fun failureCode(error: Throwable): String? {
+            val causes = generateSequence(error) { it.cause }
+            if (causes.any { it is PlaybackProxyClient.AuthenticationRequired }) {
+                return "authentication"
+            }
+            if (causes.any { cause -> cause.suppressed.any { it is PlaybackProxyClient.EndpointUnreachable } }) {
+                return "connection"
+            }
+            return if (causes.any { it is HttpDataSource.HttpDataSourceException }) "stream" else null
+        }
+    }
+
     private var current: PlaybackProxyRoute.HttpProxy? = null
     private var client: OkHttpClient? = null
 
