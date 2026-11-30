@@ -1256,12 +1256,12 @@ class NativeVideoView(
                 }
             }
 
-        // Direct HLS : Media3 fait varier la vitesse (0,97–1,03) pour tenir la
-        // latence ; l'étirement du son qui en résulte s'entend. On la fige à 1,0
-        // (l'IPTV n'a pas besoin d'une latence au dixième de seconde).
+        // Keep normal live playback speed as the floor. In the ZUNO lab candidate,
+        // Media3 may catch up to its live target after buffering by at most 3%.
+        val maxLiveSpeed = if (appContext.packageName == "com.sevenmotion.tv.seven_tv") 1.03f else 1f
         val liveSpeed = DefaultLivePlaybackSpeedControl.Builder()
             .setFallbackMinPlaybackSpeed(1f)
-            .setFallbackMaxPlaybackSpeed(1f)
+            .setFallbackMaxPlaybackSpeed(maxLiveSpeed)
             .build()
 
         // « film » par défaut. « voix claire » passe en SPEECH le temps
