@@ -169,7 +169,7 @@ def wait_view(name, orientation, predicate, limit=95):
                     proof[name] = {"pixels": [w, h], "orientation": orientation,
                                    "evidence": evidence if isinstance(evidence, str) else "UI labels"}
                     if name in ("launch home","fresh handset source form","fresh Xtream fields","Live open","Settings open","large screen home","home rotated landscape"):
-                        observation(name,shot,nodes)
+                        observation(name,None,nodes)
                     print(name, orientation, f"{w}x{h}", proof[name]["evidence"], flush=True)
                     return nodes
             last = f"{w}x{h}, app nodes={sum(n[0] == PKG for n in nodes)}"
@@ -212,10 +212,55 @@ def rotation(which):
 def back():
     shell("input", "keyevent", "KEYCODE_BACK")
 
+def freely_rotating_phone():
+    adb("emu","sensor","set","acceleration","0:9.81:0")
+    shell("settings","put","system","accelerometer_rotation","1")
+    adb("shell","wm","user-rotation","free",check=False)
+    proof["portrait sensor"]={"acceleration":adb("emu","sensor","get","acceleration").decode()[:120],
+                              "user_mode":shell("settings","get","system","accelerometer_rotation")}
+
+def verify_back(name, problems, lock_mode=True):
+    back()
+    try:
+        return wait_view(name,"portrait",home,26)
+    except RuntimeError:
+        _, (width,height)=png()
+        nodes=observation(name+" observed")
+        if home(nodes) and width>height:
+            problems.append(name+": Android returned to the home, still in landscape.")
+        else:
+            problems.append(name+": home was not observed after one Android Back.")
+            # Keep evidence of whether a child/dialog received the first Back instead of the page.
+            if not home(nodes):
+                back()
+        # Recover only from this synthetic state to test the remaining independent routes.
+        rotation(0)
+        if not lock_mode: freely_rotating_phone()
+        return wait_view(name+" after lab orientation recovery","portrait",home,50)
+
+
+
+def ime_window():
+    # Read the live InputMethod window, excluding stale histories from dumpsys input_method.
+    raw=shell("dumpsys","window","windows")
+    blocks=re.split(r"(?=Window #\d+ Window\{)", raw)
+    for block in blocks:
+        header=block.partition("\n")[0]
+        if not re.search(r"Window #\d+ Window\{[^}]* (?:InputMethod|InputMethodDialog)\}",header):
+            continue
+        visible=re.search(r"\bisVisible=(true|false)\b",block)
+        shown=re.search(r"Surface:.*?shown=(true|false)",block)
+        view=re.search(r"mViewVisibility=(0x[0-9a-f]+)",block)
+        current=(visible.group(1)=="true" if visible else False) or (shown is not None and shown.group(1)=="true")
+        if view is not None and view.group(1)!="0x0":
+            current=False
+        frame=re.search(r"(?:mFrame|\bframe)=\[(\d+),(\d+)\]\[(\d+),(\d+)\]",block)
+        return {"visible":bool(current),"frame":list(map(int,frame.groups())) if frame else None,
+                "surface_shown":shown.group(1) if shown else None,"view_flag":view.group(1) if view else None}
+    return {"visible":False,"frame":None,"surface_shown":None,"view_flag":None}
 
 def visible_ime():
-    diag=shell("dumpsys","input_method")
-    return bool(re.search(r"\b(?:mInputShown|mIsInputViewShown|mIsImeWindowVisible)\s*=\s*true",diag))
+    return ime_window()["visible"]
 
 def fresh_keyboard(nodes):
     shell("settings","put","secure","show_ime_with_hard_keyboard","1")
@@ -229,6 +274,8 @@ def fresh_keyboard(nodes):
     if not visible_ime():
         raise RuntimeError("Android did not report an onscreen IME after the input-field tap.")
     keyboard_nodes=hierarchy()
+    observation("M3U Android IME open",None,keyboard_nodes)
+    ime_state=ime_window()
     bounds=matches(keyboard_nodes,("m3u url","url m3u")) or matches(keyboard_nodes,("[edit]",))
     _,(w,h)=png()
     if not bounds or w>=h or not native_foreground():
@@ -237,17 +284,22 @@ def fresh_keyboard(nodes):
                any(key in n[0].lower() for key in ("inputmethod","latin","keyboard"))]
     field_bottom=min(n[2][3] for n in bounds)
     ime_top=min((n[1] for n in ime_nodes if n[1]>0),default=None)
+    if ime_top is None and ime_state["frame"] and ime_state["frame"][1]>0:
+        ime_top=ime_state["frame"][1]
     if ime_top is not None and field_bottom>ime_top:
         raise RuntimeError("The visible M3U input-field target overlaps the onscreen keyboard.")
     proof["M3U keyboard deployed"]={"adb_ime_visible":True,"portrait":True,"field_bottom":field_bottom,
-                                   "keyboard_top":ime_top,"pixels":[w,h]}
+                                   "keyboard_top":ime_top,"pixels":[w,h],"tracked_window":ime_state}
     shell("input","text","https://example.invalid/fixture")
-    back()
+    if visible_ime():
+        back()
     until=time.monotonic()+14
     while time.monotonic()<until and visible_ime():
         time.sleep(.4)
+    proof["current IME after Back"]=ime_window()
+    observation("M3U Android IME after Back")
     if visible_ime():
-        raise RuntimeError("Android did not dismiss the IME on Back.")
+        raise RuntimeError("Android still shows the current InputMethod surface after Back.")
     wait_view("M3U form after keyboard", "portrait", lambda ns: matches(ns, ("m3u / url",)))
     proof["M3U keyboard dismissed"]={"adb_ime_visible":False,"returned_to_form":True}
 
@@ -305,30 +357,23 @@ def go():
     tap_home_tile(live, "Live tap", nodes)
     wait_view("Live open", "landscape", live_page, 95)
     observation("Live before Android Back")
-    back()
-    try:
-        nodes=wait_view("Live back home","portrait",home,20)
-    except RuntimeError:
-        # See whether Back closed a foreground dialog, preview, or child route.
-        evidence=observation("Live after first Android Back")
-        app_widgets=matches(evidence,("back","retour"))
-        if app_widgets:
-            click(app_widgets[0][2])
-            proof["secondary Live return"]={"action":"touch app back"}
-        else:
-            back()
-            proof["secondary Live return"]={"action":"second Android Back"}
-        nodes=wait_view("Live return after secondary action","portrait",home,40)
+    problems=[]
+    nodes=verify_back("Live back home (rotation locked)",problems)
     tap_home_tile(settings, "Settings tap", nodes)
     wait_view("Settings open", "landscape", lambda ns:
               any(label in settings_labels or any(label.startswith(t + " ·") for t in settings_labels)
                   for pkg, labels, _, _ in ns if pkg == PKG for label in labels) and not home(ns))
-    back()
-    wait_view("Settings back home", "portrait", home)
+    verify_back("Settings back home (rotation locked)",problems)
     rotation(1)
     wait_view("home rotated landscape", "landscape", home)
     rotation(0)
     wait_view("home rotated portrait", "portrait", home)
+    freely_rotating_phone()
+    nodes=wait_view("home with upright physical sensor","portrait",home,35)
+    tap_home_tile(live,"Live with physical sensor",nodes)
+    wait_view("Live with autorotation","landscape",live_page,55)
+    verify_back("Live back home (orientation sensor upright)",problems,False)
+    rotation(0)
     shell("wm", "size", "1200x1920")
     shell("wm", "density", "240")
     nodes = wait_view("large screen home", "portrait", home)
@@ -338,8 +383,8 @@ def go():
     # Exercise a physical tap in the enlarged configuration as well.
     tap_home_tile(live, "large screen Live tap", nodes)
     wait_view("large screen Live", "landscape", live_page)
-    back()
-    wait_view("large screen back home", "portrait", home)
+    verify_back("large screen back home",problems)
+    if problems: raise RuntimeError("; ".join(problems))
 
 
 if __name__ == "__main__":
