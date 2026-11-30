@@ -127,6 +127,8 @@ def main():
     adb("shell","am","start","-W","-n",PKG+"/com.example.tv_king.MainActivity",timeout=120)
     event("launched")
     try:
+        if os.environ.get("BENCH_TV")=="1":
+            tap(find(r"another method|add my source|add source",55))
         tap(find(r"m3u\s*/\s*url",90))
         field=find(r"m3u url|url m3u",edit=True)
         tap(field)

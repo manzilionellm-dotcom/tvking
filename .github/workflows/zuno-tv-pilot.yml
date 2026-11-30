@@ -1,4 +1,4 @@
-name: Android TV · confirm real TV onboarding and guest stream
+name: Android TV · enter TV setup from home and type URL into active TV keyboard
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]

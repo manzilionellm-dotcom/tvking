@@ -45,6 +45,14 @@ def main():
             (root/"events.json").write_text(json.dumps(log,indent=2))
             continue
         fields=[i for i in items if i[2].endswith("EditText")]
+        ime=adb("shell","dumpsys","input_method").decode(errors="replace")
+        if not entered and not fields and "mInputShown=true" in ime and any("enter url" in i[0] for i in items):
+            adb("shell","input","text","http://127.0.0.1:18223/list.m3u")
+            adb("shell","input","keyevent","KEYCODE_BACK")
+            entered=True
+            log[-1]["event"]="entered URL through active TV keyboard"
+            (root/"events.json").write_text(json.dumps(log,indent=2))
+            continue
         if not entered and fields:
             tap(fields[0])
             adb("shell","input","text","http://127.0.0.1:18223/list.m3u")
@@ -53,6 +61,7 @@ def main():
             log[-1]["event"]="entered synthetic URL"
         else:
             for pattern in [r"bench 00001",r"^all channels$",r"^group 1$",r"^open playlist$",r"^done$",r"^next$",r"^enter url$",r"^m3u playlist$",r"^add playlist$",r"^skip$",r"^allow$",r"^ok$"]:
+                if pattern==r"^next$" and any("enter url" in i[0] for i in items) and not entered: continue
                 hits=[i for i in items if re.search(pattern,i[0])]
                 if hits and clicks.get((pattern,tuple(labels)),0)<2:
                     tap(min(hits,key=lambda i:(not i[3],(i[1][2]-i[1][0])*(i[1][3]-i[1][1]))))
