@@ -1,0 +1,43 @@
+"""One point of interruption, monotonic clocks, independent screen samples, no manual recovery."""
+import json
+import time
+import urllib.request
+from interval_probe import sample
+
+def run(adb,out):
+    ledger=[]
+    for rep in range(1,6):
+        for planned in (5,15,60):
+            a,_=sample(adb)
+            b,_=sample(adb)
+            if not (a["marker"] and b["marker"] and a["marker"]["channel"]==b["marker"]["channel"]
+                    and b["marker"]["frame"]>a["marker"]["frame"]):
+                print("outage precondition unavailable",rep,planned,flush=True)
+                return
+            target=b["marker"]["channel"]
+            with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:18224/cut/{planned}",method="POST"),timeout=4) as answer:
+                if answer.status!=202: raise RuntimeError("cut was not accepted")
+            start=time.monotonic_ns()
+            item=dict(repetition=rep,planned_s=planned,target=target,post_ack_ns=start,pre=[a,b],samples=[],result="unconfirmed")
+            ledger.append(item)
+            # The gate's two definitive timestamps are also saved by the workflow.
+            after=[]
+            until=time.monotonic()+planned+120
+            while time.monotonic()<until:
+                obs,_=sample(adb)
+                item["samples"].append(obs)
+                m=obs["marker"]
+                if obs["begin_ns"]>=start+planned*1e9 and m and m["channel"]==target:
+                    if not after or after[-1]["marker"]["frame"]<m["frame"]:
+                        after.append(obs)
+                    if len(after)>=3:
+                        item["result"]="post_restore_motion_without_input"
+                        item["first_post_ns"]=after[0]["end_ns"]
+                        break
+                elif obs["begin_ns"]>=start+planned*1e9:
+                    after=[]
+                time.sleep(.25)
+            (out/"outage-trials.json").write_text(json.dumps(ledger,indent=2))
+            print("network trial",rep,planned,item["result"],flush=True)
+            if item["result"]=="unconfirmed": return
+            time.sleep(3)

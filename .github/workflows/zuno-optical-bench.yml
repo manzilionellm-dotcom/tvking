@@ -8,9 +8,10 @@ permissions:
 jobs:
   pilot:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 90
     env:
       ANDROID_SERIAL: emulator-5554
+      BENCH_OUTAGES: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -52,6 +53,7 @@ jobs:
           zuno_status=0
           /usr/bin/python3 avd_smoke.py || zuno_status=$?
           /usr/bin/python3 diagnostic_counts.py "$BENCH_EVIDENCE/zuno-diagnostics.json"
+          cp "$RUNNER_TEMP/media/network.jsonl" "$BENCH_EVIDENCE/zuno-gate.jsonl"
           cp "$RUNNER_TEMP/media/requests.jsonl" "$BENCH_EVIDENCE/zuno-provider.jsonl"
           adb shell am force-stop com.sevenmotion.tv.seven_tv
           curl -fLsS --retry 2 -o "$RUNNER_TEMP/televizo.apk" https://files.televizo.net/televizo-default.apk
@@ -60,6 +62,7 @@ jobs:
           /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device-after-install.json"
           televizo_status=0
           /usr/bin/python3 televizo_pilot.py || televizo_status=$?
+          cp "$RUNNER_TEMP/media/network.jsonl" "$BENCH_EVIDENCE/gate.jsonl"
           cp "$RUNNER_TEMP/media/requests.jsonl" "$BENCH_EVIDENCE/provider.jsonl"
           for idx in 1 2 3 4; do cp "$RUNNER_TEMP/media/$idx/live-clock.csv" "$BENCH_EVIDENCE/source-clock-$idx.csv"; done
           test "$zuno_status" -eq 0 && test "$televizo_status" -eq 0

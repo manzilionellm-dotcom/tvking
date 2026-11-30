@@ -79,6 +79,9 @@ def main():
         if fix and previous and previous["channel"]==fix["channel"] and previous["frame"]<fix["frame"]:
             record("composited video advances",before=previous,after=fix)
             im.save(out/"moving-bench.png")
+            if os.environ.get("BENCH_OUTAGES")=="1":
+                from outage_suite import run
+                run(adb,out)
             return
         previous=fix
         items=controls()
@@ -100,6 +103,10 @@ def main():
             seen[pattern]=seen.get(pattern,0)+1
             tap(item)
             record("control tapped",control=pattern)
+            if pattern=="^save(?: playlist)?$":
+                time.sleep(2)
+                adb("shell","am","start","-W","-n",pkg+"/.StartActivity",timeout=60)
+                record("launcher reopened after file import")
         else:
             # Only include short, nonsensitive Android controls, without account/URLs or long IDs.
             labels=sorted({i[0] for i in items if re.fullmatch(r"[a-z ]{2,40}",i[0])})

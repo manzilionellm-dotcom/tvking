@@ -174,6 +174,9 @@ def main():
     if len({m["frame"] for m in held if m and m["channel"]==1})>=2:
         from interval_probe import run
         run(adb,out)
+        if os.environ.get("BENCH_OUTAGES")=="1":
+            from outage_suite import run as outages
+            outages(adb,out)
     else:
         event("video layer unqualified",reason="no two moving CH01 markers in three screenshots")
         # A second emulator rendering path may distinguish black Android captures.
