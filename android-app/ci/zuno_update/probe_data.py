@@ -136,6 +136,8 @@ def verify(local):
 
 def observe_video():
     colors = []
+    max_primary = {'red': 0, 'blue': 0}
+    last_palette = []
     deadline = time.monotonic() + 50
     for i in range(55):
         if time.monotonic() >= deadline:
@@ -168,10 +170,13 @@ def observe_video():
                 except (ValueError, subprocess.SubprocessError, ET.ParseError):
                     pass
         img = Image.open(io.BytesIO(adb('exec-out', 'screencap', '-p'))).convert('RGB').resize((48,48))
-        pixels = list(img.crop((12,12,36,36)).getdata())
+        pixels = list(img.getdata())
+        last_palette = sorted(img.getcolors(48*48), reverse=True)[:5]
         for name, channel, other in [('red',0,2),('blue',2,0)]:
-            count = sum(x[channel] > 160 and x[1] < 90 and x[other] < 90 for x in pixels)
-            if count > len(pixels) * .55 and (not colors or colors[-1] != name):
+            count = sum(p[channel] > 130 and p[channel] - max(p[1],p[other]) > 110 for p in pixels)
+            max_primary[name] = max(max_primary[name], count)
+            # A full screen or letterboxed pane must change between the fixture's two colors.
+            if count > len(pixels) * .15 and (not colors or colors[-1] != name):
                 colors.append(name)
         media_log = Path('fixture-server.txt').read_text()
         fetched = re.findall(r'GET /segment-(\d+)\.ts .*?" 200', media_log)
@@ -184,6 +189,16 @@ def observe_video():
     media_log = Path('fixture-server.txt').read_text()
     fetches = sorted(set(re.findall(r'GET /(segment-\d+\.ts|stream\.m3u8|list\.m3u) ', media_log)))
     print('Controlled origin requests:', fetches)
+    print('Peak red/blue pixel counts out of 2304:', max_primary, 'last RGB modes:', last_palette)
+    surface_list = shell('dumpsys SurfaceFlinger --list').splitlines()
+    for surface in (name for name in surface_list if 'SurfaceView' in name and PKG in name):
+        safe_name = surface.replace("'", "")
+        samples = shell(f"dumpsys SurfaceFlinger --latency '{safe_name}'").splitlines()
+        advanced = [line.split()[1] for line in samples[1:] if len(line.split()) == 3 and line.split()[1] not in ('0','9223372036854775807')]
+        print('SurfaceView present timestamps:', len(set(advanced)))
+    diagnostics = shell('dumpsys media.metrics')
+    fields = re.findall(r'(?:frames[-.]rendered|frames[-.]released|frames[-.]dropped|frames[-.]decoded|codec[-.]name|mime)[=:]\s*(?:[\w.-]+|video/avc)', diagnostics, re.I)
+    print('Media codec diagnostic fields:', fields[-30:])
     print('Foreground:', shell('dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity|ResumedActivity:"')[:500])
     # This device contains only lab fixtures. Strip address, identifier and URL values from UI diagnostics.
     if exists('/sdcard/zuno-probe.xml'):
