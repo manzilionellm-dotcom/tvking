@@ -8,7 +8,7 @@ name: ZUNO handset PR · ephemeral-key UI control on Android 10 and 15
 permissions:
   contents: read
 jobs:
-  handset-control:
+  compile-qa:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
@@ -64,14 +64,105 @@ jobs:
         import hashlib, pathlib, sys\nsys.path.insert(0, 'ci/play_editions')\nfrom sign_universal import verify_signing_certificate\ntool, designated, observed = map(pathlib.Path, sys.argv[1:])\nexpected = hashlib.sha256(designated.read_bytes()).hexdigest()\nif expected == '5145b8e019f6d5fb96a207f2e73673fd954f799966fd598889211556cbdf9e61':\n    raise RuntimeError('QA certificate unexpectedly equals the production certificate.')\nverify_signing_certificate(observed.read_text(), expected, tool)\nprint('Verified exactly one expected ephemeral QA signer, SHA-256', expected)\nPY_CERT\n\"$tools/aapt\" dump badging \"$apk\" > \"$RUNNER_TEMP/qa-badging.txt\"\ngrep -F \"package: name='com.sevenmotion.tv.seven_tv' versionCode='$HANDSET_CODE' versionName='120'\" \"$RUNNER_TEMP/qa-badging.txt\"\ngrep -F \"launchable-activity:\" \"$RUNNER_TEMP/qa-badging.txt\"\ngrep -F \"uses-feature: name='android.hardware.touchscreen'\" \"$RUNNER_TEMP/qa-badging.txt\"\n\"$tools/aapt\" dump xmltree \"$apk\" AndroidManifest.xml > \"$RUNNER_TEMP/handset-manifest.txt\"\nif grep -Fq 'android.intent.category.LEANBACK_LAUNCHER' \"$RUNNER_TEMP/handset-manifest.txt\"; then exit 1; fi\nsha256sum \"$apk\"\nprintf 'HANDSET_APK=%s\\\
         n' \"$apk\" >> \"$GITHUB_ENV\"\n./android/gradlew --stop || true\n"
       working-directory: candidate/android-app
+    - name: Keep only the QA binary and its public fingerprint for a one-day internal diagnostic
+      run: 'set -euo pipefail
+
+        dir="$RUNNER_TEMP/qa-only-control"
+
+        mkdir -p "$dir"
+
+        cp "$HANDSET_APK" "$dir/QA-control-do-not-install-on-client.apk"
+
+        cp "$RUNNER_TEMP/qa-signer.der" "$dir/qa-cert.der"
+
+        cd "$dir"
+
+        sha256sum QA-control-do-not-install-on-client.apk qa-cert.der > SHA256SUMS
+
+        '
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: internal-handset-qa-binary-one-day
+        path: ${{ runner.temp }}/qa-only-control
+        retention-days: 1
+  phone-ui:
+    needs: compile-qa
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        api:
+        - 29
+        - 35
+    env:
+      HANDSET_CODE: '1794999778'
+      LAB_API: ${{ matrix.api }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: internal-handset-qa-binary-one-day
+        path: ${{ runner.temp }}/qa-only-control
+    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+    - name: Check the internal binary and match its single QA signer before installation
+      run: 'set -euo pipefail
+
+        dir="$RUNNER_TEMP/qa-only-control"
+
+        cd "$dir"
+
+        sha256sum -c SHA256SUMS
+
+        apk="$dir/QA-control-do-not-install-on-client.apk"
+
+        tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+
+        "$tools/apksigner" verify --verbose --print-certs --print-certs-pem "$apk" > "$RUNNER_TEMP/qa-certificate.txt"
+
+        python3 - "$tools" "$dir/qa-cert.der" "$RUNNER_TEMP/qa-certificate.txt" <<''PY_MATCH''
+
+        import hashlib,os,sys
+
+        from pathlib import Path
+
+        sys.path.insert(0,os.environ[''GITHUB_WORKSPACE'']+''/android-app/ci/play_editions'')
+
+        from sign_universal import verify_signing_certificate
+
+        tools, expected, cert = map(Path,sys.argv[1:])
+
+        fingerprint = hashlib.sha256(expected.read_bytes()).hexdigest()
+
+        assert fingerprint != ''5145b8e019f6d5fb96a207f2e73673fd954f799966fd598889211556cbdf9e61''
+
+        verify_signing_certificate(cert.read_text(),fingerprint,tools)
+
+        PY_MATCH
+
+        printf ''HANDSET_APK=%s\n'' "$apk" >> "$GITHUB_ENV"
+
+        '
     - name: Create the disposable local HLS fixture
       run: "set -euo pipefail\nsudo apt-get -qq update\nsudo apt-get -qq install -y ffmpeg python3-cryptography python3-pil\nmkdir -p \"$RUNNER_TEMP/test-fixture/fixture\" \"$RUNNER_TEMP/evidence\"\ncd \"$RUNNER_TEMP/test-fixture\"\nffmpeg -nostdin -loglevel error -y -f lavfi -i \"testsrc=size=320x180:rate=24\" -f lavfi -i \"sine=frequency=440\" -t 64 \\\n -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 48 -sc_threshold 0 -c:a aac -f hls -hls_time 2 -hls_list_size 0 \\\n -hls_segment_filename 'fixture/segment-%02d.ts' fixture/stream.m3u8\nprintf '#EXTM3U\\n#EXTINF:-1 group-title=\"QA\",Zuno visual proof\\nhttp://127.0.0.1:18223/stream.m3u8\\n' > fixture/list.m3u\n"
-    - name: Exercise the same QA-only binary on two fresh phone devices
-      run: "set -euo pipefail\n/usr/bin/python3 -m http.server 18223 --bind 127.0.0.1 --directory \"$RUNNER_TEMP/test-fixture/fixture\" > \"$RUNNER_TEMP/test-fixture/http.txt\" 2>&1 &\nserver=$!\ntrap 'kill \"$server\" 2>/dev/null || true' EXIT\ncombined=0\nfor api in 29 35; do\n  if bash android-app/ci/zuno_update/test-handset-avd.sh \"$api\"; then echo \"API $api passed\"; else echo \"API $api failed\"; combined=1; fi\ndone\nexit \"$combined\"\n"
+    - name: Measure fresh and seeded UI on an isolated phone
+      run: 'set -euo pipefail
+
+        /usr/bin/python3 -m http.server 18223 --bind 127.0.0.1 --directory "$RUNNER_TEMP/test-fixture/fixture" > "$RUNNER_TEMP/test-fixture/http.txt" 2>&1 &
+
+        server=$!
+
+        trap ''kill "$server" 2>/dev/null || true'' EXIT
+
+        bash android-app/ci/zuno_update/test-handset-avd.sh "$LAB_API"
+
+        '
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: always()
       with:
-        name: synthetic-handset-screen-evidence
+        name: qa-phone-geometry-${{ matrix.api }}
         path: ${{ runner.temp }}/evidence
-        retention-days: 5
+        retention-days: 2
         if-no-files-found: warn
