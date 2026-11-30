@@ -73,7 +73,6 @@ for boot in 1 2; do
 done
 cd "$RUNNER_TEMP/test-fixture"
 /usr/bin/python3 "$root/android-app/ci/zuno_update/probe_data.py" seed
-adb shell am start -W -n "$activity"
 export HANDSET_EVIDENCE="$RUNNER_TEMP/evidence/api-$api"
 export LAB_API="$api"
 /usr/bin/python3 "$root/android-app/ci/zuno_update/touch_control.py"
