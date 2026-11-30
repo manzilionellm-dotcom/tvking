@@ -1,0 +1,148 @@
+name: ZUNO signed APK in-place update on Android 10 and 15
+on:
+  push:
+    branches: [zuno-120-install-audit]
+    paths: [.github/workflows/zuno-update-proof.yml]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        required: true
+        default: '46327806663'
+        type: string
+      artifact_id:
+        required: true
+        default: '15336973489'
+        type: string
+      apk_sha256:
+        required: true
+        default: '84bb7951ca09cd32fda435de2122362f484d9b5257c95bbeb24bd4fdc7db0e89'
+        type: string
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  android-update:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 35]
+        previous: [116, 117]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PKG: com.sevenmotion.tv.seven_tv
+      CERT: 5145b8e019f6d5fb96a207f2e73673fd954f799966fd598889211556cbdf9e61
+      APK_SHA256: ${{ inputs.apk_sha256 || '84bb7951ca09cd32fda435de2122362f484d9b5257c95bbeb24bd4fdc7db0e89' }}
+      API: ${{ matrix.api }}
+      PREVIOUS: ${{ matrix.previous }}
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id || '46327806663' }}
+          artifact-ids: ${{ inputs.artifact_id || '15336973489' }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/target-artifact
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Pin the exact prior APK and target APK before starting an isolated Android device
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          case "$PREVIOUS" in
+            116) release=zuno-tv; digest=6958a9c4294a56fb4ca426570d876ca70525cfbb3811d8623e7dac95216a0bc0 ;;
+            117) release=zuno-tv-test; digest=64e2393638cb68e2049cad32cc864146e8c91ed167e2b7b878618c1da451cea9 ;;
+            *) exit 2 ;;
+          esac
+          curl -fsSL --retry 2 "https://github.com/manzilionellm-dotcom/tvking/releases/download/$release/zuno-tv.apk" -o prior.apk
+          mapfile -t targets < <(find target-artifact -type f -name '*.apk')
+          test "${#targets[@]}" = 1
+          cp "${targets[0]}" target.apk
+          [[ "$APK_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  prior.apk\n%s  target.apk\n' "$digest" "$APK_SHA256" | sha256sum -c -
+          build_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          for role in prior target; do
+            "$build_tools/apksigner" verify --verbose --print-certs "$role.apk" > "$role.cert"
+            grep -Eq "^Signer #1 certificate SHA-256 digest: $CERT$|^V3.0 Signer: certificate SHA-256 digest: $CERT$" "$role.cert"
+            "$build_tools/aapt" dump badging "$role.apk" > "$role.badging"
+            grep "^package: name='$PKG'" "$role.badging"
+            grep "^native-code: .*'x86_64'" "$role.badging"
+          done
+      - name: Compare package-manager evidence and seeded local data across the signed updates
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          test "$ANDROID_SERIAL" = emulator-5554
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/zuno-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          image="system-images;android-$API;default;x86_64"
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sdkmanager emulator "$image" > sdk.txt
+          avdmanager create avd --force --name zuno_audit --package "$image" --device pixel_2 <<< no
+          "$ANDROID_HOME/emulator/emulator" -avd zuno_audit -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader -accel on -cores 2 -memory 2048 -partition-size 2048 > emulator-startup.txt 2>&1 &
+          emulator_pid=$!
+          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
+          for i in {1..120}; do
+            if ! kill -0 "$emulator_pid"; then tail -40 emulator-startup.txt; exit 1; fi
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          adb root
+          adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb install prior.apk
+          launch() {
+            local activity
+            activity=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$PKG" | tr -d '\r' | tail -1)
+            [[ "$activity" = "$PKG/"* ]]
+            adb shell am start -W -n "$activity"
+            sleep 12
+            adb shell pidof "$PKG" > /dev/null
+          }
+          version_code() {
+            sed -n "s/^package:.*versionCode='\([0-9]*\)'.*/\1/p" "$1.badging"
+          }
+          launch
+          adb shell am force-stop "$PKG"
+          store="/data/user/0/$PKG"
+          uid_before=$(adb shell stat -c %u "$store" | tr -d '\r')
+          # Seed a marker in real app-private storage, using the app UID on a disposable AOSP emulator.
+          marker="$store/files/zuno_signed_update_canary"
+          adb shell "mkdir -p '$store/files' && touch '$marker' && chown '$uid_before:$uid_before' '$marker'"
+          printf 'zuno disposable update check' | adb shell "cat > '$marker'"
+          marker_before=$(adb shell sha256sum "$marker" | cut -d' ' -f1)
+          old_code=$(version_code prior)
+          new_code=$(version_code target)
+          set +e
+          install_result=$(adb install -r target.apk 2>&1)
+          install_status=$?
+          set -e
+          printf '%s\n' "$install_result"
+          if ((new_code < old_code)); then
+            test "$install_status" -ne 0
+            grep -F 'INSTALL_FAILED_VERSION_DOWNGRADE' <<< "$install_result"
+            expected=$old_code
+            verdict='Android refused downgrade; prior version and data retained'
+          else
+            test "$install_status" = 0
+            grep -xF Success <<< "$install_result"
+            expected=$new_code
+            verdict='In-place upgrade and private-file persistence verified'
+          fi
+          installed=$(adb shell dumpsys package "$PKG" | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1)
+          test "$installed" = "$expected"
+          launch
+          uid_after=$(adb shell stat -c %u "$store" | tr -d '\r')
+          test "$uid_before" = "$uid_after"
+          test "$(adb shell sha256sum "$marker" | cut -d' ' -f1)" = "$marker_before"
+          printf 'Android API %s prior %s target %s installed %s UID %s. %s.\n' "$API" "$old_code" "$new_code" "$installed" "$uid_after" "$verdict" | tee -a "$GITHUB_STEP_SUMMARY"
