@@ -1,4 +1,4 @@
-name: ZUNO and Televizo · mixed zap pilot via the visible search keyboard
+name: ZUNO and Televizo · mixed zap pilot with bounded single-threaded OCR
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]
@@ -14,6 +14,7 @@ jobs:
       BENCH_OUTAGES: "0"
       BENCH_MIXED: "1"
       BENCH_MIXED_COUNT: "8"
+      OMP_THREAD_LIMIT: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
