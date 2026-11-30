@@ -92,6 +92,41 @@ class Provider(BaseHTTPRequestHandler):
             with gate.lock:
                 gate.sockets.discard(self.connection)
 
+    def transport_stream(self, channel):
+        # Xtream players may explicitly choose TS. Deliver actual MPEG-TS bytes
+        # and follow the same live encoder rather than redirecting to HLS text.
+        gate=self.server.gate
+        with gate.lock:
+            if gate.blocked:
+                self.connection.shutdown(socket.SHUT_RDWR)
+                return
+            gate.sockets.add(self.connection)
+        folder=self.server.root/str(channel)
+        try:
+            index=folder/"live.m3u8"
+            if not index.is_file(): return self.send_error(503)
+            self.send_response(200)
+            self.send_header("Content-Type","video/mp2t")
+            self.send_header("Cache-Control","no-store")
+            self.end_headers()
+            last=None
+            while True:
+                names=re.findall(r"^live([0-9]+)\.ts$",index.read_text(),re.M)
+                available=sorted(int(n) for n in names)
+                if last is None and available: last=available[max(0,len(available)-2)]-1
+                for n in available:
+                    if last is None or n<=last: continue
+                    self.wfile.write((folder/f"live{n}.ts").read_bytes())
+                    self.wfile.flush()
+                    last=n
+                with gate.lock:
+                    if gate.blocked: return
+                time.sleep(.15)
+        except OSError:
+            pass
+        finally:
+            with gate.lock: gate.sockets.discard(self.connection)
+
     def do_GET(self):
         req=urlsplit(self.path)
         path=req.path
@@ -107,6 +142,7 @@ class Provider(BaseHTTPRequestHandler):
             return self.media(s.root/match[1]/match[2])
         item=re.fullmatch(r"/live/bench/bench/(\d+)\.(?:m3u8|ts)",path)
         if item and 1<=int(item[1])<=count:
+            if path.endswith(".ts"): return self.transport_stream(ch(int(item[1])))
             self.send_response(302)
             self.send_header("Location",f"{base}/media/{ch(int(item[1]))}/live.m3u8")
             self.end_headers()
@@ -132,7 +168,7 @@ class Provider(BaseHTTPRequestHandler):
                 body=[dict(category_id=str(i),category_name=f"Group {i}",parent_id=0) for i in range(1,s.channels//2+1)]
             elif action=="get_live_streams":
                 body=[dict(num=i,name=name(i),stream_type="live",stream_id=i,stream_icon="",
-                           epg_channel_id=f"bench{i}",category_id=str(cat(i)),direct_source="",
+                           epg_channel_id=f"bench{i}",category_id=str(cat(i)),direct_source=f"{base}/media/{ch(i)}/live.m3u8",
                            tv_archive=0,is_adult="0") for i in range(1,count+1) if not category or str(cat(i))==category]
             elif action:
                 body=[]

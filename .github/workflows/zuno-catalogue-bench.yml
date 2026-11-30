@@ -1,4 +1,4 @@
-name: ZUNO · verify catalogue submits when Flutter hides input text
+name: ZUNO · replay Xtream with genuine MPEG-TS and verified HLS
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]

@@ -9,7 +9,7 @@ import time
 import zipfile
 from pathlib import Path
 from PIL import Image
-from avd_smoke import adb, controls, find, optical_controls, tap, PKG
+from avd_smoke import adb, controls, find, optical_controls, tap, PKG, route_witness
 from observe import analyze
 
 URL="http://127.0.0.1:18223/list.m3u"
@@ -51,6 +51,7 @@ public class Copy extends Activity {
         run("keytool","-genkeypair","-alias","fixture","-keystore","local.jks","-storepass","localfixture","-keypass","localfixture","-dname","CN=Local disposable test","-keyalg","RSA","-validity","1")
         run(tools/"apksigner","sign","--ks","local.jks","--ks-pass","pass:localfixture","--out","fixture.apk","aligned.apk")
         adb("install",str(d/"fixture.apk"))
+    route_witness()
     adb("shell","am","start","-W","-n","test.optical.clip/.Copy")
     time.sleep(2)
     if b"fixture write verified true" not in adb("logcat","-d","-s","OpticalClipboard:I"):
@@ -58,6 +59,26 @@ public class Copy extends Activity {
     adb("shell","am","start","-W","-n",PKG+"/com.example.tv_king.MainActivity",timeout=60)
     data={"clipboard_present_before_first_launch":True}
     try:
+        # The signed release may automatically import the foreground clipboard URL.
+        try:
+            live=find(r"(?:^|\n)(?:live(?: tv)?|direct)(?:\n|$)",20)
+            data["automatic_usable_home"]=True
+            tap(live)
+            first=find(r"bench 00001",30)
+            tap(first)
+            from interval_probe import sample
+            witnessed=[]
+            until=time.monotonic()+35
+            while time.monotonic()<until:
+                obs,_=sample(adb)
+                m=obs["marker"]
+                if m and m["channel"]==1 and (not witnessed or m["frame"]>witnessed[-1]["marker"]["frame"]): witnessed.append(obs)
+                if len(witnessed)>=3: break
+            data["automatically_imported_channel_witnesses"]=witnessed
+            screenshot("automatic-import-result")
+            write("clipboard",data)
+            return
+        except RuntimeError: pass
         btn=find(r"paste.*clipboard|paste.*link|use.*clipboard|import.*playlist|detected.*playlist",30)
         screenshot("offer")
         data["offered_label"]=btn[0]

@@ -1,4 +1,4 @@
-name: ZUNO · copied link and playable recording
+name: ZUNO · first-launch clipboard with guest network verified
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]
