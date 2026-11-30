@@ -160,6 +160,44 @@ def back():
     shell("input", "keyevent", "KEYCODE_BACK")
 
 
+def visible_ime():
+    diag=shell("dumpsys","input_method")
+    return bool(re.search(r"\b(?:mInputShown|mIsInputViewShown|mIsImeWindowVisible)\s*=\s*true",diag))
+
+def fresh_keyboard(nodes):
+    shell("settings","put","secure","show_ime_with_hard_keyboard","1")
+    field=matches(nodes,("m3u url","url m3u"))
+    if not field:
+        raise RuntimeError("The M3U text field is unavailable in the handset form.")
+    click(field[0][2])
+    until=time.monotonic()+25
+    while time.monotonic()<until and not visible_ime():
+        time.sleep(.5)
+    if not visible_ime():
+        raise RuntimeError("Android did not report an onscreen IME after the input-field tap.")
+    keyboard_nodes=hierarchy()
+    bounds=matches(keyboard_nodes,("m3u url","url m3u"))
+    _,(w,h)=png()
+    if not bounds or w>=h or not native_foreground():
+        raise RuntimeError("The portrait M3U input field lost visibility when Android showed the IME.")
+    ime_nodes=[n[2] for n in keyboard_nodes if
+               any(key in n[0].lower() for key in ("inputmethod","latin","keyboard"))]
+    field_bottom=min(n[2][3] for n in bounds)
+    ime_top=min((n[1] for n in ime_nodes if n[1]>0),default=None)
+    if ime_top is not None and field_bottom>ime_top:
+        raise RuntimeError("The visible M3U input-field target overlaps the onscreen keyboard.")
+    proof["M3U keyboard deployed"]={"adb_ime_visible":True,"portrait":True,"field_bottom":field_bottom,
+                                   "keyboard_top":ime_top,"pixels":[w,h]}
+    shell("input","text","https://example.invalid/fixture")
+    back()
+    until=time.monotonic()+14
+    while time.monotonic()<until and visible_ime():
+        time.sleep(.4)
+    if visible_ime():
+        raise RuntimeError("Android did not dismiss the IME on Back.")
+    wait_view("M3U form after keyboard", "portrait", lambda ns: matches(ns, ("m3u / url",)))
+    proof["M3U keyboard dismissed"]={"adb_ime_visible":False,"returned_to_form":True}
+
 def fresh_form():
     xtream=("xtream codes",)
     m3u=("m3u / url",)
@@ -170,7 +208,8 @@ def fresh_form():
                     lambda ns: any(matches(ns, group) for group in
                                    (("username","identifiant"), ("password","mot de passe"), ("server","serveur"))))
     tap_home_tile(m3u, "M3U form tap", nodes)
-    wait_view("fresh M3U input", "portrait", lambda ns: matches(ns, ("m3u url","url m3u")))
+    nodes=wait_view("fresh M3U input", "portrait", lambda ns: matches(ns, ("m3u url","url m3u")))
+    fresh_keyboard(nodes)
 
 def go():
     if not re.fullmatch(r"emulator-\d+", serial) or shell("getprop", "ro.kernel.qemu") != "1":
