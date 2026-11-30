@@ -7,7 +7,7 @@ on:
     inputs:
       cases:
         required: true
-        default: '[{"api":29,"previous":116,"variant":"release"},{"api":29,"previous":117,"variant":"release"},{"api":35,"previous":116,"variant":"release"},{"api":35,"previous":117,"variant":"release"}]'
+        default: '[{"api":29,"previous":"116-mobile","variant":"release"},{"api":35,"previous":"116-mobile","variant":"release"}]'
         type: string
       run_id:
         required: true
@@ -21,6 +21,10 @@ on:
         required: true
         default: '27bfa5366b95576c21ab672bdc0fe640a3587b73cf04a8f31328122b53ae5f83'
         type: string
+      target_version_code:
+        required: true
+        type: string
+        default: '1794577505'
 permissions:
   actions: read
   contents: read
@@ -30,13 +34,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.cases || '[{"api":29,"previous":116,"variant":"release"},{"api":29,"previous":117,"variant":"release"},{"api":35,"previous":116,"variant":"release"},{"api":35,"previous":117,"variant":"release"}]') }}
+        include: ${{ fromJSON(inputs.cases || '[{"api":29,"previous":"116-mobile","variant":"release"},{"api":35,"previous":"116-mobile","variant":"release"}]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
       PKG: com.sevenmotion.tv.seven_tv
       CERT: 5145b8e019f6d5fb96a207f2e73673fd954f799966fd598889211556cbdf9e61
       APK_SHA256: ${{ inputs.apk_sha256 || '27bfa5366b95576c21ab672bdc0fe640a3587b73cf04a8f31328122b53ae5f83' }}
+      TARGET_CODE: ${{ inputs.target_version_code || '1794577505' }}
       LAB_VARIANT: ${{ matrix.variant }}
       API: ${{ matrix.api }}
       PREVIOUS: ${{ matrix.previous }}
@@ -58,12 +63,14 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
+          file=zuno-tv.apk
           case "$PREVIOUS" in
             116) release=zuno-tv; digest=6958a9c4294a56fb4ca426570d876ca70525cfbb3811d8623e7dac95216a0bc0 ;;
+            116-mobile) release=zuno-mobile-cast-20261110-test; file=zuno-mobile-cast-20261110-test.apk; digest=0b66be1efca229dfc17a5e3a48b2710251600be71d55e8a1c21dd42cc4dd25cd ;;
             117) release=zuno-tv-test; digest=64e2393638cb68e2049cad32cc864146e8c91ed167e2b7b878618c1da451cea9 ;;
             *) exit 2 ;;
           esac
-          curl -fsSL --retry 2 "https://github.com/manzilionellm-dotcom/tvking/releases/download/$release/zuno-tv.apk" -o prior.apk
+          curl -fsSL --retry 2 "https://github.com/manzilionellm-dotcom/tvking/releases/download/$release/$file" -o prior.apk
           mapfile -t targets < <(find target-artifact -type f -name '*.apk')
           test "${#targets[@]}" = 1
           cp "${targets[0]}" target.apk
@@ -124,6 +131,8 @@ jobs:
           adb shell svc wifi disable
           adb shell svc data disable
           adb shell input keyevent KEYCODE_WAKEUP
+          adb shell svc power stayon true
+          adb shell settings put system screen_off_timeout 1800000
           adb shell wm dismiss-keyguard
           adb shell settings put secure immersive_mode_confirmations confirmed
           if [[ "$LAB_VARIANT" = 720p-landscape ]]; then
@@ -146,14 +155,24 @@ jobs:
           version_code() {
             sed -n "s/^package:.*versionCode='\([0-9]*\)'.*/\1/p" "$1.badging"
           }
-          launch
-          # The first frame precedes the Flutter database and preferences initialization.
-          for i in {1..45}; do
+          for boot_attempt in 1 2; do
+            launch
+            ready=0
+            for i in {1..42}; do
+              if adb shell test -s "/data/user/0/$PKG/app_flutter/tv_king.db" && \
+                 adb shell grep -q 'flutter.device.virtual_mac.v1' "/data/user/0/$PKG/shared_prefs/FlutterSharedPreferences.xml"; then
+                ready=$((ready+1))
+                if ((ready >= 3)); then break; fi
+              else
+                ready=0
+              fi
+              sleep 2
+            done
+            adb shell am force-stop "$PKG"
             if adb shell test -s "/data/user/0/$PKG/app_flutter/tv_king.db" && \
-               adb shell test -s "/data/user/0/$PKG/shared_prefs/FlutterSharedPreferences.xml"; then break; fi
-            sleep 2
+               adb shell grep -q 'flutter.device.virtual_mac.v1' "/data/user/0/$PKG/shared_prefs/FlutterSharedPreferences.xml"; then break; fi
+            printf 'Previous APK is still initializing its database and identity preferences, launch %s.\n' "$boot_attempt"
           done
-          adb shell am force-stop "$PKG"
           /usr/bin/python3 "$probe" seed
           store="/data/user/0/$PKG"
           uid_before=$(adb shell stat -c %u "$store" | tr -d '\r')
@@ -165,7 +184,7 @@ jobs:
           old_code=$(version_code prior)
           new_code=$(version_code target)
           if [[ "$LAB_VARIANT" = release ]]; then
-            test "$new_code" = 1794577505
+            test "$new_code" = "$TARGET_CODE"
             grep -qF "versionName='120'" target.badging
             test "$new_code" -gt "$old_code"
           fi
