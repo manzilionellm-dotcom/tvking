@@ -57,6 +57,7 @@ import 'tv_recordings_screen.dart';
 import 'tv_player_probe.dart';
 import 'tv_player_screen.dart';
 import 'tv_scaled_viewport.dart';
+import 'zuno_handset_navigation.dart';
 import '../../voice/presentation/voice_hotkey.dart';
 import '../../voice/presentation/voice_navigation.dart';
 import 'tv_search_screen.dart';
@@ -69,8 +70,21 @@ import 'tv_shell.dart';
 /// (cf. `MaterialApp.builder`). 1280 = canevas 10-foot standard (720p).
 const double kTvDesignWidth = 1280;
 
-class TvApp extends StatelessWidget {
+class TvApp extends StatefulWidget {
   const TvApp({super.key});
+
+  @override
+  State<TvApp> createState() => _TvAppState();
+}
+
+class _TvAppState extends State<TvApp> {
+  final ZunoHandsetNavigation _handsetRoutes = ZunoHandsetNavigation();
+
+  @override
+  void dispose() {
+    _handsetRoutes.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -114,6 +128,9 @@ class TvApp extends StatelessWidget {
         );
         return MaterialApp(
           navigatorKey: VoiceNavigation.navigatorKey,
+          navigatorObservers: usesZunoHandsetLayout
+              ? <NavigatorObserver>[_handsetRoutes]
+              : const <NavigatorObserver>[],
           title: settings.appName.isEmpty ? kAppName : settings.appName,
           debugShowCheckedModeBanner: false,
           // --- Internationalisation (17 langues, RTL auto pour l'arabe) ---
@@ -130,7 +147,8 @@ class TvApp extends StatelessWidget {
             // Échelle TV (tv_type.dart), pas le TextTheme Roboto de Material.
             textTheme: TvType.material(palette.text),
             // Coupe TOUT effet tactile (hover/splash souris) — D-pad only.
-            splashFactory: NoSplash.splashFactory,
+            splashFactory: usesZunoHandsetLayout
+                ? InkRipple.splashFactory : NoSplash.splashFactory,
             hoverColor: Colors.transparent,
             // Retour sans « flash » : fondu court, sans capture d'écran
             // (voir tv_page_transitions.dart).
@@ -145,16 +163,17 @@ class TvApp extends StatelessWidget {
           // système (certaines box le poussent à 1,3-1,5).
           builder: (BuildContext context, Widget? child) {
             if (child == null) return const SizedBox.shrink();
-            return VoiceHotkey(
-              child: TvRemoteShortcuts(
-                child: TvScaledViewport(
-                  designWidth: kTvDesignWidth,
-                  child: kFreeZunoPlayer
-                      ? _TvSubscriptionBoundary(child: child)
-                      : child,
-                ),
-              ),
-            );
+            final navigator = kFreeZunoPlayer
+                ? _TvSubscriptionBoundary(child: child) : child;
+            final viewport = usesZunoHandsetLayout
+                ? ValueListenableBuilder<bool>(
+                    valueListenable: _handsetRoutes.legacyPage,
+                    child: navigator,
+                    builder: (context, legacy, page) =>
+                        ZunoHandsetViewport(legacyPage: legacy, child: page!),
+                  )
+                : TvScaledViewport(designWidth: kTvDesignWidth, child: navigator);
+            return VoiceHotkey(child: TvRemoteShortcuts(child: viewport));
           },
           // Sonde d'image : seulement si le build passe une URL publique.
           // Les APK clients n'ont pas ce define → accueil inchangé.
@@ -369,6 +388,18 @@ class _ExitDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (usesZunoHandsetLayout && MediaQuery.orientationOf(context) == Orientation.portrait) {
+      return AlertDialog(
+        scrollable: true,
+        title: Text(context.l10n.tvQuitTitle),
+        content: Text(context.l10n.tvQuitMessage),
+        actions: <Widget>[
+          TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(context.l10n.tvStay)),
+          TextButton(onPressed: () => Navigator.of(context).pop('restart'), child: Text(context.l10n.tvRestart)),
+          TextButton(onPressed: () => Navigator.of(context).pop('quit'), child: Text(context.l10n.tvQuit)),
+        ],
+      );
+    }
     // Material TRANSPARENT obligatoire : un showDialog pousse une route
     // SÉPARÉE, hors de TvShell. Sans Material ancêtre, Flutter dessine tout
     // le texte avec son style d'erreur (double soulignement jaune) — c'était
@@ -510,7 +541,9 @@ class _TvSubscriptionBoundary extends StatelessWidget {
       return Navigator(
         key: const ValueKey<String>('zuno-suspension'),
         onGenerateRoute: (_) => MaterialPageRoute<void>(
-          builder: (_) => const TvShell(child: TvActivationScreen()),
+          builder: (_) => usesZunoHandsetLayout
+              ? const ZunoHandsetViewport(legacyPage: true, child: TvShell(child: TvActivationScreen()))
+              : const TvShell(child: TvActivationScreen()),
         ),
       );
     },

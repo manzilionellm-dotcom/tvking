@@ -96,6 +96,7 @@ import 'tv_app.dart';
 import 'tv_cinema_common.dart';
 import 'tv_cinema_screen.dart';
 import 'tv_components.dart';
+import 'zuno_handset_navigation.dart';
 import 'tv_cinematic_home.dart';
 import 'tv_epg_preview_screen.dart';
 import 'tv_glass.dart';
@@ -618,6 +619,10 @@ class _TvHubScreenState extends State<TvHubScreen> {
     if (!offer) return;
     final ModalRoute<Object?>? route = ModalRoute.of(context);
     if (route != null && !route.isCurrent) return;
+    await _openProfiles();
+  }
+
+  Future<void> _openProfiles() async {
     StartupPickerSession.shown = true;
     await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(builder: (_) => const TvProfilePickerScreen()),
@@ -1376,11 +1381,59 @@ class _TvHubScreenState extends State<TvHubScreen> {
     );
   }
 
+  Widget _handsetHome(BuildContext context, Widget? panelHeader) {
+    final palette = TvAppTokens.of(context);
+    return SafeArea(
+      child: Material(
+        color: Colors.transparent,
+        child: ListView(
+          key: const ValueKey<String>('zuno-handset-home'),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                const Expanded(child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TvLogo(width: 112),
+                )),
+                IconButton(
+                  tooltip: context.l10n.tvNavSearch,
+                  onPressed: () => VoiceNavigation.openSearch(),
+                  icon: const Icon(Icons.search_rounded),
+                ),
+                IconButton(
+                  tooltip: context.l10n.tvProfiles,
+                  onPressed: _openProfiles,
+                  icon: const Icon(Icons.account_circle_outlined),
+                ),
+              ],
+            ),
+            if (panelHeader != null) panelHeader,
+            for (final _Tile tile in _Tile.values)
+              ListTile(
+                key: ValueKey<String>('zuno-handset-${tile.name}'),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                leading: Icon(_tileMeta(context, tile).icon, color: palette.accentBright),
+                title: Text(tile == _Tile.server
+                    ? context.l10n.tvMySources : _tileMeta(context, tile).label),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _openTile(tile),
+              ),
+            if (_refreshNotice != null && _refreshNotice!.isNotEmpty)
+              Text(_refreshNotice!, style: palette.ui(16, color: palette.live)),
+          ],
+        ),
+      ),
+    );
+  }
+
   String get _time =>
       '${_now.hour.toString().padLeft(2, '0')}:${_now.minute.toString().padLeft(2, '0')}';
 
   @override
   Widget build(BuildContext context) {
+    final bool handsetPortrait = usesZunoHandsetLayout &&
+        MediaQuery.orientationOf(context) == Orientation.portrait;
     final Map<String, HomeSectionConfig> homeLayout = _homeLayout;
     final bool hasVisibleShelves = hasVisibleTvHomeShelves(
       _shelves,
@@ -1433,16 +1486,20 @@ class _TvHubScreenState extends State<TvHubScreen> {
             // restent communs ; cette branche ne décide jamais de la licence.
             child: _hasLocalSource == false
                 ? Padding(
-                    padding: const EdgeInsets.all(TvDimens.gutter),
+                    padding: handsetPortrait
+                        ? MediaQuery.paddingOf(context) + const EdgeInsets.all(16)
+                        : const EdgeInsets.all(TvDimens.gutter),
                     child: TvSourceSetup(
-                      openManual: Platform.isAndroid ? () => Navigator.of(context).push<void>(
+                      openManual: Platform.isAndroid && !usesZunoHandsetLayout ? () => Navigator.of(context).push<void>(
                         MaterialPageRoute<void>(builder: (_) => const TvShell(child: TvAddSourceScreen())),
                       ) : null,
                       details: _sourceSetupDetails(context),
                       onAdded: () => unawaited(_lookForLocalSource()),
                     ),
                   )
-                : Stack(
+                : handsetPortrait
+                    ? _handsetHome(context, header)
+                    : Stack(
                     fit: StackFit.expand,
                     children: <Widget>[
                       // Obsidienne de la maquette, pas le gris confort
@@ -1485,19 +1542,7 @@ class _TvHubScreenState extends State<TvHubScreen> {
                               children: <Widget>[
                                 const TvLogo(width: 150),
                                 const SizedBox(width: 18),
-                                _ProfileChip(
-                                  onSelect: () {
-                                    StartupPickerSession.shown = true;
-                                    Navigator.of(context)
-                                        .push<bool>(
-                                          MaterialPageRoute<bool>(
-                                            builder: (_) =>
-                                                const TvProfilePickerScreen(),
-                                          ),
-                                        )
-                                        .then((_) => _openLiveIfPending());
-                                  },
-                                ),
+                                _ProfileChip(onSelect: _openProfiles),
                                 const Spacer(),
                                 _HubSearchButton(
                                   label: context.l10n.tvNavSearch,
