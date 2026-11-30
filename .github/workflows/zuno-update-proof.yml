@@ -5,6 +5,10 @@ on:
     paths: [.github/workflows/zuno-update-proof.yml]
   workflow_dispatch:
     inputs:
+      cases:
+        required: true
+        default: '[{"api":29,"previous":116},{"api":29,"previous":117},{"api":35,"previous":116},{"api":35,"previous":117}]'
+        type: string
       run_id:
         required: true
         default: '46327806663'
@@ -26,8 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [29, 35]
-        previous: [116, 117]
+        include: ${{ fromJSON(inputs.cases || '[{"api":35,"previous":116}]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -92,7 +95,9 @@ jobs:
           test "$ANDROID_SERIAL" = emulator-5554
           export ANDROID_AVD_HOME="$RUNNER_TEMP/zuno-avd"
           mkdir -p "$ANDROID_AVD_HOME"
-          image="system-images;android-$API;default;x86_64"
+          tag=default
+          if [[ "$API" = 35 ]]; then tag=google_apis; fi
+          image="system-images;android-$API;$tag;x86_64"
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           sdkmanager emulator "$image" > sdk.txt
           avdmanager create avd --force --name zuno_audit --package "$image" --device pixel_2 <<< no
@@ -107,8 +112,12 @@ jobs:
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$API"
           test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-          adb root
-          adb wait-for-device
+          for i in {1..8}; do
+            adb root || true
+            timeout 20 adb wait-for-device || true
+            if [[ "$(adb shell id -u 2>/dev/null | tr -d '\r')" = 0 ]]; then break; fi
+            sleep 2
+          done
           test "$(adb shell id -u | tr -d '\r')" = 0
           adb reverse tcp:18223 tcp:18223
           adb shell svc wifi disable
