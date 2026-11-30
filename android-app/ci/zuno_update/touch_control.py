@@ -2,6 +2,8 @@
 
 import io
 import json
+import csv
+import shutil
 from PIL import Image, ImageDraw, ImageFilter, ImageChops
 import os
 from pathlib import Path
@@ -81,6 +83,28 @@ def hierarchy():
     return nodes
 
 
+def optical_nodes(shot):
+    if not shutil.which("tesseract") or not native_foreground(): return []
+    # Use the composite from this synthetic emulator and retain only known navigation labels.
+    data=subprocess.run(["tesseract","stdin","stdout","-l","eng","--psm","11","tsv"],
+                        input=shot,capture_output=True,timeout=20,check=True).stdout.decode(errors="replace")
+    groups={}
+    for word in csv.DictReader(io.StringIO(data),delimiter="\t"):
+        if word.get("level")!="5" or not word.get("text","").strip(): continue
+        key=(word["block_num"],word["par_num"],word["line_num"])
+        groups.setdefault(key,[]).append(word)
+    options=set(live+settings+movies+series+sources+settings_labels+
+                ("my sources","m3u / url","xtream codes","zuno visual proof","settings","general","my device","home"))
+    nodes=[]
+    for words in groups.values():
+        tx=" ".join(w["text"] for w in words).casefold()
+        labels={label for label in options if re.search(r"(?<!\w)"+re.escape(label)+r"(?!\w)",tx)}
+        if not labels: continue
+        coords=[(int(w["left"]),int(w["top"]),int(w["left"])+int(w["width"]),int(w["top"])+int(w["height"])) for w in words]
+        nodes.append((PKG,labels,(min(c[0] for c in coords), min(c[1] for c in coords),
+                                  max(c[2] for c in coords),max(c[3] for c in coords)),False))
+    return nodes
+
 def click(bounds):
     x1, y1, x2, y2 = bounds
     shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
@@ -158,7 +182,15 @@ def wait_view(name, orientation, predicate, limit=95):
                     recorded=True
                 time.sleep(.75)
                 continue
-            nodes = hierarchy()
+            source="Android hierarchy"
+            try:
+                nodes=hierarchy()
+            except (ET.ParseError,subprocess.SubprocessError):
+                nodes=[]
+            if not nodes and name not in ("fresh M3U input","fresh Xtream fields"):
+                shot,(w,h)=png()
+                nodes=optical_nodes(shot)
+                source="screen OCR"
             # On a fresh sandbox image this can be the notification, immersive mode,
             # or Play services prompt. Click only the known OS dismissal controls.
             for pkg, labels, bounds, _ in nodes:
@@ -171,7 +203,7 @@ def wait_view(name, orientation, predicate, limit=95):
             else:
                 evidence = predicate(nodes)
                 if evidence and native_foreground():
-                    proof[name] = {"pixels": [w, h], "orientation": orientation,
+                    proof[name] = {"pixels": [w, h], "orientation": orientation, "source":source,
                                    "evidence": evidence if isinstance(evidence, str) else "UI labels"}
                     if name in ("launch home","fresh handset source form","fresh Xtream fields","Live open","Settings open","large screen home","home rotated landscape"):
                         observation(name,None,nodes)
