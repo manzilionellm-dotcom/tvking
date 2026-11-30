@@ -61,10 +61,13 @@ public class Copy extends Activity {
     try:
         # The signed release may automatically import the foreground clipboard URL.
         try:
-            live=find(r"(?:^|\n)(?:live(?: tv)?|direct)(?:\n|$)",20)
-            data["automatic_usable_home"]=True
-            tap(live)
-            first=find(r"bench 00001",30)
+            try:
+                first=find(r"bench\s*00001",8)
+            except RuntimeError:
+                live=find(r"(?:^|\n)(?:live(?: tv)?|direct)(?:\n|$)",30)
+                data["automatic_usable_home"]=True
+                tap(live)
+                first=find(r"bench\s*00001",30)
             tap(first)
             from interval_probe import sample
             witnessed=[]
@@ -77,6 +80,9 @@ public class Copy extends Activity {
             data["automatically_imported_channel_witnesses"]=witnessed
             screenshot("automatic-import-result")
             write("clipboard",data)
+            if len(witnessed)>=3 and os.environ.get("BENCH_CLIPBOARD_TV_OUTAGES")=="1":
+                from outage_suite import run
+                run(adb,out.parent)
             if len(witnessed)>=3 and os.environ.get("BENCH_STARTUP")=="1":
                 from startup import run
                 run(adb,out.parent,find,tap,"ZUNO")
