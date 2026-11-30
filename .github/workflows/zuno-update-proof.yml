@@ -30,13 +30,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.cases || '[{"api":35,"previous":116}]') }}
+        include: ${{ fromJSON(inputs.cases || '[{"api":35,"previous":116,"variant":"default"},{"api":35,"previous":116,"variant":"software"},{"api":35,"previous":116,"variant":"manual"},{"api":35,"previous":116,"variant":"720p-landscape"}]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
       PKG: com.sevenmotion.tv.seven_tv
       CERT: 5145b8e019f6d5fb96a207f2e73673fd954f799966fd598889211556cbdf9e61
       APK_SHA256: ${{ inputs.apk_sha256 || '84bb7951ca09cd32fda435de2122362f484d9b5257c95bbeb24bd4fdc7db0e89' }}
+      LAB_VARIANT: ${{ matrix.variant }}
       API: ${{ matrix.api }}
       PREVIOUS: ${{ matrix.previous }}
       ANDROID_SERIAL: emulator-5554
@@ -125,6 +126,13 @@ jobs:
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
           adb shell settings put secure immersive_mode_confirmations confirmed
+          if [[ "$LAB_VARIANT" = 720p-landscape ]]; then
+            adb shell wm size 720x1280
+            adb shell wm density 240
+            adb shell settings put system accelerometer_rotation 0
+            adb shell settings put system user_rotation 1
+            sleep 3
+          fi
           adb install prior.apk
           if (( API >= 33 )); then adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true; fi
           launch() {
@@ -174,10 +182,19 @@ jobs:
           fi
           installed=$(adb shell dumpsys package "$PKG" | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1)
           test "$installed" = "$expected"
-          launch
           video_status=0
-          if (( new_code >= old_code )); then
-            /usr/bin/python3 "$probe" observe-video || video_status=$?
+          if [[ -n "$LAB_VARIANT" ]] && (( new_code >= old_code )); then
+            adb logcat -c
+            /usr/bin/python3 "$GITHUB_WORKSPACE/android-app/ci/zuno_update/render_paths.py" > render-trace.log 2>&1 &
+            sample_pid=$!
+            for i in {1..40}; do [[ -f sampling-ready ]] && break; sleep 0.25; done
+            test -f sampling-ready
+            launch
+            wait "$sample_pid" || video_status=$?
+            cat render-trace.log
+          else
+            launch
+            if (( new_code >= old_code )); then /usr/bin/python3 "$probe" observe-video || video_status=$?; fi
           fi
           adb shell am force-stop "$PKG"
           /usr/bin/python3 "$probe" verify
@@ -185,7 +202,14 @@ jobs:
           test "$uid_before" = "$uid_after"
           test "$(adb shell sha256sum "$marker" | cut -d' ' -f1)" = "$marker_before"
           printf 'Android API %s prior %s target %s installed %s UID %s. %s.\n' "$API" "$old_code" "$new_code" "$installed" "$uid_after" "$verdict" | tee -a "$GITHUB_STEP_SUMMARY"
-          if (( video_status != 0 )); then
+          if [[ -z "$LAB_VARIANT" ]] && (( video_status != 0 )); then
             bash "$GITHUB_WORKSPACE/android-app/ci/zuno_update/standalone-control.sh"
           fi
           test "$video_status" = 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && matrix.variant != ''
+        with:
+          name: synthetic-render-${{ matrix.api }}-${{ matrix.variant }}
+          path: ${{ runner.temp }}/render-proof/
+          retention-days: 7
+          if-no-files-found: warn
