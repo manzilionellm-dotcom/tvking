@@ -185,4 +185,7 @@ jobs:
           test "$uid_before" = "$uid_after"
           test "$(adb shell sha256sum "$marker" | cut -d' ' -f1)" = "$marker_before"
           printf 'Android API %s prior %s target %s installed %s UID %s. %s.\n' "$API" "$old_code" "$new_code" "$installed" "$uid_after" "$verdict" | tee -a "$GITHUB_STEP_SUMMARY"
+          if (( video_status != 0 )); then
+            bash "$GITHUB_WORKSPACE/android-app/ci/zuno_update/standalone-control.sh"
+          fi
           test "$video_status" = 0
