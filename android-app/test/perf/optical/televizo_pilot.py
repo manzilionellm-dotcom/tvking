@@ -57,6 +57,8 @@ def configure_playlist(items):
 
 def main():
     if adb("shell","getprop","ro.kernel.qemu").strip()!=b"1": raise RuntimeError("fresh AVD required")
+    import avd_smoke
+    avd_smoke.out=out
     pkg="com.ottplay.ottplay"
     adb("reverse","tcp:18223","tcp:18223")
     playlist=out/"bench.m3u"

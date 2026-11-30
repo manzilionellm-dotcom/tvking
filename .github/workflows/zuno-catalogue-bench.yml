@@ -1,4 +1,4 @@
-name: ZUNO · confirm Android input fields and catalogue sizes
+name: ZUNO · verify catalogue submits when Flutter hides input text
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]

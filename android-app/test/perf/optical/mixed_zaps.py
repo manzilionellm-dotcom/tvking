@@ -44,6 +44,40 @@ def run(adb,out,find,tap,player):
     current=1
     old_storage=out/"mixed"
     old_storage.mkdir(exist_ok=True,parents=True)
+    from avd_smoke import controls,optical_controls
+    def select_item(target):
+        group=(target-1)%3+1
+        channel=rf"bench\s*0*{target}(?![0-9])"
+        try: return find(channel,4)
+        except RuntimeError: pass
+        for attempt in range(3):
+            items=controls()+optical_controls()
+            for item in items:
+                if re.search(rf"\bgroup\s*{group}(?![0-9])",item[0]):
+                    tap(item)
+                    try: return find(channel,8)
+                    except RuntimeError: break
+            else:
+                if player=="Televizo":
+                    back=next((it for it in items if "navigate up" in it[0]),None)
+                    if back: tap(back)
+                    else: adb("shell","input","keyevent","KEYCODE_BACK")
+                else:
+                    # Walk down the dedicated category rail, which also contains pinned sections.
+                    h=max((it[1][3] for it in items),default=1080)
+                    w=max((it[1][2] for it in items),default=1920)
+                    adb("shell","input","swipe",str(w//7),str(h*3//4),str(w//7),str(h//3),"450")
+        items=controls()+optical_controls()
+        if player=="ZUNO" and any("search" in it[0] for it in items):
+            tap(find(r"search|recherche",8))
+            tap(find(r"search|recherche",8,edit=True))
+            adb("shell","input","text",f"{target:05d}")
+            try: return find(channel,10)
+            except RuntimeError:pass
+        (old_storage/f"missing-{target}.png").write_bytes(adb("exec-out","screencap","-p"))
+        labels=[it[0][:80] for it in controls()+optical_controls() if not re.search(r"https?://|@",it[0])]
+        (old_storage/f"missing-{target}.json").write_text(json.dumps(labels,indent=2))
+        raise RuntimeError(f"target channel {target} unavailable in visible navigation")
     with tempfile.TemporaryDirectory() as work:
         for block,step,_,target,*flags in transitions():
             if step==1 and current!=1:
@@ -54,12 +88,7 @@ def run(adb,out,find,tap,player):
                 current=1
             id=f"b{block}-s{step:02}"
             adb("shell","input","keyevent","KEYCODE_BACK")
-            group=1+(target-1)%3
-            # Reopen the target category when not already shown.
-            try: item=find(f"bench {target:05d}",5)
-            except RuntimeError:
-                tap(find(f"^group {group}$",20))
-                item=find(f"bench {target:05d}",20)
+            item=select_item(target)
             x1,y1,x2,y2=item[1]
             x,y=(x1+x2)//2,(y1+y2)//2
             remote="/sdcard/bench-zap.mp4"
@@ -78,7 +107,10 @@ def run(adb,out,find,tap,player):
             data=dict(block=block,step=step,previous=current,target=target,press_lo_s=lo,press_hi_s=hi,
                       calibration=anchors,offset_s=offset,status="capture_invalid",source="display recording")
             report.append(data)
-            if offset:
+            preplay=bool(offset and any(r["channel"]==str(target) and float(r["capture_pts_s"])+offset[1]<lo for r in rows))
+            data["target_visible_before_input"]=preplay
+            if preplay: data["status"]="target_already_previewing"
+            if offset and not preplay:
                 # Reject captures lacking a pre-input frame or a visible post-input frame.
                 if float(rows[0]["capture_pts_s"])+offset[1]<=lo and float(rows[-1]["capture_pts_s"])+offset[0]>hi:
                     good=[]

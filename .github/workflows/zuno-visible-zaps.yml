@@ -1,4 +1,4 @@
-name: ZUNO and Televizo · mixed visible zaps
+name: ZUNO and Televizo · scroll category rail and label mixed zaps
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]
