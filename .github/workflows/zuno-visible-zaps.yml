@@ -1,4 +1,4 @@
-name: ZUNO and Televizo · scroll category rail and label mixed zaps
+name: ZUNO and Televizo · mixed zap pilot via the visible search keyboard
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]
@@ -13,6 +13,7 @@ jobs:
       ANDROID_SERIAL: emulator-5554
       BENCH_OUTAGES: "0"
       BENCH_MIXED: "1"
+      BENCH_MIXED_COUNT: "8"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
