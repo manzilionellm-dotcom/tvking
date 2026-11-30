@@ -130,7 +130,7 @@ def capture():
     last_nav=-10
     captured=set()
     topics=set()
-    while time.monotonic()-t0 < 57:
+    while time.monotonic()-t0 < (85 if variant=='release' else 57):
         elapsed=time.monotonic()-t0
         if elapsed-last_note>=2:
             notes_cache=notes()
@@ -157,17 +157,20 @@ def capture():
         if opened and elapsed >= 8 and 'early' not in topics:
             topics.add('early')
             image.save(output/'synthetic-player-early.png')
-            window_probe(elapsed)
+            if variant!='release':
+                window_probe(elapsed)
         if opened and elapsed>=23 and 'mid' not in topics:
             topics.add('mid')
             image.save(output/'synthetic-player-mid.png')
-            window_probe(elapsed)
+            if variant!='release':
+                window_probe(elapsed)
             if variant=='manual':
                 cast_state(tap_background=True)
         if opened and elapsed>=40 and 'late' not in topics:
             topics.add('late')
             image.save(output/'synthetic-player-late.png')
-            window_probe(elapsed)
+            if variant!='release':
+                window_probe(elapsed)
         history.append({'s':elapsed,'red':round(red,3),'blue':round(blue,3),'width':image.width,'height':image.height,'playerOpened':opened})
         time.sleep(.24)
     print('Screen dimensions:',sorted({(r['width'],r['height']) for r in history}))
@@ -176,9 +179,25 @@ def capture():
     server=Path('fixture-server.txt').read_text()
     fetched=len(set(re.findall(r'GET /segment-(\d+)\.ts .*?" 200',server)))
     print('Distinct controlled fixture segments:',fetched)
+    # Save observations before collecting optional, potentially slow post-playback diagnostics.
+    (output/'timeline.json').write_text(json.dumps({'variant':variant,'events':transitions,'observations':history,'controlledSegments':fetched}))
+    if variant=='release':
+        foreground=shell('dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity|ResumedActivity:"')
+        route_samples=[row for row in history if row['playerOpened']]
+        visually_playing=[row for row in route_samples if max(row['red'], row['blue'])>=.65]
+        after_first=[row for row in route_samples if visually_playing and row['s']>=visually_playing[0]['s']]
+        first=visually_playing[0]['s'] if visually_playing else None
+        later_colors={idx for row in visually_playing if row['s']>=36 for idx in ('red','blue') if row[idx]>=.65}
+        print('Signed release fixture first full-screen color, seconds from prelaunch:',first)
+        print('Color-bearing samples from first image to end:',len(visually_playing),'of',len(after_first))
+        print('Later full-screen colors:',sorted(later_colors),'app foreground:',PKG in foreground)
+        print('Signed release image and reconnect events:',[line for line in notes() if re.search(r'\[(IMAGE|PLAYER)\]',line)][:25])
+        if visually_playing and later_colors=={'red','blue'} and fetched>=2 and PKG in foreground:
+            return True
     trace()
     cast_state(tap_background=False)
-    (output/'timeline.json').write_text(json.dumps({'variant':variant,'events':transitions,'observations':history,'controlledSegments':fetched}))
+    if variant=='release':
+        return False
     # Distinguish sustained actual video from a briefly successful first frame or preview.
     before={c for t,c in transitions if c!='none'}
     after={'red' if r['red']>.15 else 'blue' if r['blue']>.15 else 'none' for r in history if r['s']>=36 and r['playerOpened']}
