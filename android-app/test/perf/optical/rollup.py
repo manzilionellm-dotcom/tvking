@@ -48,6 +48,24 @@ def recoveries(path):
         item=dict(duration_s=planned,repetition=trial["repetition"],gate_actual_s=round((restore-cut)/1e9,3),
                   before_motion=pre_ok,post_motion_without_input=confirmed,during_samples=len(seen),
                   during_unreadable=sum(i is None for i in seen),during_repeated_pairs=sum(a is not None and a==b for a,b in zip(seen,seen[1:])))
+        # A buffered frame can still be displayed on the first observation after restore.
+        # Only use a later, newly advancing observation to estimate recovery from a witnessed hold.
+        if item["during_repeated_pairs"] and seen and seen[-1] is not None:
+            frozen=seen[-1]
+            last_still=restore
+            first_advance=None
+            for obs in samples:
+                if obs["begin_ns"]<restore or not valid(obs):continue
+                fid=obs["marker"]["frame"]
+                if fid==frozen and first_advance is None:
+                    last_still=max(last_still,obs["begin_ns"])
+                elif fid>frozen:
+                    if first_advance is None:first_advance=obs
+                    elif fid>first_advance["marker"]["frame"]:
+                        item["fresh_motion_first_seen_range_s"]=[round((last_still-restore)/1e9,3),round((first_advance["end_ns"]-restore)/1e9,3)]
+                        orig=clocks.get((target,first_advance["marker"]["frame"]))
+                        if orig is not None:item["fresh_source_age_range_s"]=[round(first_advance[k]/1e9-orig,3) for k in ("begin_ns","end_ns")]
+                        break
         if confirmed:
             o=good[0];item["first_post_screen_observed_by_s"]=round((o["end_ns"]-restore)/1e9,3)
             for label,obs in [("before",pre[-1]),("post",o),("last",good[-1])]:

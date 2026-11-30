@@ -42,7 +42,8 @@ def clock_offset(clip,rows):
 def run(adb,out,find,tap,player):
     report=[]
     current=1
-    old_storage=out/"mixed"
+    adjacent=os.environ.get("BENCH_ADJACENT")=="1"
+    old_storage=out/("adjacent" if adjacent else "mixed")
     old_storage.mkdir(exist_ok=True,parents=True)
     from avd_smoke import controls,optical_controls
     def select_item(target):
@@ -79,7 +80,8 @@ def run(adb,out,find,tap,player):
         (old_storage/f"missing-{target}.json").write_text(json.dumps(labels,indent=2))
         raise RuntimeError(f"target channel {target} unavailable in visible navigation")
     with tempfile.TemporaryDirectory() as work:
-        for block,step,_,target,*flags in transitions():
+        plan=[(1,i,1 if i%2 else 3,3 if i%2 else 1) for i in range(1,101)] if adjacent else transitions()
+        for block,step,_,target,*flags in plan:
             if step==1 and current!=1:
                 adb("shell","input","keyevent","KEYCODE_BACK")
                 tap(find(r"^group 1$",25))
@@ -87,15 +89,18 @@ def run(adb,out,find,tap,player):
                 time.sleep(10)
                 current=1
             id=f"b{block}-s{step:02}"
-            adb("shell","input","keyevent","KEYCODE_BACK")
-            item=select_item(target)
-            x1,y1,x2,y2=item[1]
-            x,y=(x1+x2)//2,(y1+y2)//2
+            if adjacent:
+                action="input keyevent "+("KEYCODE_DPAD_DOWN" if step%2 else "KEYCODE_DPAD_UP")
+            else:
+                adb("shell","input","keyevent","KEYCODE_BACK")
+                item=select_item(target)
+                x1,y1,x2,y2=item[1]
+                action=f"input tap {(x1+x2)//2} {(y1+y2)//2}"
             remote="/sdcard/bench-zap.mp4"
             proc=subprocess.Popen(["adb","shell","screenrecord","--show-frame-time","--monotonic-time",
                                     "--size","960x540","--time-limit","21",remote],stdout=subprocess.DEVNULL)
             time.sleep(2)
-            brackets=adb("shell",f"/data/local/tmp/bench-clock; input tap {x} {y}; /data/local/tmp/bench-clock").decode().splitlines()
+            brackets=adb("shell",f"/data/local/tmp/bench-clock; {action}; /data/local/tmp/bench-clock").decode().splitlines()
             lo,hi=[int(x)/1e9 for x in brackets if x.strip().isdigit()]
             if proc.wait(timeout=45): raise RuntimeError("compositor capture failed")
             clip=Path(work)/"trial.mp4"
