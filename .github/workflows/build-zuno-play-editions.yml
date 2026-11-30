@@ -1,0 +1,21 @@
+# GitHub affiche le lancement manuel à partir de la branche par défaut.
+# La branche de livraison porte les contrôles, la compilation et la signature.
+name: ZUNO — mise à jour Play téléphone et TV
+on:
+  workflow_dispatch:
+    inputs:
+      handset:
+        description: 'Construire l’APK ZUNO pour écran tactile'
+        required: false
+        type: boolean
+        default: false
+permissions: {}
+jobs:
+  release-branch:
+    name: Sélectionner la branche de livraison ZUNO
+    runs-on: ubuntu-latest
+    steps:
+      - name: Indiquer la branche du constructeur officiel
+        run: |
+          echo "::error::Sélectionnez ccr-b93e1afd-gwirw0 dans Run workflow, puis cochez l’option téléphone pour un APK tactile."
+          exit 1
