@@ -52,7 +52,9 @@ def run(adb,out,find,tap,player):
         try: return find(channel,4)
         except RuntimeError: pass
         for attempt in range(3):
-            items=controls()+optical_controls()
+            items=controls()
+            if not any(re.search(rf"\bgroup\s*{group}(?![0-9])",item[0]) for item in items):
+                items+=optical_controls()
             for item in items:
                 if re.search(rf"\bgroup\s*{group}(?![0-9])",item[0]):
                     tap(item)
