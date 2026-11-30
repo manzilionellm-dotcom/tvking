@@ -55,8 +55,8 @@ void main() {
     expect(tester.getRect(find.byKey(input)).bottom, lessThanOrEqualTo(460));
   });
 
-  testWidgets('les routes larges gardent le paysage ; Retour restitue les orientations de l’accueil',
-      (tester) async {
+  Future<({NavigatorState navigator, ZunoHandsetNavigation observer, List<Object?> calls})>
+      openHome(WidgetTester tester) async {
     final observer = ZunoHandsetNavigation();
     final key = GlobalKey<NavigatorState>();
     final orientations = <Object?>[];
@@ -76,7 +76,15 @@ void main() {
       navigatorObservers: <NavigatorObserver>[observer],
       home: const SizedBox(),
     ));
-    final navigator = key.currentState!;
+    return (navigator: key.currentState!, observer: observer, calls: orientations);
+  }
+
+  testWidgets('les routes larges gardent le paysage ; Retour restitue les orientations de l’accueil',
+      (tester) async {
+    final host = await openHome(tester);
+    final navigator = host.navigator;
+    final observer = host.observer;
+    final orientations = host.calls;
     navigator.push<void>(
       MaterialPageRoute<void>(builder: (_) => const Scaffold(body: SizedBox())),
     );
@@ -87,7 +95,7 @@ void main() {
     expect(orientations, <Object?>[landscape]);
 
     showDialog<void>(
-      context: key.currentContext!,
+      context: navigator.context,
       builder: (_) => const AlertDialog(content: Text('dialog')),
     );
     await tester.pumpAndSettle();
@@ -101,4 +109,36 @@ void main() {
     expect(observer.legacyPage.value, isFalse);
     expect(orientations, <Object?>[landscape, home]);
   });
+
+  for (final honorsPortrait in <bool>[true, false]) {
+    final outcome = honorsPortrait ? 'portrait rendu' : 'rotation refusée';
+    testWidgets('Retour depuis le paysage forcé : $outcome puis rotation utilisateur',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 800);
+      addTearDown(tester.view.reset);
+      final host = await openHome(tester);
+      host.navigator.push<void>(
+        MaterialPageRoute<void>(builder: (_) => const SizedBox()),
+      );
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(800, 360);
+      await tester.pump();
+      host.navigator.pop();
+      await tester.pumpAndSettle();
+      final landscape = zunoLegacyOrientations.map((o) => o.toString()).toList();
+      final portrait = <String>[DeviceOrientation.portraitUp.toString()];
+      final user = zunoHandsetOrientations.map((o) => o.toString()).toList();
+      expect(host.calls, <Object?>[landscape, portrait]);
+      if (honorsPortrait) {
+        tester.view.physicalSize = const Size(360, 800);
+        await tester.pump();
+      } else {
+        // Une fenêtre qui ne peut pas tourner ne reste jamais verrouillée.
+        await tester.pump(const Duration(seconds: 4));
+      }
+      expect(host.calls, <Object?>[landscape, portrait, user]);
+      expect(host.observer.legacyPage.value, isFalse);
+    });
+  }
 }
