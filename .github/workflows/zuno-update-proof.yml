@@ -38,6 +38,9 @@ jobs:
       PREVIOUS: ${{ matrix.previous }}
       ANDROID_SERIAL: emulator-5554
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
@@ -75,6 +78,17 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y ffmpeg python3-pil python3-cryptography
+          mkdir fixture
+          ffmpeg -nostdin -loglevel error -y -f lavfi \
+            -i "nullsrc=size=320x180:rate=24,format=gbrp,geq=r='if(lt(mod(T,4),2),245,4)':g=12:b='if(lt(mod(T,4),2),4,245)'" \
+            -f lavfi -i 'sine=frequency=440:sample_rate=44100' -t 56 -c:v libx264 -preset ultrafast \
+            -pix_fmt yuv420p -g 48 -keyint_min 48 -sc_threshold 0 -c:a aac -b:a 64k -f hls -hls_list_size 0 \
+            -hls_time 2 -hls_playlist_type vod -hls_segment_filename 'fixture/segment-%02d.ts' fixture/stream.m3u8
+          printf '#EXTM3U\n#EXTINF:-1 tvg-id="m3u-82001-0" group-title="QA",Zuno visual proof\nhttp://127.0.0.1:18223/stream.m3u8\n' > fixture/list.m3u
+          /usr/bin/python3 -u -m http.server 18223 --bind 127.0.0.1 --directory fixture > fixture-server.txt 2>&1 &
+          probe="$GITHUB_WORKSPACE/android-app/ci/zuno_update/probe_data.py"
           test "$ANDROID_SERIAL" = emulator-5554
           export ANDROID_AVD_HOME="$RUNNER_TEMP/zuno-avd"
           mkdir -p "$ANDROID_AVD_HOME"
@@ -96,6 +110,7 @@ jobs:
           adb root
           adb wait-for-device
           test "$(adb shell id -u | tr -d '\r')" = 0
+          adb reverse tcp:18223 tcp:18223
           adb shell svc wifi disable
           adb shell svc data disable
           adb shell input keyevent KEYCODE_WAKEUP
@@ -114,6 +129,7 @@ jobs:
           }
           launch
           adb shell am force-stop "$PKG"
+          /usr/bin/python3 "$probe" seed
           store="/data/user/0/$PKG"
           uid_before=$(adb shell stat -c %u "$store" | tr -d '\r')
           # Seed a marker in real app-private storage, using the app UID on a disposable AOSP emulator.
@@ -142,7 +158,14 @@ jobs:
           installed=$(adb shell dumpsys package "$PKG" | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1)
           test "$installed" = "$expected"
           launch
+          video_status=0
+          if (( new_code >= old_code )); then
+            /usr/bin/python3 "$probe" observe-video || video_status=$?
+          fi
+          adb shell am force-stop "$PKG"
+          /usr/bin/python3 "$probe" verify
           uid_after=$(adb shell stat -c %u "$store" | tr -d '\r')
           test "$uid_before" = "$uid_after"
           test "$(adb shell sha256sum "$marker" | cut -d' ' -f1)" = "$marker_before"
           printf 'Android API %s prior %s target %s installed %s UID %s. %s.\n' "$API" "$old_code" "$new_code" "$installed" "$uid_after" "$verdict" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$video_status" = 0
