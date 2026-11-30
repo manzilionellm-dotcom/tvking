@@ -435,6 +435,16 @@ def remaining_api35(launch):
         time.sleep(1.5)
         shell("am","start","-W","-n",launch,timeout=45)
         return wait_view(name,"portrait",home,75)
+    def locked_case():
+        nodes=restart_heading("locked phone home")
+        tap_home_tile(live,"locked phone Live tap",nodes)
+        wait_view("locked phone Live","landscape",live_page,55)
+        back()
+        wait_view("locked phone Back home","portrait",home,45)
+        rotation(1)
+        wait_view("locked phone rotated landscape","landscape",home,40)
+        rotation(0)
+        wait_view("locked phone rotated portrait","portrait",home,40)
     def sensor_case():
         nodes=restart_heading("sensor phone home",sensor=True)
         tap_home_tile(live,"sensor phone Live tap",nodes)
@@ -457,7 +467,7 @@ def remaining_api35(launch):
         back()
         wait_view("settings trial Back home","portrait",home,40)
         if not recognized: raise RuntimeError("Raw settings heading requires independent visual inspection.")
-    for name,trial in (("sensor",sensor_case),("800dp",large_case),("settings",settings_case)):
+    for name,trial in (("locked and manual rotation",locked_case),("sensor",sensor_case),("800dp",large_case),("settings",settings_case)):
         try:
             trial()
             proof[name+" independent trial"]={"status":"pass"}
