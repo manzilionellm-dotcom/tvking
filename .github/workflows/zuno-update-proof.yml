@@ -7,7 +7,7 @@ on:
     inputs:
       cases:
         required: true
-        default: '[{"api":29,"previous":"116-mobile","variant":"release"},{"api":35,"previous":"116-mobile","variant":"release"}]'
+        default: '[{"api":29,"previous":"116-high","variant":"downgrade"},{"api":35,"previous":"116-high","variant":"downgrade"}]'
         type: string
       run_id:
         required: true
@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.cases || '[{"api":29,"previous":"116-mobile","variant":"release"},{"api":35,"previous":"116-mobile","variant":"release"}]') }}
+        include: ${{ fromJSON(inputs.cases || '[{"api":29,"previous":"116-high","variant":"downgrade"},{"api":35,"previous":"116-high","variant":"downgrade"}]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -57,6 +57,22 @@ jobs:
           artifact-ids: ${{ inputs.artifact_id || '15364207008' }}
           merge-multiple: true
           path: ${{ runner.temp }}/target-artifact
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: matrix.previous == '116-high'
+        with:
+          github-token: ${{ github.token }}
+          run-id: '44290318883'
+          artifact-ids: '14421901870'
+          merge-multiple: true
+          path: ${{ runner.temp }}/prior-artifact
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: matrix.previous == '120-auto'
+        with:
+          github-token: ${{ github.token }}
+          run-id: '46390256873'
+          artifact-ids: '15364207008'
+          merge-multiple: true
+          path: ${{ runner.temp }}/prior-artifact
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
       - name: Pin the exact prior APK and target APK before starting an isolated Android device
         shell: bash
@@ -68,9 +84,17 @@ jobs:
             116) release=zuno-tv; digest=6958a9c4294a56fb4ca426570d876ca70525cfbb3811d8623e7dac95216a0bc0 ;;
             116-mobile) release=zuno-mobile-cast-20261110-test; file=zuno-mobile-cast-20261110-test.apk; digest=0b66be1efca229dfc17a5e3a48b2710251600be71d55e8a1c21dd42cc4dd25cd ;;
             117) release=zuno-tv-test; digest=64e2393638cb68e2049cad32cc864146e8c91ed167e2b7b878618c1da451cea9 ;;
+            116-high) digest=24e1c8a0e190a935ea0863651425cfbd9e4305344f0e90167ae0a4d704727057 ;;
+            120-auto) digest=27bfa5366b95576c21ab672bdc0fe640a3587b73cf04a8f31328122b53ae5f83 ;;
             *) exit 2 ;;
           esac
-          curl -fsSL --retry 2 "https://github.com/manzilionellm-dotcom/tvking/releases/download/$release/$file" -o prior.apk
+          if [[ "$PREVIOUS" = 116-high || "$PREVIOUS" = 120-auto ]]; then
+            mapfile -t priors < <(find prior-artifact -type f -name '*.apk')
+            test "${#priors[@]}" = 1
+            cp "${priors[0]}" prior.apk
+          else
+            curl -fsSL --retry 2 "https://github.com/manzilionellm-dotcom/tvking/releases/download/$release/$file" -o prior.apk
+          fi
           mapfile -t targets < <(find target-artifact -type f -name '*.apk')
           test "${#targets[@]}" = 1
           cp "${targets[0]}" target.apk
@@ -183,6 +207,11 @@ jobs:
           marker_before=$(adb shell sha256sum "$marker" | cut -d' ' -f1)
           old_code=$(version_code prior)
           new_code=$(version_code target)
+          if [[ "$LAB_VARIANT" = downgrade ]]; then
+            test "$old_code" = 1794999776
+            test "$new_code" = "$TARGET_CODE"
+            test "$new_code" -lt "$old_code"
+          fi
           if [[ "$LAB_VARIANT" = release ]]; then
             test "$new_code" = "$TARGET_CODE"
             grep -qF "versionName='120'" target.badging
@@ -231,7 +260,7 @@ jobs:
           fi
           test "$video_status" = 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always() && matrix.variant != ''
+        if: always() && matrix.variant != '' && matrix.variant != 'downgrade'
         with:
           name: synthetic-render-${{ matrix.api }}-from-${{ matrix.previous }}-${{ matrix.variant }}
           path: ${{ runner.temp }}/render-proof/
