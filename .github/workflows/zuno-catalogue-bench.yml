@@ -1,4 +1,4 @@
-name: ZUNO · replay Xtream with genuine MPEG-TS and verified HLS
+name: ZUNO · sample SQLite import completion independently
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]

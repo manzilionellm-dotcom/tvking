@@ -6,6 +6,7 @@ import time
 import sqlite3
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 from avd_smoke import adb,find,tap,controls,route_witness,optical_controls
 from interval_probe import sample
@@ -64,6 +65,21 @@ def count_snapshot(db):
         with sqlite3.connect(f"file:{dest}?mode=ro",uri=True) as conn:
             return conn.execute("select count(*) from channels").fetchone()[0]
 
+def poll_database(start_ns):
+    series=[]
+    db=f"/data/user/0/{pkg}/app_flutter/tv_king.db"
+    while (time.monotonic_ns()-start_ns)/1e9<150:
+        before=time.monotonic_ns()
+        try:
+            rows=count_snapshot(db)
+            result=dict(rows=rows,complete=rows==count)
+        except (RuntimeError,sqlite3.Error,OSError,subprocess.SubprocessError) as err:
+            result=dict(error=type(err).__name__)
+        series.append(dict(begin_ns=before,end_ns=time.monotonic_ns(),**result))
+        (out/"catalogue-count-series.json").write_text(json.dumps(dict(submit_ns=start_ns,expected=count,samples=series),indent=2))
+        if result.get("complete"): break
+        time.sleep(2)
+
 def run():
     if adb("shell","getprop","ro.kernel.qemu").strip()!=b"1": raise RuntimeError("fresh AVD required")
     adb("root")
@@ -82,7 +98,9 @@ def run():
     fill_form()
     button=find(r"sign in and load|connecter et charger",30)
     note("submit",expected_count=count,protocol=mode)
+    watch=threading.Thread(target=poll_database,args=(records[-1]["host_monotonic_ns"],))
     tap(button)
+    watch.start()
     live=find(r"(?:^|\n)(?:live(?: tv)?|direct)(?:\n|$)",120)
     note("usable home")
     tap(live)
