@@ -2581,6 +2581,7 @@
   "playbackProxyConfigurationError": "Vérifiez la configuration du proxy dans Connexion de lecture.",
   "playbackProxyAuthenticationError": "Le proxy demande une authentification. Vérifiez ses identifiants.",
   "playbackProxyConnectionError": "Connexion au proxy impossible. Vérifiez son adresse et son port.",
+  "recordingProxyStreamError": "L’enregistrement s’est arrêté. Le flux n’est plus disponible via le proxy configuré.",
   "playbackProxyStreamError": "Impossible de lire ce flux via le proxy configuré. Vérifiez la disponibilité du proxy et du flux.",
   "tvPlayerFatalDown": "Cette chaîne ne répond pas pour le moment.",
   "tvPlayerFatalEmpty": "Cette chaîne n'est pas disponible auprès de la source pour le moment.",

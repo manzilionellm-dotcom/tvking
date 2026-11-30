@@ -2465,6 +2465,7 @@
   "playbackProxyConfigurationError": "Проверьте настройки прокси в разделе Playback connection.",
   "playbackProxyAuthenticationError": "Прокси требует аутентификации. Проверьте данные для входа.",
   "playbackProxyConnectionError": "Не удалось подключиться к прокси. Проверьте его адрес и порт.",
+  "recordingProxyStreamError": "Запись остановлена. Поток недоступен через настроенный прокси.",
   "playbackProxyStreamError": "Не удалось воспроизвести поток через настроенный прокси. Проверьте доступность прокси и потока.",
   "tvPlayerFatalDown": "Канал сейчас не отвечает.",
   "tvPlayerFatalEmpty": "Этот канал сейчас недоступен у источника.",

@@ -2465,6 +2465,7 @@
   "playbackProxyConfigurationError": "Controleer de proxyinstellingen onder Playback connection.",
   "playbackProxyAuthenticationError": "De proxy vereist aanmelding. Controleer de inloggegevens.",
   "playbackProxyConnectionError": "Kan geen verbinding maken met de proxy. Controleer het adres en de poort.",
+  "recordingProxyStreamError": "De opname is gestopt. De stream is niet beschikbaar via de ingestelde proxy.",
   "playbackProxyStreamError": "Deze stream kan niet worden afgespeeld via de ingestelde proxy. Controleer of de proxy en de stream bereikbaar zijn.",
   "tvPlayerFatalDown": "Deze zender reageert nu niet.",
   "tvPlayerFatalEmpty": "Deze zender is nu niet beschikbaar bij de bron.",

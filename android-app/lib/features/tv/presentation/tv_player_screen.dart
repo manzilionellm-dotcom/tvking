@@ -1034,7 +1034,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
         }
         return;
       }
-      final closed = relay.recordingFinished(realUrl);
+      final closed = relay.recordingResult(realUrl);
       final rec = await repo.startRecording(
         channelId: channel.id,
         channelName: channel.cleanName,
@@ -1051,7 +1051,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       _flash(context.l10n.tvRecordingStarted);
       // Un arrêt automatique de la source ou du disque clôt aussi la fiche.
       // Un stop manuel a déjà détaché la fiche avant de fermer le fichier.
-      unawaited(closed.then((completed) async {
+      unawaited(closed.then((result) async {
         if (!mounted || !identical(_activeRecording, rec)) return;
         setState(() => _activeRecording = null);
         if (_relayPlayUrl == localUrl) {
@@ -1061,11 +1061,14 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
             _controller.setUrl(realUrl);
           }
         }
+        final completed = result == RelayRecordingResult.completed;
         await repo.finishRecording(rec, publish: completed);
         if (mounted && current()) {
           if (completed) {
             final size = await File(rec.filePath).length();
             if (mounted && current()) _flash(context.l10n.tvRecordingSaved(_humanSize(size)));
+          } else if (result == RelayRecordingResult.proxyStreamUnavailable) {
+            _flash(context.l10n.recordingProxyStreamError);
           } else {
             _flash(context.l10n.tvRecordingError);
           }

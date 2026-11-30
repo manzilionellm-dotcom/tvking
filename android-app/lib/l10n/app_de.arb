@@ -2465,6 +2465,7 @@
   "playbackProxyConfigurationError": "Prüfe die Proxy-Einstellungen unter „Playback connection“.",
   "playbackProxyAuthenticationError": "Der Proxy verlangt eine Anmeldung. Prüfe die Zugangsdaten.",
   "playbackProxyConnectionError": "Verbindung zum Proxy fehlgeschlagen. Prüfe Adresse und Port.",
+  "recordingProxyStreamError": "Die Aufnahme wurde beendet. Der Stream ist über den eingestellten Proxy nicht verfügbar.",
   "playbackProxyStreamError": "Dieser Stream konnte über den eingestellten Proxy nicht abgespielt werden. Prüfe, ob Proxy und Stream erreichbar sind.",
   "tvPlayerFatalDown": "Dieser Sender antwortet gerade nicht.",
   "tvPlayerFatalEmpty": "Dieser Sender ist bei der Quelle gerade nicht verfügbar.",

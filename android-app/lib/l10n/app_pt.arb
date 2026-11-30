@@ -2465,6 +2465,7 @@
   "playbackProxyConfigurationError": "Verifique as definições do proxy em Playback connection.",
   "playbackProxyAuthenticationError": "O proxy requer autenticação. Verifique as credenciais.",
   "playbackProxyConnectionError": "Não foi possível estabelecer ligação ao proxy. Verifique o endereço e a porta.",
+  "recordingProxyStreamError": "A gravação parou. O fluxo não está disponível através do proxy configurado.",
   "playbackProxyStreamError": "Não foi possível reproduzir este fluxo através do proxy configurado. Verifique se o proxy e o fluxo estão disponíveis.",
   "tvPlayerFatalDown": "Este canal não responde de momento.",
   "tvPlayerFatalEmpty": "Este canal não está disponível na fonte neste momento.",

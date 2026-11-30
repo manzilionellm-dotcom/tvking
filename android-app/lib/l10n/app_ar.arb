@@ -1035,6 +1035,7 @@
   "playbackProxyConfigurationError": "تحقّق من إعدادات الخادم الوكيل في Playback connection.",
   "playbackProxyAuthenticationError": "يطلب الخادم الوكيل المصادقة. تحقّق من بيانات تسجيل الدخول.",
   "playbackProxyConnectionError": "تعذّر الاتصال بالخادم الوكيل. تحقّق من عنوانه ومنفذه.",
+  "recordingProxyStreamError": "توقف التسجيل. البث غير متاح عبر الخادم الوكيل المحدّد.",
   "playbackProxyStreamError": "تعذّر تشغيل هذا البث عبر الخادم الوكيل المحدّد. تحقّق من توفّر الخادم الوكيل والبث.",
   "tvPlayerFatalDown": "هذه القناة لا تستجيب حالياً.",
   "tvPlayerFatalEmpty": "هذه القناة غير متاحة من المصدر حاليًا.",

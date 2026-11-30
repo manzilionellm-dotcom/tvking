@@ -1035,6 +1035,7 @@
   "playbackProxyConfigurationError": "Angalia mipangilio ya seva ya proksi katika Playback connection.",
   "playbackProxyAuthenticationError": "Seva ya proksi inahitaji uthibitishaji. Angalia taarifa za kuingia.",
   "playbackProxyConnectionError": "Imeshindikana kuunganisha kwenye seva ya proksi. Angalia anwani na namba ya mlango.",
+  "recordingProxyStreamError": "Kurekodi kumesimama. Mtiririko haupatikani kupitia proksi iliyowekwa.",
   "playbackProxyStreamError": "Imeshindikana kucheza mtiririko huu kupitia proksi iliyowekwa. Angalia kama proksi na mtiririko vinapatikana.",
   "tvPlayerFatalDown": "Kituo hiki hakijibu kwa sasa.",
   "tvPlayerFatalEmpty": "Kituo hiki hakipatikani kutoka chanzo kwa sasa.",

@@ -2465,6 +2465,7 @@
   "playbackProxyConfigurationError": "Controlla le impostazioni del proxy in Playback connection.",
   "playbackProxyAuthenticationError": "Il proxy richiede l’autenticazione. Controlla le credenziali.",
   "playbackProxyConnectionError": "Impossibile connettersi al proxy. Controlla l’indirizzo e la porta.",
+  "recordingProxyStreamError": "La registrazione si è interrotta. Il flusso non è disponibile tramite il proxy configurato.",
   "playbackProxyStreamError": "Impossibile riprodurre questo flusso tramite il proxy configurato. Verifica che il proxy e il flusso siano disponibili.",
   "tvPlayerFatalDown": "Questo canale non risponde in questo momento.",
   "tvPlayerFatalEmpty": "Questo canale non è disponibile dalla fonte in questo momento.",

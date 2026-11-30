@@ -1077,6 +1077,7 @@
   "playbackProxyConfigurationError": "Check the proxy settings in Playback connection.",
   "playbackProxyAuthenticationError": "The proxy requires authentication. Check its credentials.",
   "playbackProxyConnectionError": "Could not connect to the proxy. Check its address and port.",
+  "recordingProxyStreamError": "Recording stopped. The stream is unavailable through the configured proxy.",
   "playbackProxyStreamError": "This stream could not be played through the configured proxy. Check that the proxy and stream are available.",
   "tvPlayerFatalDown": "This channel isn't responding right now.",
   "tvPlayerFatalEmpty": "This channel isn't available from the source right now.",

@@ -1035,6 +1035,7 @@
   "playbackProxyConfigurationError": "Kontrollera proxyinställningarna under Playback connection.",
   "playbackProxyAuthenticationError": "Proxyn kräver autentisering. Kontrollera inloggningsuppgifterna.",
   "playbackProxyConnectionError": "Det gick inte att ansluta till proxyn. Kontrollera adressen och porten.",
+  "recordingProxyStreamError": "Inspelningen avbröts. Strömmen är inte tillgänglig via den inställda proxyn.",
   "playbackProxyStreamError": "Strömmen kunde inte spelas upp via den inställda proxyn. Kontrollera att både proxyn och strömmen är tillgängliga.",
   "tvPlayerFatalDown": "Kanalen svarar inte just nu.",
   "tvPlayerFatalEmpty": "Kanalen är inte tillgänglig från källan just nu.",

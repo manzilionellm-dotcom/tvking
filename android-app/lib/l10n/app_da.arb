@@ -1035,6 +1035,7 @@
   "playbackProxyConfigurationError": "Kontrollér proxyindstillingerne under Playback connection.",
   "playbackProxyAuthenticationError": "Proxyen kræver godkendelse. Kontrollér loginoplysningerne.",
   "playbackProxyConnectionError": "Der kunne ikke oprettes forbindelse til proxyen. Kontrollér adresse og port.",
+  "recordingProxyStreamError": "Optagelsen blev afbrudt. Streamen er ikke tilgængelig via den valgte proxy.",
   "playbackProxyStreamError": "Streamen kunne ikke afspilles via den valgte proxy. Kontrollér, at både proxyen og streamen er tilgængelige.",
   "tvPlayerFatalDown": "Kanalen svarer ikke lige nu.",
   "tvPlayerFatalEmpty": "Kanalen er ikke tilgængelig fra kilden lige nu.",
