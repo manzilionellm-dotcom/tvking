@@ -1,0 +1,32 @@
+name: ZUNO – vérification ciblée de la lecture via proxy
+on:
+  push:
+    branches: [qa/zuno-120-proxy-widgets]
+    paths: ['.github/workflows/qa-zuno-120-proxy-widgets.yml']
+permissions:
+  contents: read
+jobs:
+  proxy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a3e2b6f5e5f743769873ec1ee42db1d8e4a501f0
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter gen-l10n
+      - name: Tester le plein écran, le relais REC et le changement de source
+        run: |
+          flutter test --no-pub --reporter expanded --concurrency=1 \
+            test/features/tv/zuno_tv_variant_focus_test.dart \
+            test/features/player/native_playback_proxy_test.dart \
+            test/features/player/playback_proxy_client_test.dart
