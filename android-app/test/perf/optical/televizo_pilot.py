@@ -77,7 +77,7 @@ def main():
     previous=None
     filled=False
     for _ in range(18):
-        raw=adb("exec-out","screencap","-p")
+        raw=adb("exec-out","screencap","-p",timeout=60)
         im=Image.open(io.BytesIO(raw))
         fix=locate(im)
         if fix and previous and previous["channel"]==fix["channel"] and previous["frame"]<fix["frame"]:
