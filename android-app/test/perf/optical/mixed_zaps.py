@@ -132,7 +132,8 @@ def run(adb,out,find,tap,player):
                         if not good or value>good[-1][2]: good.append((index,pts,value))
                         if len(good)>=3:
                             first=good[-3]
-                            previous=float(rows[max(0,first[0]-1)]["capture_pts_s"])
+                            earliest=next((k for k in range(first[0]) if rows[k]["channel"]==str(target)),first[0])
+                            previous=float(rows[max(0,earliest-1)]["capture_pts_s"])
                             data.update(status="bounded_success",lower_s=max(0,previous+offset[0]-hi),
                                         upper_s=max(0,first[1]+offset[1]-lo),frame=first[2])
                             break
@@ -143,5 +144,8 @@ def run(adb,out,find,tap,player):
                 shutil.copyfile(clip,dest)
             (old_storage/"trials.json").write_text(json.dumps(report,indent=2))
             print(player,id,data["status"],data.get("lower_s"),data.get("upper_s"),flush=True)
-            if data["status"]!="bounded_success": break
+            if data["status"]!="bounded_success":
+                recent=[row for row in rows[-10:] if row["channel"]==str(target)]
+                seen={int(row["frame"]) for row in recent}
+                if not adjacent or len(seen)<3: break
             current=target
