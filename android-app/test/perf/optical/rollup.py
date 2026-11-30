@@ -72,6 +72,18 @@ def recoveries(path):
                 source=clocks.get((target,obs["marker"]["frame"]))
                 if source is not None:
                     item[label+"_source_age_range_s"]=[round(obs[key]/1e9-source,3) for key in ("begin_ns","end_ns")]
+        for checkpoint in (30,120):
+            late=[o for o in trial.get("late_samples",[]) if o["checkpoint_s"]==checkpoint and o["begin_ns"]>=restore]
+            if not late:continue
+            ages=[]
+            for o in late:
+                if not valid(o):continue
+                origin=clocks.get((target,o["marker"]["frame"]))
+                if origin is not None:
+                    ages.append(dict(frame=o["marker"]["frame"],
+                                elapsed_since_restore_s=[round((o[k]-restore)/1e9,3) for k in ("begin_ns","end_ns")],
+                                source_age_s=[round(o[k]/1e9-origin,3) for k in ("begin_ns","end_ns")]))
+            item[f"at_{checkpoint}s"]=dict(advancing=advancing(late),observations=ages)
         rows.append(item)
     return rows
 
@@ -114,7 +126,7 @@ def compile_results(base):
             trials=[r for r in rows if r["mode"]==mode];ok=[r for r in trials if r["status"]=="visible"]
             groups[mode]=dict(attempts=len(trials),successes=len(ok),median_first_channel_observed_by_s=round(median([r["first_source_observed_by_s"] for r in ok]),3) if ok else None)
         results[str(path.relative_to(base))]=groups
-    for path in sorted(base.rglob("mixed/trials.json")):
+    for path in sorted([*base.rglob("mixed/trials.json"),*base.rglob("adjacent/trials.json")]):
         rows=read(path)
         results[str(path.relative_to(base))]=[dict((k,r.get(k)) for k in ("block","step","status","lower_s","upper_s")) for r in rows]
     return results
