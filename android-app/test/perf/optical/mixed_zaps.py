@@ -1,0 +1,107 @@
+"""Common six-channel transition plan; bracket Android touch and read the compositor's monotonic clock."""
+import csv
+import io
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from PIL import Image,ImageOps
+from campaign import transitions
+from track_capture import track
+
+def clock_offset(clip,rows):
+    offsets=[]
+    anchors=[]
+    for i in [3,len(rows)//4,len(rows)//2,3*len(rows)//4,len(rows)-3]:
+        shot=subprocess.run(["ffmpeg","-v","error","-i",str(clip),"-vf",f"select=eq(n\\,{i})",
+                             "-frames:v","1","-c:v","png","-f","image2pipe","-"],capture_output=True,check=True)
+        im=Image.open(io.BytesIO(shot.stdout))
+        for y in (0,im.height-75):
+            crop=im.crop((0,y,im.width,y+75)).resize((im.width*2,150))
+            buf=io.BytesIO()
+            crop.save(buf,format="PNG")
+            words=subprocess.run(["tesseract","stdin","stdout","--psm","6"],input=buf.getvalue(),capture_output=True).stdout.decode(errors="replace")
+            match=re.search(r"(?<!\d)(\d{10,16})\s*[fF]\s*=",words)
+            if not match: continue
+            value=int(match[1])/1e9
+            point=float(rows[i]["capture_pts_s"])
+            anchors.append(dict(frame=i,guest_frame_s=value,pts_s=point))
+            offsets.append(value-point)
+            break
+    if len(offsets)<3: return None,anchors
+    med=statistics.median(offsets)
+    agree=[x for x in offsets if abs(x-med)<.020]
+    if len(agree)<3: return None,anchors
+    return (min(agree)-.002,max(agree)+.002),anchors
+
+def run(adb,out,find,tap,player):
+    report=[]
+    current=1
+    old_storage=out/"mixed"
+    old_storage.mkdir(exist_ok=True,parents=True)
+    with tempfile.TemporaryDirectory() as work:
+        for block,step,_,target,*flags in transitions():
+            if step==1 and current!=1:
+                adb("shell","input","keyevent","KEYCODE_BACK")
+                tap(find(r"^group 1$",25))
+                tap(find(r"bench 00001",25))
+                time.sleep(10)
+                current=1
+            id=f"b{block}-s{step:02}"
+            adb("shell","input","keyevent","KEYCODE_BACK")
+            group=1+(target-1)%3
+            # Reopen the target category when not already shown.
+            try: item=find(f"bench {target:05d}",5)
+            except RuntimeError:
+                tap(find(f"^group {group}$",20))
+                item=find(f"bench {target:05d}",20)
+            x1,y1,x2,y2=item[1]
+            x,y=(x1+x2)//2,(y1+y2)//2
+            remote="/sdcard/bench-zap.mp4"
+            proc=subprocess.Popen(["adb","shell","screenrecord","--show-frame-time","--monotonic-time",
+                                    "--size","960x540","--time-limit","21",remote],stdout=subprocess.DEVNULL)
+            time.sleep(2)
+            brackets=adb("shell",f"/data/local/tmp/bench-clock; input tap {x} {y}; /data/local/tmp/bench-clock").decode().splitlines()
+            lo,hi=[int(x)/1e9 for x in brackets if x.strip().isdigit()]
+            if proc.wait(timeout=45): raise RuntimeError("compositor capture failed")
+            clip=Path(work)/"trial.mp4"
+            adb("pull",remote,str(clip),timeout=45)
+            datafile=old_storage/(id+"-frames.csv")
+            track(clip,datafile)
+            rows=list(csv.DictReader(datafile.open()))
+            offset,anchors=clock_offset(clip,rows)
+            data=dict(block=block,step=step,previous=current,target=target,press_lo_s=lo,press_hi_s=hi,
+                      calibration=anchors,offset_s=offset,status="capture_invalid",source="display recording")
+            report.append(data)
+            if offset:
+                # Reject captures lacking a pre-input frame or a visible post-input frame.
+                if float(rows[0]["capture_pts_s"])+offset[1]<=lo and float(rows[-1]["capture_pts_s"])+offset[0]>hi:
+                    good=[]
+                    for index,r in enumerate(rows):
+                        pts=float(r["capture_pts_s"])
+                        if pts+offset[0]<hi or r["channel"]!=str(target) or float(r["cell_px"] or 0)<12:
+                            good=[]
+                            continue
+                        value=int(r["frame"])
+                        if good and pts-good[-1][1]>.22: good=[]
+                        if not good or value>good[-1][2]: good.append((index,pts,value))
+                        if len(good)>=3:
+                            first=good[-3]
+                            previous=float(rows[max(0,first[0]-1)]["capture_pts_s"])
+                            data.update(status="bounded_success",lower_s=max(0,previous+offset[0]-hi),
+                                        upper_s=max(0,first[1]+offset[1]-lo),frame=first[2])
+                            break
+                    if data["status"]=="capture_invalid" and float(rows[-1]["capture_pts_s"])+offset[0]>=hi+15:
+                        data["status"]="unconfirmed_target"
+            if step<=2 or data["status"]!="bounded_success" or (data.get("upper_s",0)>8 and not (old_storage/"slow.mp4").exists()):
+                dest=old_storage/(id+".mp4" if step<=2 or data["status"]!="bounded_success" else "slow.mp4")
+                shutil.copyfile(clip,dest)
+            (old_storage/"trials.json").write_text(json.dumps(report,indent=2))
+            print(player,id,data["status"],data.get("lower_s"),data.get("upper_s"),flush=True)
+            if data["status"]!="bounded_success": break
+            current=target

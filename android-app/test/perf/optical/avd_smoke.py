@@ -172,11 +172,15 @@ def main():
         time.sleep(.15)
     event("composition sampled",markers=held)
     if len({m["frame"] for m in held if m and m["channel"]==1})>=2:
-        if os.environ.get("BENCH_ENDURANCE")=="1":
+        if os.environ.get("BENCH_MIXED")=="1":
+            from mixed_zaps import run
+            run(adb,out,find,tap,"ZUNO")
+        elif os.environ.get("BENCH_ENDURANCE")=="1":
             from endurance import run
+            run(adb,out)
         else:
             from interval_probe import run
-        run(adb,out)
+            run(adb,out)
         if os.environ.get("BENCH_OUTAGES")=="1":
             from outage_suite import run as outages
             outages(adb,out)
