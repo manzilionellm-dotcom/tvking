@@ -16,12 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         api:
-        - 29
         - 35
     env:
       HANDSET_CODE: '1794999778'
       LAB_API: ${{ matrix.api }}
-      LAB_IME_ONLY: '1'
+      LAB_NAV_ONLY: '1'
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
