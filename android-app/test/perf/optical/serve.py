@@ -116,8 +116,8 @@ class Provider(BaseHTTPRequestHandler):
         if path in ("/list.m3u","/get.php"):
             rows=[f'#EXTM3U url-tvg="{base}/xmltv.php"']
             for i in range(1,count+1):
-                rows += [f'#EXTINF:-1 tvg-id="bench{i}" group-title="Group {cat(i)}",{name(i)}',
-                         f"{base}/media/{ch(i)}/live.m3u8"]
+                url=(f"{base}/live/bench/bench/{i}.m3u8" if count>s.channels else f"{base}/media/{ch(i)}/live.m3u8")
+                rows += [f'#EXTINF:-1 tvg-id="bench{i}" group-title="Group {cat(i)}",{name(i)}',url]
             return self.reply("\n".join(rows)+"\n","audio/x-mpegurl")
         if path=="/xmltv.php":
             now=dt.datetime.now(dt.timezone.utc).replace(minute=0,second=0,microsecond=0)

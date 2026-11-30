@@ -172,7 +172,10 @@ def main():
         time.sleep(.15)
     event("composition sampled",markers=held)
     if len({m["frame"] for m in held if m and m["channel"]==1})>=2:
-        if os.environ.get("BENCH_MIXED")=="1":
+        if os.environ.get("BENCH_STARTUP")=="1":
+            from startup import run
+            run(adb,out,find,tap,"ZUNO")
+        elif os.environ.get("BENCH_MIXED")=="1":
             from mixed_zaps import run
             run(adb,out,find,tap,"ZUNO")
         elif os.environ.get("BENCH_ENDURANCE")=="1":

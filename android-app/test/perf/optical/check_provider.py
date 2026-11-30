@@ -40,6 +40,7 @@ with subprocess.Popen(args) as service:
         m3u=fetch("/list.m3u")
         entries=json.loads(fetch("/player_api.php?action=get_live_streams"))
         guide=ET.fromstring(fetch("/xmltv.php"))
+        assert len({line for line in m3u.splitlines() if line.startswith(b"http")})==a.count
         assert len(entries)==m3u.count(b"#EXTINF:")==len(guide.findall("channel"))==len(guide.findall("programme"))==a.count
         assert fetch("/live/bench/bench/1.m3u8").startswith(b"#EXTM3U")
         profile=dict(channels=a.count,m3u=m3u.count(b"#EXTINF:"),xtream=len(entries),guide=len(guide.findall("channel")))

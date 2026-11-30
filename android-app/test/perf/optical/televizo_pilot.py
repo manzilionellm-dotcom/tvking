@@ -79,6 +79,10 @@ def main():
         if fix and previous and previous["channel"]==fix["channel"] and previous["frame"]<fix["frame"]:
             record("composited video advances",before=previous,after=fix)
             im.save(out/"moving-bench.png")
+            if os.environ.get("BENCH_STARTUP")=="1":
+                from startup import run
+                from avd_smoke import find
+                run(adb,out,find,tap,"Televizo")
             if os.environ.get("BENCH_MIXED")=="1":
                 from mixed_zaps import run
                 from avd_smoke import find
