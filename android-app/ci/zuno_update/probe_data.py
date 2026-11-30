@@ -140,20 +140,31 @@ def observe_video():
     for i in range(55):
         if time.monotonic() >= deadline:
             break
-        if i % 7 == 0:
-            with tempfile.TemporaryDirectory() as d:
+        if i % 6 == 0 and len(colors) < 2:
+            with tempfile.TemporaryDirectory():
                 try:
                     shell('uiautomator dump /sdcard/zuno-probe.xml >/dev/null')
                     xml = ET.fromstring(dump_bytes('/sdcard/zuno-probe.xml'))
+                    actions = []
                     for node in xml.iter('node'):
                         rid = node.get('resource-id', '')
                         label = (node.get('text', '') + ' ' + node.get('content-desc', '')).strip().casefold()
-                        if not (rid.endswith('permission_deny_button') or label in ('later', 'skip', 'not now', 'close')):
+                        priority = None
+                        if rid.endswith('permission_deny_button') or label in ('got it', 'ok', 'later', 'skip', 'not now', 'close'):
+                            priority = 0
+                        elif 'zuno visual proof' in label:
+                            priority = 1
+                        elif label in ('live tv', 'live', 'direct', 'tv en direct', 'watch live', 'chaînes en direct'):
+                            priority = 2
+                        if priority is None:
                             continue
                         pts = [int(n) for n in re.findall(r'\d+', node.get('bounds', ''))]
                         if len(pts) == 4:
-                            shell(f'input tap {(pts[0]+pts[2])//2} {(pts[1]+pts[3])//2}')
-                            break
+                            actions.append((priority, pts))
+                    if actions and not colors:
+                        priority, pts = min(actions, key=lambda item: item[0])
+                        shell(f'input tap {(pts[0]+pts[2])//2} {(pts[1]+pts[3])//2}')
+                        print(f'UI action on fixture (permission=0, channel=1, live=2): {priority}')
                 except (ValueError, subprocess.SubprocessError, ET.ParseError):
                     pass
         img = Image.open(io.BytesIO(adb('exec-out', 'screencap', '-p'))).convert('RGB').resize((48,48))
@@ -170,6 +181,16 @@ def observe_video():
                   'and distinct served TS segments:', len(set(fetched)))
             return
         time.sleep(.5)
+    media_log = Path('fixture-server.txt').read_text()
+    fetches = sorted(set(re.findall(r'GET /(segment-\d+\.ts|stream\.m3u8|list\.m3u) ', media_log)))
+    print('Controlled origin requests:', fetches)
+    print('Foreground:', shell('dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity|ResumedActivity:"')[:500])
+    # This device contains only lab fixtures. Strip address, identifier and URL values from UI diagnostics.
+    if exists('/sdcard/zuno-probe.xml'):
+        xml = ET.fromstring(dump_bytes('/sdcard/zuno-probe.xml'))
+        labels = [n.get('text') or n.get('content-desc') or n.get('resource-id') for n in xml.iter('node')]
+        labels = [re.sub(r'https?://\S+|[0-9a-fA-F:-]{10,}|[\w.+-]+@[\w.-]+', '[redacted]', t).replace('\n', ' ')[:90] for t in labels if t]
+        print('Last fixture UI labels:', labels[:35])
     raise RuntimeError(f'Local HLS render not established; observed color transitions={colors}.')
 
 if __name__ == '__main__':
