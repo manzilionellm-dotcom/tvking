@@ -7,19 +7,19 @@ on:
     inputs:
       cases:
         required: true
-        default: '[{"api":29,"previous":116},{"api":29,"previous":117},{"api":35,"previous":116},{"api":35,"previous":117}]'
+        default: '[{"api":29,"previous":116,"variant":"release"},{"api":29,"previous":117,"variant":"release"},{"api":35,"previous":116,"variant":"release"},{"api":35,"previous":117,"variant":"release"}]'
         type: string
       run_id:
         required: true
-        default: '46327806663'
+        default: '46390256873'
         type: string
       artifact_id:
         required: true
-        default: '15336973489'
+        default: '15364207008'
         type: string
       apk_sha256:
         required: true
-        default: '84bb7951ca09cd32fda435de2122362f484d9b5257c95bbeb24bd4fdc7db0e89'
+        default: '27bfa5366b95576c21ab672bdc0fe640a3587b73cf04a8f31328122b53ae5f83'
         type: string
 permissions:
   actions: read
@@ -30,13 +30,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.cases || '[{"api":35,"previous":116,"variant":"default"},{"api":35,"previous":116,"variant":"software"},{"api":35,"previous":116,"variant":"manual"},{"api":35,"previous":116,"variant":"720p-landscape"}]') }}
+        include: ${{ fromJSON(inputs.cases || '[{"api":29,"previous":116,"variant":"release"},{"api":29,"previous":117,"variant":"release"},{"api":35,"previous":116,"variant":"release"},{"api":35,"previous":117,"variant":"release"}]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
       PKG: com.sevenmotion.tv.seven_tv
       CERT: 5145b8e019f6d5fb96a207f2e73673fd954f799966fd598889211556cbdf9e61
-      APK_SHA256: ${{ inputs.apk_sha256 || '84bb7951ca09cd32fda435de2122362f484d9b5257c95bbeb24bd4fdc7db0e89' }}
+      APK_SHA256: ${{ inputs.apk_sha256 || '27bfa5366b95576c21ab672bdc0fe640a3587b73cf04a8f31328122b53ae5f83' }}
       LAB_VARIANT: ${{ matrix.variant }}
       API: ${{ matrix.api }}
       PREVIOUS: ${{ matrix.previous }}
@@ -48,8 +48,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.run_id || '46327806663' }}
-          artifact-ids: ${{ inputs.artifact_id || '15336973489' }}
+          run-id: ${{ inputs.run_id || '46390256873' }}
+          artifact-ids: ${{ inputs.artifact_id || '15364207008' }}
           merge-multiple: true
           path: ${{ runner.temp }}/target-artifact
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
@@ -164,6 +164,11 @@ jobs:
           marker_before=$(adb shell sha256sum "$marker" | cut -d' ' -f1)
           old_code=$(version_code prior)
           new_code=$(version_code target)
+          if [[ "$LAB_VARIANT" = release ]]; then
+            test "$new_code" = 1794577505
+            grep -qF "versionName='120'" target.badging
+            test "$new_code" -gt "$old_code"
+          fi
           set +e
           install_result=$(adb install -r target.apk 2>&1)
           install_status=$?
@@ -209,7 +214,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && matrix.variant != ''
         with:
-          name: synthetic-render-${{ matrix.api }}-${{ matrix.variant }}
+          name: synthetic-render-${{ matrix.api }}-from-${{ matrix.previous }}-${{ matrix.variant }}
           path: ${{ runner.temp }}/render-proof/
           retention-days: 7
           if-no-files-found: warn
