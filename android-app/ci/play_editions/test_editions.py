@@ -64,6 +64,14 @@ class EditionTests(unittest.TestCase):
         signed_test_code = 1794577504
         self.assertGreater(version_for('auto')[0], signed_test_code)
 
+    def test_official_phone_and_auto_editions_upgrade_the_signed_116_build(self):
+        # Run 44290318883, artefact 14421901870. Le manifeste de l'APK 116
+        # signé le 18 novembre a un compteur supérieur aux premiers APK 120.
+        signed_code = 1794999776
+        for edition in ('auto', 'handset'):
+            with self.subTest(edition=edition):
+                self.assertGreater(version_for(edition)[0], signed_code)
+
     def test_auto_cannot_silently_filter_out_existing_phone_installs(self):
         root = self.merged('auto')
         for feature in root.findall('uses-feature'):
