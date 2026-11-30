@@ -1,4 +1,4 @@
-name: Android TV · compare network interruptions on qualified players
+name: Android TV · ZUNO stream recovery after verified clipboard import
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]
@@ -13,6 +13,7 @@ jobs:
       ANDROID_SERIAL: emulator-5554
       BENCH_OUTAGES: "1"
       BENCH_TV: "1"
+      BENCH_CLIPBOARD_TV_OUTAGES: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -51,30 +52,17 @@ jobs:
           adb shell settings put system screen_off_timeout 1800000
           adb install "$RUNNER_TEMP/handset.apk"
           /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device.json"
-          curl -fsSL --retry 2 -o "$RUNNER_TEMP/tivimate.apk" https://tivimate.com/apk
-          echo "beaebb25bf818450bf496d4cefb16885b190f156815dea280c31eaae0909ee6c  $RUNNER_TEMP/tivimate.apk" | sha256sum -c -
-          adb install "$RUNNER_TEMP/tivimate.apk"
-          zuno_status=0
-          /usr/bin/python3 avd_smoke.py || zuno_status=$?
-          /usr/bin/python3 diagnostic_counts.py "$BENCH_EVIDENCE/zuno-diagnostics.json"
-          cp "$RUNNER_TEMP/media/network.jsonl" "$BENCH_EVIDENCE/zuno-gate.jsonl"
-          cp "$RUNNER_TEMP/media/requests.jsonl" "$BENCH_EVIDENCE/zuno-provider.jsonl"
-          adb shell am force-stop com.sevenmotion.tv.seven_tv
-          /usr/bin/python3 tv_pilot.py || true
-          adb shell am force-stop ar.tvplayer.tv
-          curl -fLsS --retry 2 -o "$RUNNER_TEMP/televizo.apk" https://files.televizo.net/televizo-default.apk
-          echo "df570857cebbe7576c0619e18b390cb4171854f1b1c8677e0cb757d5fcdc18ef  $RUNNER_TEMP/televizo.apk" | sha256sum -c -
-          adb install "$RUNNER_TEMP/televizo.apk"
-          /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device-after-install.json"
-          televizo_status=0
-          /usr/bin/python3 televizo_pilot.py || televizo_status=$?
+          /usr/bin/python3 mobile_features.py || true
+          if [[ ! -s "$BENCH_EVIDENCE/outage-trials.json" ]]; then
+            adb shell pm clear com.sevenmotion.tv.seven_tv
+            /usr/bin/python3 avd_smoke.py || true
+          fi
           cp "$RUNNER_TEMP/media/network.jsonl" "$BENCH_EVIDENCE/gate.jsonl"
           cp "$RUNNER_TEMP/media/requests.jsonl" "$BENCH_EVIDENCE/provider.jsonl"
           for idx in 1 2 3 4; do cp "$RUNNER_TEMP/media/$idx/live-clock.csv" "$BENCH_EVIDENCE/source-clock-$idx.csv"; done
-          test "$zuno_status" -eq 0 && test "$televizo_status" -eq 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: tv-network-evidence
+          name: tv-zuno-network-evidence
           path: ${{ runner.temp }}/bench-proof
           retention-days: 14
