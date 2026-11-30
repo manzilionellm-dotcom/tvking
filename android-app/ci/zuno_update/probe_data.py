@@ -1,0 +1,188 @@
+"""Operate only on a freshly created, rooted AOSP AVD. Use synthetic data and local media."""
+import base64
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from xml.etree import ElementTree as ET
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from PIL import Image
+
+PKG = 'com.sevenmotion.tv.seven_tv'
+ROOT = '/data/user/0/' + PKG
+DB = ROOT + '/app_flutter/tv_king.db'
+PREFS = ROOT + '/shared_prefs/FlutterSharedPreferences.xml'
+RECORDING = '/sdcard/Android/data/' + PKG + '/files/Recordings/zuno-controlled-proof.ts'
+BASE = 'http://127.0.0.1:18223/'
+CHANNEL = 'm3u-82001-0'
+NAME = 'Zuno visual proof'
+KEY_NAME = 'flutter.security.playlist_key_v1'
+START = 'flutter.tv.startup.open_last_channel'
+PW = 'non-secret-test-value'
+TABLES = {
+    'playlists': ('name,type,m3u_url,xtream_server,xtream_username,xtream_password', 'id in (82001,82002)'),
+    'channels': ('external_id,name,category,stream_url', 'playlist_id=82001'),
+    'favorites_by_profile': ('profile_id,channel_id', "channel_id='m3u-82001-0'"),
+    'recently_watched_by_profile': ('profile_id,channel_id', "channel_id='m3u-82001-0'"),
+    'recordings': ('channel_id,channel_name,file_path,file_size_bytes', 'id=82001'),
+}
+
+def adb(*args, **kwargs):
+    return subprocess.run(['adb', *args], check=True, stdout=subprocess.PIPE,
+                          timeout=35, **kwargs).stdout
+
+def shell(cmd):
+    return adb('shell', cmd).decode().strip()
+
+def exists(path):
+    return shell("if test -f '%s'; then echo yes; fi" % path) == 'yes'
+
+def write(path, data):
+    adb('shell', f"cat > '{path}'", input=data)
+
+def snapshot(conn):
+    return {table: conn.execute(f'SELECT {columns} FROM {table} WHERE {where} ORDER BY 1,2').fetchall()
+            for table, (columns, where) in TABLES.items()}
+
+def dump_bytes(path):
+    return adb('exec-out', 'cat', path)
+
+def prefs_tree():
+    return ET.fromstring(dump_bytes(PREFS))
+
+def db_copy(local):
+    if not exists(DB):
+        raise RuntimeError('The previous APK did not create its tv_king.db. No fixture can claim that origin.')
+    for suffix in ('', '-wal', '-shm'):
+        if exists(DB + suffix):
+            (local / ('capture.db' + suffix)).write_bytes(dump_bytes(DB + suffix))
+    # SQLite replays any committed WAL frames in the local copy while the app is stopped.
+    with sqlite3.connect(local / 'capture.db') as source, sqlite3.connect(local / 'standalone.db') as out:
+        source.backup(out)
+    return sqlite3.connect(local / 'standalone.db')
+
+def seed(local):
+    if not exists(PREFS):
+        raise RuntimeError('Previous APK has not initialized Flutter shared preferences.')
+    tree = prefs_tree()
+    key_node = tree.find(f"*[@name='{KEY_NAME}']")
+    if key_node is None:
+        key_node = ET.SubElement(tree, 'string', name=KEY_NAME)
+        key_node.text = base64.urlsafe_b64encode(os.urandom(32)).decode()
+    key = base64.urlsafe_b64decode(key_node.text)
+    start_node = tree.find(f"*[@name='{START}']")
+    if start_node is None:
+        start_node = ET.SubElement(tree, 'boolean', name=START)
+    start_node.set('value', 'true')
+    write(PREFS, ET.tostring(tree, encoding='utf-8', xml_declaration=True))
+    nonce = os.urandom(12)
+    encrypted = 'enc1:' + base64.urlsafe_b64encode(nonce + AESGCM(key).encrypt(nonce, PW.encode(), None)).decode()
+    ts = Path('fixture/segment-00.ts').read_bytes()
+    shell(f"mkdir -p '{RECORDING.rsplit('/', 1)[0]}'")
+    write(RECORDING, ts)
+    now = int(time.time() * 1000)
+    conn = db_copy(local)
+    with conn:
+        conn.execute("""INSERT INTO playlists(id,name,type,m3u_url,created_at,is_active,channel_count)
+                        VALUES(82001, 'Zuno lab M3U', 'm3u', ?, ?, 1, 1)""", (BASE + 'list.m3u', now))
+        conn.execute("""INSERT INTO playlists(id,name,type,xtream_server,xtream_username,xtream_password,created_at)
+                        VALUES(82002, 'Zuno lab Xtream', 'xtream', 'https://example.invalid', 'lab', ?, ?)""",
+                     (encrypted, now))
+        conn.execute("""INSERT INTO channels(playlist_id,external_id,name,category,stream_url)
+                        VALUES(82001, ?, ?, 'QA', ?)""", (CHANNEL, NAME, BASE + 'stream.m3u8'))
+        conn.execute('INSERT INTO favorites_by_profile(profile_id,channel_id) VALUES (?,?)', ('p1', CHANNEL))
+        conn.execute('INSERT INTO recently_watched_by_profile(profile_id,channel_id,last_watched_at) VALUES (?,?,?)',
+                     ('p1', CHANNEL, now))
+        conn.execute("""INSERT INTO recordings(id,channel_id,channel_name,file_path,started_at,ended_at,file_size_bytes)
+                        VALUES(82001,?,?,?,?,?,?)""", (CHANNEL, NAME, RECORDING, now - 2000, now, len(ts)))
+    expected = snapshot(conn)
+    conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+    conn.close()
+    # These are copies from this test's disconnected emulator. The checkpointed database contains
+    # the pre-existing rows and all newly committed fixtures. Preserve the Android file ownership.
+    for suffix in ('-wal', '-shm'):
+        if exists(DB + suffix):
+            write(DB + suffix, b'')
+    write(DB, (local / 'standalone.db').read_bytes())
+    Path('expected.json').write_text(json.dumps({
+        'rows': expected, 'recording_digest': hashlib.sha256(ts).hexdigest()
+    }))
+    print('Seeded through the previous APK database schema: 2 sources, encrypted synthetic password, channel, favorite, recent channel and recording.')
+
+def verify(local):
+    expected = json.loads(Path('expected.json').read_text())
+    conn = db_copy(local)
+    rows = json.loads(json.dumps(snapshot(conn)))
+    if rows != expected['rows']:
+        raise RuntimeError('Seeded business records changed during replacement or launch.')
+    assert conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+    assert not conn.execute('PRAGMA foreign_key_check').fetchall()
+    prefs = prefs_tree()
+    assert prefs.find(f"*[@name='{START}']").get('value') == 'true'
+    key = base64.urlsafe_b64decode(prefs.find(f"*[@name='{KEY_NAME}']").text)
+    encrypted = next(row[-1] for row in rows['playlists'] if row[1] == 'xtream')
+    blob = base64.urlsafe_b64decode(encrypted.removeprefix('enc1:'))
+    assert AESGCM(key).decrypt(blob[:12], blob[12:], None).decode() == PW
+    assert hashlib.sha256(dump_bytes(RECORDING)).hexdigest() == expected['recording_digest']
+    print('Verified after APK launch: playlist rows, authenticated synthetic Xtream secret, channel/category, favorite/profile, history, startup setting and recorded MPEG-TS bytes. SQLite integrity and foreign keys pass.')
+
+def observe_video():
+    colors = []
+    deadline = time.monotonic() + 50
+    for i in range(55):
+        if time.monotonic() >= deadline:
+            break
+        if i % 7 == 0:
+            with tempfile.TemporaryDirectory() as d:
+                try:
+                    shell('uiautomator dump /sdcard/zuno-probe.xml >/dev/null')
+                    xml = ET.fromstring(dump_bytes('/sdcard/zuno-probe.xml'))
+                    for node in xml.iter('node'):
+                        rid = node.get('resource-id', '')
+                        label = (node.get('text', '') + ' ' + node.get('content-desc', '')).strip().casefold()
+                        if not (rid.endswith('permission_deny_button') or label in ('later', 'skip', 'not now', 'close')):
+                            continue
+                        pts = [int(n) for n in re.findall(r'\d+', node.get('bounds', ''))]
+                        if len(pts) == 4:
+                            shell(f'input tap {(pts[0]+pts[2])//2} {(pts[1]+pts[3])//2}')
+                            break
+                except (ValueError, subprocess.SubprocessError, ET.ParseError):
+                    pass
+        img = Image.open(io.BytesIO(adb('exec-out', 'screencap', '-p'))).convert('RGB').resize((48,48))
+        pixels = list(img.crop((12,12,36,36)).getdata())
+        for name, channel, other in [('red',0,2),('blue',2,0)]:
+            count = sum(x[channel] > 160 and x[1] < 90 and x[other] < 90 for x in pixels)
+            if count > len(pixels) * .55 and (not colors or colors[-1] != name):
+                colors.append(name)
+        media_log = Path('fixture-server.txt').read_text()
+        fetched = re.findall(r'GET /segment-(\d+)\.ts .*?" 200', media_log)
+        if len(set(fetched)) >= 2 and len(colors) >= 2:
+            assert PKG in shell('dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity|ResumedActivity:"')
+            print('Synthetic local HLS playback observed in target UI: alternating colors', ','.join(colors),
+                  'and distinct served TS segments:', len(set(fetched)))
+            return
+        time.sleep(.5)
+    raise RuntimeError(f'Local HLS render not established; observed color transitions={colors}.')
+
+if __name__ == '__main__':
+    assert os.environ['ANDROID_SERIAL'] == 'emulator-5554'
+    assert shell('getprop ro.kernel.qemu') == '1'
+    assert shell('id -u') == '0'
+    mode = sys.argv[1]
+    with tempfile.TemporaryDirectory() as tmp:
+        if mode == 'seed':
+            seed(Path(tmp))
+        elif mode == 'verify':
+            verify(Path(tmp))
+        elif mode == 'observe-video':
+            observe_video()
+        else:
+            raise ValueError(mode)
