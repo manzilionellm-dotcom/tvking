@@ -175,7 +175,10 @@ def main():
         time.sleep(.15)
     event("composition sampled",markers=held)
     if len({m["frame"] for m in held if m and m["channel"]==1})>=2:
-        if os.environ.get("BENCH_P2")=="1":
+        if os.environ.get("BENCH_OUTPUT_AUDIO")=="1":
+            from output_audio import run
+            run(adb,out)
+        elif os.environ.get("BENCH_P2")=="1":
             from mobile_features import recording
             recording()
         elif os.environ.get("BENCH_STARTUP")=="1":
