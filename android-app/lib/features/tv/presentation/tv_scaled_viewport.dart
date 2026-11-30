@@ -11,20 +11,23 @@ class TvScaledViewport extends StatelessWidget {
   const TvScaledViewport({
     required this.child,
     this.designWidth = 1280,
+    this.usePhysicalSize = false,
     super.key,
   }) : assert(designWidth > 0);
 
   final Widget child;
   final double designWidth;
+  final bool usePhysicalSize;
 
   @override
   Widget build(BuildContext context) {
     final MediaQueryData screen = MediaQuery.of(context);
     if (screen.size.width <= 0 || screen.size.height <= 0) return child;
 
-    final double factor = designWidth / screen.size.width;
+    final double width = usePhysicalSize ? screen.size.width : designWidth;
+    final double factor = width / screen.size.width;
     final Size logicalSize = Size(
-      designWidth,
+      width,
       screen.size.height * factor,
     );
     return MediaQuery(
@@ -34,7 +37,7 @@ class TvScaledViewport extends StatelessWidget {
         padding: screen.padding * factor,
         viewPadding: screen.viewPadding * factor,
         systemGestureInsets: screen.systemGestureInsets * factor,
-        textScaler: TextScaler.noScaling,
+        textScaler: usePhysicalSize ? screen.textScaler : TextScaler.noScaling,
       ),
       child: FittedBox(
         fit: BoxFit.fill,

@@ -1,4 +1,5 @@
 import 'features/cast/data/cast_platform.dart';
+import 'features/tv/presentation/zuno_handset_navigation.dart';
 
 // =========================================================
 //  main_tv.dart — Point d'entrée DeFew TV (Android TV / Fire TV)
@@ -243,10 +244,9 @@ Future<void> bootstrapZunoTv({Widget Function(Widget app)? wrap}) async {
     StartupTrace.step('locale', LocaleRepository.instance.initialize),
     // La TV est TOUJOURS en paysage (sur PC la fenêtre est libre).
     if (Platform.isAndroid)
-      SystemChrome.setPreferredOrientations(<DeviceOrientation>[
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
-      ]),
+      SystemChrome.setPreferredOrientations(
+        usesZunoHandsetLayout ? zunoHandsetOrientations : zunoLegacyOrientations,
+      ),
     playlistsReady,
   ]);
   if (Platform.isAndroid) {

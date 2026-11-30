@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from prepare import A, CAST_KEY, CAST_SERVICE, EDITION_KEY, LABELS, PACKAGES, version_for
+from prepare import (A, CAST_KEY, CAST_SERVICE, EDITION_KEY, LABELS, PACKAGES,
+                     RESTRICTED_RESIZABILITY, version_for)
 
 
 def verify_manifest(source, edition):
@@ -23,15 +24,23 @@ def verify_manifest(source, edition):
     assert int(sdk.get(A + 'targetSdkVersion')) >= 36
     assert app.get(A + 'label') == LABELS[edition]
     metadata = {x.get(A + 'name'): x.get(A + 'value') for x in app.findall('meta-data')}
-    assert metadata.get(EDITION_KEY) == edition, 'Édition native absente'
+    capability = 'mobile' if edition == 'handset' else edition
+    assert metadata.get(EDITION_KEY) == capability, 'Édition native absente'
     permissions = {x.get(A + 'name') for x in root.findall('uses-permission')}
     assert 'android.permission.REQUEST_INSTALL_PACKAGES' not in permissions
     features = {x.get(A + 'name'): x.get(A + 'required', 'true') for x in root.findall('uses-feature')}
     assert features['android.software.leanback'] == str(edition == 'tv').lower()
-    assert features['android.hardware.touchscreen'] == str(edition == 'mobile').lower()
+    assert features['android.hardware.touchscreen'] == str(capability == 'mobile').lower()
     categories = {x.get(A + 'name') for x in activity.findall('intent-filter/category')}
-    assert ('android.intent.category.LEANBACK_LAUNCHER' in categories) == (edition != 'mobile')
+    assert ('android.intent.category.LEANBACK_LAUNCHER' in categories) == (capability != 'mobile')
     assert 'android.intent.category.LAUNCHER' in categories, 'Launcher téléphone absent'
+    if edition == 'handset':
+        assert activity.get(A + 'screenOrientation') is None, 'Orientation téléphone verrouillée'
+        assert app.get(A + 'banner') is None, 'Bannière TV inattendue'
+        assert all(p.get(A + 'name') != RESTRICTED_RESIZABILITY for p in app.findall('property')), \
+            'Restriction TV de redimensionnement inattendue'
+        assert all(c.get(A + 'name') != 'android.intent.category.LEANBACK_LAUNCHER'
+                   for c in app.findall('./*/intent-filter/category')), 'Launcher TV inattendu'
     assert activity.get(A + 'supportsPictureInPicture') == str(edition != 'tv').lower()
     services = {x.get(A + 'name') for x in app.findall('service')}
     assert (CAST_KEY in metadata) == (edition != 'tv'), 'Configuration Cast incorrecte'

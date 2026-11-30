@@ -1,4 +1,5 @@
 import 'package:tv_king/features/tv/presentation/tv_app.dart';
+import 'package:tv_king/features/tv/presentation/tv_hub_screen.dart';
 import 'package:tv_king/features/tv/presentation/tv_activation_screen.dart';
 import 'package:tv_king/features/subscription/data/subscription_state.dart';
 import 'package:tv_king/features/subscription/data/now_playing.dart';
@@ -367,6 +368,36 @@ void main() {
 
   // L’essai emprunte le Navigator installé par TvApp et le véritable écran
   // du lecteur. Les deux chaînes sont des mires locales sans contenu protégé.
+  testWidgets('téléphone en portrait : toucher Direct conserve le catalogue local', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const MaterialApp(
+      locale: Locale('fr'),
+      supportedLocales: AppLocalizations.supportedLocales,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      home: Scaffold(body: TvHubScreen()),
+    ));
+    try {
+      await tester.pump();
+      final live = find.byKey(const ValueKey<String>('zuno-handset-live'));
+      expect(live, findsOneWidget);
+      expect(tester.getSize(live).height, greaterThanOrEqualTo(48));
+      await tester.tap(live);
+      // Le système accepte la rotation sur un téléphone en plein écran.
+      tester.view.physicalSize = const Size(1280, 720);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(TvLiveScreen), findsOneWidget);
+      expect(PlaylistRepository.instance.currentChannels.map((c) => c.name),
+          containsAll(names));
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 10));
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android),
+      skip: const String.fromEnvironment('ZUNO_EDITION') != 'handset');
+
   for (final cause in ['frozen', 'banned', 'kids']) {
     testWidgets('le lecteur actif retire sa surface après ${cause}', (tester) async {
       expect(kFreeZunoPlayer, isTrue, reason: 'Utiliser les defines du build officiel');

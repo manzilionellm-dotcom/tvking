@@ -36,11 +36,12 @@ test('7 MOTION : le bundle et ses tests utilisent la même recette mobile revue'
   assert.match(prepare, /assert base == expected\['mobileBaseSha'\]/);
 });
 
-test('la mise à jour ZUNO produit seulement le paquet adaptatif protégé, sans publication', () => {
+test('ZUNO signe le paquet adaptatif par défaut et le paquet téléphone sur demande', () => {
   const editions = read('workflows/build-zuno-play-editions.yml');
   assert.match(editions, /^permissions:\n  contents: read/m);
   assert.doesNotMatch(editions, /contents: write|gh release|APP_OPERATION: client/);
-  assert.match(editions, /edition: \[auto\]/);
+  assert.match(editions, /handset:\n(?:.*\n)*?        type: boolean\n        default: false/);
+  assert.ok(editions.includes("github.event_name == 'workflow_dispatch' && inputs.handset && 'handset' || 'auto'"));
   assert.match(editions, /environment: zuno-app-production/);
   assert.match(editions, /bundles:[\s\S]*?if: github\.ref == 'refs\/heads\/ccr-b93e1afd-gwirw0'/);
   assert.match(editions, /github\.triggering_actor == github\.repository_owner/);

@@ -3,8 +3,8 @@ from pathlib import Path
 import unittest
 import xml.etree.ElementTree as ET
 
-from prepare import (A, APP, CAST_KEY, CAST_SERVICE, EDITION_KEY, PACKAGES, T,
-                     edition_manifest, load_module, version_for)
+from prepare import (A, APP, CAST_KEY, CAST_SERVICE, EDITION_KEY, PACKAGES,
+                     RESTRICTED_RESIZABILITY, T, edition_manifest, load_module, version_for)
 from verify import verify_manifest
 
 
@@ -64,6 +64,14 @@ class EditionTests(unittest.TestCase):
         signed_test_code = 1794577504
         self.assertGreater(version_for('auto')[0], signed_test_code)
 
+    def test_official_phone_and_auto_editions_upgrade_the_signed_116_build(self):
+        # Run 44290318883, artefact 14421901870. Le manifeste de l'APK 116
+        # signé le 18 novembre a un compteur supérieur aux premiers APK 120.
+        signed_code = 1794999776
+        for edition in ('auto', 'handset'):
+            with self.subTest(edition=edition):
+                self.assertGreater(version_for(edition)[0], signed_code)
+
     def test_auto_cannot_silently_filter_out_existing_phone_installs(self):
         root = self.merged('auto')
         for feature in root.findall('uses-feature'):
@@ -75,6 +83,48 @@ class EditionTests(unittest.TestCase):
     def test_mobile_has_no_tv_launcher(self):
         self.assertNotIn('LEANBACK_LAUNCHER', self.source('mobile'))
         self.assertIn('LEANBACK_LAUNCHER', self.source('tv'))
+
+    def test_handset_keeps_the_official_identity_and_native_mobile_capabilities(self):
+        root = self.merged('handset')
+        app = root.find('application')
+        activity = app.find('activity')
+        self.assertEqual(root.get('package'), 'com.sevenmotion.tv.seven_tv')
+        auto_code, auto_name = version_for('auto')
+        handset_code, handset_name = version_for('handset')
+        self.assertGreater(handset_code, auto_code)
+        self.assertEqual(handset_name, auto_name)
+        self.assertEqual(app.get(A + 'label'), 'ZUNO')
+        metadata = {m.get(A + 'name'): m.get(A + 'value') for m in app.findall('meta-data')}
+        self.assertEqual(metadata[EDITION_KEY], 'mobile')
+        self.assertIsNone(activity.get(A + 'screenOrientation'))
+        self.assertIsNone(app.get(A + 'banner'))
+        self.assertEqual({c.get(A + 'name') for c in activity.findall('intent-filter/category')},
+                         {'android.intent.category.LAUNCHER'})
+        features = {f.get(A + 'name'): f.get(A + 'required') for f in root.findall('uses-feature')}
+        self.assertEqual(features['android.hardware.touchscreen'], 'true')
+        self.assertEqual(features['android.software.leanback'], 'false')
+        report = verify_manifest(ET.tostring(root), 'handset')
+        self.assertEqual(report['edition'], 'handset')
+        self.assertTrue(report['cast_sender'])
+        self.assertTrue(report['picture_in_picture'])
+
+    def test_handset_rejects_tv_restrictions_from_manifest_merging(self):
+        root = self.merged('handset')
+        app = root.find('application')
+        activity = app.find('activity')
+        activity.set(A + 'screenOrientation', '0')
+        with self.assertRaisesRegex(AssertionError, 'Orientation'):
+            verify_manifest(ET.tostring(root), 'handset')
+        del activity.attrib[A + 'screenOrientation']
+        prop = ET.SubElement(app, 'property', {A + 'name': RESTRICTED_RESIZABILITY, A + 'value': 'true'})
+        with self.assertRaisesRegex(AssertionError, 'redimensionnement'):
+            verify_manifest(ET.tostring(root), 'handset')
+        app.remove(prop)
+        alias = ET.SubElement(app, 'activity-alias', {A + 'name': '.TvAlias'})
+        intent = ET.SubElement(alias, 'intent-filter')
+        ET.SubElement(intent, 'category', {A + 'name': 'android.intent.category.LEANBACK_LAUNCHER'})
+        with self.assertRaisesRegex(AssertionError, 'Launcher TV'):
+            verify_manifest(ET.tostring(root), 'handset')
 
     def test_only_zuno_registers_single_video_share_receiver(self):
         component = 'com.example.tv_king.gallery.ReceiveVideoActivity'
