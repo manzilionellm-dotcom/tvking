@@ -79,6 +79,9 @@ def main():
         if fix and previous and previous["channel"]==fix["channel"] and previous["frame"]<fix["frame"]:
             record("composited video advances",before=previous,after=fix)
             im.save(out/"moving-bench.png")
+            if os.environ.get("BENCH_ENDURANCE")=="1":
+                from endurance import run
+                run(adb,out)
             if os.environ.get("BENCH_OUTAGES")=="1":
                 from outage_suite import run
                 run(adb,out)

@@ -172,7 +172,10 @@ def main():
         time.sleep(.15)
     event("composition sampled",markers=held)
     if len({m["frame"] for m in held if m and m["channel"]==1})>=2:
-        from interval_probe import run
+        if os.environ.get("BENCH_ENDURANCE")=="1":
+            from endurance import run
+        else:
+            from interval_probe import run
         run(adb,out)
         if os.environ.get("BENCH_OUTAGES")=="1":
             from outage_suite import run as outages
