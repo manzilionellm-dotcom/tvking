@@ -2,7 +2,7 @@
 
 import io
 import json
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageChops
 import os
 from pathlib import Path
 import re
@@ -40,7 +40,12 @@ def shell(*args, timeout=13):
 
 
 def png():
-    shot = adb("exec-out", "screencap", "-p")
+    try:
+        shot=adb("exec-out","screencap","-p",timeout=28)
+    except subprocess.TimeoutExpired:
+        device_path="/data/local/tmp/zuno-handset-screenshot.png"
+        adb("shell","screencap","-p",device_path,timeout=22)
+        shot=adb("exec-out","cat",device_path,timeout=18)
     if shot[:8] != b"\x89PNG\r\n\x1a\n":
         raise RuntimeError("Invalid emulator screenshot.")
     return shot, struct.unpack(">II", shot[16:24])
@@ -262,46 +267,86 @@ def ime_window():
 def visible_ime():
     return ime_window()["visible"]
 
+def visible_keyboard_band(before, after):
+    # The InputMethod window may fill most of the screen with transparent decor.
+    # Measure the broad connected changed band in the composited image itself.
+    base=Image.open(io.BytesIO(before)).convert("RGB")
+    active=Image.open(io.BytesIO(after)).convert("RGB")
+    if base.size!=active.size: return None
+    w,h=base.size
+    vertical=360
+    area=(w//9,h//4,w*8//9,h)
+    base=base.crop(area).resize((90,vertical))
+    active=active.crop(area).resize((90,vertical))
+    difference=ImageChops.difference(base,active)
+    changed=[]
+    for y in range(vertical):
+        fraction=sum(max(difference.getpixel((x,y)))>37 for x in range(90))/90
+        changed.append(fraction>=.58)
+    spans=[]
+    start=None
+    last=None
+    for y,is_changed in enumerate(changed):
+        if is_changed:
+            if start is None: start=y
+            last=y
+        if start is not None and (y-last>=6 or y==vertical-1):
+            if last-start>=vertical*.15: spans.append((start,last))
+            start=last=None
+    lower=[(y1,y2) for y1,y2 in spans if y2>=vertical*.60]
+    if not lower: return None
+    y1,y2=max(lower,key=lambda span:span[1]-span[0])
+    return [round(h/4 + 3*h/4*y1/vertical),round(h/4 + 3*h/4*y2/vertical)]
+
 def fresh_keyboard(nodes):
     shell("settings","put","secure","show_ime_with_hard_keyboard","1")
     field=matches(nodes,("m3u url","url m3u")) or matches(nodes,("[edit]",))
-    if not field:
-        raise RuntimeError("The M3U text field is unavailable in the handset form.")
+    if not field: raise RuntimeError("M3U text field unavailable.")
+    # Capture the composed, empty form after the tab animation.
+    time.sleep(.8)
+    before,_=png()
+    observation("M3U empty form immediately before IME",before,nodes)
     click(field[0][2])
-    until=time.monotonic()+25
-    while time.monotonic()<until and not visible_ime():
-        time.sleep(.5)
-    if not visible_ime():
-        raise RuntimeError("Android did not report an onscreen IME after the input-field tap.")
-    keyboard_nodes=hierarchy()
-    observation("M3U Android IME open",None,keyboard_nodes)
-    ime_state=ime_window()
-    bounds=matches(keyboard_nodes,("m3u url","url m3u")) or matches(keyboard_nodes,("[edit]",))
-    _,(w,h)=png()
-    if not bounds or w>=h or not native_foreground():
-        raise RuntimeError("The portrait M3U input field lost visibility when Android showed the IME.")
-    ime_nodes=[n[2] for n in keyboard_nodes if
-               any(key in n[0].lower() for key in ("inputmethod","latin","keyboard"))]
-    field_bottom=min(n[2][3] for n in bounds)
-    ime_top=min((n[1] for n in ime_nodes if n[1]>0),default=None)
-    if ime_top is None and ime_state["frame"] and ime_state["frame"][1]>0:
-        ime_top=ime_state["frame"][1]
-    if ime_top is not None and field_bottom>ime_top:
-        raise RuntimeError("The visible M3U input-field target overlaps the onscreen keyboard.")
-    proof["M3U keyboard deployed"]={"adb_ime_visible":True,"portrait":True,"field_bottom":field_bottom,
-                                   "keyboard_top":ime_top,"pixels":[w,h],"tracked_window":ime_state}
+    until=time.monotonic()+23
+    while time.monotonic()<until and not visible_ime(): time.sleep(.3)
+    if not visible_ime(): raise RuntimeError("InputMethod surface did not become visible.")
+    measurements=[]
+    keyboard_nodes=nodes
+    after=None
+    for _ in range(4):
+        time.sleep(.7)
+        keyboard_nodes=hierarchy()
+        current=matches(keyboard_nodes,("m3u url","url m3u")) or matches(keyboard_nodes,("[edit]",))
+        after,(w,h)=png()
+        band=visible_keyboard_band(before,after)
+        if current and band and w<h and native_foreground():
+            measurements.append({"field":list(current[0][2]),"keyboard_band":band,"screen":[w,h]})
+            if len(measurements)>=2 and abs(measurements[-2]["keyboard_band"][0]-band[0])<=h*.025: break
+    observation("M3U Android IME open",after,keyboard_nodes)
+    state=ime_window()
+    proof["M3U keyboard deployed"]={"current_window":state,"measurements":measurements}
+    if len(measurements)<2: raise RuntimeError("The visible keyboard band did not stabilize across two screenshots.")
+    for m in measurements[-2:]:
+        if m["field"][3]>=m["keyboard_band"][0]:
+            raise RuntimeError("The input field overlaps the composited keyboard keys.")
     shell("input","text","https://example.invalid/fixture")
-    if visible_ime():
-        back()
-    until=time.monotonic()+14
-    while time.monotonic()<until and visible_ime():
-        time.sleep(.4)
-    proof["current IME after Back"]=ime_window()
-    observation("M3U Android IME after Back")
-    if visible_ime():
-        raise RuntimeError("Android still shows the current InputMethod surface after Back.")
+    typed=hierarchy()
+    if not any("example.invalid/fixture" in label for pkg,labels,_,_ in typed if pkg==PKG for label in labels):
+        raise RuntimeError("The synthetic URL was not present in the editable Android field.")
+    proof["M3U test input"]={"field_received_synthetic_text":True,"source_submitted":False}
+    before_back=ime_window()
+    if before_back["visible"]: back()
+    until=time.monotonic()+20
+    while time.monotonic()<until and visible_ime(): time.sleep(.4)
+    time.sleep(.45)
+    after_back,_=png()
+    observation("M3U Android IME after Back",after_back)
+    band_after=visible_keyboard_band(before,after_back)
+    proof["M3U keyboard dismissed"]={"current_window":ime_window(),"optical_band_after":band_after,
+                                     "back_sent":before_back["visible"]}
+    if visible_ime() or band_after is not None:
+        raise RuntimeError("The current InputMethod or its composite is still visible after Back.")
     wait_view("M3U form after keyboard", "portrait", lambda ns: matches(ns, ("m3u / url",)))
-    proof["M3U keyboard dismissed"]={"adb_ime_visible":False,"returned_to_form":True}
 
 def fresh_form():
     xtream=("xtream codes",)
