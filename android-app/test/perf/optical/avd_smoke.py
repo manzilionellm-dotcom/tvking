@@ -94,6 +94,19 @@ def capture(name,secs):
     return proc,remote,out/name
 
 
+def route_witness():
+    adb("reverse","tcp:18223","tcp:18223")
+    wire=subprocess.run(["adb","shell","toybox","nc","-w","4","127.0.0.1","18223"],
+                         input=b"GET /health HTTP/1.0\r\nHost: bench\r\n\r\n",
+                         capture_output=True,timeout=12)
+    if b"BENCH_HEALTH" not in wire.stdout:
+        wire=subprocess.run(["adb","shell",r"(printf 'GET /health HTTP/1.0\r\nHost: bench\r\n\r\n'; sleep 1) | toybox nc -w 4 127.0.0.1 18223"],
+                            capture_output=True,timeout=12)
+    if b"BENCH_HEALTH" not in wire.stdout:
+        raise RuntimeError("Android guest cannot reach the fixture")
+    event("guest HTTP endpoint verified")
+
+
 def main():
     event("device",model=adb("shell","getprop","ro.product.model").decode().strip(),
           sdk=adb("shell","getprop","ro.build.version.sdk").decode().strip(),
@@ -109,6 +122,7 @@ def main():
     adb("shell","settings","put","secure","immersive_mode_confirmations","confirmed")
     adb("shell","input","keyevent","KEYCODE_WAKEUP")
     adb("shell","wm","dismiss-keyguard")
+    route_witness()
     adb("shell","am","start","-W","-n",PKG+"/com.example.tv_king.MainActivity",timeout=120)
     event("launched")
     try:
@@ -128,9 +142,11 @@ def main():
         event("manual import unconfirmed",reason=str(err))
         from seed_avd import seed
         seed()
+        route_witness()
         adb("shell","am","start","-W","-n",PKG+"/com.example.tv_king.MainActivity",timeout=120)
         live=find(r"(?:^|\n)(?:live(?: tv)?|direct)(?:\n|$)",90)
         event("catalogue diagnostic fallback")
+    route_witness()
     tap(live)
     event("live opened")
     target=find(r"bench 00001",55)
@@ -156,7 +172,7 @@ def main():
         # Keep sender and observer bounds on one host clock. This is diagnostic
         # only; replay an external recording for exact touch-to-image timings.
         for n in range(1,5):
-            expected=1+n%4
+            expected=3 if n%2 else 1  # the selected seeded group lists CH01 and CH03
             proc,remote,file=capture(f"zap-{n:02}.mp4",18)
             time.sleep(2)
             before=time.monotonic_ns()

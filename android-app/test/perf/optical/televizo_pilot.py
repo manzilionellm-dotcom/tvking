@@ -19,6 +19,42 @@ def record(name,**obj):
     (out/"events.json").write_text(json.dumps(events,indent=2))
     print("Televizo",name,obj,flush=True)
 
+def configure_playlist(items):
+    labels=[i[0] for i in items]
+    if not any("link to the playlist" in l for l in labels):
+        return False
+    edits=sorted([i for i in items if i[2].endswith("EditText")],key=lambda i:i[1][1])
+    if len(edits)<2:
+        edits=[next((i for i in items if term in i[0]),None) for term in ("playlist name","link to the playlist")]
+    if not all(edits[:2]): return False
+    for field,text in zip(edits[:2],["OpticalBench","http://127.0.0.1:18223/list.m3u"]):
+        tap(field)
+        adb("shell","input","text",text)
+        if "mInputShown=true" in adb("shell","dumpsys","input_method").decode(errors="replace"):
+            adb("shell","input","keyevent","BACK")
+        time.sleep(.4)
+    check=controls()
+    if not any("127.0.0.1:18223/list.m3u" in n[0] for n in check):
+        record("playlist URL unconfirmed")
+        return False
+    record("playlist URL confirmed")
+    for item in check:
+        if re.search(r"^(save|done|confirm|save playlist|apply)$",item[0]):
+            tap(item)
+            return True
+    # Televizo's phone form uses a checkmark action in the top toolbar.
+    # Require a right-side clickable action; never pick a purchase/account action.
+    hi=max(i[1][2] for i in check)
+    buttons=[i for i in check if i[3] and i[1][0]>hi*.7 and i[1][1]<hi*.18 and
+             not i[0] and i[2].endswith(("ImageButton","ImageView","Button","TextView"))]
+    if len(buttons)==1:
+        tap(buttons[0])
+        record("playlist toolbar action",box=buttons[0][1])
+        return True
+    record("save control unconfirmed",toolbar_candidates=len(buttons))
+    return False
+
+
 def main():
     if adb("shell","getprop","ro.kernel.qemu").strip()!=b"1": raise RuntimeError("fresh AVD required")
     pkg="com.ottplay.ottplay"
@@ -31,10 +67,11 @@ def main():
     adb("shell","am","start","-W","-a","android.intent.action.VIEW","-d","file:///sdcard/Download/optical.m3u",
         "-t","audio/x-mpegurl","-n",pkg+"/.IntentFilterActivity",timeout=60)
     record("file import requested")
-    allowed=[r"bench 00001",r"^group 1$",r"^all channels$",r"^optical(?:\.m3u)?$",r"^save(?: playlist)?$",
+    allowed=[r"bench 00001",r"^group 1$",r"^opticalbench$",r"^all channels$",r"^optical(?:\.m3u)?$",r"^save(?: playlist)?$",
              r"^create playlist$",r"^new m3u playlist$",r"^add playlist$",r"^done$",r"^next$",r"^continue$",r"^allow$",r"^ok$",r"^skip$"]
     seen={}
     previous=None
+    filled=False
     for _ in range(18):
         raw=adb("exec-out","screencap","-p")
         im=Image.open(io.BytesIO(raw))
@@ -47,6 +84,11 @@ def main():
         items=controls()
         try: items+=optical_controls()
         except (OSError,subprocess.SubprocessError): pass
+        if not filled and any("link to the playlist" in i[0] for i in items):
+            filled=True
+            configure_playlist(items)
+            time.sleep(2)
+            continue
         match=None
         for pattern in allowed:
             opts=[x for x in items if re.search(pattern,x[0],re.I)]

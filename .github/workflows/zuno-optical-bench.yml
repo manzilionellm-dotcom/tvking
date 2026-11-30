@@ -51,6 +51,7 @@ jobs:
           /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device.json"
           zuno_status=0
           /usr/bin/python3 avd_smoke.py || zuno_status=$?
+          /usr/bin/python3 diagnostic_counts.py "$BENCH_EVIDENCE/zuno-diagnostics.json"
           cp "$RUNNER_TEMP/media/requests.jsonl" "$BENCH_EVIDENCE/zuno-provider.jsonl"
           adb shell am force-stop com.sevenmotion.tv.seven_tv
           curl -fLsS --retry 2 -o "$RUNNER_TEMP/televizo.apk" https://files.televizo.net/televizo-default.apk

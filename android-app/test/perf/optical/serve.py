@@ -56,7 +56,7 @@ class Provider(BaseHTTPRequestHandler):
     def log_request(self,code="-",size="-"):
         # Retain endpoint type and media path only. Never log query arguments.
         path=urlsplit(self.path).path
-        if not re.fullmatch(r"/(?:media/[1-6]/live(?:[0-9]+\.ts|\.m3u8)|list\.m3u|xmltv\.php|player_api\.php|get\.php|live/bench/bench/[0-9]+\.(?:m3u8|ts))",path):
+        if not re.fullmatch(r"/(?:media/[1-6]/live(?:[0-9]+\.ts|\.m3u8)|health|list\.m3u|xmltv\.php|player_api\.php|get\.php|live/bench/bench/[0-9]+\.(?:m3u8|ts))",path):
             path="/other"
         with self.server.gate.lock:
             self.server.requests.write(json.dumps(dict(path=path,status=int(code),monotonic_ns=time.monotonic_ns()))+"\n")
@@ -111,6 +111,8 @@ class Provider(BaseHTTPRequestHandler):
             self.send_header("Location",f"{base}/media/{ch(int(item[1]))}/live.m3u8")
             self.end_headers()
             return
+        if path=="/health":
+            return self.reply("BENCH_HEALTH","text/plain")
         if path in ("/list.m3u","/get.php"):
             rows=[f'#EXTM3U url-tvg="{base}/xmltv.php"']
             for i in range(1,count+1):
