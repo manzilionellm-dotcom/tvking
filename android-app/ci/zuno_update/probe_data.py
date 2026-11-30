@@ -81,7 +81,13 @@ def seed(local):
     start_node = tree.find(f"*[@name='{START}']")
     if start_node is None:
         start_node = ET.SubElement(tree, 'boolean', name=START)
-    start_node.set('value', 'true')
+    startup_value = 'false' if os.environ.get('LAB_VARIANT') == 'manual' else 'true'
+    start_node.set('value', startup_value)
+    if os.environ.get('LAB_VARIANT') == 'software':
+        pixel_engine = 'flutter.zuno.player.image.engine.v1'
+        choice = tree.find(f"*[@name='{pixel_engine}']")
+        if choice is None: choice = ET.SubElement(tree, 'string', name=pixel_engine)
+        choice.text = 'software'
     write(PREFS, ET.tostring(tree, encoding='utf-8', xml_declaration=True))
     nonce = os.urandom(12)
     encrypted = 'enc1:' + base64.urlsafe_b64encode(nonce + AESGCM(key).encrypt(nonce, PW.encode(), None)).decode()
@@ -126,7 +132,7 @@ def verify(local):
     assert conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
     assert not conn.execute('PRAGMA foreign_key_check').fetchall()
     prefs = prefs_tree()
-    assert prefs.find(f"*[@name='{START}']").get('value') == 'true'
+    assert prefs.find(f"*[@name='{START}']").get('value') == ('false' if os.environ.get('LAB_VARIANT') == 'manual' else 'true')
     key = base64.urlsafe_b64decode(prefs.find(f"*[@name='{KEY_NAME}']").text)
     encrypted = next(row[-1] for row in rows['playlists'] if row[1] == 'xtream')
     blob = base64.urlsafe_b64decode(encrypted.removeprefix('enc1:'))
