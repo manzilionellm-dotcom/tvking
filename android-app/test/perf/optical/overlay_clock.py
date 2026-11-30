@@ -18,8 +18,8 @@ def read_clock(clip,rows,press_s):
         words=subprocess.run(["tesseract","stdin","stdout","--psm","7"],input=buf.getvalue(),capture_output=True).stdout.decode(errors="replace").strip()
         token=re.sub(r"\s","",words)
         match=re.match(r"(\d+)",token)
-        frame=re.search(r"[fF]=(\d+)",token)
-        if not (match and frame and int(frame[1])==i+1 and len(match[1])>=integer_digits+4):continue
+        frame=re.search(r"[fF]=(\d+)\((\d+)\)",token)
+        if not (match and frame and int(frame[1])-int(frame[2])==i+1 and len(match[1])>=integer_digits+4):continue
         guest=int(match[1][:integer_digits+4])/10000
         pts=float(rows[i]["capture_pts_s"])
         if abs(guest-press_s)>35:continue
