@@ -58,6 +58,7 @@ activity=$(adb shell cmd package resolve-activity --brief -a android.intent.acti
 export HANDSET_EVIDENCE="$RUNNER_TEMP/evidence/api-$api"
 fresh_status=0
 /usr/bin/python3 "$root/android-app/ci/zuno_update/touch_control.py" --fresh || fresh_status=$?
+if [[ "${LAB_IME_ONLY:-0}" = 1 ]]; then exit "$fresh_status"; fi
 # Create the catalogue and preferences through a genuine launch before seeding a local test channel.
 for boot in 1 2; do
   adb shell am start -W -n "$activity"
