@@ -198,7 +198,22 @@ def observe_video():
         print('SurfaceView present timestamps:', len(set(advanced)))
     diagnostics = shell('dumpsys media.metrics')
     fields = re.findall(r'(?:frames[-.]rendered|frames[-.]released|frames[-.]dropped|frames[-.]decoded|codec[-.]name|mime)[=:]\s*(?:[\w.-]+|video/avc)', diagnostics, re.I)
-    print('Media codec diagnostic fields:', fields[-30:])
+    print('Media codec diagnostic fields:', sorted(set(fields))[:80])
+    blackbox = ROOT + '/files/blackbox.log'
+    if exists(blackbox):
+        lines = dump_bytes(blackbox).decode(errors='replace').splitlines()
+        player_notes = [re.sub(r'https?://\S+|(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}', '[redacted]', line)
+                        for line in lines if re.search(r'\[(?:IMAGE|SON|PLAYER|SCREEN|DIRECT|LECTEUR|ZAP)\]',line)]
+        print('ZUNO fixture playback notes:', player_notes[-30:])
+    proc= shell(f'pidof {PKG}')
+    if re.fullmatch(r'\d+',proc):
+        player_log = adb('logcat','-d','--pid='+proc,'-s','CCodec','MediaCodec','ACodec','ExoPlayerImplInternal','MediaCodecVideoRenderer','MediaCodecRenderer','Codec2Client','SurfaceUtils','flutter').decode(errors='replace')
+        interesting = [line for line in player_log.splitlines() if re.search(r'video/avc|avc\.decoder|codec error|fallback|Decoder failed|Playback error|SurfaceFactory|first.?frame|join|EGL_BAD|unknown sample',line,re.I)]
+        print('ZUNO controlled fixture codec log:', [re.sub(r'https?://\S+','[redacted]',line)[:320] for line in interesting[-32:]])
+    video_metrics = [line for line in diagnostics.splitlines() if 'video/avc' in line.lower() or 'avc.decoder' in line.lower()]
+    for row in video_metrics[-6:]:
+        names = re.findall(r'(?:[A-Za-z.-]*(?:frames|decoder|codec|mime)[A-Za-z.-]*)[=:][^, ;}]+',row, re.I)
+        print('H.264 codec entries:', names[:30])
     print('Foreground:', shell('dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity|ResumedActivity:"')[:500])
     # This device contains only lab fixtures. Strip address, identifier and URL values from UI diagnostics.
     if exists('/sdcard/zuno-probe.xml'):
