@@ -2,6 +2,7 @@
 import argparse
 import datetime as dt
 import json
+import signal
 import subprocess
 import time
 import zlib
@@ -55,13 +56,19 @@ def produce(root, channel, fixture=None):
     else:
         args += ["-f", "hls", "-hls_time", "2", "-hls_list_size", "9", "-hls_flags",
                  "delete_segments+independent_segments+temp_file", str(root / "live.m3u8")]
+    stopping = False
+    def request_stop(*args):
+        nonlocal stopping
+        stopping = True
+    if not fixture:
+        signal.signal(signal.SIGTERM, request_stop)
     start = time.monotonic()
     epoch = time.time()
     with subprocess.Popen(args, stdin=subprocess.PIPE) as encoder, (root / ((fixture or "live") + "-clock.csv")).open("w", buffering=1) as log:
         log.write("channel,frame,source_utc_s,source_monotonic_s\n")
         n = 0
         try:
-            while not fixture or n < 150:
+            while not stopping and (not fixture or n < 150):
                 if not fixture:
                     time.sleep(max(0, start + n / FPS - time.monotonic()))
                 monotonic = time.monotonic()

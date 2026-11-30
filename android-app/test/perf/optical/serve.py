@@ -53,6 +53,14 @@ class Control(BaseHTTPRequestHandler):
         self.end_headers()
 
 class Provider(BaseHTTPRequestHandler):
+    def log_request(self,code="-",size="-"):
+        # Retain endpoint type and media path only. Never log query arguments.
+        path=urlsplit(self.path).path
+        if not re.fullmatch(r"/(?:media/[1-6]/live(?:[0-9]+\.ts|\.m3u8)|list\.m3u|xmltv\.php|player_api\.php|get\.php|live/bench/bench/[0-9]+\.(?:m3u8|ts))",path):
+            path="/other"
+        with self.server.gate.lock:
+            self.server.requests.write(json.dumps(dict(path=path,status=int(code),monotonic_ns=time.monotonic_ns()))+"\n")
+
     def log_message(self,*args):
         pass
 
@@ -149,6 +157,7 @@ if __name__=="__main__":
     control=ThreadingHTTPServer(("127.0.0.1",a.control_port),Control)
     server.root,server.public,server.count,server.channels=a.root,a.public.rstrip("/"),a.count,a.channels
     control.gate=server.gate=Gate(a.root/"network.jsonl")
+    server.requests=(a.root/"requests.jsonl").open("a",buffering=1)
     threading.Thread(target=control.serve_forever,daemon=True).start()
     children=[]
     def stop(*args):
