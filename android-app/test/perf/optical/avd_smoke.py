@@ -133,9 +133,12 @@ def main():
         if not any("127.0.0.1:18223/list.m3u" in n[0] for n in controls()):
             raise RuntimeError("field did not retain synthetic URL")
         event("M3U URL entered")
-        # The M3U TextField implements TextInputAction.done and onSubmitted.
-        adb("shell","input","keyevent","KEYCODE_ENTER")
-        event("M3U keyboard submission sent")
+        ime=adb("shell","dumpsys","input_method").decode(errors="replace")
+        if "mInputShown=true" in ime:
+            adb("shell","input","keyevent","KEYCODE_BACK")
+        button=find(r"sign in and load|connecter et charger|connexion et chargement",30)
+        tap(button)
+        event("M3U submit button tapped")
         live=find(r"(?:^|\n)(?:live(?: tv)?|direct)(?:\n|$)",45)
         event("M3U catalogue opened through user interface")
     except (RuntimeError,subprocess.SubprocessError) as err:
@@ -169,21 +172,8 @@ def main():
         time.sleep(.15)
     event("composition sampled",markers=held)
     if len({m["frame"] for m in held if m and m["channel"]==1})>=2:
-        # Keep sender and observer bounds on one host clock. This is diagnostic
-        # only; replay an external recording for exact touch-to-image timings.
-        for n in range(1,5):
-            expected=3 if n%2 else 1  # the selected seeded group lists CH01 and CH03
-            proc,remote,file=capture(f"zap-{n:02}.mp4",18)
-            time.sleep(2)
-            before=time.monotonic_ns()
-            adb("shell","input","keyevent","KEYCODE_CHANNEL_DOWN")
-            after=time.monotonic_ns()
-            event("channel command",trial=n,target=expected,host_before_ns=before,host_after_ns=after)
-            if proc.wait(timeout=45)!=0: raise RuntimeError("screenrecord failed")
-            adb("pull",remote,str(file))
-            visible=[witness(),witness()]
-            event("target witnesses",trial=n,markers=visible)
-            if not all(m and m["channel"]==expected for m in visible): break
+        from interval_probe import run
+        run(adb,out)
     else:
         event("video layer unqualified",reason="no two moving CH01 markers in three screenshots")
         # A second emulator rendering path may distinguish black Android captures.

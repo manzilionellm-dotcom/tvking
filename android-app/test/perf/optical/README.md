@@ -47,3 +47,5 @@ CSV pour le calcul, une ligne par tentative avec `device,apk,settings,block,step
 ## Diagnostic interne du dépôt
 
 Le fichier xtream_import_bench_test.dart construit 919 catégories, de 10 000 à 100 000 chaînes, et mesure le chemin Dart/SQLite sur la machine de développement. import_retention_bench_test.dart dénombre les objets Channel encore vivants pour 50 000 entrées et un guide en attente. Le fournisseur commun de ce dossier est indépendant de la VM Dart. Les scripts AVD n'utilisent ni catalogue d'un client, ni licence Premium, ni moteur de lecture modifié.
+
+Le pilote AVD peut également exécuter jusqu’à 100 changements **voisins** entre CH01 et CH03, dans le groupe qui ne contient que ces deux chaînes. Il s'arrête lorsque la chaîne initiale ou la progression optique ne sont plus vérifiables. Pour chaque commande, bounded-zaps.json conserve les bornes d’injection et de capture sur l’horloge monotone de l’hôte. Rapporter des intervalles, séparer cette série de la campagne mixte à quatre blocs et conserver les cas non scorables. Seule une borne haute strictement sous trois secondes permet de certifier le seuil.
