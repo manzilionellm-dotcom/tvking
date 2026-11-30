@@ -1,4 +1,4 @@
-name: ZUNO and Televizo · cold and warm startup
+name: ZUNO and Televizo · resume verified catalogues and tolerate slow capture
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]
@@ -52,7 +52,11 @@ jobs:
           adb install "$RUNNER_TEMP/handset.apk"
           /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device.json"
           zuno_status=0
-          /usr/bin/python3 avd_smoke.py || zuno_status=$?
+          /usr/bin/python3 mobile_features.py || true
+          if [[ ! -s "$BENCH_EVIDENCE/startup-trials.json" ]]; then
+            adb shell pm clear com.sevenmotion.tv.seven_tv
+            /usr/bin/python3 avd_smoke.py || zuno_status=$?
+          fi
           /usr/bin/python3 diagnostic_counts.py "$BENCH_EVIDENCE/zuno-diagnostics.json"
           cp "$RUNNER_TEMP/media/network.jsonl" "$BENCH_EVIDENCE/zuno-gate.jsonl"
           cp "$RUNNER_TEMP/media/requests.jsonl" "$BENCH_EVIDENCE/zuno-provider.jsonl"

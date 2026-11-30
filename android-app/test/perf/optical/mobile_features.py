@@ -77,6 +77,9 @@ public class Copy extends Activity {
             data["automatically_imported_channel_witnesses"]=witnessed
             screenshot("automatic-import-result")
             write("clipboard",data)
+            if len(witnessed)>=3 and os.environ.get("BENCH_STARTUP")=="1":
+                from startup import run
+                run(adb,out.parent,find,tap,"ZUNO")
             return
         except RuntimeError: pass
         btn=find(r"paste.*clipboard|paste.*link|use.*clipboard|import.*playlist|detected.*playlist",30)

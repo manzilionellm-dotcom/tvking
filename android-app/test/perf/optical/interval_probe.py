@@ -5,9 +5,9 @@ import time
 from PIL import Image
 from locate import locate
 
-def sample(adb):
+def sample(adb,timeout=8):
     begin=time.monotonic_ns()
-    shot=adb("exec-out","screencap","-p",timeout=8)
+    shot=adb("exec-out","screencap","-p",timeout=timeout)
     end=time.monotonic_ns()
     return dict(begin_ns=begin,end_ns=end,marker=locate(Image.open(io.BytesIO(shot)))),shot
 

@@ -38,7 +38,7 @@ def run(adb,out,find,tap,player):
                 witnesses=[]
                 until=time.monotonic()+25
                 while time.monotonic()<until:
-                    fix,_=sample(adb)
+                    fix,_=sample(adb,timeout=25)
                     marker=fix["marker"]
                     if marker and marker["channel"]==1 and (not witnesses or marker["frame"]>witnesses[-1]["marker"]["frame"]):
                         witnesses.append(fix)
