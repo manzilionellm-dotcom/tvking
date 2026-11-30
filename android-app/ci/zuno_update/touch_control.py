@@ -395,6 +395,77 @@ def fresh_form():
     nodes=wait_view("fresh M3U input", "portrait", lambda ns: matches(ns, ("m3u url","url m3u")) or len(matches(ns,("[edit]",)))==1, 32)
     fresh_keyboard(nodes)
 
+def cropped_settings_title():
+    result={"title_seen":False,"focus":False}
+    for i in range(6):
+        time.sleep(1.1)
+        raw,(w,h)=png()
+        if w<h: continue
+        result["focus"]=native_foreground()
+        if not result["focus"]: continue
+        im=Image.open(io.BytesIO(raw)).convert("RGB")
+        region=im.crop((0,0,w*4//10,h*23//100))
+        region.thumbnail((640,210))
+        region.save(out/f"settings-title-{i}.png")
+        data=io.BytesIO()
+        region.save(data,format="PNG")
+        try:
+            ocr=subprocess.run(["tesseract","stdin","stdout","-l","eng","--psm","11"],
+                               input=data.getvalue(),capture_output=True,timeout=6,
+                               env={**os.environ,"OMP_THREAD_LIMIT":"1"},check=True).stdout.decode(errors="replace")
+        except subprocess.SubprocessError:
+            ocr=""
+        result["pixels"]=[w,h]
+        if re.search(r"\b(?:settings|réglages|paramètres)\b",ocr,re.I):
+            result.update(title_seen=True,picture=f"settings-title-{i}.png")
+            break
+    proof["Settings selected portrait phone"]=result
+    return result["title_seen"]
+
+def remaining_api35(launch):
+    # These were previously cut off when an animated settings screen withheld UiAutomator.
+    # Start each independent trial at a known, foreground, landscape-capable phone hub.
+    problems=[]
+    def restart_heading(name, large=False, sensor=False):
+        shell("wm","size","1200x1920" if large else "reset")
+        shell("wm","density","240" if large else "reset")
+        rotation(0)
+        if sensor: freely_rotating_phone()
+        shell("am","force-stop",PKG)
+        time.sleep(1.5)
+        shell("am","start","-W","-n",launch,timeout=45)
+        return wait_view(name,"portrait",home,75)
+    def sensor_case():
+        nodes=restart_heading("sensor phone home",sensor=True)
+        tap_home_tile(live,"sensor phone Live tap",nodes)
+        wait_view("sensor phone Live","landscape",live_page,50)
+        back()
+        wait_view("sensor phone Back home","portrait",home,40)
+    def large_case():
+        nodes=restart_heading("800dp phone home",large=True)
+        if proof["800dp phone home"]["pixels"]!=[1200,1920]:
+            raise RuntimeError("800dp phone geometry not granted.")
+        proof["800dp phone home"]["width_dp"]=800
+        tap_home_tile(live,"800dp phone Live tap",nodes)
+        wait_view("800dp phone Live","landscape",live_page,55)
+        back()
+        wait_view("800dp phone Back home","portrait",home,45)
+    def settings_case():
+        nodes=restart_heading("settings trial phone home")
+        tap_home_tile(settings,"settings trial touch",nodes)
+        recognized=cropped_settings_title()
+        back()
+        wait_view("settings trial Back home","portrait",home,40)
+        if not recognized: raise RuntimeError("Raw settings heading requires independent visual inspection.")
+    for name,trial in (("sensor",sensor_case),("800dp",large_case),("settings",settings_case)):
+        try:
+            trial()
+            proof[name+" independent trial"]={"status":"pass"}
+        except (RuntimeError,ValueError,OSError,subprocess.SubprocessError,ET.ParseError) as exc:
+            problems.append(name+": "+str(exc))
+            proof[name+" independent trial"]={"status":"fail","reason":str(exc)}
+    if problems: raise RuntimeError("; ".join(problems))
+
 def go():
     if not re.fullmatch(r"emulator-\d+", serial) or shell("getprop", "ro.kernel.qemu") != "1":
         raise RuntimeError("An isolated emulator serial is required.")
@@ -421,6 +492,9 @@ def go():
     shell("am", "start", "-W", "-n", launch, timeout=40)
     if "--fresh" in sys.argv:
         fresh_form()
+        return
+    if os.environ.get("LAB_REMAINING_PHONE")=="1":
+        remaining_api35(launch)
         return
     try:
         nodes = wait_view("launch home", "portrait", home, 65)
