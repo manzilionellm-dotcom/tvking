@@ -66,7 +66,7 @@ jobs:
             test "$matches" = 1
             jq -e --arg sha "$BUILD_SHA" '.[0].target_commitish==$sha and .[0].prerelease==true' match.json >/dev/null
           fi
-          release="$(gh release view "$TAG" --json databaseId,isDraft --jq '.databaseId')"
+          release="$(gh release view "$TAG" --json apiUrl --jq '.apiUrl | split("/") | last')"
           gh api "repos/$GH_REPO/releases/$release/assets" > assets.json
           amount="$(jq 'length' assets.json)"
           if [[ "$amount" = 0 ]]; then
