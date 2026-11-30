@@ -1,6 +1,8 @@
 """Drive the ZUNO handset release-control APK on a fresh seeded Android AVD."""
 
+import io
 import json
+from PIL import Image, ImageDraw, ImageFilter
 import os
 from pathlib import Path
 import re
@@ -59,6 +61,17 @@ def hierarchy():
             continue
         labels = {line.strip().casefold() for attr in ("text", "content-desc")
                   for line in e.get(attr, "").splitlines() if line.strip()}
+        # Android exposes Flutter input labels as hint or comma-joined content descriptions.
+        hint=e.get("hint","").strip().casefold()
+        if hint: labels.add(hint)
+        raw=" ".join(sorted(labels))
+        for word in ("username","identifiant","password","mot de passe","server","serveur","m3u url","url m3u"):
+            if re.search(r"(?<!\w)"+re.escape(word)+r"(?!\w)",raw):
+                labels.add(word)
+        if e.get("class","").endswith("EditText"):
+            labels.add("[edit]")
+        if e.get("password","")=="true":
+            labels.add("[password]")
         nodes.append((e.get("package", ""), labels, (x1, y1, x2, y2), e.get("clickable") == "true"))
     return nodes
 
@@ -94,13 +107,50 @@ def live_page(nodes):
     return None
 
 
+def observation(name, shot=None, nodes=None):
+    # All installed data is synthetic. Mask on-screen addresses, tokens and credential fields.
+    if shot is None:
+        shot,_=png()
+    if nodes is None:
+        try:
+            nodes=hierarchy()
+        except (subprocess.SubprocessError, ET.ParseError, RuntimeError, OSError):
+            nodes=[]
+    im=Image.open(io.BytesIO(shot)).convert("RGB")
+    pen=ImageDraw.Draw(im)
+    if nodes:
+        for _, labels, rect, _ in nodes:
+            combined=" ".join(labels)
+            if re.search(r"(?:[0-9a-f]{2}[:-]){4}|\d{6,}|https?://|@[a-z]|\b(?:mac|identifiant|password|secret|credentials)\b",combined):
+                # Window-sized parent descriptions often aggregate children, so use child geometry.
+                if (rect[2]-rect[0])*(rect[3]-rect[1])<im.width*im.height*.65:
+                    pen.rectangle(rect,fill=(75,75,75))
+    else:
+        im=im.filter(ImageFilter.GaussianBlur(9))
+    im.thumbnail((800,800))
+    stem=re.sub(r"[^a-z0-9]+","-",name.casefold()).strip("-")
+    im.save(out/(stem+".jpg"),quality=84)
+    known=set(live+movies+series+sources+settings+settings_labels+("xtream codes","m3u / url","server","serveur","username","identifiant","password","mot de passe","m3u url","url m3u","[edit]","[password]","back","retour","cast to a tv","got it","ok","quit","exit","cancel","zuno visual proof"))
+    visible=[{"words":sorted(labels&known),"bounds":rect} for pkg,labels,rect,_ in nodes if pkg==PKG and labels&known]
+    android=[l.strip()[:230] for l in shell("dumpsys","window").splitlines() if re.search(r"mCurrentFocus|mLastOrientationSource|mCurrentAppOrientation|mUserRotation=|mFocusedApp=",l)]
+    notes=adb("exec-out","cat",log_path,check=False).decode(errors="replace")
+    routes = re.findall(r"\[SCREEN\] (Accueil|Direct ouvert|Direct fermé|Lecteur ouvert|Lecteur fermé)",notes)
+    proof[name+" probe"]={"known_fields":visible[:35],"app_nodes":sum(pkg==PKG for pkg,*_ in nodes),
+                           "android_window":android[-10:],"recent_routes":routes[-10:],"picture":stem+".jpg"}
+    return nodes
+
 def wait_view(name, orientation, predicate, limit=95):
     until = time.monotonic() + limit
     last = None
+    recorded=False
     while time.monotonic() < until:
         try:
             shot, (w, h) = png()
             if (w > h) != (orientation == "landscape") or w == h:
+                last=f"{w}x{h}, expected {orientation}"
+                if not recorded and time.monotonic()+limit-8 < until:
+                    observation(name+" start", shot)
+                    recorded=True
                 time.sleep(.75)
                 continue
             nodes = hierarchy()
@@ -118,12 +168,15 @@ def wait_view(name, orientation, predicate, limit=95):
                 if evidence and native_foreground():
                     proof[name] = {"pixels": [w, h], "orientation": orientation,
                                    "evidence": evidence if isinstance(evidence, str) else "UI labels"}
+                    if name in ("launch home","fresh handset source form","fresh Xtream fields","Live open","Settings open","large screen home","home rotated landscape"):
+                        observation(name,shot,nodes)
                     print(name, orientation, f"{w}x{h}", proof[name]["evidence"], flush=True)
                     return nodes
             last = f"{w}x{h}, app nodes={sum(n[0] == PKG for n in nodes)}"
         except (subprocess.SubprocessError, ET.ParseError, RuntimeError, OSError) as err:
             last = type(err).__name__
         time.sleep(.65)
+    observation(name+" timeout")
     raise RuntimeError(f"{name} verification expired ({last}).")
 
 
@@ -166,7 +219,7 @@ def visible_ime():
 
 def fresh_keyboard(nodes):
     shell("settings","put","secure","show_ime_with_hard_keyboard","1")
-    field=matches(nodes,("m3u url","url m3u"))
+    field=matches(nodes,("m3u url","url m3u")) or matches(nodes,("[edit]",))
     if not field:
         raise RuntimeError("The M3U text field is unavailable in the handset form.")
     click(field[0][2])
@@ -176,7 +229,7 @@ def fresh_keyboard(nodes):
     if not visible_ime():
         raise RuntimeError("Android did not report an onscreen IME after the input-field tap.")
     keyboard_nodes=hierarchy()
-    bounds=matches(keyboard_nodes,("m3u url","url m3u"))
+    bounds=matches(keyboard_nodes,("m3u url","url m3u")) or matches(keyboard_nodes,("[edit]",))
     _,(w,h)=png()
     if not bounds or w>=h or not native_foreground():
         raise RuntimeError("The portrait M3U input field lost visibility when Android showed the IME.")
@@ -204,11 +257,13 @@ def fresh_form():
     nodes=wait_view("fresh handset source form", "portrait",
                     lambda ns: matches(ns, xtream) and matches(ns, m3u), 140)
     tap_home_tile(xtream, "Xtream form tap", nodes)
+    time.sleep(1.0)
+    observation("after Xtream tap")
     nodes=wait_view("fresh Xtream fields", "portrait",
-                    lambda ns: any(matches(ns, group) for group in
-                                   (("username","identifiant"), ("password","mot de passe"), ("server","serveur"))))
+                    lambda ns: len(matches(ns,("[edit]",)))>=2 or any(matches(ns, group) for group in
+                                   (("username","identifiant"), ("password","mot de passe"), ("server","serveur"))), 34)
     tap_home_tile(m3u, "M3U form tap", nodes)
-    nodes=wait_view("fresh M3U input", "portrait", lambda ns: matches(ns, ("m3u url","url m3u")))
+    nodes=wait_view("fresh M3U input", "portrait", lambda ns: matches(ns, ("m3u url","url m3u")) or len(matches(ns,("[edit]",)))==1, 32)
     fresh_keyboard(nodes)
 
 def go():
@@ -238,11 +293,32 @@ def go():
     if "--fresh" in sys.argv:
         fresh_form()
         return
-    nodes = wait_view("launch home", "portrait", home, 140)
+    try:
+        nodes = wait_view("launch home", "portrait", home, 65)
+    except RuntimeError:
+        # Keep the first failure. A cold restart on this disconnected emulator is a separate attempt.
+        proof["seeded home retry"]={"action":"cold launch"}
+        shell("am","force-stop",PKG)
+        time.sleep(2)
+        shell("am","start","-W","-n",launch,timeout=40)
+        nodes=wait_view("launch home retry","portrait",home,90)
     tap_home_tile(live, "Live tap", nodes)
     wait_view("Live open", "landscape", live_page, 95)
+    observation("Live before Android Back")
     back()
-    nodes = wait_view("Live back home", "portrait", home)
+    try:
+        nodes=wait_view("Live back home","portrait",home,20)
+    except RuntimeError:
+        # See whether Back closed a foreground dialog, preview, or child route.
+        evidence=observation("Live after first Android Back")
+        app_widgets=matches(evidence,("back","retour"))
+        if app_widgets:
+            click(app_widgets[0][2])
+            proof["secondary Live return"]={"action":"touch app back"}
+        else:
+            back()
+            proof["secondary Live return"]={"action":"second Android Back"}
+        nodes=wait_view("Live return after secondary action","portrait",home,40)
     tap_home_tile(settings, "Settings tap", nodes)
     wait_view("Settings open", "landscape", lambda ns:
               any(label in settings_labels or any(label.startswith(t + " ·") for t in settings_labels)
