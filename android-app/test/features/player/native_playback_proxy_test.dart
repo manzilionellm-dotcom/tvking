@@ -58,6 +58,28 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('les erreurs réseau sont bornées à la source courante', (tester) async {
+    final controller = NativeVideoController(initialUrl: 'https://source.example.invalid/initial.ts');
+    addTearDown(() async {
+      await controller.releaseNative();
+      controller.dispose();
+    });
+    await attach(tester, controller);
+    controller.applyBackendEvent('error', {'proxyFailure': 'connection'});
+    expect(controller.proxyFailure, NativeProxyFailure.connection);
+    expect(controller.proxyNeedsUserAction, isFalse);
+    controller.applyBackendEvent('error', {'proxyFailure': 'stream'});
+    expect(controller.proxyFailure, NativeProxyFailure.stream);
+    controller.applyBackendEvent('error', 'https://source.example.invalid/private');
+    expect(controller.proxyFailure, isNull);
+    controller.applyBackendEvent('error', {'proxyFailure': 'authentication'});
+    expect(controller.proxyNeedsUserAction, isTrue);
+    controller.setUrl('https://other.example.invalid/direct.ts');
+    expect(controller.proxyFailure, isNull);
+    controller.applyBackendEvent('error', {'proxyFailure': 'configuration'});
+    expect(controller.proxyFailure, isNull);
+  });
+
   for (final pending in [false, true]) {
     testWidgets(
       'route figée pour ${pending ? 'un zap avant attach' : 'la première URL'}',

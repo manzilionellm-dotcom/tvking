@@ -155,6 +155,28 @@ void main() {
     expect(tvProviderChannelName(channel('قناة HD'), 'Chaîne'), 'قناة HD');
   });
 
+  for (final (code, message) in [
+    ('authentication', 'Le proxy demande une authentification. Vérifiez ses identifiants.'),
+    ('configuration', 'Vérifiez la configuration du proxy dans Connexion de lecture.'),
+  ]) {
+    testWidgets('le plein écran affiche la cause du refus du proxy ($code)', (tester) async {
+      await ProfileRepository.instance.load();
+      await SubscriptionState.instance.initialize();
+      await ParentalControls.instance.load();
+      try {
+        await show(tester, TvPlayerScreen(channels: PlaylistRepository.instance.currentChannels, startIndex: 0));
+        final player = tester.widget<NativeVideoView>(find.byType(NativeVideoView)).controller;
+        player.applyBackendEvent('error', {'proxyFailure': code, 'message': 'secret-de-test'});
+        await tester.pump();
+        expect(find.text(message), findsOneWidget);
+        expect(find.textContaining('secret-de-test'), findsNothing);
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 10));
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
+
   testWidgets('un appui bref ouvre le flux dès le relâchement sur ZUNO Android TV', (tester) async {
     await ProfileRepository.instance.load();
     await SubscriptionState.instance.initialize();

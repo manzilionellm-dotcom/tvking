@@ -51,6 +51,7 @@ import '../../player/domain/reconnect_plan.dart';
 
 import '../../../core/app/repair_flags.dart';
 import '../../../core/i18n/l10n_extension.dart';
+import '../../player/presentation/playback_proxy_failure_text.dart';
 import 'tv_localized_format.dart';
 import 'tv_playback_quality.dart';
 import '../../../core/blackbox/black_box.dart';
@@ -643,6 +644,10 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       }
     }
     if (_zapHolding) return;
+    if (_controller.proxyNeedsUserAction) {
+      if (!_fatal) _showFatal();
+      return;
+    }
     // Replay : l'archive n'a JAMAIS montré d'image et le lecteur est déjà
     // en échec ou en train de réessayer → elle n'existe pas chez le
     // fournisseur. Avant, on attendait la fin de tous les essais (environ
@@ -2261,9 +2266,10 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
               ),
               const SizedBox(height: 10),
               Text(
-                _everShownFrame
+                playbackProxyFailureText(context.l10n, _controller.proxyFailure) ??
+                    (_everShownFrame
                     ? context.l10n.tvPlayerFatalDown
-                    : context.l10n.tvPlayerFatalEmpty,
+                    : context.l10n.tvPlayerFatalEmpty),
                 textAlign: TextAlign.center,
                 style: TvAppTokens.playbackOf(context).ui(
                   TvDimens.body,
