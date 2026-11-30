@@ -1,95 +1,117 @@
-name: ZUNO handset PR · ephemeral-key UI control on Android 10 and 15
-'on':
+name: ZUNO exact QA handset APK against the official signed installation
+on:
   push:
-    branches:
-    - zuno-120-install-audit
-    paths:
-    - .github/workflows/zuno-handset-control.yml
+    branches: [zuno-120-install-audit]
+    paths: [.github/workflows/zuno-handset-control.yml]
 permissions:
   contents: read
   actions: read
 jobs:
-  phone-ui:
+  package-manager:
     runs-on: ubuntu-latest
-    timeout-minutes: 24
-    strategy:
-      fail-fast: false
-      matrix:
-        api:
-        - 35
+    timeout-minutes: 17
     env:
-      HANDSET_CODE: '1794999778'
-      LAB_API: ${{ matrix.api }}
-      LAB_NAV_ONLY: '1'
-      LAB_REMAINING_PHONE: '1'
+      PKG: com.sevenmotion.tv.seven_tv
+      ANDROID_SERIAL: emulator-5554
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        persist-credentials: false
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with:
-        path: ${{ runner.temp }}/qa-only-control
-        github-token: ${{ github.token }}
-        run-id: '46404247949'
-        artifact-ids: '15371404502'
-        merge-multiple: true
-    - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
-    - name: Check the internal binary and match its single QA signer before installation
-      run: 'set -euo pipefail
-
-        dir="$RUNNER_TEMP/qa-only-control"
-
-        cd "$dir"
-
-        sha256sum -c SHA256SUMS
-
-        apk="$dir/QA-control-do-not-install-on-client.apk"
-
-        tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-
-        "$tools/apksigner" verify --verbose --print-certs --print-certs-pem "$apk" > "$RUNNER_TEMP/qa-certificate.txt"
-
-        python3 - "$tools" "$dir/qa-cert.der" "$RUNNER_TEMP/qa-certificate.txt" <<''PY_MATCH''
-
-        import hashlib,os,sys
-
-        from pathlib import Path
-
-        sys.path.insert(0,os.environ[''GITHUB_WORKSPACE'']+''/android-app/ci/play_editions'')
-
-        from sign_universal import verify_signing_certificate
-
-        tools, expected, cert = map(Path,sys.argv[1:])
-
-        fingerprint = hashlib.sha256(expected.read_bytes()).hexdigest()
-
-        assert fingerprint != ''5145b8e019f6d5fb96a207f2e73673fd954f799966fd598889211556cbdf9e61''
-
-        verify_signing_certificate(cert.read_text(),fingerprint,tools)
-
-        PY_MATCH
-
-        printf ''HANDSET_APK=%s\n'' "$apk" >> "$GITHUB_ENV"
-
-        '
-    - name: Create the disposable local HLS fixture
-      run: "set -euo pipefail\nsudo apt-get -qq update\nsudo apt-get -qq install -y ffmpeg python3-cryptography python3-pil\nmkdir -p \"$RUNNER_TEMP/test-fixture/fixture\" \"$RUNNER_TEMP/evidence\"\ncd \"$RUNNER_TEMP/test-fixture\"\nffmpeg -nostdin -loglevel error -y -f lavfi -i \"testsrc=size=320x180:rate=24\" -f lavfi -i \"sine=frequency=440\" -t 64 \\\n -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 48 -sc_threshold 0 -c:a aac -f hls -hls_time 2 -hls_list_size 0 \\\n -hls_segment_filename 'fixture/segment-%02d.ts' fixture/stream.m3u8\nprintf '#EXTM3U\\n#EXTINF:-1 group-title=\"QA\",Zuno visual proof\\nhttp://127.0.0.1:18223/stream.m3u8\\n' > fixture/list.m3u\n"
-    - name: Measure fresh and seeded UI on an isolated phone
-      run: 'set -euo pipefail
-
-        /usr/bin/python3 -m http.server 18223 --bind 127.0.0.1 --directory "$RUNNER_TEMP/test-fixture/fixture" > "$RUNNER_TEMP/test-fixture/http.txt" 2>&1 &
-
-        server=$!
-
-        trap ''kill "$server" 2>/dev/null || true'' EXIT
-
-        bash android-app/ci/zuno_update/test-handset-avd.sh "$LAB_API"
-
-        '
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      if: always()
-      with:
-        name: qa-phone-geometry-${{ matrix.api }}
-        path: ${{ runner.temp }}/evidence
-        retention-days: 2
-        if-no-files-found: warn
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: '46390256873'
+          artifact-ids: '15364207008'
+          path: ${{ runner.temp }}/official
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: '46404247949'
+          artifact-ids: '15371404502'
+          path: ${{ runner.temp }}/qa
+          merge-multiple: true
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Verify both exact APKs, their increasing version codes and distinct sole signers
+        run: |
+          set -euo pipefail
+          mapfile -t old < <(find "$RUNNER_TEMP/official" -type f -name '*.apk')
+          mapfile -t incoming < <(find "$RUNNER_TEMP/qa" -type f -name '*.apk')
+          test "${#old[@]}" = 1 && test "${#incoming[@]}" = 1
+          old_digest=27bfa5366b95576c21ab672bdc0fe640a3587b73cf04a8f31328122b53ae5f83
+          incoming_digest=db47ff4c5a813c3458ca1cb102fc5934b392542a0cd11df77dc3557a112f617c
+          old_cert=5145b8e019f6d5fb96a207f2e73673fd954f799966fd598889211556cbdf9e61
+          incoming_cert=ad338d9ab901cd21dbd28927e6f1940f1ae888066870bc2c820a109f9cda9da4
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          inspect() {
+            local apk=$1 digest=$2 cert=$3 code=$4
+            printf '%s  %s\n' "$digest" "$apk" | sha256sum --check -
+            "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/package.txt"
+            grep -F "package: name='$PKG' versionCode='$code' versionName='120'" "$RUNNER_TEMP/package.txt"
+            "$tools/apksigner" verify --verbose --print-certs --print-certs-pem "$apk" > "$RUNNER_TEMP/signer.txt"
+            PYTHONPATH="$GITHUB_WORKSPACE/android-app/ci/play_editions" python3 -c \
+              'from pathlib import Path;import sys;from sign_universal import verify_signing_certificate;verify_signing_certificate(Path(sys.argv[1]).read_text(),sys.argv[2],Path(sys.argv[3]))' \
+              "$RUNNER_TEMP/signer.txt" "$cert" "$tools"
+            echo "Verified a single signer $cert for code $code."
+          }
+          inspect "${old[0]}" "$old_digest" "$old_cert" 1794577505
+          inspect "${incoming[0]}" "$incoming_digest" "$incoming_cert" 1794999778
+          test 1794999778 -gt 1794577505
+          printf 'OLD_APK=%s\nQA_APK=%s\nOLD_SHA=%s\n' "${old[0]}" "${incoming[0]}" "$old_digest" >> "$GITHUB_ENV"
+      - name: Record Android 15 Package Manager and installed state before and after the release-key mismatch
+        run: |
+          set -euo pipefail
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd-signature"
+          mkdir -p "$ANDROID_AVD_HOME"
+          tag='system-images;android-35;google_apis;x86_64'
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sdkmanager emulator "$tag" > "$RUNNER_TEMP/sdk-install.txt"
+          avdmanager create avd --force --name signature_qa --package "$tag" --device pixel_2 <<< no
+          "$ANDROID_HOME/emulator/emulator" -avd signature_qa -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader -accel on -cores 2 -memory 2048 -partition-size 2048 > "$RUNNER_TEMP/avd-start.log" 2>&1 &
+          pid=$!
+          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
+          for _ in {1..100}; do
+            if ! kill -0 "$pid"; then tail -20 "$RUNNER_TEMP/avd-start.log"; exit 1; fi
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]]; then break; fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          for _ in {1..5}; do
+            adb root || true; timeout 18 adb wait-for-device || true
+            if [[ "$(adb shell id -u 2>/dev/null | tr -d '\r')" = 0 ]]; then break; fi
+            sleep 1
+          done
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb install "$OLD_APK"
+          bpath() { adb shell pm path "$PKG" | tr -d '\r' | sed -n 's/^package://p' | head -1; }
+          store="/data/user/0/$PKG"
+          uid=$(adb shell stat -c %u "$store" | tr -d '\r')
+          [[ "$uid" =~ ^[0-9]+$ ]]
+          path_before=$(bpath)
+          [[ "$path_before" == */base.apk ]]
+          before=$(adb shell sha256sum "$path_before" | cut -d' ' -f1)
+          test "$before" = "$OLD_SHA"
+          marker="$store/files/qa-signature-canary"
+          adb shell "mkdir -p '$store/files' && chown '$uid:$uid' '$store/files'"
+          printf 'retained signed installation on ephemeral Android 15' | adb shell "cat > '$marker' && chown '$uid:$uid' '$marker'"
+          marker_before=$(adb shell sha256sum "$marker" | cut -d' ' -f1)
+          set +e
+          result=$(adb install -r "$QA_APK" 2>&1)
+          status=$?
+          set -e
+          printf 'adb install -r exit %s\n%s\n' "$status" "$result"
+          test "$status" -ne 0
+          grep -F 'INSTALL_FAILED_UPDATE_INCOMPATIBLE' <<< "$result"
+          grep -iF 'signatures do not match' <<< "$result"
+          adb shell dumpsys package "$PKG" > "$RUNNER_TEMP/installed-after.txt"
+          grep -m1 -F 'versionCode=1794577505' "$RUNNER_TEMP/installed-after.txt"
+          path_after=$(bpath)
+          test "$path_before" = "$path_after"
+          test "$before" = "$(adb shell sha256sum "$path_after" | cut -d' ' -f1)"
+          test "$uid" = "$(adb shell stat -c %u "$store" | tr -d '\r')"
+          test "$marker_before" = "$(adb shell sha256sum "$marker" | cut -d' ' -f1)"
+          printf 'Android API35: old official versionCode=1794577505 stayed installed; APK SHA256=%s, UID=%s and app-private witness stayed identical.\n' "$before" "$uid"
