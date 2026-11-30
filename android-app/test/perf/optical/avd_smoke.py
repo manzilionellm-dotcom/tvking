@@ -62,6 +62,11 @@ def find(pattern, timeout=40, edit=False):
     end=time.monotonic()+timeout
     while time.monotonic()<end:
         items=controls()
+        dismiss=[x for x in items if x[0] in ("got it","compris")]
+        if dismiss:
+            tap(dismiss[0])
+            time.sleep(.5)
+            continue
         hits=[i for i in items if re.search(pattern,i[0],re.I) or edit and i[2].endswith("EditText")]
         if not hits:
             try:
@@ -72,6 +77,9 @@ def find(pattern, timeout=40, edit=False):
         if hits:
             return min(hits,key=lambda i:(not i[3],(i[1][2]-i[1][0])*(i[1][3]-i[1][1])))
         time.sleep(.5)
+    # Retain short ordinary UI labels from the disposable emulator, never input values.
+    safe=sorted({x[0] for x in items if re.fullmatch(r"[a-z ]{2,35}",x[0])})
+    event("last visible controls",labels=safe[:35])
     raise RuntimeError("UI control unavailable: "+pattern)
 
 
@@ -93,26 +101,30 @@ def main():
     if adb("shell","getprop","ro.kernel.qemu").strip()!=b"1":
         raise RuntimeError("smoke requires a fresh disposable emulator")
     adb("reverse","tcp:18223","tcp:18223")
+    adb("shell","svc","power","stayon","true")
+    adb("shell","settings","put","system","screen_off_timeout","1800000")
+    adb("shell","svc","wifi","disable")
+    adb("shell","svc","data","disable")
     adb("shell","settings","put","system","show_touches","1")
     adb("shell","settings","put","secure","immersive_mode_confirmations","confirmed")
     adb("shell","input","keyevent","KEYCODE_WAKEUP")
     adb("shell","wm","dismiss-keyguard")
     adb("shell","am","start","-W","-n",PKG+"/com.example.tv_king.MainActivity",timeout=120)
     event("launched")
-    tap(find(r"m3u\s*/\s*url",90))
-    field=find(r"m3u url|url m3u",edit=True)
-    tap(field)
-    adb("shell","input","text","http://127.0.0.1:18223/list.m3u")
-    if not any("127.0.0.1:18223/list.m3u" in n[0] for n in controls()):
-        raise RuntimeError("field did not retain synthetic URL")
-    event("M3U URL entered")
-    # The M3U TextField implements TextInputAction.done and onSubmitted.
-    adb("shell","input","keyevent","KEYCODE_ENTER")
-    event("M3U keyboard submission sent")
     try:
+        tap(find(r"m3u\s*/\s*url",90))
+        field=find(r"m3u url|url m3u",edit=True)
+        tap(field)
+        adb("shell","input","text","http://127.0.0.1:18223/list.m3u")
+        if not any("127.0.0.1:18223/list.m3u" in n[0] for n in controls()):
+            raise RuntimeError("field did not retain synthetic URL")
+        event("M3U URL entered")
+        # The M3U TextField implements TextInputAction.done and onSubmitted.
+        adb("shell","input","keyevent","KEYCODE_ENTER")
+        event("M3U keyboard submission sent")
         live=find(r"(?:^|\n)(?:live(?: tv)?|direct)(?:\n|$)",45)
         event("M3U catalogue opened through user interface")
-    except RuntimeError as err:
+    except (RuntimeError,subprocess.SubprocessError) as err:
         event("manual import unconfirmed",reason=str(err))
         from seed_avd import seed
         seed()

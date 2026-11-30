@@ -45,6 +45,8 @@ jobs:
             sleep 3
           done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell svc power stayon true
+          adb shell settings put system screen_off_timeout 1800000
           adb install "$RUNNER_TEMP/handset.apk"
           /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device.json"
           zuno_status=0
