@@ -42,9 +42,20 @@ def controls():
 
 
 def optical_controls():
-    raw=adb("exec-out","screencap","-p",timeout=30)
-    words=subprocess.run(["tesseract","stdin","stdout","--psm","11","tsv"],input=raw,
-                         capture_output=True,timeout=20,check=True)
+    from PIL import Image
+    raw=adb("exec-out","screencap","-p",timeout=40)
+    image=Image.open(io.BytesIO(raw)).convert("L")
+    original_size=image.size
+    image.thumbnail((1280,1280))
+    scale_x=original_size[0]/image.width
+    scale_y=original_size[1]/image.height
+    encoded=io.BytesIO()
+    image.save(encoded,format="PPM")
+    try:
+        words=subprocess.run(["tesseract","stdin","stdout","--psm","11","tsv"],input=encoded.getvalue(),
+                             env={**os.environ,"OMP_THREAD_LIMIT":"1"},capture_output=True,timeout=25,check=True)
+    except subprocess.TimeoutExpired:
+        return []
     lines={}
     for w in csv.DictReader(io.StringIO(words.stdout.decode(errors="replace")),delimiter="\t"):
         if w["level"]=="5" and w["text"].strip():
@@ -54,7 +65,8 @@ def optical_controls():
         boxes=[(int(w["left"]),int(w["top"]),int(w["width"]),int(w["height"])) for w in group]
         box=(min(x for x,y,w,h in boxes),min(y for x,y,w,h in boxes),
              max(x+w for x,y,w,h in boxes),max(y+h for x,y,w,h in boxes))
-        result.append((" ".join(w["text"].lower() for w in group),box,"OCR",False))
+        mapped=(round(box[0]*scale_x),round(box[1]*scale_y),round(box[2]*scale_x),round(box[3]*scale_y))
+        result.append((" ".join(w["text"].lower() for w in group),mapped,"OCR",False))
     return result
 
 
