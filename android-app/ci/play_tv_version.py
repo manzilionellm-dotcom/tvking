@@ -6,6 +6,8 @@ encore en examen consomme son code sans devenir une version publiée. Le prochai
 code dépasse d'une unité les références Play ET les APK signés du même paquet.
 Un APK de test peut déjà être installé : ignorer son compteur empêcherait
 Android de considérer le bundle comme une mise à jour (à signature compatible).
+L'APK tactile a sa propre réservation sous le même package. À la prochaine
+numérotation, tenir aussi à jour lastSignedApkVersionCode pour ce canal.
 """
 import json
 import re
@@ -28,7 +30,16 @@ def validate_version(data):
         raise ValueError("Code Play hors limite ou non croissant")
     if not 0 <= apk < current:
         raise ValueError("Le bundle doit dépasser les APK signés du même paquet")
-    if current != max(previous, uploaded, apk) + 1:
+    reserved_handset = data.get("reservedHandsetVersionCode")
+    if "reservedHandsetVersionCode" in data and (
+            type(reserved_handset) is not int or not 1 <= reserved_handset <= 2_100_000_000):
+        raise ValueError("Code réservé téléphone invalide")
+    next_code = max(previous, uploaded, apk) + 1
+    # Un AAB adaptatif déjà construit garde son code. Si sa prochaine
+    # livraison arrive sur la réservation téléphone, sauter ce numéro.
+    if next_code == reserved_handset:
+        next_code += 1
+    if current != next_code:
         raise ValueError("Un build Play avance d'une unité après les références Play et APK signées")
     if not isinstance(name, str) or not re.fullmatch(r"[1-9][0-9]{0,8}", name):
         raise ValueError("Nom de version Play numérique requis")

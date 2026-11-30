@@ -4,6 +4,21 @@ from play_tv_version import validate_version
 
 
 class PlayTvVersionTest(unittest.TestCase):
+    def test_handset_reserved_code_is_unavailable_to_next_auto_release(self):
+        data = {"lastPublishedVersionCode": 10, "versionCode": 11,
+                "versionName": "120", "reservedHandsetVersionCode": 12}
+        self.assertEqual(validate_version(data), (11, "120"))
+        next_release = {**data, "lastSignedApkVersionCode": 11}
+        with self.assertRaises(ValueError):
+            validate_version({**next_release, "versionCode": 12})
+        self.assertEqual(validate_version({**next_release, "versionCode": 13}), (13, "120"))
+
+    def test_handset_reservation_requires_a_valid_play_integer(self):
+        for bad in (None, True, 0, 12.5, "12", 2_100_000_001):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_version({"lastPublishedVersionCode": 10, "versionCode": 11,
+                                  "versionName": "120", "reservedHandsetVersionCode": bad})
+
     def test_play_update_also_exceeds_the_latest_signed_apk(self):
         # Run 41333117873, APK du 01/11 : même paquet, compteur supérieur
         # aux AAB 111/112. Il ne faut plus produire une mise à jour plus basse.

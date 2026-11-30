@@ -3,8 +3,8 @@
 
 L'édition auto conserve le paquet, la signature et l'identité historiques sur
 téléphone comme sur TV. Le plugin décide des capacités selon le matériel.
-Les variantes explicites restent testables, mais ne sont plus construites par
-le workflow de livraison. Toutes utilisent l'entrée main_tv.dart validée.
+L'édition handset conserve l'identité officielle et déclare au plugin natif
+les capacités mobiles. Le workflow choisit le point d'entrée Flutter.
 """
 import argparse
 import importlib.util
@@ -23,9 +23,10 @@ T = '{' + TOOLS + '}'
 EDITION_KEY = 'com.sevenmotion.zuno.EDITION'
 CAST_KEY = 'com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME'
 CAST_SERVICE = 'com.manzilionellm.tvking.PlaybackForegroundService'
-PACKAGES = {'auto': 'com.sevenmotion.tv.seven_tv',
+PACKAGES = {'auto': 'com.sevenmotion.tv.seven_tv', 'handset': 'com.sevenmotion.tv.seven_tv',
             'tv': 'com.sevenmotion.tv.seven_tv', 'mobile': 'com.sevenmotion.zuno.mobile'}
-LABELS = {'auto': 'ZUNO', 'tv': 'ZUNO TV', 'mobile': 'ZUNO Mobile'}
+LABELS = {'auto': 'ZUNO', 'handset': 'ZUNO', 'tv': 'ZUNO TV', 'mobile': 'ZUNO Mobile'}
+RESTRICTED_RESIZABILITY = 'android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY'
 ET.register_namespace('android', ANDROID)
 ET.register_namespace('tools', TOOLS)
 
@@ -42,7 +43,13 @@ def version_for(edition):
     data = json.loads(path.read_text())
     if edition != 'mobile':
         validator = load_module('play_tv_version', APP / 'ci/play_tv_version.py')
-        return validator.validate_version(data)
+        code, name = validator.validate_version(data)
+        if edition == 'handset':
+            reserved = data.get('reservedHandsetVersionCode')
+            if reserved is None or reserved <= code:
+                raise ValueError('Le code réservé téléphone doit dépasser le code adaptatif')
+            return reserved, name
+        return code, name
     previous, uploaded, code = (data[k] for k in (
         'lastPublishedVersionCode', 'lastUploadedVersionCode', 'versionCode'))
     if any(type(n) is not int for n in (previous, uploaded, code)):
@@ -71,11 +78,14 @@ def edition_manifest(source, edition):
     application = root.find('application')
     activity = application.find('activity')
     application.set(A + 'label', LABELS[edition])
-    set_named(application, 'meta-data', EDITION_KEY, **{A + 'value': edition})
+    # Le pont Cast/PiP connaît la capacité « mobile ». L'identifiant de
+    # compilation « handset » reste distinct dans GITHUB_ENV et la provenance.
+    capability = 'mobile' if edition == 'handset' else edition
+    set_named(application, 'meta-data', EDITION_KEY, **{A + 'value': capability})
     set_named(root, 'uses-feature', 'android.software.leanback',
               **{A + 'required': str(edition == 'tv').lower()})
     set_named(root, 'uses-feature', 'android.hardware.touchscreen',
-              **{A + 'required': str(edition == 'mobile').lower()})
+              **{A + 'required': str(capability == 'mobile').lower()})
     # Avant Android 10, l'ajout à la galerie demande l'autorisation d'écriture.
     set_named(root, 'uses-permission', 'android.permission.WRITE_EXTERNAL_STORAGE',
               **{A + 'maxSdkVersion': '28'})
@@ -85,12 +95,19 @@ def edition_manifest(source, edition):
     # Dans le paquet adaptatif, le PiP est déclaré pour les téléphones ;
     # le code natif refuse son activation sur TV et box.
     activity.set(A + 'supportsPictureInPicture', str(edition != 'tv').lower())
-    if edition == 'mobile':
+    if capability == 'mobile':
         application.attrib.pop(A + 'banner', None)
         for intent in activity.findall('intent-filter'):
             for category in list(intent.findall('category')):
                 if category.get(A + 'name') == 'android.intent.category.LEANBACK_LAUNCHER':
                     intent.remove(category)
+        if edition == 'handset':
+            # La préparation TV commune verrouille le paysage et demande de
+            # conserver cette restriction sur les grands écrans Android 16.
+            activity.attrib.pop(A + 'screenOrientation', None)
+            for prop in application.findall('property'):
+                if prop.get(A + 'name') == RESTRICTED_RESIZABILITY:
+                    application.remove(prop)
     elif edition == 'tv':
         # Élimine également la configuration et le service de l'émetteur du
         # manifeste fusionné ; le plugin refuse le Cast avant toute initialisation.
