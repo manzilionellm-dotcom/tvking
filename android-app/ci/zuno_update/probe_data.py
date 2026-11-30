@@ -58,6 +58,19 @@ def dump_bytes(path):
 def prefs_tree():
     return ET.fromstring(dump_bytes(PREFS))
 
+def existing_identity_preferences(tree):
+    # Attest only values naturally created on the disposable prior installation.
+    # Do not seed or grant an activation. No ID, secret, or licence value is logged.
+    stable_names = ('device.virtual_mac.v1', 'device.secret.v1', 'subscription.first_launch_ms',
+                    'subscription.paid_until_ms', 'subscription.trial_until_ms', 'subscription.block')
+    result = {}
+    for name in stable_names:
+        element = tree.find(f"*[@name='flutter.{name}']")
+        if element is not None:
+            value = element.text if element.text is not None else element.get('value', '')
+            result[name] = hashlib.sha256(value.encode()).hexdigest()
+    return result
+
 def db_copy(local):
     if not exists(DB):
         raise RuntimeError('The previous APK did not create its tv_king.db. No fixture can claim that origin.')
@@ -119,7 +132,8 @@ def seed(local):
             write(DB + suffix, b'')
     write(DB, (local / 'standalone.db').read_bytes())
     Path('expected.json').write_text(json.dumps({
-        'rows': expected, 'recording_digest': hashlib.sha256(ts).hexdigest()
+        'rows': expected, 'recording_digest': hashlib.sha256(ts).hexdigest(),
+        'prior_identity': existing_identity_preferences(tree)
     }))
     print('Seeded through the previous APK database schema: 2 sources, encrypted synthetic password, channel, favorite, recent channel and recording.')
 
@@ -133,6 +147,12 @@ def verify(local):
     assert not conn.execute('PRAGMA foreign_key_check').fetchall()
     prefs = prefs_tree()
     assert prefs.find(f"*[@name='{START}']").get('value') == ('false' if os.environ.get('LAB_VARIANT') == 'manual' else 'true')
+    stable_preferences = existing_identity_preferences(prefs)
+    for name, digest in expected.get('prior_identity', {}).items():
+        if stable_preferences.get(name) != digest:
+            raise RuntimeError('Prior device or licence preference changed: ' + name)
+    print('Prior-generated device or licence preferences verified (keys only):',
+          ', '.join(sorted(expected.get('prior_identity', {}))) or '(none created by prior APK)')
     key = base64.urlsafe_b64decode(prefs.find(f"*[@name='{KEY_NAME}']").text)
     encrypted = next(row[-1] for row in rows['playlists'] if row[1] == 'xtream')
     blob = base64.urlsafe_b64decode(encrypted.removeprefix('enc1:'))
