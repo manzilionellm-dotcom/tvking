@@ -1,4 +1,4 @@
-name: Android TV · ZUNO stream recovery after verified clipboard import
+name: ZUNO Android TV · verify loaded preview and full-screen motion before cuts
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]
@@ -13,7 +13,7 @@ jobs:
       ANDROID_SERIAL: emulator-5554
       BENCH_OUTAGES: "1"
       BENCH_TV: "1"
-      BENCH_CLIPBOARD_TV_OUTAGES: "1"
+      BENCH_CLIPBOARD_TV_OUTAGES: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -54,8 +54,7 @@ jobs:
           /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device.json"
           /usr/bin/python3 mobile_features.py || true
           if [[ ! -s "$BENCH_EVIDENCE/outage-trials.json" ]]; then
-            adb shell pm clear com.sevenmotion.tv.seven_tv
-            /usr/bin/python3 avd_smoke.py || true
+            /usr/bin/python3 tv_zuno_outages.py
           fi
           cp "$RUNNER_TEMP/media/network.jsonl" "$BENCH_EVIDENCE/gate.jsonl"
           cp "$RUNNER_TEMP/media/requests.jsonl" "$BENCH_EVIDENCE/provider.jsonl"
