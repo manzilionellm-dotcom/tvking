@@ -56,8 +56,12 @@ class Provider(BaseHTTPRequestHandler):
     def log_request(self,code="-",size="-"):
         # Retain endpoint type and media path only. Never log query arguments.
         path=urlsplit(self.path).path
-        if not re.fullmatch(r"/(?:media/[1-6]/live(?:[0-9]+\.ts|\.m3u8)|health|list\.m3u|xmltv\.php|player_api\.php|get\.php|live/bench/bench/[0-9]+\.(?:m3u8|ts))",path):
-            path="/other"
+        if not re.fullmatch(r"/(?:media/[1-6]/live(?:[0-9]+\.ts|\.m3u8)|health|list\.m3u|xmltv\.php|player_api\.php|get\.php|(?:live/)?bench/bench/[0-9]+\.(?:m3u8|ts))",path):
+            unknown=re.fullmatch(r"/(live/)?([^/]+)/([^/]+)/(\d+)(?:\.(ts|m3u8))?",path)
+            if unknown:
+                prefix,username,password,_,ext=unknown.groups()
+                path="/diagnostic/"+("live/" if prefix else "bare/")+("fixture-user/" if username=="bench" else "other-user/")+("fixture-pass/" if password=="bench" else "other-pass/")+(ext or "no-extension")
+            else: path="/other"
         with self.server.gate.lock:
             self.server.requests.write(json.dumps(dict(path=path,status=int(code),monotonic_ns=time.monotonic_ns()))+"\n")
 
@@ -140,7 +144,7 @@ class Provider(BaseHTTPRequestHandler):
         match=re.fullmatch(r"/media/(\d+)/(live\.m3u8|live\d+\.ts)",path)
         if match and 1<=int(match[1])<=s.channels:
             return self.media(s.root/match[1]/match[2])
-        item=re.fullmatch(r"/live/bench/bench/(\d+)\.(?:m3u8|ts)",path)
+        item=re.fullmatch(r"/(?:live/)?bench/bench/(\d+)\.(?:m3u8|ts)",path)
         if item and 1<=int(item[1])<=count:
             if path.endswith(".ts"): return self.transport_stream(ch(int(item[1])))
             self.send_response(302)
@@ -162,6 +166,8 @@ class Provider(BaseHTTPRequestHandler):
             programs=(f'<programme channel="bench{i}" start="{fmt(now)}" stop="{fmt(now+dt.timedelta(hours=6))}"><title>{name(i)} test</title></programme>' for i in range(1,count+1))
             return self.reply("<tv>"+"".join(channels)+"".join(programs)+"</tv>","application/xml")
         if path=="/player_api.php":
+            if params.get("username")!=["bench"] or params.get("password")!=["bench"]:
+                return self.reply(json.dumps(dict(user_info=dict(auth=0,status="Disabled"))),"application/json")
             action=params.get("action",[""])[0]
             category=params.get("category_id",[""])[0]
             if action=="get_live_categories":

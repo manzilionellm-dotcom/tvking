@@ -38,7 +38,7 @@ with subprocess.Popen(args) as service:
         probe=subprocess.check_output(["ffprobe","-v","error","-show_streams","-show_format","-of","json",str(a.out/"sample.ts")])
         (a.out/"segment.json").write_bytes(probe)
         m3u=fetch("/list.m3u")
-        entries=json.loads(fetch("/player_api.php?action=get_live_streams"))
+        entries=json.loads(fetch("/player_api.php?username=bench&password=bench&action=get_live_streams"))
         guide=ET.fromstring(fetch("/xmltv.php"))
         assert len({line for line in m3u.splitlines() if line.startswith(b"http")})==a.count
         assert len(entries)==m3u.count(b"#EXTINF:")==len(guide.findall("channel"))==len(guide.findall("programme"))==a.count

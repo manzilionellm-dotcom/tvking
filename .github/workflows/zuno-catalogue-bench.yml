@@ -1,4 +1,4 @@
-name: ZUNO · sample SQLite import completion independently
+name: ZUNO · verify both Xtream stream paths and authenticated fixture
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]
