@@ -35,7 +35,7 @@ def frame(channel, number, wall):
 
 def produce(root, channel, fixture=None):
     root.mkdir(exist_ok=True, parents=True)
-    hz = 400 + channel * 100
+    hz = 400 + (2 if fixture == "wrong-channel" else channel) * 100
     # Continuous pilot with a 10-fold amplitude accent on frames 0/25/50...
     expr = f"0.035*sin(2*PI*{hz}*t)*(1+9*lt(mod(t,1),0.08))"
     if fixture == "silent-freeze":

@@ -1,4 +1,6 @@
 """Fresh release APK on a disposable phone. Drive ordinary M3U controls and save only synthetic evidence."""
+import csv
+import io
 import json
 import os
 import re
@@ -39,11 +41,34 @@ def controls():
     return visible
 
 
+def optical_controls():
+    raw=adb("exec-out","screencap","-p",timeout=30)
+    words=subprocess.run(["tesseract","stdin","stdout","--psm","11","tsv"],input=raw,
+                         capture_output=True,timeout=20,check=True)
+    lines={}
+    for w in csv.DictReader(io.StringIO(words.stdout.decode(errors="replace")),delimiter="\t"):
+        if w["level"]=="5" and w["text"].strip():
+            lines.setdefault((w["block_num"],w["par_num"],w["line_num"]),[]).append(w)
+    result=[]
+    for group in lines.values():
+        boxes=[(int(w["left"]),int(w["top"]),int(w["width"]),int(w["height"])) for w in group]
+        box=(min(x for x,y,w,h in boxes),min(y for x,y,w,h in boxes),
+             max(x+w for x,y,w,h in boxes),max(y+h for x,y,w,h in boxes))
+        result.append((" ".join(w["text"].lower() for w in group),box,"OCR",False))
+    return result
+
+
 def find(pattern, timeout=40, edit=False):
     end=time.monotonic()+timeout
     while time.monotonic()<end:
         items=controls()
         hits=[i for i in items if re.search(pattern,i[0],re.I) or edit and i[2].endswith("EditText")]
+        if not hits:
+            try:
+                optical=optical_controls()
+                hits=[i for i in optical if re.search(pattern,i[0],re.I)]
+            except (OSError,subprocess.SubprocessError):
+                pass
         if hits:
             return min(hits,key=lambda i:(not i[3],(i[1][2]-i[1][0])*(i[1][3]-i[1][1])))
         time.sleep(.5)
@@ -86,7 +111,7 @@ def main():
         adb("shell","input","keyevent","BACK")
     tap(find(r"connect|connexion|ajouter|^add$|continuer|continue|import|sauvegarder|enregistrer|^save$"))
     event("source submitted")
-    tap(find(r"(?:^|\n)(?:live|direct)(?:\n|$)",90))
+    tap(find(r"(?:^|\n)(?:live(?: tv)?|direct)(?:\n|$)",90))
     event("live opened")
     target=find(r"bench 00001",55)
     proc,remote,file=capture("first-channel-screen.mp4",18)
@@ -98,7 +123,7 @@ def main():
     adb("pull",remote,str(file))
     event("capture saved; score only after visible touch and moving channel are confirmed")
     adb("shell","input","keyevent","BACK")
-    event("back",surface=adb("shell","dumpsys","input").decode(errors="replace").count("SurfaceOrientation: 0"))
+    event("back sent")
 
 if __name__=="__main__":
     try:

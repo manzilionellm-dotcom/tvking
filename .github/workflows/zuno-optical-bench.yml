@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   pilot:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       ANDROID_SERIAL: emulator-5554
@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
       - name: Prepare official release and disposable AVD
         run: |
           set -euo pipefail
@@ -25,7 +26,7 @@ jobs:
           curl -fLsS --retry 2 -o handset.apk https://github.com/manzilionellm-dotcom/tvking/releases/download/zuno-mobile-download-120-1794999778/ZUNO-handset-120.apk
           echo "f72ba4e96991ffb1ed854ccb293b4238cde8de91e8401a87e92847380e1ed84e  handset.apk" | sha256sum -c -
           sudo apt-get -qq update
-          sudo apt-get -qq install -y ffmpeg python3-pil python3-numpy
+          sudo apt-get -qq install -y ffmpeg fonts-dejavu-core tesseract-ocr python3-pil python3-numpy
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           sdkmanager 'system-images;android-29;default;x86_64' emulator >/dev/null
           avdmanager create avd --name bench --package 'system-images;android-29;default;x86_64' --device pixel_2 <<< no
