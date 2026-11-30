@@ -1,4 +1,4 @@
-name: Android TV · ZUNO adaptatif, TiviMate et Televizo
+name: Android TV · confirm real TV onboarding and guest stream
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]

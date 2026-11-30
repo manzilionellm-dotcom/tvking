@@ -117,7 +117,8 @@ def main():
     adb("shell","svc","power","stayon","true")
     adb("shell","settings","put","system","screen_off_timeout","1800000")
     adb("shell","svc","wifi","disable")
-    adb("shell","svc","data","disable")
+    if b"android.hardware.telephony" in adb("shell","pm","list","features"):
+        adb("shell","svc","data","disable")
     adb("shell","settings","put","system","show_touches","1")
     adb("shell","settings","put","secure","immersive_mode_confirmations","confirmed")
     adb("shell","input","keyevent","KEYCODE_WAKEUP")

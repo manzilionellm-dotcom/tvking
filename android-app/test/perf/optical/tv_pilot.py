@@ -36,6 +36,14 @@ def main():
         labels=sorted({i[0] for i in items if re.fullmatch(r"[a-z0-9 /·-]{2,48}",i[0])})
         log.append(dict(step=step,labels=labels,marker=m))
         if step in (0,5,10,15,20,24): im.save(root/f"step-{step}.png")
+        # Applicable to this disposable, account-free installation and our own generated programme.
+        terms=any("terms of use" in i[0] for i in items)
+        accept=next((i for i in items if i[0].strip()=="accept"),None)
+        if terms and accept and not any("purchase" in i[0] and i[3] for i in items):
+            tap(accept)
+            log[-1]["event"]="standard first-run terms accepted for synthetic streams"
+            (root/"events.json").write_text(json.dumps(log,indent=2))
+            continue
         fields=[i for i in items if i[2].endswith("EditText")]
         if not entered and fields:
             tap(fields[0])

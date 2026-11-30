@@ -72,6 +72,8 @@ def main():
     allowed=[r"bench 00001",r"^group 1$",r"^opticalbench$",r"^all channels$",r"^optical(?:\.m3u)?$",r"^save(?: playlist)?$",
              r"^create playlist$",r"^new m3u playlist$",r"^add playlist$",r"^done$",r"^next$",r"^continue$",r"^allow$",r"^ok$",r"^skip$"]
     seen={}
+    is_tv=b"android.software.leanback" in adb("shell","pm","list","features")
+    tv_reopened=False
     previous=None
     filled=False
     for _ in range(18):
@@ -104,6 +106,11 @@ def main():
             filled=True
             configure_playlist(items)
             time.sleep(2)
+            continue
+        if is_tv and filled and not tv_reopened and any(i[0].strip()=="opticalbench" for i in items) and not any("link to the playlist" in i[0] for i in items):
+            adb("shell","am","start","-W","-n",pkg+"/.StartActivity",timeout=60)
+            tv_reopened=True
+            record("TV main opened after playlist setup")
             continue
         match=None
         for pattern in allowed:
