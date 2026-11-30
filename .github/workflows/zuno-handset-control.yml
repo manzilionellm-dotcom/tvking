@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
-      SOURCE_SHA: 9e05b2f2a74b02df7cc72ba4ba6d9e7ea828c126
+      SOURCE_SHA: 19bc6b4fd397488d301939d3b4273df623227c9d
       HANDSET_CODE: '1794999778'
       ANDROID_SERIAL: emulator-5554
     steps:
@@ -22,7 +22,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         persist-credentials: false
-        ref: 9e05b2f2a74b02df7cc72ba4ba6d9e7ea828c126
+        ref: 19bc6b4fd397488d301939d3b4273df623227c9d
         path: candidate
     - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
       with:
