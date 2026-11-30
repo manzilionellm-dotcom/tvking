@@ -71,8 +71,14 @@ def run(adb,out,find,tap,player):
         items=controls()+optical_controls()
         if player=="ZUNO" and any("search" in it[0] for it in items):
             tap(find(r"search|recherche",8))
-            tap(find(r"search|recherche",8,edit=True))
-            adb("shell","input","text",f"{target:05d}")
+            keyboard={it[0]:it for it in controls() if it[0] in "0123456789" and len(it[0])==1}
+            query=f"{target:05d}"
+            if all(key in keyboard for key in query):
+                for key in query:
+                    tap(keyboard[key])
+            else:
+                tap(find(r"search|recherche",8,edit=True))
+                adb("shell","input","text",query)
             try: return find(channel,10)
             except RuntimeError:pass
         (old_storage/f"missing-{target}.png").write_bytes(adb("exec-out","screencap","-p"))
@@ -80,7 +86,7 @@ def run(adb,out,find,tap,player):
         (old_storage/f"missing-{target}.json").write_text(json.dumps(labels,indent=2))
         raise RuntimeError(f"target channel {target} unavailable in visible navigation")
     with tempfile.TemporaryDirectory() as work:
-        plan=[(1,i,1 if i%2 else 3,3 if i%2 else 1) for i in range(1,1+int(os.environ.get("BENCH_ADJACENT_COUNT","100")))] if adjacent else transitions()
+        plan=[(1,i,1 if i%2 else 3,3 if i%2 else 1) for i in range(1,1+int(os.environ.get("BENCH_ADJACENT_COUNT","100")))] if adjacent else transitions()[:int(os.environ.get("BENCH_MIXED_COUNT","100"))]
         for block,step,_,target,*flags in plan:
             if step==1 and current!=1:
                 adb("shell","input","keyevent","KEYCODE_BACK")
@@ -139,7 +145,9 @@ def run(adb,out,find,tap,player):
                             break
                     if data["status"]=="capture_invalid" and float(rows[-1]["capture_pts_s"])+offset[0]>=hi+15:
                         data["status"]="unconfirmed_target"
-            if step<=2 or data["status"]!="bounded_success" or (data.get("upper_s",0)>8 and not (old_storage/"slow.mp4").exists()):
+            if adjacent:
+                shutil.copyfile(clip,old_storage/(id+".mp4"))
+            elif step<=2 or data["status"]!="bounded_success" or (data.get("upper_s",0)>8 and not (old_storage/"slow.mp4").exists()):
                 dest=old_storage/(id+".mp4" if step<=2 or data["status"]!="bounded_success" else "slow.mp4")
                 shutil.copyfile(clip,dest)
             (old_storage/"trials.json").write_text(json.dumps(report,indent=2))
@@ -147,5 +155,27 @@ def run(adb,out,find,tap,player):
             if data["status"]!="bounded_success":
                 recent=[row for row in rows[-10:] if row["channel"]==str(target)]
                 seen={int(row["frame"]) for row in recent}
-                if not adjacent or len(seen)<3: break
+                if not adjacent:
+                    break
+                if len(seen)<3:
+                    # Keep the scored deadline. Only validate the start state for the next command.
+                    from interval_probe import sample
+                    recovery=[]
+                    stop=time.monotonic()+60
+                    last=None
+                    while time.monotonic()<stop:
+                        observed,shot=sample(adb)
+                        recovery.append(observed)
+                        marker=observed["marker"]
+                        if marker and marker["channel"]==target:
+                            if last is not None and marker["frame"]>last:
+                                (old_storage/(id+"-late-baseline.png")).write_bytes(shot)
+                                break
+                            last=marker["frame"]
+                        else:
+                            last=None
+                    else:
+                        (old_storage/(id+"-next-baseline.json")).write_text(json.dumps(recovery,indent=2))
+                        break
+                    (old_storage/(id+"-next-baseline.json")).write_text(json.dumps(recovery,indent=2))
             current=target
