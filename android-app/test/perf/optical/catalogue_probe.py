@@ -3,6 +3,9 @@ import json
 import os
 import re
 import time
+import sqlite3
+import subprocess
+import tempfile
 from pathlib import Path
 from avd_smoke import adb,find,tap,controls,route_witness
 from interval_probe import sample
@@ -17,12 +20,44 @@ def note(name,**fields):
     (out/"catalogue-trial.json").write_text(json.dumps(records,indent=2))
     print("catalogue",name,fields,flush=True)
 
-def fill(pattern,value):
-    field=find(pattern,30)
-    tap(field)
-    adb("shell","input","text",value)
+def fill_form():
+    # Flutter's labels may be separate semantics nodes from the actual Android input.
+    # Start on the confirmed edit node. The form handles the IME next action for Xtream.
+    values=["http://127.0.0.1:18223/list.m3u"] if mode=="m3u" else ["http://127.0.0.1:18223","bench","bench"]
+    entries=sorted([item for item in controls() if item[2].endswith("EditText")],key=lambda item:item[1][1])
+    first=entries[0] if entries else find(r"m3u url|url m3u|server",30,edit=True)
+    tap(first)
+    for index,value in enumerate(values):
+        if index:
+            if len(entries)==3:
+                if "mInputShown=true" in adb("shell","dumpsys","input_method").decode(errors="replace"):
+                    adb("shell","input","keyevent","KEYCODE_BACK")
+                current=sorted([i for i in controls() if i[2].endswith("EditText")],key=lambda i:i[1][1])
+                if len(current)!=3: raise RuntimeError("Xtream field geometry changed")
+                tap(current[index])
+            else: adb("shell","input","keyevent","KEYCODE_TAB")
+        adb("shell","input","text",value)
     if "mInputShown=true" in adb("shell","dumpsys","input_method").decode(errors="replace"):
         adb("shell","input","keyevent","KEYCODE_BACK")
+    fields=[i for i in controls() if i[2].endswith("EditText")]
+    if not any(values[0] in i[0] for i in fields): raise RuntimeError("source URL missing from actual field")
+    note("synthetic URL confirmed in edit control", fields_observed=len(fields))
+
+def count_snapshot(db):
+    try:
+        rows=adb("shell",f"sqlite3 -readonly {db} 'SELECT count(*) FROM channels;'").decode().strip()
+        if rows.isdigit(): return int(rows)
+    except subprocess.SubprocessError: pass
+    with tempfile.TemporaryDirectory() as work:
+        paths=adb("shell","ls",db+"*").decode().splitlines()
+        for candidate in paths:
+            candidate=candidate.strip()
+            if candidate not in [db,db+"-wal",db+"-shm"]:continue
+            adb("pull",candidate,str(Path(work)/Path(candidate).name))
+        dest=Path(work)/Path(db).name
+        if not dest.exists(): raise RuntimeError("database absent")
+        with sqlite3.connect(f"file:{dest}?mode=ro",uri=True) as conn:
+            return conn.execute("select count(*) from channels").fetchone()[0]
 
 def run():
     if adb("shell","getprop","ro.kernel.qemu").strip()!=b"1": raise RuntimeError("fresh AVD required")
@@ -37,12 +72,9 @@ def run():
     adb("shell","am","start","-W","-n",pkg+"/com.example.tv_king.MainActivity",timeout=60)
     if mode=="m3u":
         tap(find(r"m3u\s*/\s*url",90))
-        fill(r"m3u url|url m3u","http://127.0.0.1:18223/list.m3u")
     else:
         tap(find(r"xtream codes",90))
-        fill(r"^server$|^serveur$","http://127.0.0.1:18223")
-        fill(r"^username$|^identifiant$","bench")
-        fill(r"^password$|^mot de passe$","bench")
+    fill_form()
     button=find(r"sign in and load|connecter et charger",30)
     note("submit",expected_count=count,protocol=mode)
     tap(button)
@@ -63,8 +95,8 @@ def run():
     db=f"/data/user/0/{pkg}/app_flutter/tv_king.db"
     try:
         # sqlite3 executes a read transaction in the guest including its WAL.
-        rows=adb("shell",f"sqlite3 -readonly {db} 'SELECT count(*) FROM channels;'").decode().strip()
-        if rows.isdigit(): note("persisted count sampled",rows=int(rows),complete=int(rows)==count)
+        rows=count_snapshot(db)
+        note("persisted count sampled",rows=rows,complete=rows==count)
     except Exception: note("completion counter unavailable")
     adb("shell","input","keyevent","KEYCODE_BACK")
     try:

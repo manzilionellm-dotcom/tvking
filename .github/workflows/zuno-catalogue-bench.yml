@@ -1,4 +1,4 @@
-name: ZUNO · M3U and Xtream visible catalogue import
+name: ZUNO · confirm Android input fields and catalogue sizes
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]
