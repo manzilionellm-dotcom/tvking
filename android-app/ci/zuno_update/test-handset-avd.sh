@@ -12,6 +12,7 @@ export ANDROID_SERIAL=emulator-5554
 export LAB_VARIANT=manual
 mkdir -p "$ANDROID_AVD_HOME" "$RUNNER_TEMP/evidence/api-$api"
 test -n "$HANDSET_APK"
+if ! command -v tesseract >/dev/null; then sudo apt-get -qq install -y tesseract-ocr; fi
 apk="$HANDSET_APK"
 root=$(pwd)
 bin="$ANDROID_HOME/emulator/emulator"
@@ -57,7 +58,9 @@ activity=$(adb shell cmd package resolve-activity --brief -a android.intent.acti
 [[ "$activity" == "$pkg/"* ]]
 export HANDSET_EVIDENCE="$RUNNER_TEMP/evidence/api-$api"
 fresh_status=0
-/usr/bin/python3 "$root/android-app/ci/zuno_update/touch_control.py" --fresh || fresh_status=$?
+if [[ "${LAB_NAV_ONLY:-0}" != 1 ]]; then
+  /usr/bin/python3 "$root/android-app/ci/zuno_update/touch_control.py" --fresh || fresh_status=$?
+fi
 if [[ "${LAB_IME_ONLY:-0}" = 1 ]]; then exit "$fresh_status"; fi
 # Create the catalogue and preferences through a genuine launch before seeding a local test channel.
 for boot in 1 2; do
