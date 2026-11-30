@@ -15,10 +15,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9e05b2f2a74b02df7cc72ba4ba6d9e7ea828c126
+          ref: 19bc6b4fd397488d301939d3b4273df623227c9d
           persist-credentials: false
       - name: Confirmer la source exacte
-        run: test "$(git rev-parse HEAD)" = '9e05b2f2a74b02df7cc72ba4ba6d9e7ea828c126'
+        run: test "$(git rev-parse HEAD)" = '19bc6b4fd397488d301939d3b4273df623227c9d'
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
           flutter-version: '3.47.7'
