@@ -1,0 +1,80 @@
+name: Android TV · ZUNO adaptatif, TiviMate et Televizo
+on:
+  push:
+    branches: [bench/zuno-visible-playback-20261130]
+    paths: ['.github/workflows/zuno-tv-pilot.yml']
+permissions:
+  contents: read
+jobs:
+  pilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      ANDROID_SERIAL: emulator-5554
+      BENCH_OUTAGES: "0"
+      BENCH_TV: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Prepare official release and disposable AVD
+        run: |
+          set -euo pipefail
+          export BENCH_EVIDENCE="$RUNNER_TEMP/bench-proof"
+          echo "BENCH_EVIDENCE=$BENCH_EVIDENCE" >> "$GITHUB_ENV"
+          mkdir -p "$BENCH_EVIDENCE"
+          cd "$RUNNER_TEMP"
+          curl -fLsS --retry 2 -o handset.apk https://github.com/manzilionellm-dotcom/tvking/releases/download/zuno-download-120-1794577505/ZUNO-auto-120.apk
+          echo "27bfa5366b95576c21ab672bdc0fe640a3587b73cf04a8f31328122b53ae5f83  handset.apk" | sha256sum -c -
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y ffmpeg fonts-dejavu-core tesseract-ocr python3-pil python3-numpy
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sdkmanager 'system-images;android-36;android-tv;x86_64' emulator >/dev/null
+          avdmanager create avd --name bench --package 'system-images;android-36;android-tv;x86_64' --device tv_1080p <<< no
+      - name: Calibrate and observe the signed handset
+        run: |
+          set -euo pipefail
+          cd android-app/test/perf/optical
+          /usr/bin/python3 calibrate.py "$BENCH_EVIDENCE/controls"
+          /usr/bin/python3 serve.py --count 4 --channels 4 --root "$RUNNER_TEMP/media" > "$RUNNER_TEMP/provider.log" 2>&1 &
+          provider=$!
+          "$ANDROID_HOME/emulator/emulator" -avd bench -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu swiftshader -accel on -cores 2 -memory 2048 > "$RUNNER_TEMP/avd.log" 2>&1 &
+          avd=$!
+          trap 'kill "$provider" "$avd" 2>/dev/null || true' EXIT
+          for i in {1..100}; do
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]]; then break; fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell svc power stayon true
+          adb shell settings put system screen_off_timeout 1800000
+          adb install "$RUNNER_TEMP/handset.apk"
+          /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device.json"
+          curl -fsSL --retry 2 -o "$RUNNER_TEMP/tivimate.apk" https://tivimate.com/apk
+          echo "beaebb25bf818450bf496d4cefb16885b190f156815dea280c31eaae0909ee6c  $RUNNER_TEMP/tivimate.apk" | sha256sum -c -
+          adb install "$RUNNER_TEMP/tivimate.apk"
+          /usr/bin/python3 tv_pilot.py || true
+          adb shell am force-stop ar.tvplayer.tv
+          zuno_status=0
+          /usr/bin/python3 avd_smoke.py || zuno_status=$?
+          /usr/bin/python3 diagnostic_counts.py "$BENCH_EVIDENCE/zuno-diagnostics.json"
+          cp "$RUNNER_TEMP/media/network.jsonl" "$BENCH_EVIDENCE/zuno-gate.jsonl"
+          cp "$RUNNER_TEMP/media/requests.jsonl" "$BENCH_EVIDENCE/zuno-provider.jsonl"
+          adb shell am force-stop com.sevenmotion.tv.seven_tv
+          curl -fLsS --retry 2 -o "$RUNNER_TEMP/televizo.apk" https://files.televizo.net/televizo-default.apk
+          echo "df570857cebbe7576c0619e18b390cb4171854f1b1c8677e0cb757d5fcdc18ef  $RUNNER_TEMP/televizo.apk" | sha256sum -c -
+          adb install "$RUNNER_TEMP/televizo.apk"
+          /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device-after-install.json"
+          televizo_status=0
+          /usr/bin/python3 televizo_pilot.py || televizo_status=$?
+          cp "$RUNNER_TEMP/media/network.jsonl" "$BENCH_EVIDENCE/gate.jsonl"
+          cp "$RUNNER_TEMP/media/requests.jsonl" "$BENCH_EVIDENCE/provider.jsonl"
+          for idx in 1 2 3 4; do cp "$RUNNER_TEMP/media/$idx/live-clock.csv" "$BENCH_EVIDENCE/source-clock-$idx.csv"; done
+          test "$zuno_status" -eq 0 && test "$televizo_status" -eq 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: tv-optical-evidence
+          path: ${{ runner.temp }}/bench-proof
+          retention-days: 14
