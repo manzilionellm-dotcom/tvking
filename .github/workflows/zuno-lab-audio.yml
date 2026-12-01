@@ -56,11 +56,25 @@ jobs:
           pactl set-default-sink optical
           pactl set-sink-volume optical 100%
           export PULSE_SINK=optical
-          ffmpeg -y -v error -f pulse -i optical.monitor -t 3 -c:a flac "$BENCH_EVIDENCE/sink-calibration.flac" &
+          pactl set-sink-mute optical 0
+          pactl set-source-mute optical.monitor 0
+          pactl set-source-volume optical.monitor 100%
+          ffmpeg -v error -y -f lavfi -i 'sine=frequency=700:duration=2' -ar 48000 -ac 1 "$RUNNER_TEMP/tone.wav"
+          parec --raw --device=optical.monitor --rate=16000 --channels=1 --format=s16le --latency-msec=20 >"$RUNNER_TEMP/control.pcm" &
           calibration=$!
           sleep 1
-          ffmpeg -v error -f lavfi -i 'sine=frequency=700:duration=1' -f pulse optical-control
-          wait "$calibration"
+          paplay --device=optical --latency-msec=30 "$RUNNER_TEMP/tone.wav"
+          sleep 1
+          kill "$calibration" || true
+          wait "$calibration" || true
+          ffmpeg -v error -y -f s16le -ac 1 -ar 16000 -i "$RUNNER_TEMP/control.pcm" -c:a flac "$BENCH_EVIDENCE/sink-calibration.flac"
+          python3 - "$RUNNER_TEMP/control.pcm" <<'PY_AUDIO'
+          import sys, wave
+          from array import array
+          data=array('h',open(sys.argv[1],'rb').read())
+          assert len(data)>16000 and max(map(abs,data))>200, 'calibration tone missing at monitor'
+          print('monitor calibration verified',len(data))
+          PY_AUDIO
           "$ANDROID_HOME/emulator/emulator" -avd bench -no-window -no-snapshot -no-boot-anim -audio pa -no-metrics -gpu swiftshader -accel on -cores 2 -memory 2048 > "$RUNNER_TEMP/avd.log" 2>&1 &
           avd=$!
           trap 'kill "$provider" "$avd" 2>/dev/null || true' EXIT
@@ -85,6 +99,9 @@ jobs:
             adb shell media volume --stream 3 --set 13 >/dev/null || true
             /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device.json"
             /usr/bin/python3 avd_smoke.py || true
+            pactl list short sinks >"$BENCH_EVIDENCE/host-sinks.tsv"
+            pactl list short sink-inputs >"$BENCH_EVIDENCE/host-sink-inputs.tsv"
+            adb shell dumpsys audio | sed -n '/STREAM_MUSIC:/,+6p' >"$BENCH_EVIDENCE/music-route.txt"
             /usr/bin/python3 diagnostic_counts.py "$BENCH_EVIDENCE/app-diagnostics.json"
             cp "$RUNNER_TEMP/media/network.jsonl" "$BENCH_EVIDENCE/gate.jsonl"
             cp "$RUNNER_TEMP/media/requests.jsonl" "$BENCH_EVIDENCE/provider.jsonl"
