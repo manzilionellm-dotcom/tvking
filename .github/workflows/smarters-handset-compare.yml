@@ -1,0 +1,87 @@
+name: Smarters Pro 1.2.0 · real Mobile APK playback from a controlled playlist
+on:
+  push:
+    branches: [bench/zuno-handset-3-android-20261201]
+    paths: ['.github/workflows/smarters-handset-compare.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  phone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {sdk: 33, tag: google_apis, profile: pixel_6, ram: 3072}
+          - {sdk: 35, tag: google_apis, profile: pixel_6, ram: 3072}
+    env:
+      ANDROID_SERIAL: emulator-5554
+      APK_SHA256: 3699cb15daf66dd5404a63bdfbfb289739757ac04357ea2b779f1dded162e43e
+      BENCH_PACKAGE: com.smarters.smarterspro
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Prepare disposable phone and controlled source
+        run: |
+          set -euo pipefail
+          curl -fLsS --retry 2 -o "$RUNNER_TEMP/smarters_acquire.py" https://raw.githubusercontent.com/manzilionellm-dotcom/tvking/d73144375e8eb4c7399f4f0d4e13d7b8da3c9440/android-app/test/perf/optical/smarters_acquire.py
+          python3 "$RUNNER_TEMP/smarters_acquire.py"
+          test -d "$RUNNER_TEMP/smarters"
+          (cd "$RUNNER_TEMP/smarters" && sha256sum *.apk) > "$RUNNER_TEMP/parts.txt"
+          grep "^$APK_SHA256 " "$RUNNER_TEMP/parts.txt"
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y ffmpeg fonts-dejavu-core tesseract-ocr python3-pil python3-numpy
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          img='system-images;android-${{ matrix.sdk }};${{ matrix.tag }};x86_64'
+          sdkmanager "$img" emulator >/dev/null
+          avdmanager create avd --name bench --package "$img" --device '${{ matrix.profile }}' <<< no
+          curl -fLsS --retry 2 -o "$RUNNER_TEMP/scrcpy.tgz" 'https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-linux-x86_64-v5.0.1.tar.gz'
+          echo '9f969d30cc574816077edecda65719c1c70b0aee1df1ba5fa00779ac07b8fd6e  '"$RUNNER_TEMP/scrcpy.tgz" | sha256sum -c
+          tar -xf "$RUNNER_TEMP/scrcpy.tgz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/scrcpy-linux-x86_64-v5.0.1" >> "$GITHUB_PATH"
+      - name: Measure the installed bytes
+        run: |
+          set -euo pipefail
+          export BENCH_EVIDENCE="$RUNNER_TEMP/proof"
+          export OPTICAL_MEDIA="$RUNNER_TEMP/media"
+          mkdir -p "$BENCH_EVIDENCE"
+          cp smarters-provenance.json "$BENCH_EVIDENCE"
+          cd android-app/test/perf/optical
+          # Original bench helpers use the official package. Select the APK under test
+          # for launcher intents and package-private test fixture paths in this AVD only.
+
+          /usr/bin/python3 serve.py --count 4 --channels 4 --root "$OPTICAL_MEDIA" > "$RUNNER_TEMP/provider.log" 2>&1 &
+          provider=$!
+          "$ANDROID_HOME/emulator/emulator" -avd bench -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu swiftshader -accel on -cores 2 -memory ${{ matrix.ram }} > "$RUNNER_TEMP/avd.log" 2>&1 &
+          avd=$!
+          trap 'kill "$provider" "$avd" 2>/dev/null || true' EXIT
+          for i in {1..100}; do if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]]; then break; fi; sleep 3; done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell wm size 720x1280
+          adb shell wm density 280
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put secure immersive_mode_confirmations confirmed
+          adb shell svc power stayon true
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell getprop ro.product.cpu.abilist > "$BENCH_EVIDENCE/abis.txt"
+          adb install-multiple "$RUNNER_TEMP"/smarters/*.apk
+          adb shell dumpsys package "$BENCH_PACKAGE" | grep -E 'primaryCpuAbi=|secondaryCpuAbi=' > "$BENCH_EVIDENCE/package-abi.txt"
+          location="$(adb shell pm path "$BENCH_PACKAGE" | tr -d '\r' | sed -n 's/^package://p' | head -1)"
+          adb pull "$location" "$RUNNER_TEMP/installed.apk"
+          echo "$APK_SHA256  $RUNNER_TEMP/installed.apk" | sha256sum -c
+          /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device.json"
+          /usr/bin/python3 smarters_pilot.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: phone-${{ matrix.sdk }}-proof
+          path: ${{ runner.temp }}/proof
+          retention-days: 14
