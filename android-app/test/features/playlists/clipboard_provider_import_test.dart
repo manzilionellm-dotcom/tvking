@@ -182,6 +182,25 @@ void main() {
     expect((await db.query('channels')).single['stream_url'], 'http://fixture.invalid/demo/fixture/27.ts');
   });
 
+  test('un export 884 exige une authentification réussie avant tout accès au catalogue', () async {
+    const raw = 'http://fixture.invalid/get.php?username=demo&password=fixture&type=m3u_plus&output=ts';
+    for (final account in [
+      {'auth': 0, 'status': 'Active'},
+      {'auth': 1, 'status': 'Expired'},
+    ]) {
+      final requests = <Uri>[];
+      await expectLater(connect(raw, (request) async {
+        requests.add(request.url);
+        if (request.url.path == '/get.php') return http.Response('', 884);
+        return http.Response(jsonEncode({'user_info': account}), 200);
+      }), throwsA(isA<ClipboardImportFailure>().having(
+          (failure) => failure.reason, 'reason', ClipboardImportReason.accessDenied)));
+      expect(requests.map((u) => u.path), ['/get.php','/player_api.php']);
+      expect(requests.last.queryParameters.containsKey('action'), isFalse);
+      expect(await db.query('playlists'), isEmpty);
+    }
+  });
+
   test('catalogue handset 57 778 entrées, 928 catégories, lecture SQLite complète', () async {
     if (const String.fromEnvironment('ZUNO_EDITION') != 'handset') return;
     BoxMemoryBudget.debugTier = BoxRamTier.balanced;
@@ -207,6 +226,12 @@ void main() {
     final counts = (await db.rawQuery('SELECT COUNT(*) AS n FROM channels')).single;
     expect(counts['n'], 57778);
     expect(repo.currentChannels, hasLength(57778));
+    expect(repo.currentChannels.last.name, 'Channel 57778');
+    await PlaylistDatabase.instance.closeForTesting();
+    await repo.initialize();
+    db = await PlaylistDatabase.instance.database;
+    expect(repo.currentChannels, hasLength(57778));
+    expect((await repo.getActivePlaylist())?.channelCount, 57778);
     expect(repo.currentChannels.last.name, 'Channel 57778');
   }, timeout: const Timeout(Duration(minutes: 3)));
 
