@@ -57,13 +57,18 @@ jobs:
             sed -i "s/com\.sevenmotion\.tv\.seven_tv/$BENCH_PACKAGE/g" avd_smoke.py seed_avd.py
           fi
           sed -i 's/ch=lambda i: (i-1)%s.channels+1/ch=lambda i: 1 if i % 2 else 3/' serve.py
-          /usr/bin/python3 serve.py --count 2 --channels 4 --root "$OPTICAL_MEDIA" > "$RUNNER_TEMP/provider.log" 2>&1 &
-          provider=$!
+          mkdir -p "$HOME/.android"
+          if [[ ! -s "$HOME/.android/adbkey" ]]; then adb keygen "$HOME/.android/adbkey"; fi
+          export ADB_VENDOR_KEYS="$HOME/.android/adbkey"
+          adb start-server
           "$ANDROID_HOME/emulator/emulator" -avd bench -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu swiftshader -accel on -cores 2 -memory ${{ matrix.ram }} > "$RUNNER_TEMP/avd.log" 2>&1 &
           avd=$!
-          trap 'kill "$provider" "$avd" 2>/dev/null || true' EXIT
-          for i in {1..100}; do if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]]; then break; fi; sleep 3; done
+          trap 'kill "$avd" 2>/dev/null || true' EXIT
+          for i in {1..135}; do if [[ "$i" = 25 || "$i" = 65 ]]; then adb reconnect offline || true; fi; if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]]; then break; fi; sleep 3; done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          /usr/bin/python3 serve.py --count 2 --channels 4 --root "$OPTICAL_MEDIA" > "$RUNNER_TEMP/provider.log" 2>&1 &
+          provider=$!
+          trap 'kill "$provider" "$avd" 2>/dev/null || true' EXIT
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
           adb shell wm size 1280x720
@@ -72,7 +77,6 @@ jobs:
           adb shell settings put global transition_animation_scale 0
           adb shell settings put secure immersive_mode_confirmations confirmed
           adb shell svc power stayon true
-          adb shell svc wifi disable
           adb install "$RUNNER_TEMP/phone.apk"
           location="$(adb shell pm path "$BENCH_PACKAGE" | tr -d '\r' | sed -n 's/^package://p' | head -1)"
           adb pull "$location" "$RUNNER_TEMP/installed.apk"
