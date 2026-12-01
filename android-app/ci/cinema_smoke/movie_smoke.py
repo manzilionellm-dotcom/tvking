@@ -130,6 +130,7 @@ def tap(label_pattern, timeout):
 
 
 def open_fixture_movie(timeout=190):
+    global FAST_UI
     # The import can open Live asynchronously and rotate the phone. A tap is
     # not a successful navigation: inspect and follow the resulting screen.
     deadline = time.monotonic() + timeout
@@ -138,10 +139,16 @@ def open_fixture_movie(timeout=190):
     previous = None
     counts = {}
     history = []
+    movie_requested = False
     while time.monotonic() < deadline:
         if any(item.endswith('.ts') for item in STREAMS):
             print('Checkpoint: movie media requested', flush=True)
             return
+        if movie_requested:
+            # Après Lecture, attendre le média sans retoucher un éventuel
+            # bouton Play provisoire du lecteur encore en préparation.
+            time.sleep(.1)
+            continue
         tree = ui()
         if tree is None:
             continue
@@ -177,7 +184,13 @@ def open_fixture_movie(timeout=190):
         if state == 'live':
             harness.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
         else:
+            # Le film commence dès Lecture : ne pas lancer ensuite le dump
+            # CLI qui attendrait le masquage de ses commandes animées.
+            if state == 'movie_detail':
+                FAST_UI = True
             touch(match)
+            if state == 'movie_detail':
+                movie_requested = True
         previous = None
     raise RuntimeError(f'Movie playback not reached: {history[-1] if history else None}')
 
@@ -192,12 +205,17 @@ def pause_movie(timeout=35):
             continue
         play = control(tree, r'(?:^|\n)(?:Play|Lecture|Lire)(?:\n|$)')
         pause = control(tree, r'(?:^|\n)Pause(?:\n|$)')
-        if play is not None and pause is None:
+        if clicked and play is not None and pause is None:
             return
         if pause is not None and not clicked:
+            position = timeline_value(tree)
+            if position is None or position[0] < 8:
+                continue
             touch(pause)
             clicked = True
-        elif not revealed and not clicked:
+            RESULT['pause_button_clicked'] = True
+            RESULT['position_seen_before_pause'] = position[0]
+        elif play is None and not revealed and not clicked:
             root = next(tree.iter('node'), None)
             bounds = [int(x) for x in re.findall(r'\d+', root.get('bounds', ''))] if root is not None else []
             if len(bounds) == 4:
@@ -219,6 +237,7 @@ def seek_thumb(tree):
                     if node.get('class') == 'android.widget.SeekBar'), None)
     assert seekbar is not None, 'Movie seek thumb unavailable'
     l, t, r, b = map(int, re.findall(r'\d+', seekbar.get('bounds')))
+    trace('seek_thumb', bounds=[l, t, r, b], center=[(l+r)//2, (t+b)//2])
     return ((l+r)//2, (t+b)//2)
 
 
@@ -229,19 +248,23 @@ def snapshot(name):
         (PROOF / f'{name}.xml').write_bytes(ET.tostring(tree))
 
 
+def timeline_value(tree):
+    if tree is None:
+        return None
+    for node in tree.iter('node'):
+        match = re.search(r'(\d+:\d\d)\s*/\s*(\d+:\d\d)', label(node))
+        if match:
+            seconds = lambda value: sum(int(p) * 60 ** i for i, p in enumerate(reversed(value.split(':'))))
+            return (seconds(match[1]), seconds(match[2]))
+    return None
+
+
 def timeline(timeout=30, accept=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        tree = ui()
-        if tree is None:
-            continue
-        for node in tree.iter('node'):
-            match = re.search(r'(\d+:\d\d)\s*/\s*(\d+:\d\d)', label(node))
-            if match:
-                clock = lambda value: sum(int(p) * 60 ** i for i, p in enumerate(reversed(value.split(':'))))
-                value = (clock(match[1]), clock(match[2]))
-                if accept is None or accept(value[0]):
-                    return value
+        value = timeline_value(ui())
+        if value is not None and (accept is None or accept(value[0])):
+            return value
     raise ValueError('Movie timeline unavailable')
 
 
@@ -287,11 +310,13 @@ def run():
     print('Checkpoint: movie paused', flush=True)
     before, duration = timeline()
     assert duration == 90, (before, duration)
+    RESULT.update(duration=duration, paused=before)
     snapshot('02-paused')
     assert_frame('02-paused', before)
     tap(r'\+10\s*s', 12)
     forward, _ = timeline(accept=lambda value: value == min(before + 10, duration))
     assert forward == min(before + 10, duration), (before, forward)
+    RESULT['forward'] = forward
     snapshot('03-forward')
     assert_frame('03-forward', forward)
     assert_paused()
@@ -299,6 +324,7 @@ def run():
     tap(r'[−-]10\s*s', 12)
     backward, _ = timeline(accept=lambda value: value == before)
     assert backward == before, (before, backward)
+    RESULT['backward'] = backward
     snapshot('04-back')
     assert_frame('04-back', backward)
     assert_paused()
@@ -310,10 +336,46 @@ def run():
     assert forward > backward and forward_thumb[1] == backward_thumb[1], 'Unstable seek geometry'
     pixels_per_second = (forward_thumb[0]-backward_thumb[0]) / (forward-backward)
     assert pixels_per_second > 0, 'Seek thumb did not advance with movie position'
-    target_x = round(backward_thumb[0] + pixels_per_second*(duration*.75-backward))
+    drag_start = backward
+    if before != 8:
+        # Si la VM a traité Pause après la seconde visée, établir quand même
+        # le cas exact 8→18. Le zéro borné donne une origine sans fraction
+        # inconnue ; chaque déplacement intermédiaire reste vérifié en pixels.
+        zero = backward
+        while zero > 0:
+            previous_zero = zero
+            tap(r'[−-]10\s*s', 12)
+            zero, _ = timeline(accept=lambda value: value == max(previous_zero - 10, 0))
+            snapshot(f'04-reset-{zero}')
+            assert_frame(f'04-reset-{zero}', zero)
+            assert_paused()
+        zero_thumb = seek_thumb(ui())
+        eight_x = round(zero_thumb[0] + pixels_per_second * 8.3)
+        trace('set_eight', zero_thumb=zero_thumb, pixels_per_second=pixels_per_second,
+              target_x=eight_x, target_seconds=8.3)
+        harness.adb('shell', 'input', 'tap', str(eight_x), str(zero_thumb[1]))
+        eight, _ = timeline(accept=lambda value: value == 8)
+        snapshot('04a-eight')
+        assert_frame('04a-eight', eight)
+        assert_paused()
+        tap(r'\+10\s*s', 12)
+        eighteen, _ = timeline(accept=lambda value: value == 18)
+        snapshot('04b-eighteen')
+        assert_frame('04b-eighteen', eighteen)
+        assert_paused()
+        tap(r'[−-]10\s*s', 12)
+        eight_again, _ = timeline(accept=lambda value: value == 8)
+        snapshot('04c-eight-again')
+        assert_frame('04c-eight-again', eight_again)
+        assert_paused()
+        drag_start = eight_again
+        tree = ui()
+        backward_thumb = seek_thumb(tree)
+    RESULT['paused_eight_to_eighteen_verified'] = True
+    target_x = round(backward_thumb[0] + pixels_per_second*(duration*.75-drag_start))
     row = control(tree, r'\d+:\d\d\s*/\s*\d+:\d\d')
     assert row is not None and row[0][0] < backward_thumb[0] < target_x < row[0][2], 'Drag target outside movie timeline'
-    trace('scrub', forward=forward, backward=backward,
+    trace('scrub', forward=forward, backward=backward, drag_start=drag_start,
           forward_thumb=forward_thumb, backward_thumb=backward_thumb,
           pixels_per_second=pixels_per_second, target_x=target_x,
           timeline_bounds=row[0])
@@ -339,3 +401,4 @@ if __name__ == '__main__':
         print(json.dumps(RESULT, indent=2))
         (PROOF / 'seeks.json').write_text(json.dumps(RESULT, indent=2))
         (PROOF / 'media.json').write_text(json.dumps(STREAMS))
+
