@@ -1,0 +1,72 @@
+name: ZUNO Mobile – film sur APK signé
+on:
+  push:
+    branches: [qa/zuno-movie-runtime-20261201]
+    paths:
+      - '.github/workflows/zuno-movie-runtime.yml'
+      - 'android-app/ci/cinema_smoke/movie_smoke.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  playback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    env:
+      TEST_PACKAGE: com.sevenmotion.tv.seven_tv
+      EXPECTED_SHA: BUILD_SHA256_PENDING
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 555964f867f146e74f27f11ebcba901df2328b90
+          path: lab
+          sparse-checkout: android-app/test/perf/clipboard_matrix.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: BUILD_ARTIFACT_ID_PENDING
+          run-id: 46562234627
+          github-token: ${{ github.token }}
+          path: apk
+      - name: Installer le fichier exact et lire le film témoin
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p fixture proof
+          target=$(find apk -type f -name '*.apk' | head -1)
+          echo "$EXPECTED_SHA  $target" | sha256sum --check
+          image='system-images;android-35;google_apis;x86_64'
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sdkmanager "$image" emulator >/dev/null
+          avdmanager create avd --name handset --package "$image" --device pixel_6 <<< no
+          "$ANDROID_HOME/emulator/emulator" -avd handset -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu swiftshader -accel on -cores 2 -memory 3072 >proof/boot.log 2>&1 &
+          avd_pid=$!
+          trap 'kill "$avd_pid" 2>/dev/null || true' EXIT
+          for i in {1..120}; do
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]]; then break; fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell wm size 720x1280
+          adb shell wm density 280
+          adb install "$target"
+          location=$(adb shell pm path "$TEST_PACKAGE" | tr -d '\r' | sed -n 's/^package://p' | head -1)
+          adb shell sha256sum "$location" | tr -d '\r' >proof/installed.sha256
+          test "$EXPECTED_SHA" = "$(cut -d' ' -f1 proof/installed.sha256)"
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg)
+          python3 -c 'from PIL import Image' || sudo apt-get install -y python3-pil
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=size=320x180:rate=20 -f lavfi -i sine=frequency=440 -t 90 -c:v libx264 -preset ultrafast -g 40 -sc_threshold 0 -c:a aac -hls_time 2 -hls_playlist_type vod -hls_segment_filename fixture/part%03d.ts fixture/movie.m3u8
+          python3 android-app/ci/cinema_smoke/movie_smoke.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: zuno-mobile-seek-on-device
+          path: proof
+          retention-days: 14
