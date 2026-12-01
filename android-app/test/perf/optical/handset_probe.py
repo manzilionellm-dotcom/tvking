@@ -40,6 +40,10 @@ def moving(channel, seconds, after_frame=-1, archive=None):
     while time.monotonic() < until:
         obs, pixels = marker()
         observations.append(obs)
+        if archive and archive in ("zap-1","zap-2","swipe-1","swipe-2") and pixels:
+            snapshots=out/(archive+"-observations")
+            snapshots.mkdir(exist_ok=True)
+            (snapshots/f"{len(observations):03}.png").write_bytes(pixels)
         m = obs["marker"]
         if not m or m["channel"] != channel or m["frame"] <= after_frame:
             if m and m["channel"] != channel:
