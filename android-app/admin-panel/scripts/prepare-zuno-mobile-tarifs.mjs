@@ -14,7 +14,7 @@ const config = configFile.slice(configFile.indexOf('export const zunoMobileComme
 const componentSource = await readFile(join(app, 'src/pages/ZunoMobileCommerceSettings.tsx'), 'utf8');
 const component = componentSource.replace(/^import .+;$/gm, '').replace('export function ', 'function ');
 const combined = ts.transpileModule(config + '\n' + component, { compilerOptions: {
-  jsx: ts.JsxEmit.React, jsxFactory: 'd.createElement', target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.None,
+  jsx: ts.JsxEmit.React, jsxFactory: 'd.createElement', jsxFragmentFactory: 'd.Fragment', target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.None,
 } }).outputText;
 const prelude = 'const ZunoMobileCommerceSection = (() => { const { useState, useEffect } = d; const request = O, ApiError = D;\n' +
   combined + '\nreturn ZunoMobileCommerceSettings; })();\n';
