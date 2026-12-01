@@ -111,7 +111,9 @@ class PlaylistRepository {
 
   static bool get progressiveXtream =>
       const bool.fromEnvironment('ZUNO_LAB_PROGRESSIVE_XTREAM') &&
-      AppPlatform.isZunoAndroidTv;
+      (AppPlatform.isZunoAndroidTv ||
+       (const String.fromEnvironment('ZUNO_EDITION') == 'handset' &&
+        AppPlatform.isZuno && !kIsWeb && defaultTargetPlatform == TargetPlatform.android));
 
   // FILTRE FLAVOR (POINT UNIQUE) : sur un flavor `adultOnly` (ex. « Privé »),
   // on ne laisse passer QUE les chaînes du genre Adulte. Comme tout l'UI
