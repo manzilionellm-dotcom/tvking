@@ -27,6 +27,10 @@ jobs:
           channel: stable
           cache: false
           pub-cache: false
+      - name: Vérifier les contrats sur les sources avant préparation
+        run: |
+          python3 -m unittest discover -s ci/play_editions -v
+          python3 -m unittest discover -s ci -p test_play_tv_version.py
       - name: Préparer exactement la porte commerciale du bundle téléphone
         run: |
           python3 ci/play_editions/prepare.py --edition handset
@@ -69,8 +73,6 @@ jobs:
             --dart-define=ZUNO_EDITION=handset \
             test/features/tv/zuno_handset_navigation_test.dart \
             test/features/tv/handset_movie_seek_test.dart test/handset_commerce_test.dart
-          python3 -m unittest discover -s ci/play_editions -v
-          python3 -m unittest discover -s ci -p test_play_tv_version.py
       - name: Conserver les preuves avant et après correction
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
