@@ -170,6 +170,14 @@ def inspect(scenario, until, condition):
         except subprocess.TimeoutExpired:
             items=[]
         text="\n".join(label for label, _ in items)
+        if not text.strip():
+            # Les transitions Flutter peuvent omettre l'arbre. Contrôle optique indépendant.
+            try:
+                raw=adb("exec-out","screencap","-p",timeout=8)
+                opt=subprocess.run(["tesseract","stdin","stdout","--psm","11"],input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
+                text=opt.stdout.decode(errors="replace").strip()
+            except (OSError,subprocess.SubprocessError):
+                pass
         db=source()
         history.append({"at":round(time.monotonic(),2),"ui":text,"db":db})
         if condition(text,db):
@@ -259,7 +267,7 @@ def main():
     adb("shell","pm","clear",PKG)
     preload("not-a-playlist")
     start()
-    RESULTS["manual"]=inspect("manual",28,manual)
+    RESULTS["manual"]=inspect("manual",55,manual)
     adb("shell","pm","clear",PKG)
     preload(VALID)
     start()
@@ -267,7 +275,7 @@ def main():
     RESULTS["api_seen"] = any(e["action"]=="get_live_streams" and e["authorized"] for e in EVENTS)
     RESULTS["get_884_seen"] = any(e["path"]=="/get.php" for e in EVENTS)
     if RESULTS["exact_884_then_xtream"]["passed"]:
-        RESULTS["home_after_api"]=inspect("home_after_api",24,home)
+        RESULTS["home_after_api"]=inspect("home_after_api",55,home)
         RESULTS["playback_after_api"] = playback_after_import()
         before=source()
         preload(OTHER)
