@@ -104,6 +104,8 @@ jobs:
           def centralMirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
           beforeSettings { settings ->
               settings.pluginManagement.repositories.maven { url = centralMirror }
+              settings.pluginManagement.repositories.google()
+              settings.pluginManagement.repositories.gradlePluginPortal()
           }
           gradle.beforeProject { project ->
               project.buildscript.repositories.maven { url = centralMirror }
