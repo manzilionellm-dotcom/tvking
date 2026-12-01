@@ -15,12 +15,20 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, os.fspath(pathlib.Path('lab/android-app/test/perf').resolve()))
 import clipboard_matrix as harness
 from clock_frame import clock
+import fast_ui
 
 PROOF = pathlib.Path('proof')
 ROOT = harness.ROOT
 TITLE = 'QA seek movie'
 STREAMS = []
 RESULT = {}
+FAST_UI = False
+
+
+def trace(kind, **values):
+    with (PROOF / 'ui-events.jsonl').open('a') as output:
+        output.write(json.dumps({'at': round(time.monotonic(), 3),
+                                 'kind': kind, **values}) + '\n')
 
 
 class Provider(http.server.BaseHTTPRequestHandler):
@@ -65,11 +73,21 @@ class Provider(http.server.BaseHTTPRequestHandler):
 
 
 def ui():
+    started = time.monotonic()
     try:
-        harness.labels()
-        raw = harness.adb('shell', 'cat', '/sdcard/qa.xml', check=False)
-        return ET.fromstring(raw)
+        if FAST_UI:
+            raw = fast_ui.capture(harness.adb)
+        else:
+            harness.labels()
+            raw = harness.adb('shell', 'cat', '/sdcard/qa.xml', check=False)
+        tree = ET.fromstring(raw)
+        trace('ui', fast=FAST_UI, seconds=round(time.monotonic()-started, 3),
+              labels=[label(node).strip() for node in tree.iter('node')
+                      if label(node).strip()])
+        return tree
     except (subprocess.TimeoutExpired, ET.ParseError):
+        trace('ui_unavailable', fast=FAST_UI,
+              seconds=round(time.monotonic()-started, 3))
         return None
 
 
@@ -96,7 +114,8 @@ def control(tree, pattern):
 
 
 def touch(match):
-    (l, t, r, b), _ = match
+    (l, t, r, b), node = match
+    trace('touch', label=label(node).strip(), x=(l+r)//2, y=(t+b)//2)
     harness.adb('shell', 'input', 'tap', str((l+r)//2), str((t+b)//2))
 
 
@@ -183,6 +202,7 @@ def pause_movie(timeout=35):
             bounds = [int(x) for x in re.findall(r'\d+', root.get('bounds', ''))] if root is not None else []
             if len(bounds) == 4:
                 l, t, r, b = bounds
+                trace('reveal_controls', x=(l+r)//2, y=t+(b-t)//3)
                 harness.adb('shell', 'input', 'tap', str((l+r)//2), str(t+(b-t)//3))
                 revealed = True
     raise RuntimeError('Movie did not reach paused state via its Pause button')
@@ -195,18 +215,19 @@ def assert_paused():
 
 def snapshot(name):
     (PROOF / f'{name}.png').write_bytes(harness.adb('exec-out', 'screencap', '-p', timeout=45))
-    (PROOF / f'{name}.xml').write_bytes(harness.adb('shell', 'cat', '/sdcard/qa.xml', check=False))
+    tree = ui()
+    if tree is not None:
+        (PROOF / f'{name}.xml').write_bytes(ET.tostring(tree))
 
 
 def timeline(timeout=30, accept=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        try:
-            labels = harness.labels()
-        except subprocess.TimeoutExpired:
+        tree = ui()
+        if tree is None:
             continue
-        for label, _ in labels:
-            match = re.search(r'(\d+:\d\d)\s*/\s*(\d+:\d\d)', label)
+        for node in tree.iter('node'):
+            match = re.search(r'(\d+:\d\d)\s*/\s*(\d+:\d\d)', label(node))
             if match:
                 clock = lambda value: sum(int(p) * 60 ** i for i, p in enumerate(reversed(value.split(':'))))
                 value = (clock(match[1]), clock(match[2]))
@@ -233,10 +254,12 @@ def assert_frame(name, expected):
 
 
 def run():
+    global FAST_UI
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 18223), Provider)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     harness.adb('reverse', 'tcp:18223', 'tcp:18223')
     harness.build_clip()
+    fast_ui.install(harness.adb)
     harness.start()
     assert harness.tap_label(r'(?:^|\n)(?:M3U|Xtream Codes)(?:\n|$)', 90), 'No free setup'
     RESULT['free_setup_opened'] = True
@@ -246,6 +269,11 @@ def run():
     harness.preload(harness.VALID)
     harness.start()
     open_fixture_movie()
+    # Le dump CLI attend une seconde sans événement d'accessibilité. Le
+    # compteur du film l'en empêche jusqu'au masquage des commandes à 5 s.
+    # Ici on capture le même arbre sans cette attente, puis on clique toujours
+    # sur les vraies coordonnées observées. Les assertions restent identiques.
+    FAST_UI = True
     pause_movie()
     print('Checkpoint: movie paused', flush=True)
     before, duration = timeline()
@@ -265,7 +293,8 @@ def run():
     assert_frame('04-back', backward)
     assert_paused()
     # The Flutter Slider exposes Android's SeekBar accessibility role.
-    tree = ET.fromstring(harness.adb('shell', 'cat', '/sdcard/qa.xml'))
+    tree = ui()
+    assert tree is not None, 'Movie controls unavailable before drag'
     seekbar = next(node for node in tree.iter('node') if node.get('class') == 'android.widget.SeekBar')
     l, t, r, b = map(int, re.findall(r'\d+', seekbar.get('bounds')))
     harness.adb('shell','input','swipe',str(l+(r-l)//3),str((t+b)//2),str(l+3*(r-l)//4),str((t+b)//2),'850')
