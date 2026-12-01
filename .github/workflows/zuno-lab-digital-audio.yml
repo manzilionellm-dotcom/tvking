@@ -1,4 +1,4 @@
-name: ZUNO LAB · calibrate digital guest audio via the emulator discovery endpoint
+name: ZUNO LAB · calibrate digital guest audio through nested discovery records
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]
