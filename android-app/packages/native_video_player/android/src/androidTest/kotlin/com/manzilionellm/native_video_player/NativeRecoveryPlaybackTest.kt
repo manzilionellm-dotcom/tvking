@@ -3,6 +3,7 @@ package com.manzilionellm.native_video_player
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
+import android.view.View
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -12,6 +13,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.manzilionellm.native_video_player.logic.AppForeground
+import com.manzilionellm.native_video_player.logic.GlSurfaceGate
 import com.manzilionellm.native_video_player.logic.ReconnectGate
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -45,6 +47,103 @@ class NativeRecoveryPlaybackTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private lateinit var activity: ContrastTestActivity
     private lateinit var fixture: File
+
+    @Test
+    fun vodWithoutSurface_waitsPastTimeout_thenKeepsRequestedPositionAndPause() = withPlayer("vod-surface-pause") { proof ->
+        LoopbackVideo(fixture.readBytes()).use { server ->
+            server.fail = false
+            hideSurface()
+            val startMs = 7_000L
+            open(server.url, startMs)
+            invoke("pause")
+            // Dépasser le vrai délai du plugin : sa voie de secours ne doit
+            // pas lancer Media3 sur une surface provisoire ou absente.
+            SystemClock.sleep(GlSurfaceGate.SURFACE_WAIT_MS + 400)
+            onMain {
+                assertEquals("VOD_PREPARED_WITHOUT_SURFACE", Player.STATE_IDLE, player().playbackState)
+                assertFalse("la pause pendant l'attente est conservée", player().playWhenReady)
+            }
+            assertEquals("aucune lecture HTTP avant la surface réelle", 0, server.requests.get())
+            proof.put("requestsWithoutSurface", server.requests.get())
+            onMain { activity.surface.visibility = View.VISIBLE }
+            await("surface réelle, Media3 prêt et première image") {
+                server.successes.get() > 0 &&
+                    activity.messenger.events.any { it.method == "firstFrame" } &&
+                    onMain { player().playbackState == Player.STATE_READY }
+            }
+            val positions = mutableListOf<Long>()
+            repeat(10) {
+                onMain {
+                    assertFalse("SURFACE_RESUMED_USER_PAUSE", player().playWhenReady)
+                    assertFalse("la création de surface ne lance pas Lecture", player().isPlaying)
+                    positions.add(player().currentPosition)
+                }
+                SystemClock.sleep(100)
+            }
+            assertTrue("la préparation différée garde le départ à 7 s : $positions",
+                positions.all { abs(it - startMs) <= 250 })
+            proof.put("successfulReadsAfterSurface", server.successes.get())
+                .put("positionsWhilePausedMs", JSONArray(positions))
+        }
+    }
+
+    @Test
+    fun sourceChangeSilenceBackgroundCastAndDispose_cancelPendingSurfacePrepare() {
+        for (leave in listOf("new-url", "silence", "background", "suspendForCast", "dispose")) {
+            withPlayer("surface-cancel-$leave") { proof ->
+                LoopbackVideo(fixture.readBytes()).use { server ->
+                    server.fail = false
+                    hideSurface()
+                    open(server.url, 7_000L)
+                    when (leave) {
+                        "new-url" -> {
+                            open(Uri.fromFile(fixture).toString(), 3_000L)
+                            invoke("pause")
+                        }
+                        "background" -> onMain { AppForeground.onStop() }
+                        else -> invoke(leave)
+                    }
+                    val afterLeaving = activity.messenger.events.size
+                    // La surface revient après l'annulation : ses callbacks
+                    // et le timeout de l'ancienne session restent inoffensifs.
+                    onMain { activity.surface.visibility = View.VISIBLE }
+                    SystemClock.sleep(GlSurfaceGate.SURFACE_WAIT_MS + 400)
+                    assertEquals("STALE_SURFACE_PREPARE_AFTER_$leave", 0, server.requests.get())
+                    if (leave == "new-url") {
+                        await("seule la nouvelle source est préparée") {
+                            onMain { player().playbackState == Player.STATE_READY }
+                        }
+                        onMain {
+                            assertFalse("la nouvelle source conserve sa pause", player().playWhenReady)
+                            assertTrue("le départ appartient à la nouvelle source",
+                                abs(player().currentPosition - 3_000L) <= 250)
+                        }
+                    } else {
+                        assertFalse("aucune reprise après $leave", activity.messenger.events
+                            .drop(afterLeaving).any { it.method == "playing" && it.arguments == true })
+                    }
+                    proof.put("requestsAfterSurface", server.requests.get())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun liveWithoutSurface_keepsItsImmediatePreparation() = withPlayer("live-surface-unchanged") { proof ->
+        LoopbackVideo(fixture.readBytes()).use { server ->
+            server.fail = false
+            hideSurface()
+            invoke("setUrl", mapOf("url" to server.url, "vod" to false, "epoch" to 1))
+            await("le Direct conserve sa préparation sans attendre la surface") { server.successes.get() > 0 }
+            onMain { assertFalse("surface toujours absente pendant la lecture HTTP", activity.surface.holder.surface.isValid) }
+            proof.put("successfulReadsWithoutSurface", server.successes.get())
+        }
+    }
+
+    private fun hideSurface() {
+        onMain { activity.surface.visibility = View.GONE }
+        await("destruction réelle de la surface") { onMain { !activity.surface.holder.surface.isValid } }
+    }
 
     @Test
     fun pauseDuringHttp502Retry_staysPausedAndKeepsVodPosition() = withPlayer("pause-502") { proof ->

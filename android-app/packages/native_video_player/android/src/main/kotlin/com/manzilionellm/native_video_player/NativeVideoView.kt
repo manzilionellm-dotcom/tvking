@@ -2451,8 +2451,10 @@ class NativeVideoView(
         // Aucun benchmark ne doit se poursuivre pendant le décodage, même
         // si le lecteur est préparé en pause ou si sa première image tarde.
         if (aiPlaybackLease == null) aiPlaybackLease = aiPicture.acquirePlayback(owner = aiLeaseOwner)
-        // GL : on attend une surface non nulle. Direct : prepare tout de
-        // suite, Media3 branchera la surface quand elle naîtra.
+        // GL et films : attendre une surface réelle avant prepare. Un film
+        // préparé sur la surface provisoire de Media3 peut conserver des
+        // buffers de son ancienne génération après un seek en pause.
+        // Le Direct conserve sa préparation immédiate historique.
         queueOrPrepare(startPositionMs)
     }
 
@@ -3404,6 +3406,11 @@ class NativeVideoView(
     private fun queueOrPrepare(startPositionMs: Long?) {
         if (released || disposeStarted) return
         queuedStartMs = startPositionMs
+        if (vodMode && !refreshOutputReady()) {
+            prepareQueued = true
+            armSurfaceTimeout()
+            return
+        }
         if (contrastPipelineInstalled && !glBound && !glBindBroken) {
             prepareQueued = true
             if (!refreshOutputReady() || applyPendingBufferSize()) {
@@ -3420,7 +3427,7 @@ class NativeVideoView(
 
     private fun flushQueuedPrepare() {
         if (!prepareQueued || released || disposeStarted) return
-        if (contrastPipelineInstalled && !glBound && !refreshOutputReady()) return
+        if ((vodMode || (contrastPipelineInstalled && !glBound)) && !refreshOutputReady()) return
         prepareQueued = false
         surfaceWaitToken++
         if (!bindGlIfNeeded()) {
@@ -3445,15 +3452,20 @@ class NativeVideoView(
                 flushQueuedPrepare()
                 return@postDelayed
             }
-            // Toujours pas de surface : préparer QUAND MÊME, sans GL.
-            // Le décodeur écrit dès que la SurfaceView se crée. Le graphe
-            // GL, lui, serait resté à 0×0 pour toute la lecture.
-            prepareQueued = false
+            // Le repli GL reste identique : après le délai, on choisit le
+            // rendu natif. Un film attend néanmoins sa surface réelle ;
+            // le délai ne doit pas contourner la garde et recréer la course
+            // entre la surface provisoire et celle visible dans Flutter.
             if (contrastPipelineInstalled) {
                 contrastBypassReason = contrastBypassReason ?: "surface"
                 contrastPipelineInstalled = false
                 emitImageCaps()
             }
+            // Pas de boucle ni de nouveau délai : le prochain callback
+            // surfaceCreated/Changed reprend la file. Silence, arrière-plan,
+            // changement de source et dispose gardent leurs annulations.
+            if (vodMode) return@postDelayed
+            prepareQueued = false
             finishPrepare()
         }, GlSurfaceGate.SURFACE_WAIT_MS)
     }
