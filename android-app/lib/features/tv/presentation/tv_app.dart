@@ -644,6 +644,7 @@ class _TvGateState extends State<TvGate> {
                 child: home,
                 builder: (_, id, child) => TvClipboardAutoImport(
                   key: ValueKey(id),
+                  inlineForm: usesZunoHandsetLayout,
                   onManual: () => Navigator.of(context).push<void>(
                     MaterialPageRoute<void>(builder: (_) => const TvShell(child: TvAddSourceScreen())),
                   ),

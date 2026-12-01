@@ -49,6 +49,7 @@ import '../core/tv_list_keys.dart';
 import 'tv_components.dart';
 import 'tv_channel_loading_status.dart';
 import 'tv_live_preview.dart';
+import 'zuno_handset_navigation.dart';
 import 'tv_source_setup.dart';
 import 'tv_player_screen.dart';
 import 'tv_search_screen.dart';
@@ -590,11 +591,17 @@ class _TvLiveScreenState extends State<TvLiveScreen> {
     // qu’Android ait fini de libérer le décodeur et la connexion de l’aperçu.
     setState(() => _playerOpen = true);
     try {
-      await TvLivePreview.releaseActive();
+      final release = TvLivePreview.releaseActive();
+      final overlap = usesZunoHandsetLayout;
+      if (!overlap) await release;
       if (!mounted) return;
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
-          builder: (_) => TvPlayerScreen(channels: list, startIndex: index),
+          builder: (_) => TvPlayerScreen(
+            channels: list,
+            startIndex: index,
+            previousPlaybackRelease: overlap ? release : null,
+          ),
         ),
       );
     } finally {

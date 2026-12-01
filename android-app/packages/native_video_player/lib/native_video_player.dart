@@ -10,6 +10,7 @@
 //      rendue dans une vraie fenêtre, pas dans une texture Flutter) puis
 //      rattache le controller à l'instance native.
 // =========================================================
+import 'dart:async' show unawaited;
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
@@ -116,6 +117,7 @@ class NativeVideoController extends ChangeNotifier {
     this.initialUrl,
     String? preferredAudio,
     this.openAsVod = false,
+    Future<void>? previousAndroidPlaybackRelease,
   }) {
     if (preferredAudio != null && preferredAudio.isNotEmpty) {
       _preferredAudio = preferredAudio;
@@ -130,6 +132,21 @@ class NativeVideoController extends ChangeNotifier {
         audiblePlayers.claim(_leaseId);
         _backend!.open(_openArgs(url));
       }
+    } else if (previousAndroidPlaybackRelease != null) {
+      // La nouvelle SurfaceView peut être construite pendant que l'ancienne
+      // se libère. Aucune URL ne part avant son accusé, y compris si le
+      // spectateur change de chaîne ou quitte ce nouvel écran entre-temps.
+      _waitingForPreviousRelease = true;
+      unawaited(previousAndroidPlaybackRelease.then<void>((_) {
+        _waitingForPreviousRelease = false;
+        final channel = _channel;
+        if (!_disposed && channel != null) _openAttachedSource(channel);
+      }, onError: (Object _, StackTrace __) {
+        if (!_disposed) {
+          hasError = true;
+          notifyListeners();
+        }
+      }));
     }
   }
 
@@ -280,6 +297,7 @@ class NativeVideoController extends ChangeNotifier {
   MethodChannel? _channel;
   String? _pendingUrl;
   bool _attached = false;
+  bool _waitingForPreviousRelease = false;
   bool _disposed = false;
 
   /// Une session Cast peut déjà jouer quand une nouvelle vue locale est
@@ -435,6 +453,10 @@ class NativeVideoController extends ChangeNotifier {
     // Avant l'URL : le décodeur du premier film lit déjà le bon réglage.
     ch.invokeMethod<void>('setHybridHdrOff', hybridHdrOff);
     ch.invokeMethod<void>('setHdrCompat', hdrCompat);
+    if (!_waitingForPreviousRelease) _openAttachedSource(ch);
+  }
+
+  void _openAttachedSource(MethodChannel ch) {
     final String? url = _pendingUrl ?? initialUrl;
     if (url != null) {
       audible = true;
@@ -698,8 +720,10 @@ class NativeVideoController extends ChangeNotifier {
     if (_disposed) return;
     // On prend le son AVANT d'ouvrir : les autres lecteurs sont coupés
     // tout de suite (volume 0 + arrêt), puis seulement on charge.
-    audible = true;
-    audiblePlayers.claim(_leaseId);
+    if (!_waitingForPreviousRelease) {
+      audible = true;
+      audiblePlayers.claim(_leaseId);
+    }
     // Nouvelle génération : les événements encore en route (ancienne chaîne)
     // seront ignorés jusqu'à l'ack natif de CELLE-CI.
     _epoch++;
@@ -757,11 +781,25 @@ class NativeVideoController extends ChangeNotifier {
       // PC : pas d'ack. On accepte les événements tout de suite.
       _ackedEpoch = _epoch;
       _backend!.open(args);
-    } else if (_channel != null) {
+    } else if (_channel != null && !_waitingForPreviousRelease) {
       _channel!.invokeMethod<void>('setUrl', args);
     } else {
       _pendingUrl = url; // pas encore rattaché : on jouera ça à l'attach.
       _pendingArgs = args;
+    }
+  }
+
+  /// Avance vers la position recommandée par le fournisseur uniquement si
+  /// le direct défile encore loin derrière. Une commande d'un ancien zap
+  /// ne peut pas déplacer la nouvelle chaîne.
+  Future<void> returnToLiveDefaultIfBehind() async {
+    if (_disposed || !_acceptEvents) return;
+    try {
+      await _channel?.invokeMethod<void>('returnToLiveDefaultIfBehind', _epoch);
+    } on PlatformException {
+      // La vue peut déjà être détachée durant le retour ou la mise en veille.
+    } on MissingPluginException {
+      // Le lecteur d'une autre plateforme peut ne pas proposer cette opération.
     }
   }
 

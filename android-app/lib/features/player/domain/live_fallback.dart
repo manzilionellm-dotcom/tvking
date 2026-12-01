@@ -179,4 +179,35 @@ abstract final class LiveFallback {
   }
 }
 
+/// Order and retry budget stay the same. A same-server format can be opened
+/// before comparing tens of thousands of channel names from the other lists.
+class LiveFallbackUrls {
+  LiveFallbackUrls(this.channel, this.catalog, {required bool deferBackups})
+      : _urls = LiveFallback.candidates(channel, const []),
+        _complete = false {
+    if (!deferBackups) _loadBackups();
+  }
+
+  final Channel channel;
+  final Iterable<Channel> Function() catalog;
+  final List<String> _urls;
+  bool _complete;
+  int index = 0;
+  int get length => _urls.length;
+
+  void _loadBackups() {
+    for (final url in LiveFallback.backups(channel, catalog())) {
+      if (!_urls.contains(url)) _urls.add(url);
+    }
+    _complete = true;
+  }
+
+  String next(String currentUrl) {
+    if (index + 1 >= length && !_complete) _loadBackups();
+    if (length <= 1) return currentUrl;
+    index = (index + 1) % length;
+    return _urls[index];
+  }
+}
+
 enum _Variant { ts, hls, legacy }

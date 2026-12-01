@@ -35,8 +35,12 @@ class TvZapCommit<T extends Object> {
 
   bool get isActive => _timer?.isActive ?? false;
 
-  void arm(Duration delay, void Function() open, {T? releaseKey}) {
+  void arm(Duration delay, void Function() open, {T? releaseKey, bool commitNow = false}) {
     cancel();
+    if (commitNow) {
+      open();
+      return;
+    }
     _releaseKey = releaseKey;
     _open = open;
     _timer = Timer(delay, _commit);

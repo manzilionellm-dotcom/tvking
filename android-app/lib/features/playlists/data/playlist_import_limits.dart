@@ -70,6 +70,19 @@ const Duration kXtreamSingleShotMaxDuration = Duration(minutes: 3);
 /// utilisable, juste tronquée à une taille tenable sur box faible).
 const int kMaxChannelsPerImport = 50000;
 
+/// Live Xtream and the UI cache share the same upper bound. Only the handset
+/// edition opts into larger catalogues on devices with a measured RAM budget.
+int handsetLiveChannelLimit(BoxRamTier tier) => switch (tier) {
+  BoxRamTier.tight => kMaxChannelsPerImport,
+  BoxRamTier.balanced => kMaxChannelsPerImport + kMaxChannelsPerImport ~/ 2,
+  BoxRamTier.roomy => kMaxChannelsPerImport * 2,
+};
+
+int get liveChannelLimit =>
+    const String.fromEnvironment('ZUNO_EDITION') == 'handset'
+        ? handsetLiveChannelLimit(BoxMemoryBudget.current)
+        : kMaxChannelsPerImport;
+
 /// Taille d'un lot d'insertion SQLite à l'import (compromis débit / pic mémoire
 /// transitoire des lignes brutes).
 const int kImportBatchSize = 1000;

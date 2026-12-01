@@ -92,7 +92,8 @@ void main() {
 
   Future<void> setup(WidgetTester t, Future<bool> Function() source,
       Future<void> Function(OpenSourceDraft, String) submit, Future<String?> Function() clipboard,
-      {bool manualEntry = false, VoidCallback? manual, VoidCallback? added}) async {
+      {bool manualEntry = false, bool inlineForm = false,
+       Widget? child, VoidCallback? manual, VoidCallback? added}) async {
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
@@ -105,8 +106,9 @@ void main() {
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: TvClipboardAutoImport(
-        hasSource: source, importSource: submit, manualEntry: manualEntry, onManual: manual, onAdded: added,
-        child: const Material(child: Column(children: [
+        hasSource: source, importSource: submit, manualEntry: manualEntry, inlineForm: inlineForm,
+        onManual: manual, onAdded: added,
+        child: child ?? const Material(child: Column(children: [
           Text('Entrée normale'),
           TextField(decoration: InputDecoration(hintText: 'Identifiant de démonstration')),
         ])),
@@ -240,6 +242,43 @@ void main() {
     await resume(t);
     expect(imports, 1);
     expect(find.text('Le serveur ne répond pas.'), findsNothing);
+  });
+
+  testWidgets('le handset préremplit la forme normale pendant la connexion et après une panne', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    RemoteSourceRepository.resetImportQueueForTesting();
+    GoogleFonts.config.allowRuntimeFetching = false;
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1000, 900);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetPhysicalSize);
+    const raw = 'http://fixture.invalid/get.php?username=qa&password=test&type=m3u_plus&output=ts';
+    var attempts = 0;
+    final pending = Completer<void>();
+    await setup(t, () async => false, (d, n) async {
+      attempts++;
+      await pending.future;
+      throw const ClipboardImportFailure(ClipboardImportReason.unreachable);
+    }, () async => raw, inlineForm: true,
+       child: const Material(child: SingleChildScrollView(child: TvSourceEntryForm())));
+    expect(attempts, 1);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('Autre méthode'), findsNothing);
+    final field = t.widget<TextField>(find.descendant(
+      of: find.byKey(const ValueKey('tv-source-m3u')), matching: find.byType(TextField)));
+    expect(field.controller!.text, raw);
+    expect(field.obscureText, isTrue);
+    pending.complete();
+    await flush(t);
+    expect(find.text('Le serveur ne répond pas.'), findsOneWidget);
+    expect(find.text('Autre méthode'), findsNothing);
+    await t.tap(find.byKey(const ValueKey('tv-source-mode-xtream')));
+    await flush(t);
+    final fields = t.widgetList<TextField>(find.byType(TextField)).toList();
+    expect(fields.map((f) => f.controller!.text), ['http://fixture.invalid', 'qa', 'test']);
+    expect(fields.last.obscureText, isTrue);
+    await resume(t);
+    expect(attempts, 1);
   });
 
   testWidgets('un presse-papiers ordinaire ouvre directement la saisie manuelle', (t) async {

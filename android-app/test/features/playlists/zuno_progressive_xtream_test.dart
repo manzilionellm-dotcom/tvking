@@ -24,6 +24,9 @@ class _Compte extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (request.url.path == '/get.php') {
+      return http.StreamedResponse(const Stream.empty(), 884);
+    }
     final action = request.url.queryParameters['action'];
     Stream<List<int>> reponse() async* {
       if (action == 'get_live_streams') {
@@ -206,22 +209,32 @@ void main() {
     expect(repo.currentChannels, hasLength(181));
   }, skip: !progressive);
 
-  test('une édition mobile attend le catalogue complet', () async {
+  test('le handset ouvre les premières chaînes du presse-papiers avant la fin du catalogue', () async {
     AppPlatform.configureZuno(isAndroidHandset: true);
     final compte = _Compte();
     final ready = Completer<void>();
-    final ajout = repo.addXtreamPlaylist(
-      name: 'Téléphone',
-      serverUrl: 'http://exemple.invalid',
-      username: 'a',
-      password: 'b',
-      httpClient: compte,
-      onFirstChannels: ready.complete,
+    const handset = String.fromEnvironment('ZUNO_EDITION') == 'handset';
+    final draft = OpenSourceInput.clipboardPlaylist(
+      'http://exemple.invalid/get.php?username=a&password=b&type=m3u_plus&output=ts',
+    )!;
+    final ajout = repo.importClipboardPlaylist(
+      draft, 'Téléphone', httpClient: compte, onFirstChannels: ready.complete,
     );
     await compte.connecte.future.timeout(const Duration(seconds: 5));
-    compte.continuer.complete();
+    try {
+      if (handset && progressive) {
+        await ready.future.timeout(const Duration(seconds: 5));
+        expect(repo.currentChannels, hasLength(48));
+        expect(await repo.getAllChannels(), isEmpty);
+      } else {
+        expect(ready.isCompleted, isFalse);
+      }
+    } finally {
+      compte.continuer.complete();
+    }
     await ajout;
-    expect(ready.isCompleted, isFalse);
+    expect(compte.catalogues, 1);
+    expect(ready.isCompleted, handset && progressive);
     expect(repo.currentChannels, hasLength(181));
   });
 }

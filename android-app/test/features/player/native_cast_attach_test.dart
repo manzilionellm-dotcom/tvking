@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -91,9 +93,10 @@ void main() {
     NativeVideoController.audiblePlayers.debugReset();
   });
 
-  NativeVideoController makeController() {
+  NativeVideoController makeController({Future<void>? previousRelease}) {
     final controller = NativeVideoController(
       initialUrl: 'https://fixture.invalid/initial.ts',
+      previousAndroidPlaybackRelease: previousRelease,
     );
     addTearDown(() async {
       await controller.releaseNative();
@@ -111,6 +114,33 @@ void main() {
     await tester.pumpAndSettle();
     expect(wire.channels, hasLength(1));
   }
+
+  testWidgets('prépare la surface en parallèle sans ouvrir deux flux',
+      (tester) async {
+    final release = Completer<void>();
+    final controller = makeController(previousRelease: release.future);
+    await attach(tester, controller);
+    expect(wire.calls.map((call) => call.method), contains('setEngine'));
+    expect(wire.localOpens, isEmpty);
+    controller.setUrl('https://fixture.invalid/skipped.ts');
+    controller.setUrl('https://fixture.invalid/last.ts');
+    await tester.pump();
+    expect(wire.localOpens, isEmpty);
+    release.complete();
+    await tester.pump();
+    expect(wire.localOpens, ['https://fixture.invalid/last.ts']);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('quitter pendant la passation ne lance pas une chaîne après Retour',
+      (tester) async {
+    final release = Completer<void>();
+    final controller = makeController(previousRelease: release.future);
+    await attach(tester, controller);
+    await controller.releaseNative();
+    release.complete();
+    await tester.pump();
+    expect(wire.localOpens, isEmpty);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   for (final pending in <bool>[false, true]) {
     testWidgets('Cast déjà actif : suspendre avant '
