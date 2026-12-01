@@ -1,3 +1,4 @@
+import { CommerceError, commerceBody, readMobileCommerce, verifyMobilePurchase } from './zuno_mobile_commerce.js';
 import { validateWriteBody } from './account_security.js';
 import { attachDeviceToken, deviceRealtimeRoute, writeEvents, publishDeviceEvent } from './device_realtime.js';
 // =========================================================
@@ -4170,6 +4171,22 @@ async function handleRequest(request, env, ctx) {
 
     // /api/pricing — tarifs affichés dans l'app (GET public). Réglés via
     // le panel « Tarifs » (api/v1/pricing).
+    if (segments[0] === 'api' && segments[1] === 'zuno-mobile' && segments.length === 3) {
+      try {
+        if (segments[2] === 'commerce' && request.method === 'GET') {
+          await ensureAppConfigTable(env);
+          return jsonPrivate(await readMobileCommerce(env));
+        }
+        if (segments[2] === 'play-purchase' && request.method === 'POST') {
+          if (!(await rateLimitOk(env, request, 'zuno_purchase', 30, 60000))) return tooManyRequests();
+          return jsonPrivate(await verifyMobilePurchase(env, await commerceBody(request)));
+        }
+        return jsonPrivate({ error: 'not_found' }, 404);
+      } catch (error) {
+        return jsonPrivate({ error: 'commerce_unavailable' }, error instanceof CommerceError ? error.status : 503);
+      }
+    }
+
     if (segments[0] === 'api' && segments[1] === 'pricing' && segments.length === 2) {
       if (request.method === 'GET') return await handleGetPricing(env);
       return badRequest('only GET supported on /api/pricing');

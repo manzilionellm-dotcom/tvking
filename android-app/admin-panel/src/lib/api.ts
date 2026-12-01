@@ -1279,3 +1279,25 @@ export const planCostsApi = {
       body: { costs },
     }),
 };
+
+export interface ZunoMobileCommerce {
+  mode: 'free' | 'paid';
+  productId: string;
+}
+export interface ZunoRegionalPrice {
+  region: string;
+  currency: string;
+  amount: string;
+}
+export interface ZunoMobilePrices {
+  active: boolean;
+  prices: ZunoRegionalPrice[];
+}
+export const zunoMobileCommerce = {
+  get: () => request<ZunoMobileCommerce>('/api/v1/zuno-mobile/commerce'),
+  save: (mode: ZunoMobileCommerce['mode']) => request<ZunoMobileCommerce>(
+    '/api/v1/zuno-mobile/commerce', { method: 'PUT', body: { mode } }),
+  prices: () => request<ZunoMobilePrices>('/api/v1/zuno-mobile/prices'),
+  savePrice: (body: ZunoRegionalPrice) => request<ZunoMobilePrices>(
+    '/api/v1/zuno-mobile/prices', { method: 'PUT', body }),
+};

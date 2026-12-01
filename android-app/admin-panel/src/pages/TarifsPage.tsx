@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
+import { ZunoMobileCommerceSettings } from './ZunoMobileCommerceSettings';
 import { AppLayout } from '@/components/AppLayout';
 import { confirmAction } from '@/components/confirm';
 import { pricingApi, ApiError } from '@/lib/api';
@@ -114,6 +115,7 @@ export function TarifsPage({ onLogout }: { onLogout: () => void }) {
       subtitle="Les prix affichés dans l'app (à vie / 1 an), l'essai et les promos"
       onLogout={onLogout}
     >
+      <ZunoMobileCommerceSettings onLogout={onLogout} />
       <div className="grid max-w-3xl gap-6 md:grid-cols-2">
         {/* ===== Formulaire ===== */}
         <form

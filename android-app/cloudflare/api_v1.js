@@ -1,3 +1,4 @@
+import { CommerceError, commerceBody, readMobileCommerce, fetchMobilePrices, saveMobileMode, saveMobilePrice } from './zuno_mobile_commerce.js';
 import { policySchema, getPolicy, savePolicy, parsePolicy } from './reseller_policy.js';
 import { strongPassword, digest, securitySchema, createSession, sessionCookie, sessionValid, refreshSession, revokeSessions, revokeSession, factorStatus, startFactor, confirmFactor, verifyFactor, disableFactor, validateWriteBody } from './account_security.js';
 import {
@@ -1393,6 +1394,29 @@ async function apiV1Inner(request, env) {
 
   // /pricing — tarifs affichés dans l'app (à vie / 1 an / essai + promo).
   // Owner uniquement. GET pour relire, PUT pour enregistrer.
+  if (parts.length === 2 && parts[0] === 'zuno-mobile' && ['commerce', 'prices'].includes(parts[1])) {
+    if (a.user.role !== 'super_admin') return errResp('forbidden', 'Owner only', 403);
+    try {
+      await ensureAppConfigTable(env);
+      const modeRoute = parts[1] === 'commerce';
+      if (request.method === 'GET') {
+        return jsonResp(modeRoute ? await readMobileCommerce(env) : await fetchMobilePrices(env));
+      }
+      if (request.method === 'PUT') {
+        const body = await commerceBody(request);
+        const result = modeRoute ? await saveMobileMode(env, body?.mode) : await saveMobilePrice(env, body);
+        const change = modeRoute ? { mode: result.mode } : { region: body.region, currency: body.currency, amount: body.amount };
+        await logAudit(env, request, actor, 'zuno-mobile.' + parts[1], { type: 'app_config', id: 'zuno-mobile' }, null, change);
+        return jsonResp(result);
+      }
+      return errResp('method_not_allowed', 'Méthode non prise en charge.', 405);
+    } catch (error) {
+      return error instanceof CommerceError
+        ? errResp('zuno_commerce', error.message, error.status)
+        : errResp('unavailable', 'Service commercial momentanément indisponible.', 503);
+    }
+  }
+
   if (parts[0] === 'pricing') {
     if (a.user.role !== 'super_admin') {
       return errResp('forbidden', 'Owner only', 403);
