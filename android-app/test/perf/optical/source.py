@@ -2,6 +2,7 @@
 import argparse
 import datetime as dt
 import json
+import os
 import signal
 import subprocess
 import time
@@ -30,7 +31,10 @@ def frame(channel, number, wall):
     bits = "01" + "".join(f"{b:08b}" for b in payload)
     for i, bit in enumerate(bits):
         x = 26 + i * 14
-        draw.rectangle((x, 248, x + 13, 291), fill="white" if bit == "1" else "black")
+        color = "white" if bit == "1" else "black"
+        draw.rectangle((x, 248, x + 13, 291), fill=color)
+        if os.environ.get("BENCH_TOP_WITNESS") == "1":
+            draw.rectangle((x, 124, x + 13, 153), fill=color)
     return pic
 
 
