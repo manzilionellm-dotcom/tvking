@@ -164,5 +164,8 @@ if __name__ == '__main__':
     finally:
         with contextlib.suppress(Exception):
             snapshot('last-screen')
+        with contextlib.suppress(Exception):
+            (PROOF / 'logcat.txt').write_bytes(harness.adb('logcat', '-d', timeout=30, check=False))
+        print(json.dumps(RESULT, indent=2))
         (PROOF / 'seeks.json').write_text(json.dumps(RESULT, indent=2))
         (PROOF / 'media.json').write_text(json.dumps(STREAMS))
