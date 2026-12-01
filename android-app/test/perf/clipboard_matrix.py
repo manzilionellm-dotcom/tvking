@@ -140,8 +140,6 @@ def source():
     # Lire la base de l'AVD, y compris les transactions validées dans son WAL.
     with tempfile.TemporaryDirectory() as tmp:
         db = pathlib.Path(tmp)/"source.db"
-        if adb("shell","test","-f",DB,check=False) != b"":
-            return []
         subprocess.run(["adb","pull", DB, str(db)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         if not db.exists():return []
         subprocess.run(["adb","pull", DB+"-wal", str(db)+"-wal"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -178,7 +176,11 @@ def inspect(scenario, until, condition):
             break
         time.sleep(0.4)
     (OUT/(scenario+".json")).write_text(json.dumps(history,indent=2))
-    (OUT/(scenario+".png")).write_bytes(adb("exec-out","screencap","-p"))
+    try:
+        (OUT/(scenario+".png")).write_bytes(adb("exec-out","screencap","-p",timeout=30))
+    except subprocess.SubprocessError:
+        # L'arbre UI et les comptes SQLite restent disponibles si le compositeur a saturé.
+        pass
     return {"passed":bool(history and condition(history[-1]["ui"], history[-1]["db"])),
             "samples":len(history), "readable_samples":sum(bool(i["ui"].strip()) for i in history),
             "visible_status_labels":sorted({m.group(0) for i in history for m in POPUP.finditer(i["ui"])}),
@@ -186,7 +188,7 @@ def inspect(scenario, until, condition):
 
 
 def expect(name):
-    return lambda text,db: [row[1] for row in db]==[f"Matrix {name} 1", f"Matrix {name} 2"]
+    return lambda text,db: bool(text.strip()) and [row[1] for row in db]==[f"Matrix {name} 1", f"Matrix {name} 2"]
 
 
 def manual(text,db):
@@ -227,7 +229,10 @@ def playback_after_import():
     observed=[]
     end=time.monotonic()+23
     while time.monotonic()<end:
-        data=adb("exec-out","screencap","-p")
+        try:
+            data=adb("exec-out","screencap","-p",timeout=15)
+        except subprocess.SubprocessError:
+            continue
         img=Image.open(io.BytesIO(data)).convert("RGB")
         if img.width>img.height:
             line=[img.getpixel((int(img.width*x),img.height//2)) for x in (0.25,0.5,0.75)]
