@@ -14,9 +14,10 @@ def capture_quality():
     if result["sdk"] >= 30:
         file = out/"guest-output.mkv"
         with (out/"guest-output.log").open("wb") as log:
-            run = subprocess.run(["scrcpy","--no-control","--no-playback","--audio-codec=flac","--max-size=960",
+            run = subprocess.run(["scrcpy","--no-window","--no-control","--no-playback","--audio-codec=flac","--max-size=960",
                                   "--video-bit-rate=6M","--time-limit=20","--record="+str(file)],
-                                 stdout=log,stderr=subprocess.STDOUT,timeout=55)
+                                 stdout=log,stderr=subprocess.STDOUT,timeout=55,
+                                 env={**os.environ,"SDL_VIDEODRIVER":"dummy","SDL_AUDIODRIVER":"dummy"})
         if run.returncode or not file.is_file():
             result["quality"] = {"status":"guest mux capture unavailable","returncode":run.returncode}
             return
