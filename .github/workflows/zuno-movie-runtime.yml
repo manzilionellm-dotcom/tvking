@@ -38,7 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p fixture proof
-          python3 -c 'from pathlib import Path; import shutil; paths=list(Path("apk").rglob("ZUNO-handset-124.apk.json")); assert len(paths)==1; shutil.copyfile(paths[0], "proof/build-provenance.json")'
+          python3 -c 'from pathlib import Path; import shutil; paths=list(Path("apk").rglob("ZUNO-handset-124.apk.json")); assert len(paths)==1; shutil.copyfile(paths[0], "proof/build-provenance.json"); shutil.copyfile(paths[0].with_name("ZUNO-handset-124.json"), "proof/bundle-provenance.json")'
           target=$(find apk -type f -name '*.apk' | head -1)
           echo "$EXPECTED_SHA  $target" | sha256sum --check
           image='system-images;android-35;google_apis;x86_64'
@@ -69,6 +69,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: zuno-mobile-seek-on-device
+          name: zuno-mobile-seek-on-device-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: proof
           retention-days: 14

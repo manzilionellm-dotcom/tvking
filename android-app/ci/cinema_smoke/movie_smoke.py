@@ -195,6 +195,41 @@ def open_fixture_movie(timeout=190):
     raise RuntimeError(f'Movie playback not reached: {history[-1] if history else None}')
 
 
+def reveal_movie_controls(tree):
+    root = next(tree.iter('node'), None)
+    bounds = [int(x) for x in re.findall(r'\d+', root.get('bounds', ''))] if root is not None else []
+    if len(bounds) != 4:
+        return False
+    l, t, r, b = bounds
+    trace('reveal_controls', x=(l+r)//2, y=t+(b-t)//3)
+    harness.adb('shell', 'input', 'tap', str((l+r)//2), str(t+(b-t)//3))
+    return True
+
+
+def wait_for_movie_progress(minimum=8, timeout=35):
+    # Le noir a été observé après une pause à 8 s, puis un saut à 18 s.
+    # Attendre le temps réellement affiché, avec le bouton Pause présent,
+    # reproduit cette lecture préalable sans figer une durée de sommeil.
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        tree = ui()
+        if tree is None:
+            continue
+        pause = control(tree, r'(?:^|\n)Pause(?:\n|$)')
+        value = timeline_value(tree)
+        if value is not None:
+            last = value
+            if pause is not None and value[0] >= minimum:
+                trace('minimum_playback', position=value[0], duration=value[1], minimum=minimum)
+                return value[0]
+        # Le masquage après 5 s est normal pendant la lecture. Révéler les
+        # commandes via l'image laisse le film avancer ; on ne clique pas Play.
+        if pause is None:
+            reveal_movie_controls(tree)
+    raise RuntimeError(f'Movie did not play to {minimum}s before pause: {last}')
+
+
 def pause_movie(timeout=35):
     deadline = time.monotonic() + timeout
     revealed = False
@@ -285,6 +320,23 @@ def assert_frame(name, expected):
     raise AssertionError(f'{name} film frame={last} but player position={expected}')
 
 
+def surface_summary(logs):
+    # Diagnostic seulement : une génération unique ne prouve pas une image.
+    # Les assertions optiques restent l'arbitre du résultat de la lecture.
+    codecs = {}
+    events = []
+    for line in logs.splitlines():
+        match = re.search(r'\s(\d+)\s+\d+\s+\w\s+MediaCodec:\s+\[([^]]+)\] setting surface generation to (\d+)', line)
+        if match:
+            pid, codec, generation = match.groups()
+            entry = codecs.setdefault((pid, codec), {'pid': int(pid), 'codec': codec, 'generations': []})
+            if int(generation) not in entry['generations']:
+                entry['generations'].append(int(generation))
+        if re.search(r'surface generation to|remote graphic buffer migration|receiving stale buffer|outputBuffer -- buffers from old generation|queueBuffer failed|rendring output error|rendering output error', line):
+            events.append(line)
+    return {'codecs': list(codecs.values()), 'events': events}
+
+
 def run():
     global FAST_UI
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 18223), Provider)
@@ -306,10 +358,13 @@ def run():
     # Ici on capture le même arbre sans cette attente, puis on clique toujours
     # sur les vraies coordonnées observées. Les assertions restent identiques.
     FAST_UI = True
+    RESULT['playing_before_pause'] = wait_for_movie_progress()
+    print(f"Checkpoint: movie playing at {RESULT['playing_before_pause']}s before pause", flush=True)
     pause_movie()
     print('Checkpoint: movie paused', flush=True)
     before, duration = timeline()
     assert duration == 90, (before, duration)
+    assert before >= 8, before
     RESULT.update(duration=duration, paused=before)
     snapshot('02-paused')
     assert_frame('02-paused', before)
@@ -397,7 +452,11 @@ if __name__ == '__main__':
         with contextlib.suppress(Exception):
             snapshot('last-screen')
         with contextlib.suppress(Exception):
-            (PROOF / 'logcat.txt').write_bytes(harness.adb('logcat', '-d', timeout=30, check=False))
+            logs = harness.adb('logcat', '-d', timeout=30, check=False)
+            (PROOF / 'logcat.txt').write_bytes(logs)
+            summary = surface_summary(logs.decode('utf-8', errors='replace'))
+            (PROOF / 'surface-events.json').write_text(json.dumps(summary, indent=2))
+            RESULT['codec_surface_generations'] = summary['codecs']
         print(json.dumps(RESULT, indent=2))
         (PROOF / 'seeks.json').write_text(json.dumps(RESULT, indent=2))
         (PROOF / 'media.json').write_text(json.dumps(STREAMS))
