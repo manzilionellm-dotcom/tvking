@@ -137,6 +137,40 @@ def begin():
     result["initial_age_s"] = source_age(initial[-1])
 
 
+def zap_sequence(ch,count,mode,ledger):
+    from PIL import Image
+    import io
+    pixels=adb("exec-out","screencap","-p",timeout=30)
+    width,height=Image.open(io.BytesIO(pixels)).size
+    for trial in range(1,count+1):
+        target = 3 if ch == 1 else 1
+        before, _, _ = moving(ch, 12)
+        if not before:
+            break
+        lo = time.monotonic_ns()
+        if mode=="swipe":
+            start_y,end_y = (.74,.28) if target == 3 else (.28,.74)
+            adb("shell","input","swipe",str(round(width*.65)),str(round(height*start_y)),
+                str(round(width*.65)),str(round(height*end_y)),"140")
+        else:
+            adb("shell","input","keyevent","KEYCODE_DPAD_DOWN" if target == 3 else "KEYCODE_DPAD_UP")
+        hi = time.monotonic_ns()
+        streak, old, sequence = moving(target,24,archive=f"{mode}-{trial}")
+        (out/f"{mode}-{trial}.json").write_text(json.dumps(sequence))
+        record = {"n":trial,"from":ch,"target":target,"press_ns":[lo,hi],"status":"unconfirmed"}
+        if streak:
+            # Positive upper bound on the first *observed* advancing target. Previous decoded
+            # wrong-channel image yields a lower bound on the final transition to this target.
+            record.update(status="bounded",lower_s=round(max(0,(old-hi)/1e9),3) if old else 0,
+                          upper_s=round((streak[0]["end_ns"]-lo)/1e9,3), age_s=source_age(streak[-1]))
+            ch = target
+        result[ledger].append(record)
+        save()
+        if not streak:
+            break
+    return ch
+
+
 def campaign(start_playback=begin, requested=8, cut_durations=(5,15,60)):
     start_playback()
     ch = 1
@@ -145,27 +179,11 @@ def campaign(start_playback=begin, requested=8, cut_durations=(5,15,60)):
     except (OSError,ValueError,subprocess.SubprocessError) as error:
         result["output_audio"] = {"status":"capture_unavailable", "reason":str(error)[:180]}
     save()
-    for trial in range(1,requested+1):
-        target = 3 if ch == 1 else 1
-        before, _, _ = moving(ch, 12)
-        if not before:
-            break
-        lo = time.monotonic_ns()
-        adb("shell","input","keyevent","KEYCODE_DPAD_DOWN" if target == 3 else "KEYCODE_DPAD_UP")
-        hi = time.monotonic_ns()
-        streak, old, sequence = moving(target,24,archive=f"zap-{trial}")
-        (out/f"zap-{trial}.json").write_text(json.dumps(sequence))
-        record = {"n":trial,"from":ch,"target":target,"press_ns":[lo,hi],"status":"unconfirmed"}
-        if streak:
-            # Positive upper bound on the first *observed* advancing target. Previous decoded
-            # wrong-channel image yields a lower bound on the final transition to this target.
-            record.update(status="bounded",lower_s=round(max(0,(old-hi)/1e9),3) if old else 0,
-                          upper_s=round((streak[0]["end_ns"]-lo)/1e9,3), age_s=source_age(streak[-1]))
-            ch = target
-        result["zaps"].append(record)
-        save()
-        if not streak:
-            break
+    ch=zap_sequence(ch,requested,"zap","zaps")
+    touch_count=int(os.environ.get("BENCH_TOUCH_ZAPS","0"))
+    if touch_count:
+        result["touch_zaps"]=[]
+        ch=zap_sequence(ch,touch_count,"swipe","touch_zaps")
     # Observe before/after the gate's actual restore event. No post-cut input is sent.
     for duration in cut_durations:
         start,_,_ = moving(ch,15)
