@@ -19,7 +19,7 @@ def write(name,obj):
     (out/(name+".json")).write_text(json.dumps(obj,indent=2))
 def screenshot(name):
     Image.open(io.BytesIO(adb("exec-out","screencap","-p"))).save(out/(name+".png"))
-def clipboard():
+def clipboard(*, setup_only=False):
     if adb("shell","getprop","ro.kernel.qemu").strip()!=b"1": raise RuntimeError("fresh AVD required")
     root=Path(os.environ["ANDROID_HOME"])
     tools=sorted(root.glob("build-tools/*/apksigner"),key=lambda p:int(p.parent.name.split('.')[0]))[-1].parent
@@ -58,6 +58,8 @@ public class Copy extends Activity {
         raise RuntimeError("fixture clipboard unverified")
     adb("shell","am","start","-W","-n",PKG+"/com.example.tv_king.MainActivity",timeout=60)
     data={"clipboard_present_before_first_launch":True}
+    if setup_only:
+        return data
     try:
         # The signed release may automatically import the foreground clipboard URL.
         try:
