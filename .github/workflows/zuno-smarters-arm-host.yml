@@ -1,0 +1,21 @@
+name: Vérifier un hôte ARM pour le banc Android
+on:
+  push:
+    branches: [bench/zuno-smarters-reader-20261201]
+    paths: ['.github/workflows/zuno-smarters-arm-host.yml']
+permissions: {}
+jobs:
+  host:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 3
+    steps:
+      - name: Inventorier les moteurs Android locaux
+        shell: bash
+        run: |
+          uname -m
+          ls /dev/kvm /dev/binder /dev/binderfs 2>/dev/null || true
+          grep -E '^CONFIG_(ANDROID_BINDER_IPC|ANDROID_BINDERFS|KVM)=' "/boot/config-$(uname -r)" || true
+          modinfo -F filename binder_linux 2>/dev/null || true
+          sed -n '/binder/p' /proc/filesystems || true
+          docker version --format '{{.Server.Arch}}' 2>/dev/null || true
+          command -v emulator || true
