@@ -9,12 +9,21 @@ def run(adb,out):
     ledger=[]
     for rep in range(1,6):
         for planned in ((15,) if os.environ.get("BENCH_CATCHUP")=="1" else (5,15,60)):
-            a,_=sample(adb)
-            b,_=sample(adb)
-            if not (a["marker"] and b["marker"] and a["marker"]["channel"]==b["marker"]["channel"]
+            until=time.monotonic()+max(0,int(os.environ.get("BENCH_BASELINE_WAIT_S","0")))
+            baseline=[]
+            a,_=sample(adb,timeout=25)
+            while True:
+                b,_=sample(adb,timeout=25)
+                baseline.append([a,b])
+                if (a["marker"] and b["marker"] and a["marker"]["channel"]==b["marker"]["channel"]
                     and b["marker"]["frame"]>a["marker"]["frame"]):
-                print("outage precondition unavailable",rep,planned,flush=True)
-                return
+                    break
+                if time.monotonic()>=until:
+                    (out/f"outage-baseline-{rep}-{planned}.json").write_text(json.dumps(baseline,indent=2))
+                    print("outage precondition unavailable",rep,planned,flush=True)
+                    return
+                a=b
+                time.sleep(.15)
             target=b["marker"]["channel"]
             with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:18224/cut/{planned}",method="POST"),timeout=4) as answer:
                 if answer.status!=202: raise RuntimeError("cut was not accepted")
