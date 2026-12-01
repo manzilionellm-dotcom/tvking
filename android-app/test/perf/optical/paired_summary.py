@@ -11,14 +11,15 @@ REVISIONS = {
 }
 
 
-def summarize(base, run):
+def summarize(base, run, build_run=None):
+    build_run = run if build_run is None else build_run
     output = {}
     for pair in sorted(base.glob(f"run-{run}-paired-live-catchup-*")):
         order = pair.name.split("paired-live-catchup-",1)[1]
         variants = {}
         for variant, commit in REVISIONS.items():
             parent = pair / variant
-            identity = base / f"run-{run}-lab-apk-{variant}" / "independent-verification.json"
+            identity = base / f"run-{build_run}-lab-apk-{variant}" / "independent-verification.json"
             case = {"expected_commit": commit, "installation_verified": False, "trials": []}
             variants[variant] = case
             if not (identity.exists() and (parent / "installed.sha256").exists()):
@@ -58,5 +59,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("evidence", type=Path)
     parser.add_argument("run", type=int)
+    parser.add_argument("--build-run", type=int, help="source run for the same signed APKs")
     args = parser.parse_args()
-    print(json.dumps(summarize(args.evidence, args.run), indent=2))
+    print(json.dumps(summarize(args.evidence, args.run, args.build_run), indent=2))
