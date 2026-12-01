@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import '../../playlists/domain/open_source_input.dart';
 import 'tv_source_entry_form.dart';
 import 'tv_clipboard_auto_import.dart';
+import 'zuno_handset_navigation.dart';
 
 class TvAddSourceScreen extends StatefulWidget {
   const TvAddSourceScreen({super.key, this.initialMode = OpenEntryMode.xtream});
@@ -50,7 +51,7 @@ class _TvAddSourceScreenState extends State<TvAddSourceScreen> {
         ),
       );
     return Platform.isAndroid
-        ? TvClipboardAutoImport(manualEntry: true, onAdded: _finish, child: form)
+        ? TvClipboardAutoImport(manualEntry: true, inlineForm: usesZunoHandsetLayout, onAdded: _finish, child: form)
         : form;
   }
 }

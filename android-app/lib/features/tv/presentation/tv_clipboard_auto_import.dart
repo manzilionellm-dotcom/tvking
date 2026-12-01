@@ -16,6 +16,27 @@ import '../core/own_list.dart';
 
 enum _Phase { checking, normal, importing, failed }
 
+/// In-memory state for the ordinary handset form. Never persists or logs
+/// clipboard contents. The same form stays mounted throughout the import.
+class ClipboardSourceFields extends InheritedWidget {
+  const ClipboardSourceFields({
+    required this.draft, required this.errorCode, required this.submitting,
+    required super.child, super.key,
+  });
+
+  final OpenSourceDraft? draft;
+  final String? errorCode;
+  final bool submitting;
+
+  static ClipboardSourceFields? of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<ClipboardSourceFields>();
+
+  @override
+  bool updateShouldNotify(ClipboardSourceFields oldWidget) =>
+      oldWidget.draft != draft || oldWidget.errorCode != errorCode ||
+      oldWidget.submitting != submitting;
+}
+
 /// Placé à l'entrée Android de ZUNO, avant les écrans d'accueil/activation.
 /// Un profil déjà configuré garde sa source sans même lire le presse-papiers.
 class TvClipboardAutoImport extends StatefulWidget {
@@ -23,6 +44,7 @@ class TvClipboardAutoImport extends StatefulWidget {
     super.key,
     required this.child,
     this.manualEntry = false,
+    this.inlineForm = false,
     this.onManual,
     this.onAdded,
     this.hasSource,
@@ -31,6 +53,7 @@ class TvClipboardAutoImport extends StatefulWidget {
 
   final Widget child;
   final bool manualEntry;
+  final bool inlineForm;
   final VoidCallback? onManual;
   final VoidCallback? onAdded;
   @visibleForTesting
@@ -51,6 +74,7 @@ class _TvClipboardAutoImportState extends State<TvClipboardAutoImport>
   bool _atEntry = false;
   int _generation = 0;
   String? _manualDigest;
+  OpenSourceDraft? _clipboardDraft;
 
   bool get _visible => mounted && _atEntry &&
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
@@ -140,10 +164,12 @@ class _TvClipboardAutoImportState extends State<TvClipboardAutoImport>
       if (!_current(generation)) return;
       final draft = OpenSourceInput.clipboardPlaylist(text);
       if (draft == null) {
+        _clipboardDraft = null;
         _manualDigest = null;
         _show(_Phase.normal);
         return;
       }
+      _clipboardDraft = draft;
       final Hash hash = await Sha256().hash(utf8.encode(text!.trim()));
       digest = base64Url.encode(hash.bytes);
       prefs = await SharedPreferences.getInstance();
@@ -157,13 +183,31 @@ class _TvClipboardAutoImportState extends State<TvClipboardAutoImport>
       }
       if (!retry && previous != null && previous.startsWith('$digest/')) {
         final name = previous.substring(digest.length + 1);
-        _show(_Phase.failed, ClipboardImportReason.values
-            .where((r) => r.name == name).firstOrNull ?? ClipboardImportReason.unavailable);
-        return;
+        final reason = ClipboardImportReason.values.where((r) => r.name == name)
+            .firstOrNull ?? ClipboardImportReason.unavailable;
+        // A foreground retry covers an interrupted process and transient
+        // failures, even if an older release cached the result indefinitely.
+        final lastAttempt = prefs.getInt('$key.lastAttempt') ?? 0;
+        final canRetry = widget.inlineForm &&
+            (name == 'attempting' || reason == ClipboardImportReason.unreachable ||
+             reason == ClipboardImportReason.unavailable) &&
+            name != 'blocked' &&
+            DateTime.now().millisecondsSinceEpoch - lastAttempt >=
+                const Duration(minutes: 1).inMilliseconds;
+        if (!canRetry) {
+          _show(_Phase.failed, reason);
+          return;
+        }
       }
       final String name = context.l10n.tvMyListHint;
       final submit = widget.importSource;
       final onAdded = widget.onAdded;
+      var openedEarly = false;
+      void firstChannels() {
+        if (!_visible || ActiveProfile.instance.id != owner) return;
+        openedEarly = true;
+        onAdded?.call();
+      }
       // Si l'on revient d'une autre app avec l'éditeur manuel ouvert,
       // fermer aussi son clavier avant de montrer le statut de connexion.
       FocusScope.of(context).unfocus();
@@ -187,11 +231,16 @@ class _TvClipboardAutoImportState extends State<TvClipboardAutoImport>
           _show(_Phase.failed, ClipboardImportReason.unavailable);
           return;
         }
+        if (widget.inlineForm) {
+          await store.setInt('$key.lastAttempt', DateTime.now().millisecondsSinceEpoch);
+        }
         if (!_current(generation) || ActiveProfile.instance.id != owner) return;
         if (submit != null) {
           await submit(draft, name);
         } else {
-          await ownedByActiveProfile(PlaylistRepository.instance.importClipboardPlaylist(draft, name));
+          await ownedByActiveProfile(PlaylistRepository.instance.importClipboardPlaylist(
+            draft, name, onFirstChannels: widget.inlineForm ? firstChannels : null,
+          ));
         }
         // La liste est déjà validée en base : un échec secondaire de
         // préférences ne doit pas transformer cet import en refus apparent.
@@ -199,13 +248,14 @@ class _TvClipboardAutoImportState extends State<TvClipboardAutoImport>
           await store.setString(key, '$fingerprint/done');
         } catch (_) {}
         _show(_Phase.normal);
-        if (_visible && ActiveProfile.instance.id == owner) onAdded?.call();
+        if (!openedEarly && _visible && ActiveProfile.instance.id == owner) onAdded?.call();
       });
     } on ClipboardImportFailure catch (failure) {
       _show(_Phase.failed, failure.reason);
       if (prefs != null && digest != null) {
         try {
-          await prefs.setString(key, '$digest/${failure.reason.name}');
+          final outcome = failure.allowRetry ? failure.reason.name : 'blocked';
+          await prefs.setString(key, '$digest/$outcome');
         } catch (_) {}
       }
     } catch (_) {
@@ -236,6 +286,14 @@ class _TvClipboardAutoImportState extends State<TvClipboardAutoImport>
 
   @override
   Widget build(BuildContext context) {
+    if (widget.inlineForm) {
+      return ClipboardSourceFields(
+        draft: _clipboardDraft,
+        errorCode: _phase == _Phase.failed ? 'clipboard_${_reason.name}' : null,
+        submitting: _phase == _Phase.importing,
+        child: widget.child,
+      );
+    }
     final hidden = _phase != _Phase.normal;
     final l = context.l10n;
     final message = switch (_reason) {

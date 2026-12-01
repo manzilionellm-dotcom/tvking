@@ -45,7 +45,7 @@ import '../domain/playlist.dart';
 import '../domain/open_source_input.dart';
 import 'clipboard_import_failure.dart';
 import 'clipboard_provider_client.dart';
-import 'playlist_import_limits.dart' show PlaylistImportTooLarge;
+import 'playlist_import_limits.dart' show PlaylistImportTooLarge, liveChannelLimit;
 import '../domain/source_fingerprint.dart';
 import 'deleted_sources.dart';
 import 'playlist_secret.dart';
@@ -363,7 +363,7 @@ class PlaylistRepository {
   /// supplémentaires restent en base (rien n'est perdu) mais ne sont pas
   /// matérialisées en RAM, ce qui empêchait la TV de planter/redémarrer sur
   /// les sources géantes. 50 000 couvre les très grosses playlists légitimes.
-  static const int kMaxInMemoryChannels = 50000;
+  static int get kMaxInMemoryChannels => liveChannelLimit;
 
   /// Taille d'un lot de lecture. On lit la table par tranches (keyset sur
   /// `local_id`, la clé primaire) au lieu d'un unique gros SELECT : le pic
@@ -556,7 +556,9 @@ class PlaylistRepository {
     OpenSourceDraft draft,
     String name, {
     http.Client? httpClient,
+    VoidCallback? onFirstChannels,
   }) async {
+    final owner = ActiveProfile.instance.id;
     final original = draft.originalClipboardUrl;
     if (original == null) throw const ClipboardImportFailure(ClipboardImportReason.invalidPlaylist);
     final rawHttp = 'http${original.substring(original.indexOf('://'))}';
@@ -568,7 +570,8 @@ class PlaylistRepository {
       for (final url in urls) {
         try {
           if (draft.kind == OpenSourceKind.xtream) {
-            return await _importClipboardAccount(name, url, client, playlistLink: false);
+            return await _importClipboardAccount(name, url, client, playlistLink: false,
+                owner: owner, onFirstChannels: onFirstChannels);
           }
           return await addM3uPlaylist(
             name: name, url: url,
@@ -579,10 +582,14 @@ class PlaylistRepository {
         } on ClipboardImportFailure catch (e) {
           if (!e.allowRetry) rethrow;
           last = e;
-          // HTML, 404 ou fichier vide : l'export peut être coupé alors que
-          // player_api.php reste disponible pour ce même compte et dossier.
-          if (draft.kind == OpenSourceKind.m3u &&
-              e.reason == ClipboardImportReason.invalidPlaylist &&
+          // Some providers disable only the playlist export (including HTTP
+          // 884). Verify the same credentials using their documented Xtream
+          // endpoint. Never turn a refusal or rate limit into another login.
+          final status = e.status;
+          final exportUnavailable = e.reason == ClipboardImportReason.invalidPlaylist ||
+              e.reason == ClipboardImportReason.unreachable ||
+              status == 884 || (status != null && status >= 500 && status < 600);
+          if (draft.kind == OpenSourceKind.m3u && exportUnavailable &&
               _canUseClipboardAccount(Uri.parse(url))) {
             xtreamCandidate = url;
           }
@@ -591,7 +598,9 @@ class PlaylistRepository {
         }
       }
       if (xtreamCandidate != null) {
-        final typed = OpenSourceInput.typedClipboardUrl(xtreamCandidate);
+        final typed = last?.reason == ClipboardImportReason.invalidPlaylist
+            ? OpenSourceInput.typedClipboardUrl(xtreamCandidate)
+            : null;
         if (typed != null) {
           try {
             return await addM3uPlaylist(
@@ -602,7 +611,8 @@ class PlaylistRepository {
             if (!e.allowRetry || e.reason == ClipboardImportReason.accessDenied) rethrow;
           }
         }
-        return await _importClipboardAccount(name, xtreamCandidate, client, playlistLink: true);
+        return await _importClipboardAccount(name, xtreamCandidate, client, playlistLink: true,
+            owner: owner, onFirstChannels: onFirstChannels);
       }
       throw last ?? const ClipboardImportFailure(ClipboardImportReason.unavailable);
     } on PlaylistImportTooLarge {
@@ -621,6 +631,8 @@ class PlaylistRepository {
     String url,
     http.Client client, {
     required bool playlistLink,
+    required String owner,
+    VoidCallback? onFirstChannels,
   }) async {
     final uri = Uri.parse(url);
     final account = OpenSourceInput.clipboardAccount(uri);
@@ -630,6 +642,8 @@ class PlaylistRepository {
         name: name, serverUrl: account.serverUrl!,
         username: account.username!, password: account.password!,
         originM3uUrl: playlistLink ? url : null,
+        ownerProfileId: onFirstChannels != null ? owner : null,
+        onFirstChannels: onFirstChannels,
         httpClient: ClipboardProviderClient(client, uri),
       );
     } on XtreamAuthException {

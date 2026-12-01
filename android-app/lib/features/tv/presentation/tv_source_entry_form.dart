@@ -26,6 +26,7 @@ import '../core/tv_tokens.dart';
 import '../core/tv_app_tokens.dart';
 import 'source_http_input_formatter.dart';
 import 'tv_channel_loading_status.dart';
+import 'tv_clipboard_auto_import.dart';
 import 'tv_components.dart';
 import 'tv_source_error_text.dart';
 import '../core/own_list.dart';
@@ -88,7 +89,41 @@ class _TvSourceEntryFormState extends State<TvSourceEntryForm> {
   OpenSourceDraft? _lastPastedM3u;
   String? _error;
 
-  bool get _blocked => _busy || widget.externalBusy;
+  String? _autofilledUrl;
+  String? _clipboardError;
+  bool _autoSubmitting = false;
+
+  bool get _blocked => _busy || widget.externalBusy || _autoSubmitting;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final pending = ClipboardSourceFields.of(context);
+    _autoSubmitting = pending?.submitting ?? false;
+    final draft = pending?.draft;
+    if (draft != null && draft.originalClipboardUrl != _autofilledUrl) {
+      _autofilledUrl = draft.originalClipboardUrl;
+      _fillDraft(draft);
+      if (draft.kind == OpenSourceKind.m3u) {
+        _lastPastedM3u = draft;
+        final uri = Uri.parse(draft.m3uUrl!);
+        final account = uri.pathSegments.lastOrNull?.toLowerCase() == 'get.php'
+            ? OpenSourceInput.clipboardAccount(uri) : null;
+        if (account != null) {
+          _server.text = account.serverUrl!;
+          _username.text = account.username!;
+          _password.text = account.password!;
+          _passwordVisible = false;
+        }
+      }
+    }
+    if (_clipboardError != pending?.errorCode) {
+      if (_error == _clipboardError || pending?.errorCode != null) {
+        _error = pending?.errorCode;
+      }
+      _clipboardError = pending?.errorCode;
+    }
+  }
 
   @override
   void initState() {
@@ -203,7 +238,9 @@ class _TvSourceEntryFormState extends State<TvSourceEntryForm> {
           await submit(draft, name);
         } else if (draft.originalClipboardUrl != null) {
           await ownedByActiveProfile(
-            PlaylistRepository.instance.importClipboardPlaylist(draft, name),
+            PlaylistRepository.instance.importClipboardPlaylist(
+              draft, name, onFirstChannels: showFirstChannels,
+            ),
           );
         } else if (draft.kind == OpenSourceKind.xtream) {
           final early = PlaylistRepository.progressiveXtream;
@@ -394,12 +431,14 @@ class _TvSourceEntryFormState extends State<TvSourceEntryForm> {
               style: TvAppTokens.of(context)
                   .display(28, color: TvAppTokens.of(context).text),
             ),
-            const SizedBox(height: 6),
-            Text(
-              l10n.tvSourcePasteHelp,
-              style: TvAppTokens.of(context)
-                  .ui(13, color: TvAppTokens.of(context).muted),
-            ),
+            if (_autofilledUrl == null) ...[
+              const SizedBox(height: 6),
+              Text(
+                l10n.tvSourcePasteHelp,
+                style: TvAppTokens.of(context)
+                    .ui(13, color: TvAppTokens.of(context).muted),
+              ),
+            ],
             const SizedBox(height: 14),
             // Au-dessus des modes, jamais entre le dernier champ et
             // Connexion : Bas et Entrée passent du mot de passe (ou du
@@ -517,6 +556,12 @@ class _TvSourceEntryFormState extends State<TvSourceEntryForm> {
               _SourceField(
                 key: const ValueKey<String>('tv-source-m3u'),
                 controller: _link,
+                obscure: _autofilledUrl != null && !_passwordVisible,
+                suffix: _autofilledUrl == null ? null : IconButton(
+                  tooltip: _passwordVisible ? l10n.tvHidePassword : l10n.tvShowPassword,
+                  onPressed: () => setState(() => _passwordVisible = !_passwordVisible),
+                  icon: Icon(_passwordVisible ? Icons.visibility_off : Icons.visibility),
+                ),
                 focusNode: _linkFocus,
                 label: l10n.tvFieldM3uUrl,
                 hint: 'http://',

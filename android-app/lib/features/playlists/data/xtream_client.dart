@@ -208,6 +208,7 @@ class XtreamClient {
     // Seuil du bloc unique selon la mémoire de la box (24 / 48 / 64 Mo) :
     // depuis le décodage élément par élément, un bloc coûte ~ses octets, et
     // UN téléchargement remplace les 919 requêtes de l'import par catégorie.
+    final maxChannels = liveChannelLimit;
     final int singleShotMax = xtreamSingleShotBytesFor(BoxMemoryBudget.current);
     // Vrai si le bloc a été COUPÉ en route (et non refusé pour sa taille) :
     // le repli par catégorie doit alors être complet, cf. plus bas.
@@ -284,7 +285,7 @@ class XtreamClient {
           categories: cats,
           playlistId: playlistId,
           streamUrlPrefix: prefix,
-          maxChannels: kMaxChannelsPerImport,
+          maxChannels: maxChannels,
         ),
       );
       channels = mapped.channels;
@@ -304,9 +305,9 @@ class XtreamClient {
       // Repli `zuno.xtream.per_category_serial` : une à la fois.
       final int width = RepairFlags.xtreamPerCategorySerial ? 1 : kXtreamCategoryConcurrency;
       for (int start = 0; start < list.length; start += width) {
-        if (channels.length >= kMaxChannelsPerImport) break;
+        if (channels.length >= maxChannels) break;
         final int end = start + width > list.length ? list.length : start + width;
-        final int remaining = kMaxChannelsPerImport - channels.length;
+        final int remaining = maxChannels - channels.length;
         BlackBox.instance.breadcrumb(
             'Import Xtream $host : catégories ${start + 1}-$end/${list.length}');
         ImportProgressBus.category(start, list.length, channels.length);
@@ -336,7 +337,7 @@ class XtreamClient {
           if (mapped == null) continue;
           // Une chaîne peut être rangée dans deux catégories : dédup par id.
           for (final Channel c in mapped.channels) {
-            if (channels.length >= kMaxChannelsPerImport) break;
+            if (channels.length >= maxChannels) break;
             if (seen.add(c.id)) channels.add(c);
           }
           epgChannelIds.addAll(mapped.epgIds);
