@@ -1,0 +1,122 @@
+name: ZUNO 121 et Smarters Mobile sur Android 13 ARM64 natif
+on:
+  push:
+    branches: [bench/zuno-smarters-reader-20261201]
+    paths: ['.github/workflows/zuno-readers-native-arm.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      ANDROID_SERIAL: 127.0.0.1:15555
+      BENCH_PACKAGE: com.smarters.smarterspro
+      APK_SHA256: 3699cb15daf66dd5404a63bdfbfb289739757ac04357ea2b779f1dded162e43e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 1ea49d02481a6476c4be7ca09b93262c6a1dc496
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: zuno-mobile-121-apk
+          run-id: 46554275870
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Démarrer le téléphone ARM64
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/proof"
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y --no-install-recommends adb aapt apksigner ffmpeg tesseract-ocr python3-pil python3-numpy fonts-dejavu-core
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
+          docker pull redroid/redroid@sha256:c815ac1b1d5bd0a099b74c3e3e0eeea3b32bed8d7ab1f788c20fb74e35891716
+          docker run -d --name android-fit --privileged -p 127.0.0.1:15555:5555 \
+            -v "$RUNNER_TEMP/arm-phone-data:/data" redroid/redroid@sha256:c815ac1b1d5bd0a099b74c3e3e0eeea3b32bed8d7ab1f788c20fb74e35891716 \
+            androidboot.redroid_gpu_mode=guest androidboot.redroid_width=720 androidboot.redroid_height=1280 androidboot.redroid_dpi=280 androidboot.use_memfd=true
+          for i in {1..120}; do
+            adb connect "$ANDROID_SERIAL" >/dev/null 2>&1 || true
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]]; then break; fi
+            sleep 2
+          done
+          adb shell getprop ro.product.cpu.abilist | tee "$RUNNER_TEMP/proof/abis.txt"
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell dumpsys SurfaceFlinger | grep -m1 GLES >"$RUNNER_TEMP/proof/renderer.txt" || true
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell settings put secure immersive_mode_confirmations confirmed
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put system screen_off_timeout 2147483647
+          adb shell svc power stayon true
+      - name: Préparer la capture du son Android
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq install -y --no-install-recommends meson ninja-build pkg-config cmake gcc libavcodec-dev libavdevice-dev libavformat-dev libavutil-dev libswresample-dev libsdl2-dev libusb-1.0-0-dev
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 2 -o scrcpy-3.3.4.tgz 'https://codeload.github.com/Genymobile/scrcpy/tar.gz/refs/tags/v3.3.4'
+          echo '03b72d1f71ca7783cff2995ca7cd8c67b9b75038a3cc35e443a1913e951b49dd  scrcpy-3.3.4.tgz' | sha256sum -c
+          tar zxf scrcpy-3.3.4.tgz
+          cd scrcpy-3.3.4
+          ./install_release.sh
+
+      - name: Installer et qualifier le lecteur
+        run: |
+          set -euo pipefail
+          export BENCH_EVIDENCE="$RUNNER_TEMP/proof" OPTICAL_MEDIA="$RUNNER_TEMP/media"
+          export ANDROID_HOME="$RUNNER_TEMP/tool"
+          mkdir -p "$ANDROID_HOME/build-tools/system"
+          ln -s "$(command -v aapt)" "$ANDROID_HOME/build-tools/system/aapt"
+          ln -s "$(command -v apksigner)" "$ANDROID_HOME/build-tools/system/apksigner"
+          curl -fLsS -o "$RUNNER_TEMP/smarters_acquire.py" https://raw.githubusercontent.com/manzilionellm-dotcom/tvking/d73144375e8eb4c7399f4f0d4e13d7b8da3c9440/android-app/test/perf/optical/smarters_acquire.py
+          python3 "$RUNNER_TEMP/smarters_acquire.py"
+          test -d "$RUNNER_TEMP/smarters"
+          cp smarters-provenance.json "$BENCH_EVIDENCE"
+          cp candidate/ZUNO-Mobile-121-LAB.apk "$RUNNER_TEMP/phone.apk"
+          echo "7b92cb7c9a1732119a6b31d6c6e2b38f77efe9ac3f442d5cc72339ce5b3c5fd8  $RUNNER_TEMP/phone.apk" | sha256sum -c
+          adb install "$RUNNER_TEMP/phone.apk"
+          zpkg=com.sevenmotion.tv.seven_tv.lab.mobile121
+          zlocation="$(adb shell pm path "$zpkg" | tr -d '\r' | sed -n 's/^package://p' | head -1)"
+          adb pull "$zlocation" "$RUNNER_TEMP/readback-121.apk"
+          cmp "$RUNNER_TEMP/readback-121.apk" "$RUNNER_TEMP/phone.apk"
+
+          cd android-app/test/perf/optical
+          /usr/bin/python3 serve.py --count 4 --channels 4 --root "$OPTICAL_MEDIA" >"$RUNNER_TEMP/provider.log" 2>&1 &
+          provider=$!
+          trap 'kill "$provider" 2>/dev/null || true' EXIT
+          adb install-multiple "$RUNNER_TEMP"/smarters/*.apk
+          adb shell dumpsys package "$BENCH_PACKAGE" | grep -E 'primaryCpuAbi=|secondaryCpuAbi=' >"$BENCH_EVIDENCE/package-abi.txt"
+          location="$(adb shell pm path "$BENCH_PACKAGE" | tr -d '\r' | sed -n 's/^package://p' | head -1)"
+          adb pull "$location" "$RUNNER_TEMP/installed.apk"
+          echo "$APK_SHA256  $RUNNER_TEMP/installed.apk" | sha256sum -c
+          adb reverse tcp:18223 tcp:18223
+          /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device.json"
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          p=Path("smarters_pilot.py")
+          s=p.read_text()
+          old='    adb("shell","monkey","-p",pkg,"-c","android.intent.category.LAUNCHER","1")'
+          new='    component=adb("shell","cmd","package","resolve-activity","--brief","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-p",pkg).decode().strip().splitlines()[-1]\n    if "/" not in component: raise RuntimeError("no launchable Smarters component: "+component)\n    adb("shell","am","start","-W","-n",component)'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new))
+          PYCODE
+          mkdir -p "$RUNNER_TEMP/proof/smarters" "$RUNNER_TEMP/proof/zuno"
+          export BENCH_EVIDENCE="$RUNNER_TEMP/proof/smarters"
+          /usr/bin/python3 smarters_pilot.py || echo "Smarters: see the captured driver outcome"
+          adb shell am force-stop "$BENCH_PACKAGE"
+          export BENCH_EVIDENCE="$RUNNER_TEMP/proof/zuno" BENCH_PACKAGE="$zpkg" APK_SHA256=7b92cb7c9a1732119a6b31d6c6e2b38f77efe9ac3f442d5cc72339ce5b3c5fd8
+          sed -i "s/com\.sevenmotion\.tv\.seven_tv/$BENCH_PACKAGE/g" avd_smoke.py seed_avd.py
+          /usr/bin/python3 handset_probe.py || echo "ZUNO: see the captured driver outcome"
+      - name: Fermer le téléphone et garder les témoins
+        if: always()
+        run: |
+          docker logs --tail 100 android-fit >"$RUNNER_TEMP/proof/android-boot.log" 2>&1 || true
+          docker rm -f android-fit >/dev/null 2>&1 || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: paired-native-arm-proof
+          path: ${{ runner.temp }}/proof
+          retention-days: 7
