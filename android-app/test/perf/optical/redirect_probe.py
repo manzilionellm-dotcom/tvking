@@ -2,7 +2,7 @@
 import json
 import time
 import handset_probe as probe
-from seed_avd import seed
+from mobile_features import clipboard
 
 def launch():
     probe.adb("shell","am","start","-W","-n",probe.result["package"]+"/com.example.tv_king.MainActivity",timeout=75)
@@ -10,12 +10,9 @@ def launch():
 def start():
     # Le test porte sur le lecteur. L'import depuis le presse-papiers est éprouvé
     # sans préparation de la base dans une matrice distincte.
-    launch()
-    time.sleep(8)
-    seed()
     probe.route_witness()
     probe.adb("reverse","tcp:18225","tcp:18225")
-    launch()
+    clipboard(setup_only=True)
     # Attendre le vrai menu (le démarrage à froid peut dépasser 20 s dans l'AVD chargé).
     row=None
     for _ in range(3):
