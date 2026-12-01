@@ -1,0 +1,143 @@
+name: ZUNO LAB · calibrate digital guest audio through nested discovery records
+on:
+  push:
+    branches: [bench/zuno-visible-playback-20261130]
+    paths: ['.github/workflows/zuno-lab-digital-audio.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  paired:
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [reference-first]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      STUDY_ORDER: ${{ matrix.order }}
+      ANDROID_SERIAL: emulator-5554
+      BENCH_OUTAGES: "0"
+      BENCH_OUTPUT_AUDIO: "1"
+      BENCH_EMULATOR_AUDIO: "1"
+      BENCH_MONITOR: optical.monitor
+      BENCH_CATCHUP: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 46538284735
+          github-token: ${{ github.token }}
+          pattern: lab-apk-*
+          path: ${{ runner.temp }}/binaries
+      - name: Prepare official release and disposable AVD
+        run: |
+          set -euo pipefail
+          export BENCH_EVIDENCE="$RUNNER_TEMP/bench-proof"
+          echo "BENCH_EVIDENCE=$BENCH_EVIDENCE" >> "$GITHUB_ENV"
+          mkdir -p "$BENCH_EVIDENCE"
+          cd "$RUNNER_TEMP"
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y protobuf-compiler libprotobuf-dev python3-grpcio python3-protobuf pulseaudio pulseaudio-utils ffmpeg fonts-dejavu-core tesseract-ocr python3-pil python3-numpy
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sdkmanager 'system-images;android-29;default;x86_64' emulator >/dev/null
+          avdmanager create avd --name bench --package 'system-images;android-29;default;x86_64' --device pixel_2 <<< no
+      - name: Calibrate and observe the signed handset
+        run: |
+          set -euo pipefail
+          cd android-app/test/perf/optical
+          /usr/bin/python3 calibrate.py "$BENCH_EVIDENCE/controls"
+          /usr/bin/python3 serve.py --count 4 --channels 4 --root "$RUNNER_TEMP/media" > "$RUNNER_TEMP/provider.log" 2>&1 &
+          provider=$!
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$RUNNER_TEMP/emulator-runtime}"
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=optical rate=48000
+          pactl set-default-sink optical
+          pactl set-sink-volume optical 100%
+          export PULSE_SINK=optical
+          pactl set-sink-mute optical 0
+          pactl set-source-mute optical.monitor 0
+          pactl set-source-volume optical.monitor 100%
+          ffmpeg -v error -y -f lavfi -i 'sine=frequency=700:duration=2' -ar 48000 -ac 1 "$RUNNER_TEMP/tone.wav"
+          parec --raw --device=optical.monitor --rate=16000 --channels=1 --format=s16le --latency-msec=20 >"$RUNNER_TEMP/control.pcm" &
+          calibration=$!
+          sleep 1
+          paplay --device=optical --latency-msec=30 "$RUNNER_TEMP/tone.wav"
+          sleep 1
+          kill "$calibration" || true
+          wait "$calibration" || true
+          ffmpeg -v error -y -f s16le -ac 1 -ar 16000 -i "$RUNNER_TEMP/control.pcm" -c:a flac "$BENCH_EVIDENCE/sink-calibration.flac"
+          python3 - "$RUNNER_TEMP/control.pcm" <<'PY_AUDIO'
+          import sys, wave
+          from array import array
+          data=array('h',open(sys.argv[1],'rb').read())
+          assert len(data)>16000 and max(map(abs,data))>200, 'calibration tone missing at monitor'
+          print('monitor calibration verified',len(data))
+          PY_AUDIO
+          export PYTHONPATH="$RUNNER_TEMP/emuprotos"
+          mkdir -p "$PYTHONPATH"
+          protoc -I"$ANDROID_HOME/emulator/lib" -I/usr/include --python_out="$PYTHONPATH" "$ANDROID_HOME/emulator/lib/emulator_controller.proto"
+          "$ANDROID_HOME/emulator/emulator" -grpc 8554 -grpc-use-token -avd bench -no-window -no-snapshot -no-boot-anim -audio pa -no-metrics -gpu swiftshader -accel on -cores 2 -memory 2048 > "$RUNNER_TEMP/avd.log" 2>&1 &
+          avd=$!
+          trap 'kill "$provider" "$avd" 2>/dev/null || true' EXIT
+          for i in {1..100}; do
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]]; then break; fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell svc power stayon true
+          adb shell settings put system screen_off_timeout 1800000
+          witness="$RUNNER_TEMP/witness"
+          mkdir -p "$witness/classes"
+          platform=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          javac -source 8 -target 8 -classpath "$platform" -d "$witness/classes" AudioWitness.java
+          "$bt/d8" --min-api 26 --lib "$platform" --output "$witness" "$witness/classes/test/optical/sound/AudioWitness.class"
+          cat >"$witness/AndroidManifest.xml" <<'MANIFEST'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="test.optical.sound"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28"/><application><activity android:name=".AudioWitness" android:exported="true"/></application></manifest>
+          MANIFEST
+          "$bt/aapt" package -f -M "$witness/AndroidManifest.xml" -I "$platform" -F "$witness/unsigned.apk"
+          (cd "$witness" && zip -q unsigned.apk classes.dex)
+          "$bt/zipalign" -f 4 "$witness/unsigned.apk" "$witness/aligned.apk"
+          keytool -genkeypair -keystore "$witness/test.jks" -alias optical -storepass labonly123 -keypass labonly123 -dname 'CN=Local sound control' -keyalg RSA -validity 1
+          "$bt/apksigner" sign --ks "$witness/test.jks" --ks-pass pass:labonly123 --out "$witness/test.apk" "$witness/aligned.apk"
+          adb install "$witness/test.apk"
+          adb shell media volume --stream 3 --set 13 >/dev/null || true
+          /usr/bin/python3 emulator_audio.py "$BENCH_EVIDENCE/guest-control.s16le" --duration 12 &
+          guest_control=$!
+          sleep 2
+          adb shell am start -W -n test.optical.sound/.AudioWitness >/dev/null
+          wait "$guest_control"
+          root="$BENCH_EVIDENCE"
+          variants=(reference candidate)
+          if [[ "$STUDY_ORDER" == candidate-first ]]; then variants=(candidate reference); fi
+          for variant in "${variants[@]}"; do
+            export BENCH_EVIDENCE="$root/$variant"
+            mkdir -p "$BENCH_EVIDENCE"
+            bin="$RUNNER_TEMP/binaries/lab-apk-$variant"
+            (cd "$bin" && sha256sum -c checksum.sha256)
+            cp "$bin"/{checksum.sha256,manifest.txt,signature.txt,commit.txt} "$BENCH_EVIDENCE/"
+            adb uninstall com.sevenmotion.tv.seven_tv >/dev/null 2>&1 || true
+            adb install "$bin/ZUNO-$variant.apk"
+            adb shell media volume --stream 3 --set 13 >/dev/null || true
+            /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device.json"
+            /usr/bin/python3 avd_smoke.py || true
+            pactl list short sinks >"$BENCH_EVIDENCE/host-sinks.tsv"
+            pactl list short sink-inputs >"$BENCH_EVIDENCE/host-sink-inputs.tsv"
+            adb shell dumpsys audio | sed -n '/STREAM_MUSIC:/,+6p' >"$BENCH_EVIDENCE/music-route.txt"
+            /usr/bin/python3 diagnostic_counts.py "$BENCH_EVIDENCE/app-diagnostics.json"
+            cp "$RUNNER_TEMP/media/network.jsonl" "$BENCH_EVIDENCE/gate.jsonl"
+            cp "$RUNNER_TEMP/media/requests.jsonl" "$BENCH_EVIDENCE/provider.jsonl"
+            for idx in 1 2 3 4; do cp "$RUNNER_TEMP/media/$idx/live-clock.csv" "$BENCH_EVIDENCE/source-clock-$idx.csv"; done
+            adb shell am force-stop com.sevenmotion.tv.seven_tv
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: lab-digital-output
+          path: ${{ runner.temp }}/bench-proof
+          retention-days: 14
