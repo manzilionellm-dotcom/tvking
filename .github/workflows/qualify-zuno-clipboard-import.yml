@@ -1,0 +1,41 @@
+name: ZUNO handset clipboard import qualification
+on:
+  push:
+    branches: ['qa/zuno-clipboard-fallback-20261201']
+permissions:
+  contents: read
+jobs:
+  handset:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: false
+      - name: Pin SQLite transport to the verified release
+        run: |
+          echo '' >> pubspec.yaml
+          cat >> pubspec.yaml <<EOF
+          hooks:
+            user_defines:
+              sqlite3:
+                url_pattern: 'https://github.com/simolus3/sqlite3.dart/releases/download/\$RELEASE_TAG/\$FILENAME?qa=${GITHUB_RUN_ID}'
+          EOF
+      - run: flutter pub get
+      - run: flutter gen-l10n
+      - run: |
+          flutter test --no-pub --concurrency=1 --reporter expanded \
+            --dart-define=ZUNO_EDITION=handset --dart-define=PLAY_BUILD=true \
+            --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_LAB_PROGRESSIVE_XTREAM=true \
+            test/features/tv/tv_clipboard_playlist_test.dart \
+            test/features/playlists/clipboard_provider_import_test.dart \
+            test/features/tv/tv_source_setup_test.dart \
+            test/features/tv/tv_source_paste_test.dart
