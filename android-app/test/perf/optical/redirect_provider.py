@@ -54,9 +54,8 @@ class Origin(http.server.BaseHTTPRequestHandler):
             self.send_header("Location",f"http://127.0.0.1:18225/stream/{ch}.ts")
             data=b""
         elif path in ("/health","/xmltv.php"):
-            with urllib.request.urlopen("http://127.0.0.1:18226"+path,timeout=5) as r:
-                data=r.read()
-                self.send_response(200); self.send_header("Content-Type",r.headers["Content-Type"])
+            data=b"BENCH_HEALTH" if path=="/health" else b"<tv/>"
+            self.send_response(200); self.send_header("Content-Type","text/plain" if path=="/health" else "application/xml")
         else:
             self.send_error(404)
             return
@@ -92,7 +91,7 @@ class Cdn(Provider):
 
 
 def main():
-    encoder=subprocess.Popen([sys.executable,"serve.py","--count","4","--channels","4","--root",str(media),"--port","18226","--control-port","18227"])
+    encoders=[subprocess.Popen([sys.executable,"source.py",str(media/str(i)),str(i)]) for i in (1,3)]
     def stop(*args):
         raise SystemExit
     signal.signal(signal.SIGTERM,stop)
@@ -103,5 +102,6 @@ def main():
     try:
         http.server.ThreadingHTTPServer(("127.0.0.1",18223),Origin).serve_forever()
     finally:
-        encoder.terminate(); encoder.wait()
+        for encoder in encoders: encoder.terminate()
+        for encoder in encoders: encoder.wait()
 if __name__=="__main__":main()
