@@ -173,6 +173,11 @@ def zap_sequence(ch,count,mode,ledger):
             start_y,end_y = (.74,.28) if target == 3 else (.28,.74)
             adb("shell","input","swipe",str(round(width*.65)),str(round(height*start_y)),
                 str(round(width*.65)),str(round(height*end_y)),"140")
+        elif mode=="channel-key":
+            adb("shell","input","keyevent","KEYCODE_CHANNEL_UP" if target==3 else "KEYCODE_CHANNEL_DOWN")
+        elif mode=="channel-number":
+            adb("shell","input","keyevent","KEYCODE_2" if target==3 else "KEYCODE_1")
+            adb("shell","input","keyevent","KEYCODE_ENTER")
         else:
             adb("shell","input","keyevent","KEYCODE_DPAD_DOWN" if target == 3 else "KEYCODE_DPAD_UP")
         hi = time.monotonic_ns()
@@ -200,7 +205,12 @@ def campaign(start_playback=begin, requested=8, cut_durations=(5,15,60)):
     except (OSError,ValueError,subprocess.SubprocessError) as error:
         result["output_audio"] = {"status":"capture_unavailable", "reason":str(error)[:180]}
     save()
-    ch=zap_sequence(ch,requested,"zap","zaps")
+    primary=os.environ.get("BENCH_SELECTION_MODE","zap")
+    result["selection_mode"]=primary
+    ch=zap_sequence(ch,requested,primary,"zaps")
+    if primary=="channel-key" and not any(r["status"]=="bounded" for r in result["zaps"]):
+        result["channel_number_trials"]=[]
+        ch=zap_sequence(ch,requested,"channel-number","channel_number_trials")
     touch_count=int(os.environ.get("BENCH_TOUCH_ZAPS","0"))
     if touch_count:
         result["touch_zaps"]=[]
