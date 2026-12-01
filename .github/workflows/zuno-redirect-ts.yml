@@ -14,15 +14,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {sdk: 36, tag: google_apis, profile: pixel_7, ram: 4096}
-          - {sdk: 35, tag: google_apis, profile: pixel_6, ram: 3072}
+          - {sdk: 35, tag: google_apis, profile: pixel_6, ram: 3072, edition: '120', run: '46547967126', artifact: zuno-mobile-test-apk, file: ZUNO-Mobile-Test-120.apk, package: com.sevenmotion.tv.seven_tv.lab.handset, digest: 'c8ff4c94d68e227c1b07ef2dad8c58f819742034672a247d21213aec0e51ad00'}
+          - {sdk: 35, tag: google_apis, profile: pixel_6, ram: 3072, edition: '121', run: '46554275870', artifact: zuno-mobile-121-apk, file: ZUNO-Mobile-121-LAB.apk, package: com.sevenmotion.tv.seven_tv.lab.mobile121, digest: '7b92cb7c9a1732119a6b31d6c6e2b38f77efe9ac3f442d5cc72339ce5b3c5fd8'}
+          - {sdk: 36, tag: google_apis, profile: pixel_7, ram: 4096, edition: '120', run: '46547967126', artifact: zuno-mobile-test-apk, file: ZUNO-Mobile-Test-120.apk, package: com.sevenmotion.tv.seven_tv.lab.handset, digest: 'c8ff4c94d68e227c1b07ef2dad8c58f819742034672a247d21213aec0e51ad00'}
+          - {sdk: 36, tag: google_apis, profile: pixel_7, ram: 4096, edition: '121', run: '46554275870', artifact: zuno-mobile-121-apk, file: ZUNO-Mobile-121-LAB.apk, package: com.sevenmotion.tv.seven_tv.lab.mobile121, digest: '7b92cb7c9a1732119a6b31d6c6e2b38f77efe9ac3f442d5cc72339ce5b3c5fd8'}
+    name: APK ${{ matrix.edition }} · Android ${{ matrix.sdk }}
     env:
       ANDROID_SERIAL: emulator-5554
-      APK_RUN_ID: '46547967126'
-      APK_ARTIFACT: zuno-mobile-test-apk
-      APK_FILENAME: ZUNO-Mobile-Test-120.apk
-      BENCH_PACKAGE: com.sevenmotion.tv.seven_tv.lab.handset
-      APK_SHA256: c8ff4c94d68e227c1b07ef2dad8c58f819742034672a247d21213aec0e51ad00
+      APK_RUN_ID: ${{ matrix.run }}
+      APK_ARTIFACT: ${{ matrix.artifact }}
+      APK_FILENAME: ${{ matrix.file }}
+      BENCH_PACKAGE: ${{ matrix.package }}
+      APK_SHA256: ${{ matrix.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -87,11 +90,11 @@ jobs:
           /usr/bin/python3 redirect_probe.py || status=$?
           adb shell pidof "$BENCH_PACKAGE" > "$BENCH_EVIDENCE/pid.txt" || true
           adb logcat -d -s 'flutter:V' 'FlutterJNI:V' 'AndroidRuntime:E' 'ActivityTaskManager:I' 'SQLiteLog:E' 'ExoPlayerImplInternal:E' | tail -125 > "$BENCH_EVIDENCE/app-log.txt"
-          cp "$OPTICAL_MEDIA/requests.jsonl" "$BENCH_EVIDENCE/provider-requests.jsonl" || true
+          test -e "$BENCH_EVIDENCE/ts-sessions.jsonl"
           exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: phone-${{ matrix.sdk }}-proof
+          name: phone-${{ matrix.edition }}-api-${{ matrix.sdk }}-proof
           path: ${{ runner.temp }}/proof
           retention-days: 14
