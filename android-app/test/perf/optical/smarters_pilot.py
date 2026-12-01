@@ -114,6 +114,13 @@ def start_smarters():
         fields=sorted((n for n in nodes if n["class"].endswith("EditText")),key=lambda n:(n["box"][1],n["box"][0]))
         all_text=" ".join(snapshot)
         form = fields and re.search(r"xtream|playlist|m3u|portal|server.url|any.name|playlist.name",all_text)
+        # Smarters Mobile defaults to local M3U file mode. The URL EditText
+        # only appears after explicitly choosing the visible M3U URL radio.
+        radio_url=next((n for n in nodes if "id/rb_m3u_url" in n["label"]),None)
+        if radio_url and radio_url["check"]!="true" and len(fields)<2:
+            press(radio_url)
+            last_action="choose the M3U URL radio"
+            continue
         if form:
             if len(fields)<3 and re.search(r"\b(email|mobile number|phone number)\b",all_text):
                 raise RuntimeError("Smarters account screen; no test account")
