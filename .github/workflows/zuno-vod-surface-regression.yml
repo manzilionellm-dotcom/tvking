@@ -1,0 +1,73 @@
+name: ZUNO — preuve de surface du candidat 124 exact
+
+on:
+  push:
+    branches: [qa/zuno-handset-surface-bb0-20261201]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zuno-vod-surface-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  surface:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Extraire la source témoin exacte
+        run: git fetch --depth=1 origin 8161d23ac657a76907586effff17bee74f7d0ffe
+      - name: Vérifier que le produit est exactement le candidat124
+        run: |
+          python3 - <<'PYPRODUCT'
+          import subprocess
+          allowed = {'.github/workflows/zuno-vod-surface-regression.yml',
+                     'android-app/ci/run-vod-surface-tests.sh',
+                     'android-app/packages/native_video_player/android/src/androidTest/kotlin/com/manzilionellm/native_video_player/NativeRecoveryPlaybackTest.kt'}
+          changed = set(subprocess.check_output(['git', 'diff', '--name-only', 'bb0d6015fd256cc980b65f6e5c2f171a2a6e57b2', 'HEAD'], text=True).splitlines())
+          assert changed.issubset(allowed), changed - allowed
+          print('Code produit strictement identique au candidat124 bb0d6015.')
+          PYPRODUCT
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Préparer KVM et la mire locale
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          mkdir -p android-app/packages/native_video_player/android/src/androidTest/assets
+          ffmpeg -nostdin -hide_banner -loglevel error -y \
+            -f lavfi -i 'testsrc2=size=256x144:rate=15:duration=30' \
+            -an -c:v libx264 -preset veryfast -profile:v baseline -bf 0 \
+            -g 30 -pix_fmt yuv420p -movflags +faststart \
+            android-app/packages/native_video_player/android/src/androidTest/assets/contrast_sdr.mp4
+      - name: Préparer le module Android de test
+        working-directory: android-app
+        run: |
+          flutter create . --platforms=android --no-pub --project-name tv_king
+          flutter pub get
+      - name: Prouver la régression puis la correction sur le vrai lecteur
+        run: bash android-app/ci/run-vod-surface-tests.sh
+      - name: Conserver les preuves, y compris en cas d’échec
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: zuno-vod-surface-${{ github.sha }}
+          path: artifacts/vod-surface/
+          if-no-files-found: error
+          retention-days: 14
