@@ -1,0 +1,78 @@
+name: ZUNO Android · presse-papiers et catalogue actif
+on:
+  push:
+    branches: ['qa/zuno-clipboard-matrix-20261201']
+    paths: ['.github/workflows/zuno-clipboard-matrix.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  qualify:
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api: 29, image: default, profile: pixel_2, memory: 1536 }
+          - { api: 35, image: google_apis, profile: pixel_6, memory: 3072 }
+          - { api: 36, image: google_apis, profile: pixel_7, memory: 4096 }
+    name: Android ${{ matrix.api }} · ${{ matrix.memory }} Mo
+    runs-on: ubuntu-24.04
+    env:
+      TEST_PACKAGE: com.sevenmotion.tv.seven_tv.lab.handset
+      REQUIRE_FIX: '0'
+      EXPECTED_SHA: c8ff4c94d68e227c1b07ef2dad8c58f819742034672a247d21213aec0e51ad00
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: zuno-mobile-test-apk
+          path: apk
+          run-id: 46547967126
+          github-token: ${{ github.token }}
+      - name: Tester sur un téléphone vierge, sans toucher à la production
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          cd apk
+          sha256sum -c SHA256SUMS
+          sha256sum *.apk > ../proof/apk.sha256
+          target="$(realpath "$(ls *.apk)")"
+          cd ..
+          test -z "$EXPECTED_SHA" || echo "$EXPECTED_SHA  $target" | sha256sum -c
+          img='system-images;android-${{ matrix.api }};${{ matrix.image }};x86_64'
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sdkmanager "$img" emulator >/dev/null
+          avdmanager create avd --name handset --package "$img" --device "${{ matrix.profile }}" <<< no
+          "$ANDROID_HOME/emulator/emulator" -avd handset -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu swiftshader -accel on -cores 2 -memory "${{ matrix.memory }}" >proof/boot.log 2>&1 &
+          avd_pid=$!
+          trap 'kill "$avd_pid" 2>/dev/null || true' EXIT
+          for i in {1..120}; do
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]]; then break; fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb root
+          adb wait-for-device
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell wm size 720x1280
+          adb shell wm density 280
+          adb shell getprop ro.build.fingerprint >proof/guest.txt
+          adb shell cat /proc/meminfo | head -1 >>proof/guest.txt
+          adb install "$target"
+          android_path="$(adb shell pm path "$TEST_PACKAGE" | tr -d '\r' | sed -n 's/^package://p' | head -1)"
+          adb pull "$android_path" "$RUNNER_TEMP/installed.apk"
+          cmp "$target" "$RUNNER_TEMP/installed.apk"
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg)
+          ffmpeg -y -hide_banner -loglevel error -f lavfi -i testsrc2=size=480x270:rate=25 -f lavfi -i sine=frequency=660 -t 10 -c:v libx264 -preset ultrafast -c:a aac -f mpegts qa.ts
+          python3 android-app/test/perf/clipboard_matrix.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: clipboard-matrix-${{ matrix.api }}
+          path: proof
+          retention-days: 30
