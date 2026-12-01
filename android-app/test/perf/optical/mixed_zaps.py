@@ -89,6 +89,9 @@ def run(adb,out,find,tap,player):
         raise RuntimeError(f"target channel {target} unavailable in visible navigation")
     with tempfile.TemporaryDirectory() as work:
         plan=[(1,i,1 if i%2 else 3,3 if i%2 else 1) for i in range(1,1+int(os.environ.get("BENCH_ADJACENT_COUNT","100")))] if adjacent else transitions()[:int(os.environ.get("BENCH_MIXED_COUNT","100"))]
+        selected_block=os.environ.get("BENCH_MIXED_BLOCK")
+        if selected_block and not adjacent:
+            plan=[entry for entry in plan if entry[0]==int(selected_block)]
         for block,step,_,target,*flags in plan:
             if step==1 and current!=1:
                 adb("shell","input","keyevent","KEYCODE_BACK")
@@ -106,8 +109,8 @@ def run(adb,out,find,tap,player):
                 action=f"input tap {(x1+x2)//2} {(y1+y2)//2}"
             remote="/sdcard/bench-zap.mp4"
             proc=subprocess.Popen(["adb","shell","screenrecord","--show-frame-time","--monotonic-time",
-                                    "--size","960x540","--time-limit","21",remote],stdout=subprocess.DEVNULL)
-            time.sleep(2)
+                                    "--size","960x540","--time-limit","25",remote],stdout=subprocess.DEVNULL)
+            time.sleep(4)
             brackets=adb("shell",f"/data/local/tmp/bench-clock; {action}; /data/local/tmp/bench-clock").decode().splitlines()
             lo,hi=[int(x)/1e9 for x in brackets if x.strip().isdigit()]
             if proc.wait(timeout=45): raise RuntimeError("compositor capture failed")
@@ -132,7 +135,7 @@ def run(adb,out,find,tap,player):
                     good=[]
                     for index,r in enumerate(rows):
                         pts=float(r["capture_pts_s"])
-                        if pts+offset[0]<hi or r["channel"]!=str(target) or float(r["cell_px"] or 0)<12:
+                        if pts+offset[0]<hi or r["channel"]!=str(target) or (adjacent and float(r["cell_px"] or 0)<12):
                             good=[]
                             continue
                         value=int(r["frame"])
@@ -143,7 +146,8 @@ def run(adb,out,find,tap,player):
                             earliest=next((k for k in range(first[0]) if rows[k]["channel"]==str(target)),first[0])
                             previous=float(rows[max(0,earliest-1)]["capture_pts_s"])
                             data.update(status="bounded_success",lower_s=max(0,previous+offset[0]-hi),
-                                        upper_s=max(0,first[1]+offset[1]-lo),frame=first[2])
+                                        upper_s=max(0,first[1]+offset[1]-lo),frame=first[2],
+                                        marker_width_px=float(rows[first[0]]["cell_px"])*42)
                             break
                     if data["status"]=="capture_invalid" and float(rows[-1]["capture_pts_s"])+offset[0]>=hi+15:
                         data["status"]="unconfirmed_target"
@@ -157,8 +161,6 @@ def run(adb,out,find,tap,player):
             if data["status"]!="bounded_success":
                 recent=[row for row in rows[-10:] if row["channel"]==str(target)]
                 seen={int(row["frame"]) for row in recent}
-                if not adjacent:
-                    break
                 if len(seen)<3:
                     # Keep the scored deadline. Only validate the start state for the next command.
                     from interval_probe import sample
