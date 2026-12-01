@@ -52,7 +52,7 @@ jobs:
           echo '9f969d30cc574816077edecda65719c1c70b0aee1df1ba5fa00779ac07b8fd6e  '"$RUNNER_TEMP/scrcpy.tgz" | sha256sum -c
           tar -xf "$RUNNER_TEMP/scrcpy.tgz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/scrcpy-linux-x86_64-v5.0.1" >> "$GITHUB_PATH"
-      - name: Measure the installed bytes
+      - name: Qualifier les APK par import normal, sans écrire SQLite ni passer ADB en root
         run: |
           set -euo pipefail
           export BENCH_EVIDENCE="$RUNNER_TEMP/proof"
