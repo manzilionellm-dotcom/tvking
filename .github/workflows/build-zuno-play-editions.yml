@@ -212,6 +212,18 @@ jobs:
           echo "SIGNING=controle" >> "$GITHUB_ENV"
 
       - run: flutter gen-l10n
+      - name: Vérifier le cinéma avec la porte Google Play réellement embarquée
+        if: matrix.edition == 'handset'
+        run: |
+          # La préparation injecte la vraie porte asynchrone. Le substitut
+          # des tests communs ne détecte pas une perte de navigation à la rotation.
+          mkdir -p test/features/pricing
+          cp ci/play_editions/handset_commerce_test.dart.fixture test/features/pricing/handset_commerce_play_test.dart
+          flutter test --no-pub --reporter expanded \
+            --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_EDITION=handset \
+            test/features/tv/zuno_handset_navigation_test.dart \
+            test/features/tv/handset_movie_seek_test.dart \
+            test/features/pricing/handset_commerce_play_test.dart
       - name: Générer les icônes ZUNO
         run: dart run flutter_launcher_icons -f flutter_launcher_icons_zuno_tv.yaml
       - name: Exiger la clé officielle avant toute compilation

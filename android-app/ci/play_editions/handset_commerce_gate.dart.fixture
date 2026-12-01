@@ -22,6 +22,9 @@ class _HandsetCommerceGateState extends State<HandsetCommerceGate>
   static const sku = 'zuno_mobile_lifetime';
   static const modeKey = 'zuno.handset.play.paid';
   static const verifiedKey = 'zuno.handset.play.lastVerified';
+  // Une boutique bloquée ne doit pas empêcher la prochaine relecture du
+  // mode gratuit décidé par le propriétaire dans le panel.
+  static const storeTimeout = Duration(seconds: 8);
   final _client = http.Client();
   final _processing = <String>{};
   Timer? _timer;
@@ -33,7 +36,9 @@ class _HandsetCommerceGateState extends State<HandsetCommerceGate>
   bool _problem = false;
   bool _refreshing = false;
   bool _loaded = false;
-  bool _availableHere = false;
+  // null = boutique non vérifiée ; false = absence d'offre confirmée.
+  // Une erreur Play ne prouve pas l'absence d'offre dans le pays.
+  bool? _availableHere;
 
   @override
   void initState() {
@@ -65,7 +70,7 @@ class _HandsetCommerceGateState extends State<HandsetCommerceGate>
       setState(() {
         _loaded = true;
         _paid = prefs.getBool(modeKey) ?? false;
-        _availableHere = prefs.getBool('$modeKey.available') ?? false;
+        _availableHere = prefs.getBool('$modeKey.available');
         _entitled = last > 0 && age >= 0 && age < const Duration(days: 1).inMilliseconds;
       });
       try {
@@ -89,8 +94,8 @@ class _HandsetCommerceGateState extends State<HandsetCommerceGate>
         (items) => unawaited(_handlePurchases(items)),
         onError: (_) => _showProblem(),
       );
-      if (!await store.isAvailable()) { _showProblem(); return; }
-      final response = await store.queryProductDetails({sku});
+      if (!await store.isAvailable().timeout(storeTimeout)) { _showProblem(); return; }
+      final response = await store.queryProductDetails({sku}).timeout(storeTimeout);
       if (!mounted) return;
       if (response.error != null) { _showProblem(); return; }
       final offers = response.productDetails.where((offer) => offer.id == sku);
@@ -107,7 +112,7 @@ class _HandsetCommerceGateState extends State<HandsetCommerceGate>
         _problem = false;
       });
       // Interroger aussi les achats précédents après réinstallation ou remboursement.
-      await store.restorePurchases();
+      await store.restorePurchases().timeout(storeTimeout);
     } catch (_) {
       _showProblem();
     } finally {
@@ -196,7 +201,7 @@ class _HandsetCommerceGateState extends State<HandsetCommerceGate>
   @override
   Widget build(BuildContext context) {
     if (!_loaded) return const SizedBox.expand();
-    if (!_paid || !_availableHere || _entitled) return widget.child;
+    if (!_paid || _availableHere == false || _entitled) return widget.child;
     final tr = context.l10n;
     return Scaffold(body: SafeArea(child: Center(child: SingleChildScrollView(
       padding: const EdgeInsets.all(24),

@@ -1,11 +1,79 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tv_king/features/device/domain/device_identity_seed.dart';
+import 'package:tv_king/features/pricing/presentation/handset_commerce_gate.dart';
 import 'package:tv_king/features/tv/presentation/tv_scaled_viewport.dart';
 import 'package:tv_king/features/tv/presentation/zuno_handset_navigation.dart';
 
 void main() {
+  testWidgets('ouvrir un film conserve la navigation pendant la rotation du téléphone',
+      (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(400, 800);
+    addTearDown(tester.view.reset);
+    final observer = ZunoHandsetNavigation();
+    final key = GlobalKey<NavigatorState>();
+    final transport = MockClient((_) async => http.Response('', 503));
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform, (_) async => null,
+    );
+    try {
+      await http.runWithClient(() async {
+        // Même hiérarchie que TvApp, y compris la porte d'accès réelle après
+        // prepare.py --edition handset : elle masque son enfant le temps de
+        // relire les préférences. La recréer fait donc perdre la route ouverte.
+        await tester.pumpWidget(MaterialApp(
+          navigatorKey: key,
+          navigatorObservers: <NavigatorObserver>[observer],
+          builder: (context, navigator) => ValueListenableBuilder<bool>(
+            valueListenable: observer.legacyPage,
+            child: HandsetCommerceGate(child: navigator!),
+            builder: (context, legacy, page) =>
+                ZunoHandsetViewport(legacyPage: legacy, child: page!),
+          ),
+          home: const Scaffold(body: Text('Accueil témoin')),
+        ));
+        await tester.pumpAndSettle();
+        final navigator = key.currentState!;
+        navigator.push<void>(MaterialPageRoute<void>(
+          builder: (_) => const Scaffold(body: Text('Film témoin')),
+        ));
+        await tester.pumpAndSettle();
+        expect(key.currentState, same(navigator));
+        expect(find.text('Film témoin'), findsOneWidget);
+        expect(observer.legacyPage.value, isTrue);
+
+        // La fenêtre change après la demande Android; le clavier peut ensuite
+        // apparaître sans remplacer le catalogue ou le lecteur déjà monté.
+        tester.view.physicalSize = const Size(800, 400);
+        await tester.pumpAndSettle();
+        expect(key.currentState, same(navigator));
+        expect(find.text('Film témoin'), findsOneWidget);
+        tester.view.physicalSize = const Size(400, 800);
+        tester.view.viewInsets = const FakeViewPadding(bottom: 340);
+        await tester.pumpAndSettle();
+        expect(key.currentState, same(navigator));
+        expect(find.text('Film témoin'), findsOneWidget);
+        navigator.pop();
+        await tester.pumpAndSettle();
+        expect(find.text('Accueil témoin'), findsOneWidget);
+      }, () => transport);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      observer.dispose();
+      transport.close();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform, null,
+      );
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   test('le téléphone garde la graine de son activation ZUNO', () {
     expect(deviceIdentitySeed('fixture', edition: 'handset'),
         deviceIdentitySeed('fixture', edition: 'auto'));

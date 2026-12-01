@@ -120,27 +120,48 @@ class ZunoHandsetViewport extends StatelessWidget {
   Widget build(BuildContext context) {
     final screen = MediaQuery.of(context);
     final portrait = screen.orientation == Orientation.portrait;
-    if (!legacyPage || !portrait) {
-      return TvScaledViewport(usePhysicalSize: !legacyPage && portrait, child: child);
-    }
+    final framed = legacyPage && portrait;
+    // Garder les mêmes ancêtres du navigateur pendant toute la rotation.
+    // Remplacer ce sous-arbre par un autre recrée la porte d'accès Google
+    // Play : pendant sa lecture asynchrone des préférences, son enfant est
+    // absent et le Navigator perd la page Films qu'on vient d'ouvrir.
     return SafeArea(
+      left: framed,
+      top: framed,
+      right: framed,
+      bottom: framed,
       child: Padding(
-        padding: EdgeInsets.only(bottom: screen.viewInsets.bottom),
+        padding: EdgeInsets.only(bottom: framed ? screen.viewInsets.bottom : 0),
         child: Center(
-          child: AspectRatio(
-            aspectRatio: 16 / 9,
-            child: LayoutBuilder(
-              builder: (context, area) => MediaQuery(
-                data: screen.copyWith(
-                  size: area.biggest,
-                  padding: EdgeInsets.zero,
-                  viewPadding: EdgeInsets.zero,
-                  viewInsets: EdgeInsets.zero,
-                  systemGestureInsets: EdgeInsets.zero,
+          child: LayoutBuilder(
+            builder: (context, area) {
+              var width = area.maxWidth;
+              var height = area.maxHeight;
+              if (framed) {
+                height = width * 9 / 16;
+                if (height > area.maxHeight) {
+                  height = area.maxHeight;
+                  width = height * 16 / 9;
+                }
+              }
+              return SizedBox(
+                width: width,
+                height: height,
+                child: MediaQuery(
+                  data: framed ? screen.copyWith(
+                    size: Size(width, height),
+                    padding: EdgeInsets.zero,
+                    viewPadding: EdgeInsets.zero,
+                    viewInsets: EdgeInsets.zero,
+                    systemGestureInsets: EdgeInsets.zero,
+                  ) : screen,
+                  child: TvScaledViewport(
+                    usePhysicalSize: !legacyPage && portrait,
+                    child: child,
+                  ),
                 ),
-                child: TvScaledViewport(child: child),
-              ),
-            ),
+              );
+            },
           ),
         ),
       ),

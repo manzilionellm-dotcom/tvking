@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -13,6 +16,11 @@ class _TestStore extends InAppPurchasePlatform {
   var availabilityChecks = 0;
   var purchases = 0;
   var restores = 0;
+  bool available = true;
+  bool productFound = true;
+  Future<bool>? availabilityFuture;
+  Future<ProductDetailsResponse>? productFuture;
+  Future<void>? restoreFuture;
 
   @override
   Stream<List<PurchaseDetails>> get purchaseStream => const Stream.empty();
@@ -20,15 +28,17 @@ class _TestStore extends InAppPurchasePlatform {
   @override
   Future<bool> isAvailable() async {
     availabilityChecks++;
-    return true;
+    if (availabilityFuture != null) return availabilityFuture!;
+    return available;
   }
 
   @override
   Future<ProductDetailsResponse> queryProductDetails(
     Set<String> identifiers,
   ) async {
+    if (productFuture != null) return productFuture!;
     return ProductDetailsResponse(
-      productDetails: [
+      productDetails: productFound ? [
         ProductDetails(
           id: 'zuno_mobile_lifetime',
           title: 'ZUNO',
@@ -37,14 +47,15 @@ class _TestStore extends InAppPurchasePlatform {
           rawPrice: 12,
           currencyCode: 'EUR',
         ),
-      ],
-      notFoundIDs: [],
+      ] : [],
+      notFoundIDs: productFound ? [] : ['zuno_mobile_lifetime'],
     );
   }
 
   @override
   Future<void> restorePurchases({String? applicationUserName}) async {
     restores++;
+    if (restoreFuture != null) await restoreFuture;
   }
 
   @override
@@ -54,6 +65,45 @@ class _TestStore extends InAppPurchasePlatform {
     return true;
   }
 }
+
+/// Chaque scénario utilise la vraie frontière, avec seulement les transports
+/// HTTP et Google Play remplacés pour maîtriser les pannes et les réponses.
+Future<void> _withGate(
+  WidgetTester tester,
+  _TestStore store,
+  MockClient transport,
+  Future<void> Function() verify,
+) async {
+  InAppPurchase.instance;
+  final previous = InAppPurchasePlatform.instance;
+  InAppPurchasePlatform.instance = store;
+  try {
+    await http.runWithClient(() async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: Locale('fr'),
+          home: HandsetCommerceGate(child: Text('Catalogue témoin')),
+        ),
+      );
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      await verify();
+    }, () => transport);
+  } finally {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    InAppPurchasePlatform.instance = previous;
+    transport.close();
+  }
+}
+
+http.Response _mode(String mode) => http.Response(jsonEncode({
+  'mode': mode,
+  'productId': 'zuno_mobile_lifetime',
+}), 200);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -112,5 +162,85 @@ void main() {
       },
       variant: TargetPlatformVariant.only(TargetPlatform.android),
     );
+  }
+
+  testWidgets('gratuit neuf : ouvre sans interroger une boutique indisponible',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = _TestStore()..available = false;
+      await _withGate(tester, store, MockClient((_) async => _mode('free')), () async {
+        expect(find.text('Catalogue témoin'), findsOneWidget);
+        expect(store.availabilityChecks, 0);
+        expect(store.restores, 0);
+        expect(store.purchases, 0);
+      });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('payant confirmé : disponibilité Play inconnue ne donne pas accès',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = _TestStore()..available = false;
+      await _withGate(tester, store, MockClient((_) async => _mode('paid')), () async {
+        expect(store.availabilityChecks, 1);
+        expect(find.text('Catalogue témoin'), findsNothing);
+        expect(find.byType(TextButton), findsOneWidget);
+        expect(store.purchases, 0);
+      });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('payant : un pays sans produit confirmé conserve son accès',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = _TestStore()..productFound = false;
+      await _withGate(tester, store, MockClient((_) async => _mode('paid')), () async {
+        expect(store.availabilityChecks, 1);
+        expect(find.text('Catalogue témoin'), findsOneWidget);
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getBool('zuno.handset.play.paid.available'), false);
+        expect(store.purchases, 0);
+      });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('payant : un droit confirmé reste utilisable pendant une panne Play',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'zuno.handset.play.lastVerified': DateTime.now().millisecondsSinceEpoch,
+      });
+      final store = _TestStore()..available = false;
+      await _withGate(tester, store, MockClient((_) async => _mode('paid')), () async {
+        expect(store.availabilityChecks, 1);
+        expect(find.text('Catalogue témoin'), findsOneWidget);
+      });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  for (final blocked in ['availability', 'products', 'restore']) {
+    testWidgets('retour gratuit après expiration de la boutique : $blocked',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final store = _TestStore();
+        if (blocked == 'availability') store.availabilityFuture = Completer<bool>().future;
+        if (blocked == 'products') store.productFuture = Completer<ProductDetailsResponse>().future;
+        if (blocked == 'restore') store.restoreFuture = Completer<void>().future;
+        var mode = 'paid';
+        var policyReads = 0;
+        final transport = MockClient((_) async { policyReads++; return _mode(mode); });
+        await _withGate(tester, store, transport, () async {
+          expect(find.text('Catalogue témoin'), findsNothing);
+          // La boutique ne répond jamais ; le délai doit libérer _refreshing.
+          await tester.pump(const Duration(seconds: 9));
+          await tester.pump();
+          expect(find.text('Catalogue témoin'), findsNothing);
+          final checks = store.availabilityChecks;
+          mode = 'free';
+          await tester.tap(find.byType(TextButton));
+          for (var i = 0; i < 10; i++) {
+            await tester.pump(const Duration(milliseconds: 30));
+          }
+          expect(policyReads, 2);
+          expect(find.text('Catalogue témoin'), findsOneWidget);
+          expect(store.availabilityChecks, checks);
+          expect(store.purchases, 0);
+        });
+      }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   }
 }
