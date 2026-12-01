@@ -213,6 +213,15 @@ def assert_paused():
     assert control(tree, r'(?:^|\n)(?:Play|Lecture|Lire)(?:\n|$)') is not None, 'Pause was not preserved after seek'
 
 
+def seek_thumb(tree):
+    assert tree is not None, 'Movie controls unavailable before drag'
+    seekbar = next((node for node in tree.iter('node')
+                    if node.get('class') == 'android.widget.SeekBar'), None)
+    assert seekbar is not None, 'Movie seek thumb unavailable'
+    l, t, r, b = map(int, re.findall(r'\d+', seekbar.get('bounds')))
+    return ((l+r)//2, (t+b)//2)
+
+
 def snapshot(name):
     (PROOF / f'{name}.png').write_bytes(harness.adb('exec-out', 'screencap', '-p', timeout=45))
     tree = ui()
@@ -286,18 +295,30 @@ def run():
     snapshot('03-forward')
     assert_frame('03-forward', forward)
     assert_paused()
+    forward_thumb = seek_thumb(ui())
     tap(r'[−-]10\s*s', 12)
     backward, _ = timeline(accept=lambda value: value == before)
     assert backward == before, (before, backward)
     snapshot('04-back')
     assert_frame('04-back', backward)
     assert_paused()
-    # The Flutter Slider exposes Android's SeekBar accessibility role.
+    # Flutter expose le pouce de 48 px comme SeekBar, pas la piste entière.
+    # Les deux positions déjà prouvées par l'image donnent son échelle réelle.
+    # On part du pouce courant et on vise 75 % sans aucune coordonnée en dur.
     tree = ui()
-    assert tree is not None, 'Movie controls unavailable before drag'
-    seekbar = next(node for node in tree.iter('node') if node.get('class') == 'android.widget.SeekBar')
-    l, t, r, b = map(int, re.findall(r'\d+', seekbar.get('bounds')))
-    harness.adb('shell','input','swipe',str(l+(r-l)//3),str((t+b)//2),str(l+3*(r-l)//4),str((t+b)//2),'850')
+    backward_thumb = seek_thumb(tree)
+    assert forward > backward and forward_thumb[1] == backward_thumb[1], 'Unstable seek geometry'
+    pixels_per_second = (forward_thumb[0]-backward_thumb[0]) / (forward-backward)
+    assert pixels_per_second > 0, 'Seek thumb did not advance with movie position'
+    target_x = round(backward_thumb[0] + pixels_per_second*(duration*.75-backward))
+    row = control(tree, r'\d+:\d\d\s*/\s*\d+:\d\d')
+    assert row is not None and row[0][0] < backward_thumb[0] < target_x < row[0][2], 'Drag target outside movie timeline'
+    trace('scrub', forward=forward, backward=backward,
+          forward_thumb=forward_thumb, backward_thumb=backward_thumb,
+          pixels_per_second=pixels_per_second, target_x=target_x,
+          timeline_bounds=row[0])
+    harness.adb('shell', 'input', 'swipe', str(backward_thumb[0]), str(backward_thumb[1]),
+                str(target_x), str(backward_thumb[1]), '850')
     dragged, _ = timeline(accept=lambda value: 58 <= value <= 78)
     assert 58 <= dragged <= 78, dragged
     snapshot('05-drag')
