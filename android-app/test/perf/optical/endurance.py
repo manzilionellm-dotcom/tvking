@@ -68,12 +68,22 @@ def scan(path, stripe, writer, block, target):
 def run(adb,out):
     out=out/"endurance"
     out.mkdir(exist_ok=True,parents=True)
-    a,_=sample(adb)
-    b,_=sample(adb)
-    if not (a["marker"] and b["marker"] and a["marker"]["channel"]==b["marker"]["channel"] and
-            b["marker"]["frame"]>a["marker"]["frame"]):
-        (out/"not-measured.json").write_text(json.dumps({"reason":"moving target precondition unavailable","samples":[a,b]}))
+    baseline=[]
+    end=time.monotonic()+45
+    a,_=sample(adb,timeout=30)
+    baseline.append(a)
+    while time.monotonic()<end:
+        b,_=sample(adb,timeout=30)
+        baseline.append(b)
+        if (a["marker"] and b["marker"] and a["marker"]["channel"]==b["marker"]["channel"]
+            and b["marker"]["frame"]>a["marker"]["frame"]):
+            break
+        a=b
+        time.sleep(.15)
+    else:
+        (out/"not-measured.json").write_text(json.dumps({"reason":"moving target precondition unavailable","samples":baseline}))
         return
+    (out/"validated-baseline.json").write_text(json.dumps(baseline,indent=2))
     target=b["marker"]["channel"]
     start=time.monotonic()
     stop=start+5400
