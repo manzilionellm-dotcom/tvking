@@ -20,7 +20,10 @@ def run(adb,out):
         (evidence/"precondition.json").write_text(json.dumps({"moving_source":False}));return
     ch=first["channel"];wave=evidence/"guest-output.flac"
     before=time.monotonic_ns()
-    rec=subprocess.Popen(["ffmpeg","-v","error","-nostdin","-y","-f","pulse","-i",source,"-ac","1","-ar","16000","-t","65","-c:a","flac",str(wave)])
+    raw_file=evidence/"sink.s16le"
+    with raw_file.open("wb") as stream:
+        rec=subprocess.Popen(["parec","--raw","--device="+source,"--rate=16000","--channels=1",
+                              "--format=s16le","--latency-msec=20"],stdout=stream)
     time.sleep(9)
     with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18224/cut/15",method="POST"),timeout=4) as ack:
         if ack.status!=202:raise RuntimeError("cut unavailable")
@@ -29,9 +32,16 @@ def run(adb,out):
         try:
             obs,_=sample(adb,timeout=12);witnesses.append(obs)
         except subprocess.SubprocessError: pass
-        if time.monotonic_ns()-before>100e9:rec.terminate();break
+        if time.monotonic_ns()-before>=65e9:
+            rec.terminate()
+            break
         time.sleep(.5)
-    if rec.wait(timeout=15)!=0 or not wave.is_file():raise RuntimeError("audio output unavailable")
+    rec.wait(timeout=15)
+    if raw_file.stat().st_size < 16000*2:
+        raise RuntimeError("no complete second of sink output")
+    subprocess.run(["ffmpeg","-v","error","-y","-f","s16le","-ar","16000","-ac","1","-i",
+                    str(raw_file),"-c:a","flac",str(wave)],check=True)
+    raw_file.unlink()
     raw=subprocess.check_output(["ffmpeg","-v","error","-i",str(wave),"-f","f32le","-ac","1","-ar","16000","-"])
     pcm=np.frombuffer(raw,dtype="<f4")
     with (evidence/"pilot-windows.csv").open("w") as f:
