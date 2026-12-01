@@ -113,7 +113,8 @@ def start_smarters():
         key=tuple(snapshot)
         fields=sorted((n for n in nodes if n["class"].endswith("EditText")),key=lambda n:(n["box"][1],n["box"][0]))
         all_text=" ".join(snapshot)
-        form = fields and re.search(r"xtream|playlist|m3u|portal|server.url|any.name|playlist.name",all_text)
+        form = fields and any(re.search(r"/et_(playlist_name|m3u_url|server|username|password)|input m3u url",f["label"])
+                              for f in fields) and not any("et_search" in f["label"] for f in fields)
         # Smarters Mobile defaults to local M3U file mode. The URL EditText
         # only appears after explicitly choosing the visible M3U URL radio.
         radio_url=next((n for n in nodes if "id/rb_m3u_url" in n["label"]),None)
