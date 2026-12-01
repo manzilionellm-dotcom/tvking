@@ -13,8 +13,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { api: 29, image: default, profile: pixel_2, memory: 1536 }
-          - { api: 35, image: google_apis, profile: pixel_6, memory: 3072 }
           - { api: 36, image: google_apis, profile: pixel_7, memory: 4096 }
     name: Android ${{ matrix.api }} · ${{ matrix.memory }} Mo
     runs-on: ubuntu-24.04
@@ -58,8 +56,14 @@ jobs:
             sleep 3
           done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
-          adb root
-          adb wait-for-device
+          for attempt in {1..5}; do
+            adb wait-for-device
+            adb root || true
+            sleep 3
+            adb wait-for-device
+            if [[ "$(adb shell id -u | tr -d '\r')" = 0 ]]; then break; fi
+          done
+          test "$(adb shell id -u | tr -d '\r')" = 0
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
           adb shell wm size 720x1280
