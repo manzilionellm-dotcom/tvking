@@ -64,37 +64,141 @@ class Provider(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
 
 
-def tap(label, timeout):
-    if not harness.tap_label(label, timeout):
-        raise RuntimeError(f'Cannot find control {label!r}')
+def ui():
+    try:
+        harness.labels()
+        raw = harness.adb('shell', 'cat', '/sdcard/qa.xml', check=False)
+        return ET.fromstring(raw)
+    except (subprocess.TimeoutExpired, ET.ParseError):
+        return None
 
 
+def label(node):
+    return node.get('text', '') + '\n' + node.get('content-desc', '')
 
-def enter_movies(timeout=100):
+
+def control(tree, pattern):
+    if tree is None:
+        return None
+    parents = {child: parent for parent in tree.iter() for child in parent}
+    matches = []
+    for node in tree.iter('node'):
+        if not re.search(pattern, label(node), re.I):
+            continue
+        target = node
+        while target is not None and target.get('clickable') != 'true':
+            target = parents.get(target)
+        if target is not None and target.get('enabled') != 'false':
+            bounds = [int(x) for x in re.findall(r'\d+', target.get('bounds', ''))]
+            if len(bounds) == 4 and bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+                matches.append((bounds, target))
+    return min(matches, key=lambda match: (match[0][2]-match[0][0])*(match[0][3]-match[0][1])) if matches else None
+
+
+def touch(match):
+    (l, t, r, b), _ = match
+    harness.adb('shell', 'input', 'tap', str((l+r)//2), str((t+b)//2))
+
+
+def tap(label_pattern, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        match = control(ui(), label_pattern)
+        if match:
+            touch(match)
+            return
+    raise RuntimeError(f'Cannot find clickable control {label_pattern!r}')
+
+
+def open_fixture_movie(timeout=190):
+    # The import can open Live asynchronously and rotate the phone. A tap is
+    # not a successful navigation: inspect and follow the resulting screen.
     deadline = time.monotonic() + timeout
     movies = r'(?:^|\n)(?:Movies|Films)(?:\n|$)'
+    play = r'(?:^|\n)(?:Play|Lecture|Lire)(?:\n|$)'
+    previous = None
+    counts = {}
+    history = []
     while time.monotonic() < deadline:
-        try:
-            labels = harness.labels()
-        except subprocess.TimeoutExpired:
+        if any(item.endswith('.ts') for item in STREAMS):
+            print('Checkpoint: movie media requested', flush=True)
+            return
+        tree = ui()
+        if tree is None:
             continue
-        if any(re.search(movies, label, re.I) for label, _ in labels):
-            tap(movies, 15)
-            return
-        if any(re.search(r'(?:^|\n)QA Live(?:\n|$)', label, re.I) for label, _ in labels):
-            print('Checkpoint: imported fixture opened Live; returning to home', flush=True)
+        labels = [label(n).strip() for n in tree.iter('node') if label(n).strip()]
+        if any(re.search(movies, value, re.I) for value in labels) and 'Series' in labels and 'Settings' in labels:
+            state, match = 'home', control(tree, movies)
+        elif any(re.search(r'(?:^|\n)QA Live(?:\n|$)', value, re.I) for value in labels):
+            state, match = 'live', None
+        elif any(TITLE.lower() in value.lower() for value in labels) and control(tree, play):
+            state, match = 'movie_detail', control(tree, play)
+        elif any(TITLE.lower() in value.lower() for value in labels):
+            state, match = 'movie_catalogue', control(tree, re.escape(TITLE))
+        elif any('QA movies' in value for value in labels):
+            state, match = 'movie_category', control(tree, 'QA movies')
+        else:
+            state, match = 'transition', None
+        root = next(tree.iter('node'), None)
+        bounds = tuple(match[0]) if match else (root.get('bounds') if root is not None else '')
+        signature = (state, tree.get('rotation'), bounds)
+        history.append({'at': round(time.monotonic(), 2), 'state': state, 'signature': signature, 'labels': labels})
+        (PROOF / 'navigation.json').write_text(json.dumps(history, indent=2))
+        (PROOF / f'nav-{state}.xml').write_bytes(ET.tostring(tree))
+        # Two independent UI dumps must agree on orientation and target bounds.
+        if signature != previous:
+            previous = signature
+            continue
+        if state == 'transition' or (state != 'live' and match is None):
+            continue
+        counts[signature] = counts.get(signature, 0) + 1
+        if counts[signature] > 3:
+            raise RuntimeError(f'Navigation did not leave {signature}: {labels}')
+        print(f'Checkpoint: navigating {signature}', flush=True)
+        if state == 'live':
             harness.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
-            tap(movies, 100)
+        else:
+            touch(match)
+        previous = None
+    raise RuntimeError(f'Movie playback not reached: {history[-1] if history else None}')
+
+
+def pause_movie(timeout=35):
+    deadline = time.monotonic() + timeout
+    revealed = False
+    clicked = False
+    while time.monotonic() < deadline:
+        tree = ui()
+        if tree is None:
+            continue
+        play = control(tree, r'(?:^|\n)(?:Play|Lecture|Lire)(?:\n|$)')
+        pause = control(tree, r'(?:^|\n)Pause(?:\n|$)')
+        if play is not None and pause is None:
             return
-        time.sleep(.3)
-    raise RuntimeError('Neither home Movies nor imported QA Live was visible')
+        if pause is not None and not clicked:
+            touch(pause)
+            clicked = True
+        elif not revealed and not clicked:
+            root = next(tree.iter('node'), None)
+            bounds = [int(x) for x in re.findall(r'\d+', root.get('bounds', ''))] if root is not None else []
+            if len(bounds) == 4:
+                l, t, r, b = bounds
+                harness.adb('shell', 'input', 'tap', str((l+r)//2), str(t+(b-t)//3))
+                revealed = True
+    raise RuntimeError('Movie did not reach paused state via its Pause button')
+
+
+def assert_paused():
+    tree = ui()
+    assert control(tree, r'(?:^|\n)(?:Play|Lecture|Lire)(?:\n|$)') is not None, 'Pause was not preserved after seek'
+
 
 def snapshot(name):
     (PROOF / f'{name}.png').write_bytes(harness.adb('exec-out', 'screencap', '-p', timeout=45))
     (PROOF / f'{name}.xml').write_bytes(harness.adb('shell', 'cat', '/sdcard/qa.xml', check=False))
 
 
-def timeline(timeout=8):
+def timeline(timeout=30, accept=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -105,13 +209,15 @@ def timeline(timeout=8):
             match = re.search(r'(\d+:\d\d)\s*/\s*(\d+:\d\d)', label)
             if match:
                 clock = lambda value: sum(int(p) * 60 ** i for i, p in enumerate(reversed(value.split(':'))))
-                return clock(match[1]), clock(match[2])
+                value = (clock(match[1]), clock(match[2]))
+                if accept is None or accept(value[0]):
+                    return value
     raise ValueError('Movie timeline unavailable')
 
 
 def assert_frame(name, expected):
     frame = PROOF / f'{name}.png'
-    deadline = time.monotonic() + 8
+    deadline = time.monotonic() + 45
     last = None
     while time.monotonic() < deadline:
         frame.write_bytes(harness.adb('exec-out', 'screencap', '-p', timeout=45))
@@ -139,44 +245,35 @@ def run():
     harness.adb('shell', 'am', 'force-stop', harness.PKG)
     harness.preload(harness.VALID)
     harness.start()
-    enter_movies()
-    print('Checkpoint: movies opened', flush=True)
-    if not harness.tap_label(r'(?:^|\n)QA seek movie(?:\n|$)', 6):
-        tap('QA movies', 20)
-        tap(TITLE, 30)
-    tap(r'(?:^|\n)(?:Play|Lecture|Lire)(?:\n|$)', 25)
-    # Wait for the decoder, then reveal the overlay if it has already faded.
-    deadline = time.monotonic() + 60
-    while not any(item.endswith('.ts') for item in STREAMS) and time.monotonic() < deadline:
-        time.sleep(0.2)
-    assert any(item.endswith('.ts') for item in STREAMS), 'No movie media requested'
-    if not harness.tap_label(r'(?:^|\n)Pause(?:\n|$)', 2):
-        harness.adb('shell', 'input', 'tap', '460', '240')
-        tap(r'(?:^|\n)Pause(?:\n|$)', 6)
+    open_fixture_movie()
+    pause_movie()
     print('Checkpoint: movie paused', flush=True)
     before, duration = timeline()
     assert duration == 90, (before, duration)
     snapshot('02-paused')
     assert_frame('02-paused', before)
     tap(r'\+10\s*s', 12)
-    forward, _ = timeline()
+    forward, _ = timeline(accept=lambda value: value == min(before + 10, duration))
     assert forward == min(before + 10, duration), (before, forward)
     snapshot('03-forward')
     assert_frame('03-forward', forward)
+    assert_paused()
     tap(r'[−-]10\s*s', 12)
-    backward, _ = timeline()
+    backward, _ = timeline(accept=lambda value: value == before)
     assert backward == before, (before, backward)
     snapshot('04-back')
     assert_frame('04-back', backward)
+    assert_paused()
     # The Flutter Slider exposes Android's SeekBar accessibility role.
     tree = ET.fromstring(harness.adb('shell', 'cat', '/sdcard/qa.xml'))
     seekbar = next(node for node in tree.iter('node') if node.get('class') == 'android.widget.SeekBar')
     l, t, r, b = map(int, re.findall(r'\d+', seekbar.get('bounds')))
     harness.adb('shell','input','swipe',str(l+(r-l)//3),str((t+b)//2),str(l+3*(r-l)//4),str((t+b)//2),'850')
-    dragged, _ = timeline()
+    dragged, _ = timeline(accept=lambda value: 58 <= value <= 78)
     assert 58 <= dragged <= 78, dragged
     snapshot('05-drag')
     assert_frame('05-drag', dragged)
+    assert_paused()
     RESULT.update(duration=duration, paused=before, forward=forward, backward=backward, scrub=dragged)
     server.shutdown()
 
