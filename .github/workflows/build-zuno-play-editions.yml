@@ -137,6 +137,9 @@ jobs:
           PYEOF
 
       - run: flutter pub get
+      - name: Vérifier et mettre en cache les JAR du moteur vidéo sur téléphone
+        if: matrix.edition == 'handset'
+        run: python3 ci/play_editions/prefetch_mpv_jars.py
       - name: Patch screen_brightness_android build.gradle (si nécessaire)
         run: |
           set -e
