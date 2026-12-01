@@ -36,6 +36,7 @@ def moving(channel, seconds, after_frame=-1, archive=None):
     observations = []
     streak = []
     last_wrong = None
+    latest_blank = None
     while time.monotonic() < until:
         obs, pixels = marker()
         observations.append(obs)
@@ -43,6 +44,19 @@ def moving(channel, seconds, after_frame=-1, archive=None):
         if not m or m["channel"] != channel or m["frame"] <= after_frame:
             if m and m["channel"] != channel:
                 last_wrong = obs["begin_ns"]
+            elif m is None and pixels and archive and archive.startswith(("zap-","swipe-")):
+                # A nearly black centre is incompatible with the coloured test programme
+                # in full-screen. Keep the final excluded screenshot for independent review.
+                import io
+                from PIL import Image
+                plane=Image.open(io.BytesIO(pixels)).convert("RGB")
+                width,height=plane.size
+                centre=np.asarray(plane.crop((width//5,height//3,4*width//5,2*height//3)).resize((80,45)))
+                black_fraction=float(np.mean(np.max(centre,axis=2)<=22))
+                obs["central_black_fraction"]=round(black_fraction,4)
+                if black_fraction>=.985:
+                    last_wrong=obs["begin_ns"]
+                    latest_blank=pixels
             streak = []
             continue
         if streak and m["frame"] < streak[-1]["marker"]["frame"]:
@@ -52,6 +66,8 @@ def moving(channel, seconds, after_frame=-1, archive=None):
         if len(streak) >= 3:
             if archive and pixels:
                 (out / (archive + ".png")).write_bytes(pixels)
+                if latest_blank is not None:
+                    (out/(archive+"-excluded-black.png")).write_bytes(latest_blank)
             return streak[-3:], last_wrong, observations
     return [], last_wrong, observations
 
@@ -73,9 +89,10 @@ def score_output_audio(channel):
     path = out / "guest-audio.flac"
     log = out / "audio-record.txt"
     with log.open("wb") as file:
-        completed = subprocess.run(["scrcpy", "--no-video", "--no-control", "--no-playback",
+        completed = subprocess.run(["scrcpy", "--no-window", "--no-video", "--no-control", "--no-playback",
                                     "--audio-codec=flac", "--time-limit=15", "--record=" + str(path)],
-                                   stdout=file, stderr=subprocess.STDOUT, timeout=55)
+                                   stdout=file, stderr=subprocess.STDOUT, timeout=55,
+                                   env={**os.environ,"SDL_VIDEODRIVER":"dummy","SDL_AUDIODRIVER":"dummy"})
     if completed.returncode or not path.is_file():
         return {"status": "capture_unavailable", "returncode": completed.returncode}
     decode = subprocess.run(["ffmpeg","-v","error","-i",str(path),"-vn","-ac","1","-ar","16000","-f","s16le","-"],
