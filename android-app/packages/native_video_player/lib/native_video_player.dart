@@ -709,6 +709,9 @@ class NativeVideoController extends ChangeNotifier {
   /// de coupure, [startAt] démarre directement à une position (« Reprendre »),
   /// [preferredAudio] / [preferredText] choisissent d'office la piste dans la
   /// langue de l'utilisateur si le fichier la propose.
+  /// [waitForSurface] réserve la préparation Android à une surface visible
+  /// et mesurable. Opt-in du cinéma tactile : les autres lecteurs gardent
+  /// leur démarrage historique, y compris les épisodes et la télévision.
   void setUrl(
     String url, {
     bool vod = false,
@@ -716,6 +719,7 @@ class NativeVideoController extends ChangeNotifier {
     String? preferredAudio,
     String? preferredText,
     bool keepPicture = false,
+    bool waitForSurface = false,
   }) {
     if (_disposed) return;
     // On prend le son AVANT d'ouvrir : les autres lecteurs sont coupés
@@ -773,6 +777,7 @@ class NativeVideoController extends ChangeNotifier {
       'epoch': _epoch,
       if (proxy != null) 'httpProxy': proxy,
       if (vod) 'vod': true,
+      if (waitForSurface) 'waitForSurface': true,
       if (startAt > Duration.zero) 'startMs': startAt.inMilliseconds,
       if (lang != null && lang.isNotEmpty) 'preferredAudio': lang,
       if (preferredText != null) 'preferredText': preferredText,

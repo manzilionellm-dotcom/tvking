@@ -331,6 +331,7 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
       preferredAudio: audioPref ?? appLang,
       preferredText: (textPref == null || textPref == 'off') ? null : textPref,
       keepPicture: keepPicture,
+      waitForSurface: _touchMovie,
     );
     if (startAt > const Duration(seconds: 10)) {
       _showToast(context.l10n.tvCinemaResumedAt(formatClock(startAt)));
@@ -810,6 +811,28 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
     }
   }
 
+  /// Relance explicite après un échec : même chemin pour OK sur la TV et
+  /// Réessayer sur le film tactile. Un second appui ne duplique pas l'ouverture.
+  void _retryFailedPlayback() {
+    if (!_fatal) return;
+    setState(() {
+      _fatal = false;
+      _endHandled = false;
+    });
+    _vodAttempts = 0;
+    final Duration at = _c.position > const Duration(seconds: 1)
+        ? _c.position
+        : widget.startAt;
+    unawaited(
+      _start(
+        _item,
+        at,
+        local: widget.localPath,
+        keepPicture: _c.firstFrame || _c.holdFrame,
+      ),
+    );
+  }
+
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
@@ -846,22 +869,7 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
 
     if (_fatal) {
       if (_isOk(k) && !repeat) {
-        setState(() {
-          _fatal = false;
-          _endHandled = false;
-        });
-        _vodAttempts = 0;
-        final Duration at = _c.position > const Duration(seconds: 1)
-            ? _c.position
-            : widget.startAt;
-        unawaited(
-          _start(
-            _item,
-            at,
-            local: widget.localPath,
-            keepPicture: _c.firstFrame || _c.holdFrame,
-          ),
-        );
+        _retryFailedPlayback();
       }
       return KeyEventResult.handled;
     }
@@ -1500,14 +1508,25 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
                 .display(28, color: TvAppTokens.playbackOf(context).text),
           ),
           const SizedBox(height: 14),
-          Text(
-            context.l10n.tvPlayerFatalHint,
-            style: TvAppTokens.playbackOf(context).ui(
-              TvDimens.titleS,
-              weight: FontWeight.w700,
-              color: TvAppTokens.playbackOf(context).accentBright,
+          if (_touchMovie && _fatal)
+            TextButton.icon(
+              key: const ValueKey<String>('movie-retry-button'),
+              onPressed: _retryFailedPlayback,
+              icon: const Icon(Icons.refresh_rounded),
+              label: Text(context.l10n.buttonRetry),
+              style: TextButton.styleFrom(
+                foregroundColor: TvAppTokens.playbackOf(context).accentBright,
+              ),
+            )
+          else
+            Text(
+              context.l10n.tvPlayerFatalHint,
+              style: TvAppTokens.playbackOf(context).ui(
+                TvDimens.titleS,
+                weight: FontWeight.w700,
+                color: TvAppTokens.playbackOf(context).accentBright,
+              ),
             ),
-          ),
         ],
       ),
     ),

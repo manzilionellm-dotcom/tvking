@@ -16,6 +16,7 @@ void main() {
   final slider = find.byKey(const ValueKey<String>('movie-seek-slider'));
   final forward = find.byIcon(Icons.forward_10_rounded);
   final back = find.byIcon(Icons.replay_10_rounded);
+  final retry = find.byKey(const ValueKey<String>('movie-retry-button'));
   const handset = String.fromEnvironment('ZUNO_EDITION') == 'handset';
 
   for (final episode in [false, true]) {
@@ -80,17 +81,50 @@ void main() {
             .widget<NativeVideoView>(find.byType(NativeVideoView))
             .controller;
         final open = calls.singleWhere((call) => call.method == 'setUrl');
+        // Seuls les films du téléphone attendent la vraie SurfaceView.
+        expect(
+          (open.arguments as Map)['waitForSurface'],
+          handset && !episode ? isTrue : isNull,
+        );
         controller.applyBackendEvent('ack', (open.arguments as Map)['epoch']);
-        controller.applyBackendEvent('firstFrame', null);
-        controller.applyBackendEvent('playing', false);
-        await tester.pump();
-
         if (!handset || episode) {
+          // La séparation TV/épisodes vaut aussi pendant une lecture normale,
+          // avant que le panneau d'erreur puisse masquer des commandes.
+          controller.applyBackendEvent('firstFrame', null);
+          controller.applyBackendEvent('playing', false);
+          await tester.pump();
           expect(slider, findsNothing);
           expect(forward, findsNothing);
           expect(back, findsNothing);
+        }
+        // Film tactile : échec avant toute image. Le bouton doit rouvrir
+        // le média ; un simple play() sur STATE_IDLE ne suffit pas.
+        controller.applyBackendEvent('engineExhausted', 'surface');
+        await tester.pump();
+
+        if (!handset || episode) {
+          expect(retry, findsNothing);
           return;
         }
+
+        expect(retry, findsOneWidget);
+        await tester.pump(const Duration(seconds: 6));
+        expect(calls.where((call) => call.method == 'setUrl'), hasLength(1));
+        await tester.tap(retry);
+        for (var i = 0; i < 5; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        final opens = calls.where((call) => call.method == 'setUrl').toList();
+        expect(opens, hasLength(2));
+        final reopen = opens.last.arguments as Map;
+        expect(reopen['waitForSurface'], isTrue);
+        expect(reopen['url'], 'https://fixture.invalid/movie.mp4');
+        expect(controller.engineExhausted, isFalse);
+        expect(retry, findsNothing);
+        controller.applyBackendEvent('ack', reopen['epoch']);
+        controller.applyBackendEvent('firstFrame', null);
+        controller.applyBackendEvent('playing', false);
+        await tester.pump();
 
         // Source sans durée connue : toucher les commandes ne déplace pas le film.
         if (forward.evaluate().isNotEmpty) await tester.tap(forward);

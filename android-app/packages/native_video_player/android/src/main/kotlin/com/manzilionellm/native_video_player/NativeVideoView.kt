@@ -109,6 +109,7 @@ import com.manzilionellm.native_video_player.logic.ReconnectGate
 import com.manzilionellm.native_video_player.logic.ReconnectPlan
 import com.manzilionellm.native_video_player.logic.SpokenCandidate
 import com.manzilionellm.native_video_player.logic.SpokenTrackChoice
+import com.manzilionellm.native_video_player.logic.SurfacePrepareGate
 import com.manzilionellm.native_video_player.logic.VideoCandidate
 import com.manzilionellm.native_video_player.logic.VideoCadenceWindow
 import com.manzilionellm.native_video_player.logic.VideoEngine
@@ -278,6 +279,9 @@ class NativeVideoView(
 
     // Mode film/épisode : la reconnexion reprend à [lastKnownPos].
     private var vodMode = false
+    // Opt-in des films tactiles : aucun décodeur sur la surface provisoire
+    // Media3. Une migration vers la vraie surface peut casser un seek en pause.
+    private var waitForSurface = false
     private var lastKnownPos = 0L
     private var lastSentDuration = -1L
 
@@ -1431,6 +1435,14 @@ class NativeVideoView(
                     result.error("no_url", "setUrl appelé sans url", null)
                     return
                 }
+                // Même une URL reçue pendant Home/Cast annule l'attente de
+                // l'ancien film. Son callback tardif ne doit rien préparer.
+                if (waitForSurface) {
+                    prepareQueued = false
+                    surfaceWaitToken++
+                }
+                waitForSurface = call.argument<Boolean>("waitForSurface") == true &&
+                    call.argument<Boolean>("vod") == true
                 // Le choix voyage AVEC l'URL (y compris avant attachement,
                 // Home et Cast). Un argument malformé ne permet jamais une
                 // connexion directe à la place du relais demandé.
@@ -2451,8 +2463,8 @@ class NativeVideoView(
         // Aucun benchmark ne doit se poursuivre pendant le décodage, même
         // si le lecteur est préparé en pause ou si sa première image tarde.
         if (aiPlaybackLease == null) aiPlaybackLease = aiPicture.acquirePlayback(owner = aiLeaseOwner)
-        // GL : on attend une surface non nulle. Direct : prepare tout de
-        // suite, Media3 branchera la surface quand elle naîtra.
+        // GL et films tactiles : attendre une surface réelle avant prepare.
+        // Les autres lectures directes conservent le démarrage historique.
         queueOrPrepare(startPositionMs)
     }
 
@@ -3404,7 +3416,7 @@ class NativeVideoView(
     private fun queueOrPrepare(startPositionMs: Long?) {
         if (released || disposeStarted) return
         queuedStartMs = startPositionMs
-        if (contrastPipelineInstalled && !glBound && !glBindBroken) {
+        if (waitForSurface || (contrastPipelineInstalled && !glBound && !glBindBroken)) {
             prepareQueued = true
             if (!refreshOutputReady() || applyPendingBufferSize()) {
                 armSurfaceTimeout()
@@ -3420,7 +3432,21 @@ class NativeVideoView(
 
     private fun flushQueuedPrepare() {
         if (!prepareQueued || released || disposeStarted) return
-        if (contrastPipelineInstalled && !glBound && !refreshOutputReady()) return
+        val surfaceReady = refreshOutputReady()
+        val decision = SurfacePrepareGate.decide(
+            waitForSurface = waitForSurface,
+            surfaceReady = surfaceReady,
+            pending = prepareQueued,
+            current = !waitForSurface ||
+                (!suspended && !castSuspended && AppForeground.allowsReopen()),
+        )
+        if (decision == SurfacePrepareGate.Decision.IGNORE) {
+            prepareQueued = false
+            surfaceWaitToken++
+            return
+        }
+        if (decision != SurfacePrepareGate.Decision.PREPARE) return
+        if (contrastPipelineInstalled && !glBound && !surfaceReady) return
         prepareQueued = false
         surfaceWaitToken++
         if (!bindGlIfNeeded()) {
@@ -3441,7 +3467,38 @@ class NativeVideoView(
         handler.postDelayed({
             if (token != surfaceWaitToken || !prepareQueued || released || disposeStarted) return@postDelayed
             if (session != sessions.generation) return@postDelayed
-            if (refreshOutputReady()) {
+            val surfaceReady = refreshOutputReady()
+            val decision = SurfacePrepareGate.decide(
+                waitForSurface = waitForSurface,
+                surfaceReady = surfaceReady,
+                pending = prepareQueued,
+                current = !waitForSurface ||
+                    (!suspended && !castSuspended && AppForeground.allowsReopen()),
+                timedOut = true,
+            )
+            if (decision == SurfacePrepareGate.Decision.IGNORE) {
+                prepareQueued = false
+                surfaceWaitToken++
+                return@postDelayed
+            }
+            if (decision == SurfacePrepareGate.Decision.FAIL) {
+                // Échec borné, sans prepare sur PlaceholderSurface, ni retry
+                // automatique qui reprendrait une pause. Le même écran fatal
+                // propose Réessayer ; une nouvelle demande setUrl repart à zéro.
+                prepareQueued = false
+                surfaceWaitToken++
+                cancelRetry()
+                ffmpegWatchToken++
+                videoGaveUp = true
+                abandonOwnFocus()
+                aiPlaybackLease?.close()
+                aiPlaybackLease = null
+                emit("audioDiag", "Surface vidéo absente : ouverture annulée avant le décodage.")
+                emit("reconnecting", false)
+                emit("engineExhausted", "surface")
+                return@postDelayed
+            }
+            if (surfaceReady) {
                 flushQueuedPrepare()
                 return@postDelayed
             }
@@ -3455,7 +3512,7 @@ class NativeVideoView(
                 emitImageCaps()
             }
             finishPrepare()
-        }, GlSurfaceGate.SURFACE_WAIT_MS)
+        }, if (waitForSurface) SurfacePrepareGate.WAIT_MS else GlSurfaceGate.SURFACE_WAIT_MS)
     }
 
     /** prepare() + playWhenReady. Le média est déjà posé par [prepareCurrent]. */
