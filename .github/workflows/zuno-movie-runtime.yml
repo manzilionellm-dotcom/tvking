@@ -44,6 +44,7 @@ jobs:
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           sdkmanager "$image" emulator >/dev/null
           avdmanager create avd --name handset --package "$image" --device pixel_6 <<< no
+          python3 -c 'from pathlib import Path; p=Path.home()/".android/avd/handset.avd/config.ini"; s=p.read_text(); values={"hw.lcd.width":"720","hw.lcd.height":"1280","hw.lcd.density":"280"}; s=chr(10).join(line for line in s.splitlines() if line.partition("=")[0].strip() not in values); p.write_text(s+chr(10)+chr(10).join(k+"="+v for k,v in values.items())+chr(10))'
           "$ANDROID_HOME/emulator/emulator" -avd handset -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu swiftshader -accel on -cores 2 -memory 3072 >proof/boot.log 2>&1 &
           avd_pid=$!
           trap 'kill "$avd_pid" 2>/dev/null || true' EXIT

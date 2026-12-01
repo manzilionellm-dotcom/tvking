@@ -70,7 +70,7 @@ def tap(label, timeout):
 
 
 def snapshot(name):
-    (PROOF / f'{name}.png').write_bytes(harness.adb('exec-out', 'screencap', '-p'))
+    (PROOF / f'{name}.png').write_bytes(harness.adb('exec-out', 'screencap', '-p', timeout=45))
     (PROOF / f'{name}.xml').write_bytes(harness.adb('shell', 'cat', '/sdcard/qa.xml', check=False))
 
 
@@ -94,7 +94,7 @@ def assert_frame(name, expected):
     deadline = time.monotonic() + 8
     last = None
     while time.monotonic() < deadline:
-        frame.write_bytes(harness.adb('exec-out', 'screencap', '-p'))
+        frame.write_bytes(harness.adb('exec-out', 'screencap', '-p', timeout=45))
         try:
             last = clock(frame)
             if abs(last - expected) <= 1:
