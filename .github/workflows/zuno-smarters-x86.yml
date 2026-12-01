@@ -1,0 +1,21 @@
+name: Identifier Smarters Mobile sur x86
+on:
+  push:
+    branches: [bench/zuno-smarters-reader-20261201]
+    paths: ['.github/workflows/zuno-smarters-x86.yml']
+permissions:
+  contents: read
+jobs:
+  identify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 android-app/test/perf/optical/smarters_acquire_x86.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: smarters-mobile-x86-provenance
+          path: smarters-provenance.json
+          retention-days: 7
