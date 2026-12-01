@@ -1,4 +1,4 @@
-name: ZUNO and Televizo · mixed zap pilot with bounded single-threaded OCR
+name: ZUNO and Televizo · four counterbalanced blocks of visible mixed zaps
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]
@@ -9,11 +9,16 @@ jobs:
   pilot:
     runs-on: ubuntu-24.04
     timeout-minutes: 190
+    strategy:
+      fail-fast: false
+      matrix:
+        block: [1, 2, 3, 4]
     env:
       ANDROID_SERIAL: emulator-5554
       BENCH_OUTAGES: "0"
       BENCH_MIXED: "1"
-      BENCH_MIXED_COUNT: "8"
+      BENCH_MIXED_COUNT: "100"
+      BENCH_MIXED_BLOCK: ${{ matrix.block }}
       OMP_THREAD_LIMIT: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -62,18 +67,30 @@ jobs:
           adb shell /data/local/tmp/bench-clock
           adb install "$RUNNER_TEMP/handset.apk"
           /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device.json"
-          zuno_status=0
-          /usr/bin/python3 avd_smoke.py || zuno_status=$?
-          /usr/bin/python3 diagnostic_counts.py "$BENCH_EVIDENCE/zuno-diagnostics.json"
-          cp "$RUNNER_TEMP/media/network.jsonl" "$BENCH_EVIDENCE/zuno-gate.jsonl"
-          cp "$RUNNER_TEMP/media/requests.jsonl" "$BENCH_EVIDENCE/zuno-provider.jsonl"
-          adb shell am force-stop com.sevenmotion.tv.seven_tv
           curl -fLsS --retry 2 -o "$RUNNER_TEMP/televizo.apk" https://files.televizo.net/televizo-default.apk
           echo "df570857cebbe7576c0619e18b390cb4171854f1b1c8677e0cb757d5fcdc18ef  $RUNNER_TEMP/televizo.apk" | sha256sum -c -
           adb install "$RUNNER_TEMP/televizo.apk"
           /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device-after-install.json"
+          zuno_status=0
           televizo_status=0
-          /usr/bin/python3 televizo_pilot.py || televizo_status=$?
+          probe_zuno() {
+            /usr/bin/python3 avd_smoke.py || zuno_status=$?
+            /usr/bin/python3 diagnostic_counts.py "$BENCH_EVIDENCE/zuno-diagnostics.json"
+            cp "$RUNNER_TEMP/media/network.jsonl" "$BENCH_EVIDENCE/zuno-gate.jsonl"
+            cp "$RUNNER_TEMP/media/requests.jsonl" "$BENCH_EVIDENCE/zuno-provider.jsonl"
+            adb shell am force-stop com.sevenmotion.tv.seven_tv
+          }
+          probe_televizo() {
+            /usr/bin/python3 televizo_pilot.py || televizo_status=$?
+            adb shell am force-stop com.ottplay.ottplay
+          }
+          if [[ "$BENCH_MIXED_BLOCK" == 2 || "$BENCH_MIXED_BLOCK" == 4 ]]; then
+            probe_televizo
+            probe_zuno
+          else
+            probe_zuno
+            probe_televizo
+          fi
           cp "$RUNNER_TEMP/media/network.jsonl" "$BENCH_EVIDENCE/gate.jsonl"
           cp "$RUNNER_TEMP/media/requests.jsonl" "$BENCH_EVIDENCE/provider.jsonl"
           for idx in 1 2 3 4 5 6; do cp "$RUNNER_TEMP/media/$idx/live-clock.csv" "$BENCH_EVIDENCE/source-clock-$idx.csv"; done
@@ -81,6 +98,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: mixed-zaps-handset-optical
+          name: mixed-zaps-block-${{ matrix.block }}
           path: ${{ runner.temp }}/bench-proof
           retention-days: 14
