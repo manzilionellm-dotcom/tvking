@@ -236,7 +236,8 @@ def campaign(start_playback=begin, requested=8, cut_durations=(5,15,60)):
                 break
         recovered,_,sequence = moving(ch,45,after_frame=last,archive=f"cut-{duration}")
         (out/f"cut-{duration}.json").write_text(json.dumps(sequence))
-        item = {"duration":duration,"status":"unconfirmed"}
+        item = {"duration":duration,"status":"unconfirmed", "age_before_s":source_age(start[-1]),
+                "frame_before":start[-1]["marker"]["frame"], "restore_host_ns":restore_ns}
         if recovered:
             item.update(status="motion_resumed", upper_s=round((recovered[0]["end_ns"]-restore_ns)/1e9,3),
                         age_s=source_age(recovered[-1]))
