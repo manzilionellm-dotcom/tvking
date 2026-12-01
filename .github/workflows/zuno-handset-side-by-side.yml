@@ -132,6 +132,15 @@ jobs:
           keyAlias=laboratory
           keyPassword=$lab_password
           PROPS
+          flutter gen-l10n
+          dart run flutter_launcher_icons -f flutter_launcher_icons_zuno_tv.yaml
+          python3 - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'ci/mobile/free/ads')
+          from prepare_ads import TEST_APP, TEST_BANNER, install_android
+          install_android(Path.cwd(), (TEST_APP, TEST_BANNER), expected_package=os.environ['ZUNO_APP_ID'])
+          PY
           python3 -m venv "$RUNNER_TEMP/branding"
           "$RUNNER_TEMP/branding/bin/pip" -q install --only-binary=:all: Pillow==12.1.1
           "$RUNNER_TEMP/branding/bin/python" ci/play_editions/branding/apply.py
@@ -145,7 +154,6 @@ jobs:
           out="$RUNNER_TEMP/zuno-handset"
           mkdir -p "$out"
           cp build/app/outputs/flutter-apk/app-release.apk "$out/ZUNO-Mobile-Test-120.apk"
-          bash ci/mobile/verify_work_database.sh "$out/ZUNO-Mobile-Test-120.apk"
           bt="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
           "$bt/apksigner" verify --verbose --print-certs "$out/ZUNO-Mobile-Test-120.apk" >"$out/signature.txt"
           "$bt/aapt" dump badging "$out/ZUNO-Mobile-Test-120.apk" >"$out/manifest.txt"
@@ -159,6 +167,8 @@ jobs:
           name: zuno-mobile-test-apk
           path: ${{ runner.temp }}/zuno-handset
           retention-days: 30
+      - name: Validate WorkManager in the archived APK
+        run: bash ci/mobile/verify_work_database.sh "$RUNNER_TEMP/zuno-handset/ZUNO-Mobile-Test-120.apk"
   verify:
     needs: build
     runs-on: ubuntu-24.04
@@ -219,6 +229,7 @@ jobs:
           test "$(wc -l <proof/packages.txt)" = 2
           cp apk/SHA256SUMS proof/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
         with:
           name: zuno-mobile-test-android-15
           path: proof
