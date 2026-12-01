@@ -42,6 +42,10 @@ jobs:
       - name: Prepare the controlled phone
         run: |
           set -euo pipefail
+          # The playback-only runner needs Android platform, build tools and emulator;
+          # remove unused preinstalled native compilation toolchains before loading both packages.
+          sudo rm -rf "$ANDROID_HOME/ndk"
+          df -h "$RUNNER_TEMP"
           sudo apt-get -qq update
           sudo apt-get -qq install -y ffmpeg fonts-dejavu-core tesseract-ocr python3-pil python3-numpy
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
@@ -97,11 +101,26 @@ jobs:
             provider=$!
             adb install "$apk"
             location="$(adb shell pm path "$BENCH_PACKAGE" | tr -d '\r' | sed -n 's/^package://p' | head -1)"
-            adb pull "$location" "$RUNNER_TEMP/installed-$variant.apk"
-            echo "$APK_SHA256  $RUNNER_TEMP/installed-$variant.apk" | sha256sum -c
+            installed_hash="$(adb shell sha256sum "$location" | tr -d '\r' | awk '{print $1}')"
+            test "$installed_hash" = "$APK_SHA256"
+            echo "$installed_hash" > "$BENCH_EVIDENCE/installed-sha256.txt"
             /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device.json"
             /usr/bin/python3 zap_quality.py || status=1
             cp "$OPTICAL_MEDIA/requests.jsonl" "$BENCH_EVIDENCE/provider-requests.jsonl" || true
+            # Correlate screen/source clocks with MediaCodec and surface logs on this same guest.
+            /usr/bin/python3 - <<'CLOCK'
+          import json, os, subprocess, time
+          from pathlib import Path
+          timings=[]
+          for _ in range(3):
+              lo=time.monotonic_ns()
+              boot=float(subprocess.check_output(["adb","shell","cat","/proc/uptime"],text=True).split()[0])
+              hi=time.monotonic_ns()
+              timings.append([lo,boot,hi])
+          Path(os.environ["BENCH_EVIDENCE"],"guest-clock-brackets.json").write_text(json.dumps(timings))
+          CLOCK
+            sed -i "s/com\.sevenmotion\.tv\.seven_tv/$BENCH_PACKAGE/g" native_trace.py
+            /usr/bin/python3 native_trace.py || true
             adb uninstall "$BENCH_PACKAGE"
             adb uninstall test.optical.clip >/dev/null 2>&1 || true
             kill "$provider" || true
