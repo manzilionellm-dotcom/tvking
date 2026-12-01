@@ -55,3 +55,18 @@ Le pilote AVD peut également exécuter jusqu’à 100 changements **voisins** e
 Dans l’archive de preuves, exécuter `python3 recompute.py` pour les quatre zaps et les âges d’image du pilote, puis `python3 rollup.py evidence` pour les coupures, l’endurance, les démarrages et les zaps mixtes disponibles. Vérifier `sha256sum -c SHA256SUMS.txt` à la racine de l’archive. Chaque artefact GitHub téléchargé a sa propre empreinte d’archive.
 
 Les échantillons de reprise sont appariés au blocage confirmé et au rétablissement du serveur. L’image doit avancer avant la coupure et trois échantillons ultérieurs doivent montrer la bonne chaîne en progression. La première observation après rétablissement fournit une borne supérieure sur son heure d’observation. Avec des captures espacées il est impossible d’exclure des gels intermédiaires. L’âge au direct au retour se calcule avec le numéro d’image sur la même horloge source. Pour l’endurance, seuls les intervalles lisibles séparés de 240 ms au maximum entrent dans la couverture. Exprimer le taux de gel par heure de couverture effective et indiquer les secondes non couvertes.
+
+## Recalcul sur les artefacts vérifiés
+
+À partir du dossier extrait, vérifier d’abord les sommes, puis rejouer les calculs.
+
+```bash
+sha256sum -c SHA256SUMS.txt
+python3 rollup.py evidence > /tmp/zuno-observations.json
+python3 adjacent_summary.py evidence 46536107519
+python3 paired_summary.py evidence 46538284735
+find evidence -path '*/mixed/trials.json' -exec python3 mixed_summary.py '{}' \;
+find evidence -path '*/endurance/summary.json' -exec python3 endurance_details.py '{}' \;
+```
+
+Le registre `evidence/github-artifacts.json` associe chaque artefact à son run, sa révision et son empreinte. Pour les contrôles du banc dédupliqués, `evidence/calibration-by-artifact/index.json` associe les noms d’origine aux octets conservés, identifiés par SHA‑256. Les trois lecteurs ZUNO Mobile officiel, témoin LAB et candidat LAB ont des identités distinctes. Les sorties de signature, manifestes et vérifications des APK LAB sont conservés par run.
