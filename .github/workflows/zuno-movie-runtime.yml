@@ -38,7 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p fixture proof
-          python3 -c 'from pathlib import Path; import shutil; paths=list(Path("apk").rglob("build-provenance.json")); assert len(paths)==1; shutil.copyfile(paths[0], "proof/build-provenance.json")'
+          python3 -c 'from pathlib import Path; import shutil; paths=list(Path("apk").rglob("ZUNO-handset-124.apk.json")); assert len(paths)==1; shutil.copyfile(paths[0], "proof/build-provenance.json")'
           target=$(find apk -type f -name '*.apk' | head -1)
           echo "$EXPECTED_SHA  $target" | sha256sum --check
           image='system-images;android-35;google_apis;x86_64'
