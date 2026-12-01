@@ -1,0 +1,52 @@
+name: ZUNO Mobile – commandes du film
+on:
+  push:
+    branches: [feature/zuno-mobile-cinema-seek-20261201]
+    paths:
+      - '.github/workflows/zuno-cinema-mobile.yml'
+      - 'android-app/**'
+
+permissions:
+  contents: read
+
+jobs:
+  cinema:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: false
+          pub-cache: false
+      - run: flutter pub get
+      - run: flutter gen-l10n
+      - name: Film et épisode sur téléphone
+        run: |
+          flutter test --no-pub --reporter expanded \
+            --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true \
+            --dart-define=ZUNO_EDITION=handset \
+            test/features/tv/handset_movie_seek_test.dart \
+            test/features/tv/zuno_pip_player_widget_test.dart
+      - name: Commandes du lecteur TV
+        run: |
+          flutter test --no-pub --reporter expanded \
+            test/features/tv/handset_movie_seek_test.dart \
+            test/features/tv/zuno_pip_player_widget_test.dart
+      - name: Préparer l'édition officielle du téléphone
+        run: |
+          python3 ci/play_editions/prepare.py --edition handset
+          flutter pub get
+          flutter gen-l10n
+      - name: Vérifier la boutique Google Play et l'accès gratuit hors ligne
+        run: |
+          flutter analyze --no-fatal-infos --no-fatal-warnings lib/features/pricing/presentation/handset_commerce_gate.dart
+          cp ci/play_editions/handset_commerce_test.dart.fixture test/handset_commerce_test.dart
+          flutter test --no-pub --reporter expanded --dart-define=ZUNO_EDITION=handset test/handset_commerce_test.dart

@@ -30,6 +30,7 @@ import 'package:sqflite/sqflite.dart';
 // ignore: depend_on_referenced_packages — dart:async fournit unawaited
 
 
+import '../../../core/app/app_platform.dart';
 import '../../../core/app/repair_flags.dart';
 import '../../../core/flavor/flavor.dart';
 import '../../../core/blackbox/black_box.dart';
@@ -37,13 +38,26 @@ import '../../channels/domain/channel.dart';
 import '../../channels/domain/channel_genre.dart';
 import '../../epg/data/epg_repository.dart';
 import '../../epg/data/epg_targets.dart';
+import '../../profiles/data/active_profile.dart';
+import '../../profiles/data/profile_repository.dart';
+import '../../profiles/domain/family_profile.dart';
 import '../domain/playlist.dart';
+import '../domain/open_source_input.dart';
+import 'clipboard_import_failure.dart';
+import 'clipboard_provider_client.dart';
+import 'playlist_import_limits.dart' show PlaylistImportTooLarge, liveChannelLimit;
+import '../domain/source_fingerprint.dart';
+import 'deleted_sources.dart';
 import 'playlist_secret.dart';
+import 'profile_source_switches.dart';
+import 'local_m3u_bytes.dart';
 import 'm3u_fetcher.dart';
 import 'import_progress.dart';
 import 'm3u_parser.dart';
+import 'm3u_variant_catalog.dart';
 import 'playlist_database.dart';
 import 'xtream_client.dart';
+import 'xtream_server_clock.dart';
 
 /// Résultat individuel d'un import en lot.
 class BatchImportResult {
@@ -81,6 +95,25 @@ class PlaylistRepository {
   // affichait "0 chaînes" jusqu'à la prochaine mise à jour.
   List<Channel> _channelsCache = const <Channel>[];
   List<Playlist> _playlistsCache = const <Playlist>[];
+  ({int id, Completer<bool> result})? _pendingXtream;
+  // Les objets du lot provisoire gardent leur verdict même si l'import finit
+  // pendant la transition de route. Une chaîne définitive n'a aucune entrée.
+  final _xtreamOutcomes = Expando<Future<bool>>('provisional Xtream');
+
+  Future<bool>? provisionalXtreamResult(Channel channel) => _xtreamOutcomes[channel];
+
+  void _settleXtream(int? id, {required bool accepted}) {
+    final pending = _pendingXtream;
+    if (pending == null || pending.id != id) return;
+    _pendingXtream = null;
+    pending.result.complete(accepted);
+  }
+
+  static bool get progressiveXtream =>
+      const bool.fromEnvironment('ZUNO_LAB_PROGRESSIVE_XTREAM') &&
+      (AppPlatform.isZunoAndroidTv ||
+       (const String.fromEnvironment('ZUNO_EDITION') == 'handset' &&
+        AppPlatform.isZuno && !kIsWeb && defaultTargetPlatform == TargetPlatform.android));
 
   // FILTRE FLAVOR (POINT UNIQUE) : sur un flavor `adultOnly` (ex. « Privé »),
   // on ne laisse passer QUE les chaînes du genre Adulte. Comme tout l'UI
@@ -94,8 +127,9 @@ class PlaylistRepository {
         .toList(growable: false);
   }
 
-  Stream<List<Channel>> get channelsStream =>
-      _channelsController.stream.map(_applyFlavorFilter);
+  Stream<List<Channel>> get channelsStream => _channelsController.stream
+      .where((list) => !progressiveXtream || identical(list, _channelsCache))
+      .map(_applyFlavorFilter);
   Stream<List<Playlist>> get playlistsStream => _playlistsController.stream;
 
   /// Snapshot synchrone des chaînes actuellement chargées. À utiliser
@@ -107,8 +141,107 @@ class PlaylistRepository {
 
   /// Charge initialement les chaînes depuis la base et émet sur le stream.
   /// À appeler une fois au démarrage de l'app.
-  Future<void> initialize() async {
+  static final int _clipboardSession = DateTime.now().microsecondsSinceEpoch;
+  static const _interruptedClipboard = 'clipboard_import_session IS NOT NULL AND '
+      'clipboard_import_session != ? AND last_synced_at IS NULL';
+
+  Future<void> initialize({Future<void>? beforeCatalog}) async {
+    // Une mort du processus peut laisser une fiche avant son premier catalogue.
+    // Seul le marqueur écrit par CET import l'autorise à être récupérée.
+    final db = await PlaylistDatabase.instance.database;
+    final abandoned = await db.query('playlists', columns: ['id'],
+        where: _interruptedClipboard, whereArgs: [_clipboardSession]);
+    for (final row in abandoned) {
+      await _deletePlaylist(row['id']! as int, interruptedClipboardOnly: true);
+    }
+    // Fuseaux des serveurs Xtream déjà connus (heure du catch-up).
+    await XtreamServerClock.load();
+    await _completePendingDeletions();
+    // Chaque profil a ses listes : on relit quand « qui regarde » change.
+    await _loadProfileSwitches();
+    ActiveProfile.instance.listenable.removeListener(_onProfileChanged);
+    ActiveProfile.instance.listenable.addListener(_onProfileChanged);
+    if (beforeCatalog != null) await beforeCatalog;
     await _emitCurrentState();
+  }
+
+  // ============================================================
+  //  LISTES PAR PROFIL (voir profile_source_switches.dart)
+  // ============================================================
+
+  /// Listes éteintes pour le profil en cours. `null` = profil 1 :
+  /// c'est la colonne `hidden` de la base qui décide, comme avant.
+  Set<int>? _profileOff;
+
+  /// Profil pour lequel [_profileOff] a été lu.
+  String _profileOffOwner = '';
+
+  Future<void> _loadProfileSwitches() async {
+    final String id = ActiveProfile.instance.id;
+    final Set<int>? off = await ProfileSourceSwitches.read(id);
+    // Le profil a pu changer pendant la lecture du disque : on ne garde
+    // que la réponse qui correspond à celui qui regarde MAINTENANT.
+    if (id != ActiveProfile.instance.id) return;
+    _profileOff = off;
+    _profileOffOwner = id;
+  }
+
+  void _onProfileChanged() {
+    // Invalide aussi un échantillon qui serait encore en décodage pendant
+    // l'aller-retour rapide entre deux profils.
+    if (progressiveXtream) ++_stateRevision;
+    if (_pendingXtream != null) {
+      _settleXtream(_pendingXtream!.id, accepted: false);
+      _channelsCache = const <Channel>[];
+      _channelsController.add(_channelsCache);
+    }
+    unawaited(() async {
+      await _loadProfileSwitches();
+      await _emitCurrentState();
+    }());
+  }
+
+  /// Réserve une liste qui vient d'être ajoutée À LA MAIN au profil qui
+  /// l'a ajoutée : elle est éteinte chez les autres ([others]), qui peuvent
+  /// la rallumer dans leurs propres réglages. Un seul profil = rien à faire.
+  Future<void> reserveForProfile(
+    int playlistId, {
+    required String owner,
+    required Iterable<String> others,
+    bool notify = true,
+  }) async {
+    bool touched = false;
+    for (final String other in others) {
+      if (other == owner) continue;
+      touched = true;
+      if (ProfileKeys.isOrigin(other)) {
+        final Database db = await PlaylistDatabase.instance.database;
+        await db.update(
+          'playlists',
+          <String, Object?>{'hidden': 1},
+          where: 'id = ?',
+          whereArgs: <Object>[playlistId],
+        );
+      } else {
+        await ProfileSourceSwitches.write(other, playlistId, off: true);
+      }
+    }
+    if (!touched) return;
+    await _loadProfileSwitches();
+    if (notify) await _emitCurrentState();
+  }
+
+  /// Une coupure peut interrompre le nettoyage des milliers de chaînes,
+  /// jamais le refus déjà enregistré. On termine avant le premier affichage.
+  Future<void> _completePendingDeletions() async {
+    final Set<String> deleted = await DeletedSources.read();
+    if (deleted.isEmpty) return;
+    final Database db = await PlaylistDatabase.instance.database;
+    for (final Map<String, Object?> row in await db.query('playlists')) {
+      final Playlist playlist = await _playlistFromRow(row);
+      final List<String> keys = await DeletedSources.hashes(SourceFingerprint.ofPlaylist(playlist));
+      if (keys.any(deleted.contains)) await _deletePlaylist(playlist.id!);
+    }
   }
 
   // ============================================================
@@ -123,9 +256,11 @@ class PlaylistRepository {
   /// Le téléphone garde le comportement historique (une active à la fois).
   static bool mergeAllPlaylists = false;
 
-  Future<List<Channel>> getAllChannels() async {
+  Future<List<Channel>> getAllChannels() => _getAllChannels(<String, String>{});
+
+  Future<List<Channel>> _getAllChannels(Map<String, String> guides) async {
     final Database db = await PlaylistDatabase.instance.database;
-    if (mergeAllPlaylists) return _readMergedChannels(db);
+    if (mergeAllPlaylists) return _readMergedChannels(db, guides);
 
     // Phase 1+/Multi-serveurs (2026-06-01) : si une playlist est
     // marquee active, on filtre les chaines pour ne renvoyer que les
@@ -136,7 +271,8 @@ class PlaylistRepository {
     final List<Map<String, Object?>> activeRows = await db.query(
       'playlists',
       columns: <String>['id'],
-      where: 'is_active = 1',
+      where: 'is_active = 1 AND NOT ($_interruptedClipboard)',
+      whereArgs: [_clipboardSession],
       limit: 1,
     );
 
@@ -180,7 +316,8 @@ class PlaylistRepository {
   /// que favoris, récents et index restent univoques. La première occurrence
   /// garde son id d'origine → les favoris déjà enregistrés continuent de
   /// fonctionner.
-  Future<List<Channel>> _readMergedChannels(Database db) async {
+  Future<List<Channel>> _readMergedChannels(
+      Database db, Map<String, String> guides) async {
     // Purge des orphelines (même garde-fou que le mode « active »).
     await db.delete(
       'channels',
@@ -190,6 +327,10 @@ class PlaylistRepository {
     // le client peut en activer autant qu'il veut EN MÊME TEMPS.
     final List<Channel> all =
         await _readChannelsBounded(db, null, skipHidden: true);
+    if (AppPlatform.isZunoAndroidTv) {
+      final variants = await M3uVariantCatalog.read(db, all, guides);
+      return _applyFlavorFilter(variants);
+    }
     final Set<String> seen = <String>{};
     final List<Channel> out = <Channel>[];
     for (final Channel c in all) {
@@ -224,7 +365,7 @@ class PlaylistRepository {
   /// supplémentaires restent en base (rien n'est perdu) mais ne sont pas
   /// matérialisées en RAM, ce qui empêchait la TV de planter/redémarrer sur
   /// les sources géantes. 50 000 couvre les très grosses playlists légitimes.
-  static const int kMaxInMemoryChannels = 50000;
+  static int get kMaxInMemoryChannels => liveChannelLimit;
 
   /// Taille d'un lot de lecture. On lit la table par tranches (keyset sur
   /// `local_id`, la clé primaire) au lieu d'un unique gros SELECT : le pic
@@ -241,12 +382,19 @@ class PlaylistRepository {
     int afterLocalId = 0; // local_id (AUTOINCREMENT) démarre à 1
     // Sous-requête évaluée par SQLite (index PK) : écarte les chaînes des
     // sources désactivées sans les charger en mémoire.
-    final String hiddenFilter = skipHidden
-        ? ' AND playlist_id NOT IN (SELECT id FROM playlists WHERE hidden = 1)'
-        : '';
+    // Profil 1 : colonne `hidden`. Autres profils : leur propre carnet.
+    final Set<int>? profileOff = _profileOff;
+    final String hiddenFilter = !skipHidden
+        ? ''
+        : profileOff == null
+            ? ' AND playlist_id NOT IN (SELECT id FROM playlists WHERE hidden = 1)'
+            : ProfileSourceSwitches.sqlFilter(profileOff);
     while (out.length < kMaxInMemoryChannels) {
       final List<Map<String, Object?>> rows = await db.query(
         'channels',
+        // Seulement les colonnes lues par [_channelFromMap] : `http_headers`
+        // n'est pas utilisé ici et alourdissait chaque rangée au démarrage.
+        columns: _kChannelColumns,
         where: activeId != null
             ? 'playlist_id = ? AND local_id > ?'
             : 'local_id > ?$hiddenFilter',
@@ -274,7 +422,8 @@ class PlaylistRepository {
   Future<List<Playlist>> getAllPlaylists() async {
     final Database db = await PlaylistDatabase.instance.database;
     final List<Map<String, Object?>> rows =
-        await db.query('playlists', orderBy: 'created_at DESC');
+        await db.query('playlists', where: 'NOT ($_interruptedClipboard)',
+            whereArgs: [_clipboardSession], orderBy: 'created_at DESC');
     final List<Playlist> out = <Playlist>[];
     for (final Map<String, Object?> row in rows) {
       out.add(await _playlistFromRow(row));
@@ -290,13 +439,16 @@ class PlaylistRepository {
     // 1) Tente la marquee active
     final List<Map<String, Object?>> active = await db.query(
       'playlists',
-      where: 'is_active = 1',
+      where: 'is_active = 1 AND NOT ($_interruptedClipboard)',
+      whereArgs: [_clipboardSession],
       limit: 1,
     );
     if (active.isNotEmpty) return _playlistFromRow(active.first);
     // 2) Fallback sur la plus ancienne
     final List<Map<String, Object?>> first = await db.query(
       'playlists',
+      where: 'NOT ($_interruptedClipboard)',
+      whereArgs: [_clipboardSession],
       orderBy: 'created_at ASC',
       limit: 1,
     );
@@ -311,6 +463,12 @@ class PlaylistRepository {
     next['xtream_password'] =
         await PlaylistSecret.open(next['xtream_password'] as String?);
     next['m3u_url'] = await PlaylistSecret.open(next['m3u_url'] as String?);
+    // « Allumée / éteinte » se lit pour le profil en cours : les écrans
+    // (Sources, actualisation) n'ont pas à connaître les profils.
+    final Set<int>? profileOff = _profileOff;
+    if (profileOff != null) {
+      next['hidden'] = profileOff.contains(next['id']) ? 1 : 0;
+    }
     return Playlist.fromMap(next);
   }
 
@@ -343,14 +501,28 @@ class PlaylistRepository {
   /// autres — plusieurs sources actives en même temps, sans limite. Ses
   /// chaînes restent en base : la réactiver est instantané (pas de
   /// re-téléchargement). Ré-émet l'état pour que Direct se mette à jour.
-  Future<void> setPlaylistHidden(int playlistId, bool hidden) async {
-    final Database db = await PlaylistDatabase.instance.database;
-    await db.update(
-      'playlists',
-      <String, Object?>{'hidden': hidden ? 1 : 0},
-      where: 'id = ?',
-      whereArgs: <Object>[playlistId],
-    );
+  ///
+  /// L'interrupteur est celui du PROFIL en cours : éteindre une liste ici
+  /// ne l'éteint pas chez les autres. [forAll] (ordre du panel) l'applique
+  /// à tous les profils.
+  Future<void> setPlaylistHidden(int playlistId, bool hidden,
+      {bool forAll = false}) async {
+    final String profile = ActiveProfile.instance.id;
+    if (forAll || ProfileKeys.isOrigin(profile)) {
+      final Database db = await PlaylistDatabase.instance.database;
+      await db.update(
+        'playlists',
+        <String, Object?>{'hidden': hidden ? 1 : 0},
+        where: 'id = ?',
+        whereArgs: <Object>[playlistId],
+      );
+    }
+    if (forAll) {
+      await ProfileSourceSwitches.writeAll(playlistId, off: hidden);
+    } else if (!ProfileKeys.isOrigin(profile)) {
+      await ProfileSourceSwitches.write(profile, playlistId, off: hidden);
+    }
+    await _loadProfileSwitches();
     await _emitCurrentState();
   }
 
@@ -358,23 +530,147 @@ class PlaylistRepository {
   //  AJOUT PLAYLIST — M3U
   // ============================================================
 
+  /// Fichier déjà copié dans le cache (sélecteur de documents).
+  /// L'adresse enregistrée est `file:`, pour qu'une actualisation
+  /// relise le fichier au lieu d'ouvrir le réseau.
+  Future<Playlist> addM3uFromLocalFile({
+    required String name,
+    required String path,
+  }) {
+    return addM3uPlaylist(name: name, url: Uri.file(path).toString());
+  }
+
+  Future<Uint8List> _loadM3uBody(String url, {http.Client? httpClient}) {
+    if (url.startsWith('file:')) {
+      return readLocalM3uBytes(Uri.parse(url).toFilePath());
+    }
+    return M3uFetcher.fetchBytes(url, httpClient: httpClient);
+  }
+
   /// Télécharge le .m3u puis stocke les chaînes en base.
   ///
   /// Lance une [Exception] si l'URL est invalide ou si le
   /// téléchargement échoue.
+  /// Importe le fichier exact avant d'envisager l'API du même fournisseur.
+  /// Seules les erreurs de la source autorisent une autre tentative (jamais
+  /// une erreur SQLite). Chaque tentative M3U échouée retire sa fiche.
+  Future<Playlist> importClipboardPlaylist(
+    OpenSourceDraft draft,
+    String name, {
+    http.Client? httpClient,
+    VoidCallback? onFirstChannels,
+  }) async {
+    final owner = ActiveProfile.instance.id;
+    final original = draft.originalClipboardUrl;
+    if (original == null) throw const ClipboardImportFailure(ClipboardImportReason.invalidPlaylist);
+    final rawHttp = 'http${original.substring(original.indexOf('://'))}';
+    final urls = [rawHttp, if (original.toLowerCase().startsWith('https://')) original];
+    final client = httpClient ?? http.Client();
+    ClipboardImportFailure? last;
+    String? xtreamCandidate;
+    try {
+      for (final url in urls) {
+        try {
+          if (draft.kind == OpenSourceKind.xtream) {
+            return await _importClipboardAccount(name, url, client, playlistLink: false,
+                owner: owner, onFirstChannels: onFirstChannels);
+          }
+          return await addM3uPlaylist(
+            name: name, url: url,
+            httpClient: ClipboardProviderClient(client, Uri.parse(url),
+              headersTimeout: urls.length > 1 && url == urls.first
+                  ? const Duration(seconds: 22) : M3uFetcher.headersTimeout),
+          );
+        } on ClipboardImportFailure catch (e) {
+          if (!e.allowRetry) rethrow;
+          last = e;
+          // Some providers disable only the playlist export (including HTTP
+          // 884). Verify the same credentials using their documented Xtream
+          // endpoint. Never turn a refusal or rate limit into another login.
+          final status = e.status;
+          final exportUnavailable = e.reason == ClipboardImportReason.invalidPlaylist ||
+              e.reason == ClipboardImportReason.unreachable ||
+              status == 884 || (status != null && status >= 500 && status < 600);
+          if (draft.kind == OpenSourceKind.m3u && exportUnavailable &&
+              _canUseClipboardAccount(Uri.parse(url))) {
+            xtreamCandidate = url;
+          }
+          // Une réponse HTTPS explicite de refus/régulation prime sur HTTP.
+          if (url == urls.last && e.reason == ClipboardImportReason.accessDenied) rethrow;
+        }
+      }
+      if (xtreamCandidate != null) {
+        final typed = last?.reason == ClipboardImportReason.invalidPlaylist
+            ? OpenSourceInput.typedClipboardUrl(xtreamCandidate)
+            : null;
+        if (typed != null) {
+          try {
+            return await addM3uPlaylist(
+              name: name, url: typed,
+              httpClient: ClipboardProviderClient(client, Uri.parse(typed)),
+            );
+          } on ClipboardImportFailure catch (e) {
+            if (!e.allowRetry || e.reason == ClipboardImportReason.accessDenied) rethrow;
+          }
+        }
+        return await _importClipboardAccount(name, xtreamCandidate, client, playlistLink: true,
+            owner: owner, onFirstChannels: onFirstChannels);
+      }
+      throw last ?? const ClipboardImportFailure(ClipboardImportReason.unavailable);
+    } on PlaylistImportTooLarge {
+      throw const ClipboardImportFailure(ClipboardImportReason.tooLarge);
+    } finally {
+      if (httpClient == null) client.close();
+    }
+  }
+
+  static bool _canUseClipboardAccount(Uri uri) =>
+      uri.pathSegments.lastOrNull?.toLowerCase() == 'get.php' &&
+      OpenSourceInput.clipboardAccount(uri) != null;
+
+  Future<Playlist> _importClipboardAccount(
+    String name,
+    String url,
+    http.Client client, {
+    required bool playlistLink,
+    required String owner,
+    VoidCallback? onFirstChannels,
+  }) async {
+    final uri = Uri.parse(url);
+    final account = OpenSourceInput.clipboardAccount(uri);
+    if (account == null) throw const ClipboardImportFailure(ClipboardImportReason.invalidPlaylist);
+    try {
+      return await addXtreamPlaylist(
+        name: name, serverUrl: account.serverUrl!,
+        username: account.username!, password: account.password!,
+        originM3uUrl: playlistLink ? url : null,
+        ownerProfileId: onFirstChannels != null ? owner : null,
+        onFirstChannels: onFirstChannels,
+        httpClient: ClipboardProviderClient(client, uri),
+      );
+    } on XtreamAuthException {
+      throw const ClipboardImportFailure(ClipboardImportReason.accessDenied);
+    } on XtreamException {
+      throw const ClipboardImportFailure(ClipboardImportReason.invalidPlaylist);
+    } on TimeoutException {
+      throw const ClipboardImportFailure(ClipboardImportReason.unreachable);
+    }
+  }
+
   Future<Playlist> addM3uPlaylist({
     required String name,
     required String url,
     String? epgUrl,
     http.Client? httpClient,
+    bool restoreDeleted = true,
   }) async {
+    if (restoreDeleted) await DeletedSources.restoreManually(SourceFingerprint.ofM3uUrl(url));
     final http.Client client = httpClient ?? http.Client();
     // On insère la playlist AVANT le download (le parser a besoin de son
     // id pour rattacher les chaînes). MAIS : si une étape échoue ensuite
     // (download KO, 0 chaîne…), on SUPPRIME cette entrée orpheline dans
     // le `catch` → on ne garde QUE les sources valides (demande client).
     int? playlistId;
-    final Stopwatch sw = Stopwatch()..start();
     try {
       // 1) Insère la playlist (sans channelCount/lastSync)
       final Playlist newPlaylist = Playlist(
@@ -385,37 +681,25 @@ class PlaylistRepository {
         epgUrl: epgUrl,
         createdAt: DateTime.now().millisecondsSinceEpoch,
       );
-      playlistId = await _insertPlaylist(newPlaylist);
+      playlistId = await _insertPlaylist(newPlaylist, clipboard: httpClient is ClipboardProviderClient);
 
       // 2) Télécharge le contenu M3U via le fetcher robuste
       //    (User-Agent navigateur + UTF-8 / Latin-1 fallback +
       //    strip BOM + timeout 90s — gère les serveurs paranos
       //    ou les exports Windows-1252 mal étiquetés).
-      if (kDebugMode) debugPrint('[Repo] GET $url');
-      // Octets bruts : décodage ET parsing dans l'isolate (le fil UI ne
-      // touche jamais au contenu, même pour un fichier de 60 Mo).
-      final Uint8List body = await M3uFetcher.fetchBytes(url, httpClient: client);
-
-      // 3) Parse (dans un ISOLATE → pas de gel UI) + insertion en batch
-      final M3uParseResult parsed =
-          await M3uParser.parseBytesInBackground(body, playlistId: playlistId);
-
-      if (parsed.channels.isEmpty) {
-        // Source invalide → on lève ; le `catch` retire l'orpheline.
-        final String hint = parsed.warnings.isEmpty
-            ? ''
-            : '\n\nDétails parser :\n${parsed.warnings.take(3).join('\n')}';
-        throw Exception(
-          'Aucune chaîne trouvée dans le fichier M3U. '
-          'URL invalide ou format incompatible ?$hint',
-        );
-      }
-
-      await _ensurePlaylistRow(playlistId, newPlaylist, sw);
-      await _insertChannels(parsed.channels);
+      // 3) Téléchargement + parse (ISOLATE) + insertion, dans une fonction à
+      // part : à son retour, les octets bruts (jusqu'à 60 Mo) et la liste
+      // parsée ne sont plus atteignables. La relecture de setActivePlaylist
+      // ne cohabite donc plus avec eux (pic mémoire des box à 1 Go).
+      final _ImportedCatalog imported = await _loadParseInsertM3u(
+        url,
+        client: client,
+        playlistId: playlistId,
+        wantEpg: epgUrl != null && epgUrl.isNotEmpty,
+      );
       final Playlist saved = newPlaylist.copyWith(
         id: playlistId,
-        channelCount: parsed.channels.length,
+        channelCount: imported.count,
         lastSyncedAt: DateTime.now().millisecondsSinceEpoch,
       );
       await _updatePlaylistMetrics(saved);
@@ -428,13 +712,14 @@ class PlaylistRepository {
       // affichait l'ancienne source (ou rien) malgré le « connecté ».
       // setActivePlaylist ré-émet l'état → l'accueil bascule aussitôt.
       await setActivePlaylist(playlistId);
-      ImportProgressBus.done(parsed.channels.length);
+      ImportProgressBus.done(imported.count);
 
       // Si une URL EPG est fournie → on déclenche la sync en
       // arrière-plan (non bloquant : l'utilisateur peut déjà
       // naviguer pendant que l'EPG arrive).
-      if (epgUrl != null && epgUrl.isNotEmpty) {
-        unawaited(_syncEpgFor(parsed.channels, epgUrl));
+      final _EpgPlan? epgPlan = imported.epgPlan;
+      if (epgUrl != null && epgUrl.isNotEmpty && epgPlan != null) {
+        unawaited(_syncEpg(epgUrl, epgPlan));
       }
       return saved;
     } catch (_) {
@@ -457,33 +742,64 @@ class PlaylistRepository {
   /// du serveur à nos `xtream-<stream_id>` — avant le 4 octobre 2026 ce
   /// guide était sauté (aucun appariement) et l'import bloquait le fil UI ;
   /// il tourne maintenant dans un isolate (EpgRepository).
-  Future<void> _syncEpgFor(
-    List<Channel> channels,
-    String epgUrl, {
-    Map<String, String>? xtreamEpgIds,
-  }) async {
+  ///
+  /// MÉMOIRE (11/11/2026, journal Fire TV AFTSS 899 Mo) : le guide ne reçoit
+  /// que son résumé ([_EpgPlan], identifiants seulement), calculé dès la fin
+  /// de l'import par [_epgPlanFor]. Avant, la fonction recevait la liste
+  /// importée (jusqu'à 50 000 objets [Channel], noms et URL compris) et la
+  /// gardait dans son contexte `async` pendant les minutes du téléchargement
+  /// XMLTV : deux catalogues complets coexistaient (celui de l'import + celui
+  /// relu pour l'écran) pendant tout le guide.
+  Future<void> _syncEpg(String epgUrl, _EpgPlan plan) async {
     try {
-      final bool xtream =
-          channels.isNotEmpty && channels.every((Channel c) => c.id.startsWith('xtream-'));
-      if (xtream) {
-        final Map<String, List<String>> map = buildEpgIdMap(xtreamEpgIds ?? const <String, String>{});
+      final Map<String, List<String>>? map = plan.xtreamIdMap;
+      if (map != null) {
         if (map.isEmpty) {
           BlackBox.instance.info('EPG', 'Xtream : aucun epg_channel_id fourni par le serveur, guide sauté');
           return;
         }
-        await EpgRepository.instance.downloadAndImport(url: epgUrl, channelIdMap: map);
+        await EpgRepository.instance.downloadAndImport(
+          url: epgUrl,
+          channelIdMap: map,
+          replayChannelIds: plan.replayIds,
+        );
         return;
       }
-      final Set<String> ids = channels.map((Channel c) => c.id).toSet();
       await EpgRepository.instance.downloadAndImport(
         url: epgUrl,
-        knownChannelIds: ids,
+        knownChannelIds: plan.knownIds!,
+        replayChannelIds: plan.replayIds,
       );
     } catch (e) {
       // L'EPG est optionnel : la liste reste utilisable. La trace sert au support.
       BlackBox.instance.warn('EPG', 'guide non importé : $e');
     }
   }
+
+  /// Résumé minimal pour le guide, calculé dès la fin de l'import. Xtream :
+  /// la table epg_channel_id ; M3U : l'ensemble des identifiants connus.
+  /// Aucune référence aux [Channel].
+  static _EpgPlan _epgPlanFor(
+    List<Channel> channels, {
+    Map<String, String>? xtreamEpgIds,
+  }) {
+    final bool xtream =
+        channels.isNotEmpty && channels.every((Channel c) => c.id.startsWith('xtream-'));
+    // Chaînes qui déclarent un catch-up (identifiants seulement) : le guide
+    // garde leur journée passée pour les pastilles REPLAY.
+    final Set<String> replay = <String>{
+      for (final Channel c in channels)
+        if (c.catchupSupported ||
+            (c.catchupSource != null && c.catchupSource!.isNotEmpty))
+          c.id,
+    };
+    if (xtream) {
+      return _EpgPlan.xtream(
+          buildEpgIdMap(xtreamEpgIds ?? const <String, String>{}), replay);
+    }
+    return _EpgPlan.known(channels.map((Channel c) => c.id).toSet(), replay);
+  }
+
 
   // ============================================================
   //  AJOUT PLAYLIST — M3U en LOT (multi-URL)
@@ -555,7 +871,18 @@ class PlaylistRepository {
     required String password,
     String? originM3uUrl,
     http.Client? httpClient,
+    bool restoreDeleted = true,
+    VoidCallback? onFirstChannels,
+    String? ownerProfileId,
   }) async {
+    final owner = ownerProfileId ?? ActiveProfile.instance.id;
+    final publish = _firstXtreamChannels(owner, onFirstChannels);
+    if (restoreDeleted) {
+      await DeletedSources.restoreManually(<String>[
+        ...SourceFingerprint.xtreamAliases(serverUrl, username),
+        ...SourceFingerprint.ofM3uUrl(originM3uUrl),
+      ]);
+    }
     // 1) Vérifie d'abord les credentials, avant de polluer la base
     final XtreamClient xtream = XtreamClient(
       serverUrl: serverUrl,
@@ -566,7 +893,6 @@ class PlaylistRepository {
     // Orpheline : si une étape échoue APRÈS insertion, on la supprime
     // (cf. `catch`) → on ne stocke QUE les comptes valides.
     int? playlistId;
-    final Stopwatch sw = Stopwatch()..start();
     try {
       await xtream.verifyCredentials();
 
@@ -586,27 +912,22 @@ class PlaylistRepository {
         ),
         createdAt: DateTime.now().millisecondsSinceEpoch,
       );
-      playlistId = await _insertPlaylist(newPlaylist);
+      playlistId = await _insertPlaylist(newPlaylist, clipboard: httpClient is ClipboardProviderClient);
 
-      // 3) Récupère catégories + chaînes
-      final Map<String, String> cats = await xtream.fetchLiveCategories();
-      final List<Channel> channels = await xtream.fetchLiveChannels(
+      // 3) Les catégories et chaînes sont chargées ensemble par le client,
+      // puis insérées, dans une fonction à part : à son retour la liste
+      // importée n'est plus atteignable (relecture et guide sans doublon).
+      final _ImportedCatalog imported = await _fetchInsertXtream(
+        xtream,
         playlistId: playlistId,
-        categories: cats,
+        wantEpg: newPlaylist.epgUrl != null,
+        onFirstChannels: publish,
+        ownerProfileId: ownerProfileId,
+        clipboard: httpClient is ClipboardProviderClient,
       );
-
-      if (channels.isEmpty) {
-        // Compte sans chaîne live → on lève ; le `catch` retire l'orpheline.
-        throw Exception(
-          'Aucune chaîne live disponible pour ce compte Xtream.',
-        );
-      }
-
-      await _ensurePlaylistRow(playlistId, newPlaylist, sw);
-      await _insertChannels(channels);
       final Playlist saved = newPlaylist.copyWith(
         id: playlistId,
-        channelCount: channels.length,
+        channelCount: imported.count,
         lastSyncedAt: DateTime.now().millisecondsSinceEpoch,
       );
       await _updatePlaylistMetrics(saved);
@@ -616,24 +937,26 @@ class PlaylistRepository {
       // M3U). Sans ça, un 2e compte ajouté restait invisible car
       // `getAllChannels` ne renvoie que les chaînes de la playlist active.
       await setActivePlaylist(playlistId);
-      ImportProgressBus.done(channels.length);
+      ImportProgressBus.done(imported.count);
 
       // EPG auto en arrière-plan (Xtream a sa propre URL XMLTV), apparié
-      // par epg_channel_id. Copie de la table : le client est libéré après.
-      if (newPlaylist.epgUrl != null) {
-        unawaited(_syncEpgFor(
-          channels,
-          newPlaylist.epgUrl!,
-          xtreamEpgIds: Map<String, String>.of(xtream.epgChannelIds),
-        ));
+      // par epg_channel_id. Le résumé a été copié : le client est libéré après.
+      final _EpgPlan? epgPlan = imported.epgPlan;
+      if (newPlaylist.epgUrl != null && epgPlan != null) {
+        unawaited(_syncEpg(newPlaylist.epgUrl!, epgPlan));
       }
+      _settleXtream(playlistId, accepted: true);
       return saved;
     } catch (_) {
+      _settleXtream(playlistId, accepted: false);
       // ÉCHEC après insertion (fetch catégories/chaînes, 0 chaîne) → on
       // retire la playlist orpheline : on ne garde QUE le valide.
       if (playlistId != null) {
         BlackBox.instance.info('DB', 'liste $playlistId supprimée (import Xtream échoué)');
         await _deletePlaylist(playlistId);
+        if (publish != null) {
+          await _emitCurrentState();
+        }
       }
       rethrow;
     } finally {
@@ -650,6 +973,18 @@ class PlaylistRepository {
   /// PENDANT son import (« FOREIGN KEY constraint failed ») sans qu'aucune
   /// ligne ne dise qui l'avait supprimée.
   Future<void> deletePlaylist(int playlistId, {String reason = 'client'}) async {
+    final Database db = await PlaylistDatabase.instance.database;
+    final List<Map<String, Object?>> rows = await db.query(
+      'playlists', where: 'id = ?', whereArgs: <Object>[playlistId], limit: 1,
+    );
+    if (rows.isNotEmpty) {
+      // Petite écriture validée avant de vider l'écran et avant le gros DELETE.
+      await DeletedSources.remember(SourceFingerprint.ofPlaylist(await _playlistFromRow(rows.single)));
+    }
+    // Une relecture déjà en vol ne doit pas republier l'ancien cache après
+    // la suppression immédiate affichée ci-dessous.
+    _stateRevision++;
+    _settleXtream(playlistId, accepted: false);
     BlackBox.instance.info('DB', 'liste $playlistId supprimée ($reason)');
     // Vidage SYNCHRONE du cache mémoire + émission immédiate d'une
     // liste vide AVANT le DELETE SQL. Sur grosses playlists (20k+
@@ -675,7 +1010,7 @@ class PlaylistRepository {
 
     // Maintenant le DELETE SQL réel (peut prendre du temps sur
     // grosses playlists, mais l'UI est déjà à jour).
-    await _deletePlaylist(playlistId);
+    await _deletePlaylist(playlistId, rememberDeletion: true);
     // Re-émet l'état "officiel" depuis la DB pour rester cohérent
     // en cas d'incohérence (rare).
     await _emitCurrentState();
@@ -785,8 +1120,15 @@ class PlaylistRepository {
         DateTime.now().subtract(staleness).millisecondsSinceEpoch;
     int ok = 0;
     for (final Playlist p in all) {
-      final int? last = p.lastSyncedAt;
-      if (last != null && last > cutoff) continue;
+      // Même garde qu'une actualisation manuelle : ne pas télécharger une
+      // liste cachée ou déjà en cours d'ajout au démarrage (double mémoire).
+      if (!shouldRefreshPlaylist(
+        p,
+        freshAfter: cutoff,
+        pendingLegacy: RepairFlags.refreshPendingLegacy,
+      )) {
+        continue;
+      }
       try {
         if (await refreshPlaylist(p)) ok++;
       } catch (_) {}
@@ -806,23 +1148,24 @@ class PlaylistRepository {
       try {
         // Même fetcher robuste qu'à l'ajout initial (Latin-1 fallback,
         // User-Agent navigateur, strip BOM, timeout 90s).
-        final Uint8List body = await M3uFetcher.fetchBytes(
-          playlist.m3uUrl!,
-          httpClient: client,
-        );
-        final M3uParseResult parsed = await M3uParser.parseBytesInBackground(
-            body, playlistId: playlist.id!);
-        if (parsed.channels.isEmpty) {
-          throw Exception('Aucune chaîne dans la nouvelle version.');
-        }
         // Remplace les chaînes existantes, ATOMIQUEMENT : si le processus
         // est tué entre l'effacement et la fin des insertions (box à 1 Go,
         // import lourd), la base garde l'ancienne liste complète au lieu
         // d'une liste vide ou tronquée jusqu'à l'actualisation suivante.
-        await _replaceChannelsOf(db, playlist.id!, parsed.channels);
+        // Fonction à part : octets et liste parsée sont libérés AVANT la
+        // relecture de l'écran (_emitCurrentState).
+        final String? epgUrl = playlist.epgUrl;
+        final bool wantEpg =
+            !RepairFlags.epgRefreshOff && epgUrl != null && epgUrl.isNotEmpty;
+        final _ImportedCatalog imported = await _loadParseReplaceM3u(
+          db,
+          playlist,
+          client: client,
+          wantEpg: wantEpg,
+        );
         await _updatePlaylistMetrics(
           playlist.copyWith(
-            channelCount: parsed.channels.length,
+            channelCount: imported.count,
             lastSyncedAt: DateTime.now().millisecondsSinceEpoch,
           ),
         );
@@ -831,9 +1174,9 @@ class PlaylistRepository {
         // l'ajout de la source et ne gardait que 48 h → vide au 3e jour.
         // Même chemin qu'à l'ajout (ids connus, Xtream sauté). Repli :
         // RepairFlags.epgRefreshOff.
-        final String? epgUrl = playlist.epgUrl;
-        if (!RepairFlags.epgRefreshOff && epgUrl != null && epgUrl.isNotEmpty) {
-          unawaited(_syncEpgFor(parsed.channels, epgUrl));
+        final _EpgPlan? epgPlan = imported.epgPlan;
+        if (wantEpg && epgPlan != null) {
+          unawaited(_syncEpg(epgUrl, epgPlan));
         }
         return true;
       } finally {
@@ -852,32 +1195,30 @@ class PlaylistRepository {
       );
       try {
         await xtream.verifyCredentials();
-        final Map<String, String> cats = await xtream.fetchLiveCategories();
-        final List<Channel> channels = await xtream.fetchLiveChannels(
+        // Atomique, même raison que pour le M3U ci-dessus. Fonction à part :
+        // la liste importée est libérée AVANT la relecture de l'écran.
+        final String? xtreamEpg = playlist.epgUrl;
+        final bool wantEpg = !RepairFlags.epgRefreshOff &&
+            xtreamEpg != null &&
+            xtreamEpg.isNotEmpty;
+        final _ImportedCatalog imported = await _fetchReplaceXtream(
+          db,
+          xtream,
           playlistId: playlist.id!,
-          categories: cats,
+          wantEpg: wantEpg,
         );
-        if (channels.isEmpty) {
-          throw Exception('Aucune chaîne live disponible.');
-        }
-        // Atomique, même raison que pour le M3U ci-dessus.
-        await _replaceChannelsOf(db, playlist.id!, channels);
         await _updatePlaylistMetrics(
           playlist.copyWith(
-            channelCount: channels.length,
+            channelCount: imported.count,
             lastSyncedAt: DateTime.now().millisecondsSinceEpoch,
           ),
         );
         await _emitCurrentState();
         // Le guide Xtream suit la liste, apparié par epg_channel_id.
         // Repli : RepairFlags.epgRefreshOff.
-        final String? xtreamEpg = playlist.epgUrl;
-        if (!RepairFlags.epgRefreshOff && xtreamEpg != null && xtreamEpg.isNotEmpty) {
-          unawaited(_syncEpgFor(
-            channels,
-            xtreamEpg,
-            xtreamEpgIds: Map<String, String>.of(xtream.epgChannelIds),
-          ));
+        final _EpgPlan? epgPlan = imported.epgPlan;
+        if (wantEpg && epgPlan != null) {
+          unawaited(_syncEpg(xtreamEpg, epgPlan));
         }
         return true;
       } finally {
@@ -889,10 +1230,196 @@ class PlaylistRepository {
   }
 
   // ============================================================
+  //  Import en fonctions courtes (libération mémoire, 11/11/2026)
+  // ============================================================
+  //  Chaque aide télécharge, analyse et écrit en base, puis ne rend que le
+  //  NOMBRE de chaînes et le résumé du guide ([_ImportedCatalog]). Les octets
+  //  bruts et la liste importée vivent dans SON cadre : à son retour ils ne
+  //  sont plus atteignables, et la relecture complète qui suit
+  //  (setActivePlaylist / _emitCurrentState) ne les double plus. Sur une box
+  //  à 899 Mo avec 50 000 chaînes, c'était un catalogue entier en trop
+  //  pendant la relecture, puis pendant tout le téléchargement du guide.
+
+  /// Téléchargement + parse en isolate. Les octets bruts (jusqu'à 60 Mo)
+  /// meurent au retour de cette fonction, avant l'insertion.
+  Future<M3uParseResult> _loadAndParseM3u(
+    String url, {
+    required http.Client client,
+    required int playlistId,
+  }) async {
+    // Octets bruts : décodage ET parsing dans l'isolate (le fil UI ne
+    // touche jamais au contenu, même pour un fichier de 60 Mo).
+    final Uint8List body = await _loadM3uBody(url, httpClient: client);
+    return M3uParser.parseBytesInBackground(body, playlistId: playlistId);
+  }
+
+  Future<_ImportedCatalog> _loadParseInsertM3u(
+    String url, {
+    required http.Client client,
+    required int playlistId,
+    required bool wantEpg,
+  }) async {
+    final M3uParseResult parsed = await _loadAndParseM3u(
+      url,
+      client: client,
+      playlistId: playlistId,
+    );
+    if (parsed.channels.isEmpty) {
+      if (client is ClipboardProviderClient) {
+        throw const ClipboardImportFailure(ClipboardImportReason.invalidPlaylist);
+      }
+      // Source invalide → on lève ; le `catch` de l'appelant retire l'orpheline.
+      final String hint = parsed.warnings.isEmpty
+          ? ''
+          : '\n\nDétails parser :\n${parsed.warnings.take(3).join('\n')}';
+      throw Exception(
+        'Aucune chaîne trouvée dans le fichier M3U. '
+        'URL invalide ou format incompatible ?$hint',
+      );
+    }
+    await _ensurePlaylistRow(playlistId);
+    await _insertChannels(parsed.channels);
+    return _ImportedCatalog(
+      parsed.channels.length,
+      wantEpg ? _epgPlanFor(parsed.channels) : null,
+    );
+  }
+
+  Future<_ImportedCatalog> _loadParseReplaceM3u(
+    Database db,
+    Playlist playlist, {
+    required http.Client client,
+    required bool wantEpg,
+  }) async {
+    final M3uParseResult parsed = await _loadAndParseM3u(
+      playlist.m3uUrl!,
+      client: client,
+      playlistId: playlist.id!,
+    );
+    if (parsed.channels.isEmpty) {
+      throw Exception('Aucune chaîne dans la nouvelle version.');
+    }
+    await _replaceChannelsOf(db, playlist.id!, parsed.channels);
+    return _ImportedCatalog(
+      parsed.channels.length,
+      wantEpg ? _epgPlanFor(parsed.channels) : null,
+    );
+  }
+
+  /// Seul un premier import TV demandé depuis le formulaire LAB peut montrer
+  /// un extrait. Les chaînes provisoires restent en mémoire jusqu'au résultat
+  /// complet. Une autre source ou un autre profil garde son catalogue.
+  void Function(List<Channel>)? _firstXtreamChannels(String owner, VoidCallback? ready) {
+    if (ready == null ||
+        !progressiveXtream ||
+        !mergeAllPlaylists ||
+        RepairFlags.importFirstBatchOff ||
+        _pendingXtream != null ||
+        _channelsCache.isNotEmpty) {
+      return null;
+    }
+    final revision = _stateRevision;
+    return (channels) {
+      if (channels.isEmpty ||
+          owner != ActiveProfile.instance.id ||
+          revision != _stateRevision ||
+          _pendingXtream != null ||
+          _channelsCache.isNotEmpty) {
+        return;
+      }
+      final id = channels.first.playlistId;
+      if (id == null) return;
+      final result = Completer<bool>();
+      _pendingXtream = (id: id, result: result);
+      for (final channel in channels) {
+        _xtreamOutcomes[channel] = result.future;
+      }
+      _channelsCache = channels;
+      _channelsController.add(channels);
+      ready();
+    };
+  }
+
+  Future<_ImportedCatalog> _fetchInsertXtream(
+    XtreamClient xtream, {
+    required int playlistId,
+    required bool wantEpg,
+    bool clipboard = false,
+    void Function(List<Channel>)? onFirstChannels,
+    String? ownerProfileId,
+  }) async {
+    final List<Channel> channels = await xtream.fetchLiveChannels(
+      playlistId: playlistId,
+      onFirstChannels: onFirstChannels,
+    );
+    if (channels.isEmpty) {
+      // Compte sans chaîne live → on lève ; le `catch` de l'appelant retire l'orpheline.
+      if (clipboard) {
+        throw const ClipboardImportFailure(ClipboardImportReason.invalidPlaylist);
+      }
+      throw Exception(
+        'Aucune chaîne live disponible pour ce compte Xtream.',
+      );
+    }
+    await _ensurePlaylistRow(playlistId);
+    if (ownerProfileId != null) {
+      // Les interrupteurs des autres profils doivent être posés AVANT que
+      // leurs premières chaînes puissent être lues ou émises depuis SQLite.
+      final others = <String>{
+        ...ProfileRepository.instance.catalog.profiles.map((p) => p.id),
+        ActiveProfile.instance.id,
+      }..remove(ownerProfileId);
+      await reserveForProfile(playlistId, owner: ownerProfileId, others: others, notify: false);
+    }
+    if (onFirstChannels == null) {
+      await _insertChannels(channels);
+    } else {
+      // Le lot d'aperçu n'a rien écrit. Une interruption de l'écriture
+      // finale ne doit pas laisser une fraction du catalogue sur disque.
+      final db = await PlaylistDatabase.instance.database;
+      await db.transaction((txn) => _insertChannelsImpl(channels, executor: txn));
+    }
+    return _ImportedCatalog(
+      channels.length,
+      wantEpg
+          ? _epgPlanFor(
+              channels,
+              xtreamEpgIds: Map<String, String>.of(xtream.epgChannelIds),
+            )
+          : null,
+    );
+  }
+
+  Future<_ImportedCatalog> _fetchReplaceXtream(
+    Database db,
+    XtreamClient xtream, {
+    required int playlistId,
+    required bool wantEpg,
+  }) async {
+    final List<Channel> channels = await xtream.fetchLiveChannels(
+      playlistId: playlistId,
+    );
+    if (channels.isEmpty) {
+      throw Exception('Aucune chaîne live disponible.');
+    }
+    await _replaceChannelsOf(db, playlistId, channels);
+    return _ImportedCatalog(
+      channels.length,
+      wantEpg
+          ? _epgPlanFor(
+              channels,
+              xtreamEpgIds: Map<String, String>.of(xtream.epgChannelIds),
+            )
+          : null,
+    );
+  }
+
+  // ============================================================
   //  Helpers SQLite internes
   // ============================================================
 
-  Future<int> _insertPlaylist(Playlist playlist) async {
+  Future<int> _insertPlaylist(Playlist playlist, {bool clipboard = false}) async {
+    await DeletedSources.migrateLegacy();
     final Database db = await PlaylistDatabase.instance.database;
     // Phase 1+/Multi-serveurs : si c'est la PREMIERE playlist (la
     // table etait vide), on la marque auto-active. Sinon, les
@@ -907,75 +1434,99 @@ class PlaylistRepository {
     );
     final bool isFirst = existing.isEmpty;
     final Map<String, Object?> map = playlist.toMap();
+    if (clipboard) map['clipboard_import_session'] = _clipboardSession;
     if (isFirst) {
       map['is_active'] = 1;
     }
     map['xtream_password'] =
         await PlaylistSecret.seal(map['xtream_password'] as String?);
     map['m3u_url'] = await PlaylistSecret.seal(map['m3u_url'] as String?);
-    return db.insert('playlists', map);
+    final List<String> keys = await DeletedSources.hashes(SourceFingerprint.ofPlaylist(playlist));
+    return db.transaction((Transaction txn) async {
+      for (final String key in keys) {
+        final List<Map<String, Object?>> deleted = await txn.query(
+          'deleted_sources', where: 'fingerprint = ?', whereArgs: <Object>[key], limit: 1,
+        );
+        if (deleted.isNotEmpty) {
+          throw const PlaylistDeletedException();
+        }
+      }
+      return txn.insert('playlists', map);
+    });
   }
 
-  Future<void> _deletePlaylist(int id) async {
+  Future<void> _deletePlaylist(int id, {bool rememberDeletion = false, bool interruptedClipboardOnly = false}) async {
     BlackBox.instance.breadcrumb('Suppression de la liste $id');
     final Database db = await PlaylistDatabase.instance.database;
-    // Phase 1+/Multi-serveurs : si on delete l'active, on promeut la
-    // plus ancienne playlist restante comme nouvelle active. Comme ca
-    // l'user n'a pas a aller manuellement reactiver une autre source
-    // apres suppression.
-    final List<Map<String, Object?>> wasActive = await db.query(
-      'playlists',
-      columns: <String>['id'],
-      where: 'id = ? AND is_active = 1',
-      whereArgs: <Object>[id],
-      limit: 1,
+    final List<Map<String, Object?>> source = await db.query(
+      'playlists', where: 'id = ?', whereArgs: <Object>[id], limit: 1,
     );
-    // Suppression EXPLICITE des chaînes de cette liste AVANT la liste.
-    // On ne se repose pas sur le seul `ON DELETE CASCADE` : il exige que
-    // `PRAGMA foreign_keys = ON` soit actif (ce qui est désormais le cas,
-    // cf. PlaylistDatabase._onConfigure), mais ce delete direct garantit
-    // le nettoyage même sur d'anciennes bases et purge toute chaîne déjà
-    // orpheline. Sans ça, les chaînes réapparaissaient après suppression.
-    final int channelsGone =
-        await db.delete('channels', where: 'playlist_id = ?', whereArgs: <Object>[id]);
-    final int rowsGone =
-        await db.delete('playlists', where: 'id = ?', whereArgs: <Object>[id]);
-    // Preuve pour la boîte noire : « 0 liste » = la ligne avait DÉJÀ disparu
-    // (mesuré le 06/10/2026 : « FOREIGN KEY constraint failed » à l'écriture
-    // des chaînes, puis suppression d'une liste qui n'existait plus).
-    BlackBox.instance.info(
-        'DB', 'liste $id : $rowsGone ligne(s), $channelsGone chaîne(s) effacée(s)');
-    if (wasActive.isNotEmpty) {
-      final List<Map<String, Object?>> next = await db.query(
+    final List<String> keys = rememberDeletion && source.isNotEmpty
+        ? await DeletedSources.hashes(SourceFingerprint.ofPlaylist(await _playlistFromRow(source.first)))
+        : <String>[];
+    // Le refus durable et l'effacement sont validés ensemble : une coupure
+    // au milieu ne laisse pas une source supprimée sans sa mémoire de refus.
+    await db.transaction((Transaction txn) async {
+      if (interruptedClipboardOnly) {
+        final pending = await txn.query('playlists', columns: ['id'],
+            where: 'id = ? AND $_interruptedClipboard', whereArgs: [id, _clipboardSession]);
+        if (pending.isEmpty) return;
+      }
+      await DeletedSources.rememberHashes(txn, keys);
+      // Phase 1+/Multi-serveurs : si on delete l'active, on promeut la
+      // plus ancienne playlist restante comme nouvelle active. Comme ca
+      // l'user n'a pas a aller manuellement reactiver une autre source
+      // apres suppression.
+      final List<Map<String, Object?>> wasActive = await txn.query(
         'playlists',
         columns: <String>['id'],
-        orderBy: 'created_at ASC',
+        where: 'id = ? AND is_active = 1',
+        whereArgs: <Object>[id],
         limit: 1,
       );
-      if (next.isNotEmpty) {
-        await db.update(
+      // Suppression EXPLICITE des chaînes de cette liste AVANT la liste.
+      // On ne se repose pas sur le seul `ON DELETE CASCADE` : il exige que
+      // `PRAGMA foreign_keys = ON` soit actif (ce qui est désormais le cas,
+      // cf. PlaylistDatabase._onConfigure), mais ce delete direct garantit
+      // le nettoyage même sur d'anciennes bases et purge toute chaîne déjà
+      // orpheline. Sans ça, les chaînes réapparaissaient après suppression.
+      final int channelsGone =
+          await txn.delete('channels', where: 'playlist_id = ?', whereArgs: <Object>[id]);
+      final int rowsGone =
+          await txn.delete('playlists', where: 'id = ?', whereArgs: <Object>[id]);
+      // Preuve pour la boîte noire : « 0 liste » = la ligne avait DÉJÀ disparu
+      // (mesuré le 06/10/2026 : « FOREIGN KEY constraint failed » à l'écriture
+      // des chaînes, puis suppression d'une liste qui n'existait plus).
+      BlackBox.instance.info(
+          'DB', 'liste $id : $rowsGone ligne(s), $channelsGone chaîne(s) effacée(s)');
+      if (wasActive.isNotEmpty) {
+        final List<Map<String, Object?>> next = await txn.query(
           'playlists',
-          <String, Object?>{'is_active': 1},
-          where: 'id = ?',
-          whereArgs: <Object>[next.first['id'] as int],
+          columns: <String>['id'],
+          orderBy: 'created_at ASC',
+          limit: 1,
         );
+        if (next.isNotEmpty) {
+          await txn.update(
+            'playlists',
+            <String, Object?>{'is_active': 1},
+            where: 'id = ?',
+            whereArgs: <Object>[next.first['id'] as int],
+          );
+        }
       }
-    }
+    });
+    // Le numéro d'une liste effacée ne doit rester dans aucun carnet de
+    // profil : SQLite peut le redonner à une liste ajoutée plus tard.
+    await ProfileSourceSwitches.writeAll(id, off: false);
+    if (_profileOffOwner.isNotEmpty) await _loadProfileSwitches();
   }
 
-  /// Juste avant d'écrire les chaînes de [playlistId] : la ligne de la liste
-  /// existe-t-elle encore ? Mesuré les 5 et 6 octobre 2026 sur la box de
-  /// test : après 145 s puis 131 s de téléchargement (50 000 chaînes), la
-  /// première écriture échouait « FOREIGN KEY constraint failed » : la ligne
-  /// insérée avant le téléchargement n'était plus là. Ici on le constate, on
-  /// l'écrit dans la boîte noire avec la durée écoulée, et on remet la ligne
-  /// (même id) pour que l'import aboutisse. Repli `zuno.import.reinsert_off`.
+  /// Vérifie qu'un téléchargement terminé est encore demandé. Une liste
+  /// retirée pendant le réseau reste retirée : jamais de réinsertion.
   Future<void> _ensurePlaylistRow(
     int playlistId,
-    Playlist playlist,
-    Stopwatch sinceStart,
   ) async {
-    if (RepairFlags.importReinsertOff) return;
     final Database db = await PlaylistDatabase.instance.database;
     final List<Map<String, Object?>> row = await db.query(
       'playlists',
@@ -985,18 +1536,9 @@ class PlaylistRepository {
       limit: 1,
     );
     if (row.isNotEmpty) return;
-    final double seconds = sinceStart.elapsedMilliseconds / 1000;
-    BlackBox.instance.warn(
-      'DB',
-      'liste $playlistId disparue pendant le téléchargement '
-      '(${seconds.toStringAsFixed(1)} s) : ligne remise avant l\'écriture des chaînes',
-    );
-    final Map<String, Object?> map = playlist.toMap();
-    map['id'] = playlistId;
-    map['xtream_password'] =
-        await PlaylistSecret.seal(map['xtream_password'] as String?);
-    map['m3u_url'] = await PlaylistSecret.seal(map['m3u_url'] as String?);
-    await db.insert('playlists', map);
+    // Une disparition signifie annulation. La recréer ici annulait une
+    // suppression décidée pendant les longues requêtes M3U/Xtream.
+    throw const PlaylistDeletedException();
   }
 
   /// La passe « nouvelles chaînes » doit-elle re-télécharger [playlist] ?
@@ -1072,6 +1614,15 @@ class PlaylistRepository {
     bool emitFirstChunk = false,
   }) async {
     const int chunkSize = 1000;
+    // 90 lignes × 10 colonnes = 900 paramètres : sous la limite historique
+    // SQLite de 999, y compris sur les anciennes box Android. Un seul INSERT
+    // par ligne créait 50 000 opérations à encoder/envoyer au moteur natif.
+    // On garde les lots visibles de 1 000 et la transaction du remplacement.
+    const int rowsPerStatement = 90;
+    const String rowParameters = '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)';
+    const String insertPrefix = 'INSERT INTO channels '
+        '(playlist_id, external_id, name, category, stream_url, logo_url, '
+        'is_live, catchup_supported, catchup_days, catchup_source) VALUES ';
     // Dans une transaction, les lots DOIVENT passer par la transaction :
     // un `db.batch()` y resterait bloqué (verrou de sqflite).
     final DatabaseExecutor db =
@@ -1081,8 +1632,33 @@ class PlaylistRepository {
           ? channels.length
           : i + chunkSize;
       final Batch batch = db.batch();
-      for (int j = i; j < end; j++) {
-        batch.insert('channels', _channelToMap(channels[j]));
+      for (int j = i; j < end; j += rowsPerStatement) {
+        final int statementEnd = (j + rowsPerStatement > end)
+            ? end
+            : j + rowsPerStatement;
+        final List<Object?> values = <Object?>[];
+        for (int row = j; row < statementEnd; row++) {
+          final Channel ch = channels[row];
+          values.addAll(<Object?>[
+            ch.playlistId,
+            ch.id,
+            ch.name,
+            ch.category,
+            ch.streamUrl,
+            ch.logoUrl,
+            ch.isLive ? 1 : 0,
+            ch.catchupSupported ? 1 : 0,
+            ch.catchupDays,
+            ch.catchupSource,
+          ]);
+        }
+        // Les données restent liées : apostrophes, Unicode et URL ne sont
+        // jamais concaténés dans le SQL. Une erreur annule le lot entier.
+        batch.rawInsert(
+          insertPrefix +
+              List<String>.filled(statementEnd - j, rowParameters).join(', '),
+          values,
+        );
       }
       await batch.commit(noResult: true);
       ImportProgressBus.saving(end, channels.length);
@@ -1112,6 +1688,7 @@ class PlaylistRepository {
       'playlists',
       <String, Object?>{
         'last_synced_at': playlist.lastSyncedAt,
+        'clipboard_import_session': null,
         'channel_count': playlist.channelCount,
       },
       where: 'id = ?',
@@ -1119,15 +1696,30 @@ class PlaylistRepository {
     );
   }
 
+  int _stateRevision = 0;
+
   Future<void> _emitCurrentState() async {
+    final int revision = ++_stateRevision;
+    if (progressiveXtream && _profileOffOwner != ActiveProfile.instance.id) {
+      await _loadProfileSwitches();
+      if (revision != _stateRevision) return;
+    }
     final Stopwatch sw = Stopwatch()..start();
-    final List<Channel> channels = await getAllChannels();
+    final guides = <String, String>{};
+    final List<Channel> channels = await _getAllChannels(guides);
     final List<Playlist> playlists = await getAllPlaylists();
+    if (revision != _stateRevision) return;
     BlackBox.instance.info('DB', 'lecture : ${channels.length} chaînes, ${playlists.length} liste(s) en ${sw.elapsedMilliseconds} ms');
     // Met à jour les caches synchrones avant d'émettre
     // (`currentChannels` est ainsi cohérent avec le dernier event).
     _channelsCache = channels;
+    if (AppPlatform.isZunoAndroidTv) {
+      EpgRepository.instance.setM3uVariantGuideIds(guides);
+    }
     _playlistsCache = playlists;
+    // Les noms/genres/pays déjà calculés pour des chaînes qui ont quitté le
+    // catalogue (liste supprimée, source changée) ne restent plus en mémoire.
+    ChannelPrecompute.retainOnly(channels);
     if (!_channelsController.isClosed) {
       _channelsController.add(channels);
     }
@@ -1140,20 +1732,20 @@ class PlaylistRepository {
   //  Mapping Channel ↔ SQLite
   // ============================================================
 
-  Map<String, Object?> _channelToMap(Channel ch) {
-    return <String, Object?>{
-      'playlist_id': ch.playlistId,
-      'external_id': ch.id,
-      'name': ch.name,
-      'category': ch.category,
-      'stream_url': ch.streamUrl,
-      'logo_url': ch.logoUrl,
-      'is_live': ch.isLive ? 1 : 0,
-      'catchup_supported': ch.catchupSupported ? 1 : 0,
-      'catchup_days': ch.catchupDays,
-      'catchup_source': ch.catchupSource,
-    };
-  }
+  /// Colonnes lues par [_channelFromMap], plus `local_id` (pagination).
+  static const List<String> _kChannelColumns = <String>[
+    'local_id',
+    'external_id',
+    'playlist_id',
+    'name',
+    'category',
+    'stream_url',
+    'is_live',
+    'logo_url',
+    'catchup_supported',
+    'catchup_days',
+    'catchup_source',
+  ];
 
   Channel _channelFromMap(Map<String, Object?> map) {
     return Channel(
@@ -1169,4 +1761,28 @@ class PlaylistRepository {
       catchupSource: map['catchup_source'] as String?,
     );
   }
+}
+
+/// Ce qui survit à un import : le nombre de chaînes et, si un guide est
+/// prévu, son résumé. Jamais la liste elle-même (voir `_syncEpgFor`).
+class _ImportedCatalog {
+  const _ImportedCatalog(this.count, this.epgPlan);
+  final int count;
+  final _EpgPlan? epgPlan;
+}
+
+/// Résumé du guide : la table epg_channel_id (Xtream) OU les identifiants
+/// connus (M3U). Ne référence aucun [Channel].
+class _EpgPlan {
+  const _EpgPlan.xtream(Map<String, List<String>> map, this.replayIds)
+      : xtreamIdMap = map,
+        knownIds = null;
+  const _EpgPlan.known(Set<String> ids, this.replayIds)
+      : xtreamIdMap = null,
+        knownIds = ids;
+  final Map<String, List<String>>? xtreamIdMap;
+  final Set<String>? knownIds;
+
+  /// Identifiants des chaînes à catch-up (voir [_epgPlanFor]).
+  final Set<String> replayIds;
 }

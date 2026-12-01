@@ -33,6 +33,9 @@ import 'package:native_video_player/playback_lease.dart';
 import '../../player/data/image_prefs.dart';
 import '../../channels/domain/channel.dart';
 import '../core/tv_tokens.dart';
+import '../core/tv_app_tokens.dart';
+import '../core/tv_dimens.dart';
+import 'tv_playback_quality.dart';
 
 class TvLivePreview extends StatefulWidget {
   const TvLivePreview({
@@ -46,8 +49,26 @@ class TvLivePreview extends StatefulWidget {
   /// la chaîne plein écran reste noire ou est refusée (1 seule connexion).
   static _TvLivePreviewState? _active;
 
+  // La vue Flutter peut disparaître avant que le décodeur Android réponde.
+  // Le prochain aperçu et le plein écran attendent le même accusé.
+  static Future<void>? _nativeRelease;
+
+  static void _releaseController(NativeVideoController controller) {
+    final release = controller.releaseNative();
+    _nativeRelease = release;
+    unawaited(release.whenComplete(() {
+      if (identical(_nativeRelease, release)) _nativeRelease = null;
+    }));
+  }
+
   static Future<void> releaseActive() async {
-    await _active?._releaseNow();
+    final active = _active;
+    if (active != null) {
+      active._timer?.cancel();
+      active._timer = null;
+      active._stop();
+    }
+    await _nativeRelease;
   }
 
   /// Chaîne à prévisualiser (celle qui a le focus dans la liste).
@@ -93,41 +114,40 @@ class _TvLivePreviewState extends State<TvLivePreview> {
     final NativeVideoController? c = _ctrl;
     if (c == null) return;
     _ctrl = null;
-    unawaited(c.releaseNative());
+    TvLivePreview._releaseController(c);
     if (mounted) setState(() {});
     // Le notifier est disposé APRÈS la frame : ListenableBuilder retire
     // son écouteur avant. Le faire avant lève en debug.
     WidgetsBinding.instance.addPostFrameCallback((_) => c.dispose());
   }
 
-  /// Variante attendue, appelée avant d'ouvrir le plein écran.
-  Future<void> _releaseNow() async {
-    // Même si l'aperçu n'a pas encore démarré : on annule le délai, sinon
-    // il créerait un 2e lecteur pendant que le plein écran s'ouvre.
-    _timer?.cancel();
-    final NativeVideoController? c = _ctrl;
-    if (c == null) return;
-    _ctrl = null;
-    final Future<void> done = c.releaseNative();
-    if (mounted) setState(() {});
-    WidgetsBinding.instance.addPostFrameCallback((_) => c.dispose());
-    await done;
-  }
-
   /// Focus immobile depuis [debounce] : on crée UN lecteur pour cette chaîne.
   /// Pas pendant un plein écran : ce second lecteur est la cause du
   /// double son (l'ancien n'était pas encore libéré).
-  void _start() {
+  Future<void> _start() async {
     if (!mounted || ForegroundPlayback.locked) return;
+    final timer = _timer;
+    _stop();
+    final release = TvLivePreview._nativeRelease;
+    if (release != null) await release;
+    // Pendant l'attente, OK, Retour ou un nouveau focus peuvent avoir
+    // annulé cette demande. Une seule connexion au bouquet doit rester active.
+    if (!mounted || !identical(TvLivePreview._active, this) ||
+        timer != _timer || ForegroundPlayback.locked) return;
     final String url = widget.channel.streamUrl;
     if (url.isEmpty) return;
-    _stop();
-    final NativeVideoController created = NativeVideoController(initialUrl: url);
+    final NativeVideoController created = NativeVideoController(
+      initialUrl: url,
+    );
     setState(() => _ctrl = created);
-    unawaited(ImagePrefs.load().then((_) {
-      created.setImageEngine(ImagePrefs.engine.wire);
-      created.setFrameRateMatch(ImagePrefs.frameRateMatch);
-    }));
+    unawaited(
+      ImagePrefs.load().then((_) {
+        if (!mounted || !identical(_ctrl, created)) return;
+        created.setImageEngine(ImagePrefs.engine.wire);
+        created.setFrameRateMatch(ImagePrefs.frameRateMatch);
+        created.setLightContrast(ImagePrefs.lightContrast);
+      }),
+    );
   }
 
   @override
@@ -135,36 +155,59 @@ class _TvLivePreviewState extends State<TvLivePreview> {
     _timer?.cancel();
     if (identical(TvLivePreview._active, this)) TvLivePreview._active = null;
     // Enfants déjà démontés (écouteur retiré) : on peut disposer le notifier.
-    _ctrl?.dispose();
+    final c = _ctrl;
+    if (c != null) {
+      TvLivePreview._releaseController(c);
+      c.dispose();
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final NativeVideoController? c = _ctrl;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(TvTokens.rCard),
-      child: ColoredBox(
-        color: TvTokens.bg,
-        child: c == null
-            // Défilement / attente : AUCUNE vue native, juste le logo.
-            ? _LogoFallback(channel: widget.channel)
-            : Stack(
-                fit: StackFit.expand,
-                children: <Widget>[
-                  NativeVideoView(controller: c),
-                  // Logo par-dessus tant qu'aucune image n'est rendue (ou en erreur).
-                  ListenableBuilder(
-                    listenable: c,
-                    builder: (BuildContext context, Widget? _) {
-                      final bool showLogo = !c.firstFrame || c.hasError;
-                      return showLogo
-                          ? _LogoFallback(channel: widget.channel)
-                          : const SizedBox.shrink();
-                    },
-                  ),
-                ],
-              ),
+    // Rien ne se pilote dans l'aperçu. Sans ça, la vue native (le
+    // PlatformViewLink porte un Focus) devenait une cible du D-pad : focus
+    // invisible, et Haut/Bas n'en sortaient plus.
+    return ExcludeFocus(
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(TvTokens.rCard),
+        child: ColoredBox(
+          color: TvAppTokens.playbackOf(context).bg,
+          child: c == null
+              // Défilement / attente : AUCUNE vue native, juste le logo.
+              ? _LogoFallback(channel: widget.channel)
+              : Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    NativeVideoView(controller: c),
+                    // Logo par-dessus tant qu'aucune image n'est rendue (ou en erreur).
+                    ListenableBuilder(
+                      listenable: c,
+                      builder: (BuildContext context, Widget? _) {
+                        final bool showLogo = !c.firstFrame || c.hasError;
+                        return showLogo
+                            ? _LogoFallback(channel: widget.channel)
+                            : Align(
+                                alignment: AlignmentDirectional.bottomStart,
+                                child: Container(
+                                  padding: const EdgeInsets.all(
+                                    TvDimens.rowGap,
+                                  ),
+                                  color: TvAppTokens.playbackOf(
+                                    context,
+                                  ).bg.withValues(alpha: 0.85),
+                                  child: TvPlaybackQuality(
+                                    quality: c.videoQuality,
+                                    compact: true,
+                                  ),
+                                ),
+                              );
+                      },
+                    ),
+                  ],
+                ),
+        ),
       ),
     );
   }
@@ -179,10 +222,14 @@ class _LogoFallback extends StatelessWidget {
   Widget build(BuildContext context) {
     final String? url = channel.logoUrl;
     return ColoredBox(
-      color: TvTokens.tile,
+      color: TvAppTokens.playbackOf(context).tile,
       child: Center(
         child: (url == null || url.isEmpty)
-            ? const Icon(Icons.live_tv_rounded, size: 56, color: TvTokens.mutedDim)
+            ? Icon(
+                Icons.live_tv_rounded,
+                size: 56,
+                color: TvAppTokens.playbackOf(context).mutedDim,
+              )
             : Padding(
                 padding: const EdgeInsets.all(28),
                 child: Image.network(
@@ -191,8 +238,11 @@ class _LogoFallback extends StatelessWidget {
                   // Décodage borné (l'aperçu fait ~470×265 px à l'écran) :
                   // un logo 2000×2000 ne coûte plus 16 Mo de RAM.
                   cacheWidth: 480,
-                  errorBuilder: (_, __, ___) => const Icon(Icons.live_tv_rounded,
-                      size: 56, color: TvTokens.mutedDim),
+                  errorBuilder: (_, __, ___) => Icon(
+                    Icons.live_tv_rounded,
+                    size: 56,
+                    color: TvAppTokens.playbackOf(context).mutedDim,
+                  ),
                 ),
               ),
       ),

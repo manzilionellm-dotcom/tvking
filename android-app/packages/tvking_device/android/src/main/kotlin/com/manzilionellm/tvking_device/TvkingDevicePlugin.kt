@@ -19,6 +19,7 @@ import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.PluginRegistry
 
 /**
  * Enregistre le channel `com.manzilionellm.tvking/device` (le MÊME que le code
@@ -56,6 +57,10 @@ class TvkingDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
     private var channel: MethodChannel? = null
     private var appContext: Context? = null
     private var activity: Activity? = null
+    private var activityBinding: ActivityPluginBinding? = null
+    private val m3uResults = PluginRegistry.ActivityResultListener { request, code, data ->
+        M3uDocumentPick.onActivityResult(appContext, request, code, data)
+    }
 
     // Touches que la télécommande du téléphone a le droit d'envoyer.
     // Pas de volume ici : le volume est le cran système (remoteVolume),
@@ -109,15 +114,7 @@ class TvkingDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
                 result.success(free)
             }
             "getDeviceInfo" -> {
-                result.success(
-                    hashMapOf(
-                        "model" to Build.MODEL,
-                        "manufacturer" to Build.MANUFACTURER,
-                        "release" to Build.VERSION.RELEASE,
-                        "sdk" to Build.VERSION.SDK_INT.toString(),
-                        "build" to Build.DISPLAY,
-                    ),
-                )
+                result.success(DeviceHardwareInfo.read(appContext))
             }
             // RAM de l'appareil → permet à l'app d'ADAPTER son empreinte
             // (cache d'images) : petite box = léger, grande box = pleine qualité.
@@ -176,12 +173,23 @@ class TvkingDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
                 }
                 try {
                     val ctx = appContext
-                    val am = ctx?.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                    if (ctx == null) {
+                        result.success(emptyList<Any>())
+                        return
+                    }
+                    val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
                     val list = am?.getHistoricalProcessExitReasons(ctx.packageName, 0, 5)
                         ?: emptyList()
                     result.success(
                         list.map { info ->
                             hashMapOf(
+                                "isFault" to (info.reason in setOf(
+                                    ApplicationExitInfo.REASON_LOW_MEMORY, ApplicationExitInfo.REASON_CRASH,
+                                    ApplicationExitInfo.REASON_CRASH_NATIVE, ApplicationExitInfo.REASON_ANR,
+                                    ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
+                                )),
+                                "pid" to info.pid,
+                                "isMainProcess" to (info.processName == ctx.packageName),
                                 "reason" to info.reason,
                                 "reasonName" to reasonName(info.reason),
                                 "description" to (info.description ?: ""),
@@ -224,6 +232,8 @@ class TvkingDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
             // Ouvre l'écran où l'on autorise Zuno à installer des applications.
             // Repli : les réglages de sécurité (anciennes box, Fire TV).
             "openInstallPermission" -> result.success(openInstallPermission())
+            // Fichier M3U déjà sur la box. N'ouvre pas l'activation.
+            "pickLocalM3u" -> M3uDocumentPick.start(activity, result)
             else -> result.notImplemented()
         }
     }
@@ -258,18 +268,27 @@ class TvkingDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
     }
 
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
+        activityBinding?.removeActivityResultListener(m3uResults)
+        activityBinding = binding
         activity = binding.activity
+        binding.addActivityResultListener(m3uResults)
     }
 
     override fun onDetachedFromActivityForConfigChanges() {
+        activityBinding?.removeActivityResultListener(m3uResults)
+        activityBinding = null
         activity = null
     }
 
     override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
+        activityBinding = binding
         activity = binding.activity
+        binding.addActivityResultListener(m3uResults)
     }
 
     override fun onDetachedFromActivity() {
+        activityBinding?.removeActivityResultListener(m3uResults)
+        activityBinding = null
         activity = null
     }
 
