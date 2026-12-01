@@ -1,4 +1,4 @@
-name: Smarters Pro 1.2.0 Android 15 · choose the URL mode and verify actual motion
+name: Smarters Pro 1.2.0 Android 15 · select the imported category and measure live motion
 on:
   push:
     branches: [bench/zuno-handset-3-android-20261201]
@@ -75,7 +75,10 @@ jobs:
           adb pull "$location" "$RUNNER_TEMP/installed.apk"
           echo "$APK_SHA256  $RUNNER_TEMP/installed.apk" | sha256sum -c
           /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device.json"
-          /usr/bin/python3 smarters_pilot.py
+          status=0
+          /usr/bin/python3 smarters_pilot.py || status=$?
+          cp "$OPTICAL_MEDIA/requests.jsonl" "$BENCH_EVIDENCE/provider-requests.jsonl" || true
+          exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
