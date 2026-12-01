@@ -69,6 +69,26 @@ def tap(label, timeout):
         raise RuntimeError(f'Cannot find control {label!r}')
 
 
+
+def enter_movies(timeout=100):
+    deadline = time.monotonic() + timeout
+    movies = r'(?:^|\n)(?:Movies|Films)(?:\n|$)'
+    while time.monotonic() < deadline:
+        try:
+            labels = harness.labels()
+        except subprocess.TimeoutExpired:
+            continue
+        if any(re.search(movies, label, re.I) for label, _ in labels):
+            tap(movies, 15)
+            return
+        if any(re.search(r'(?:^|\n)QA Live(?:\n|$)', label, re.I) for label, _ in labels):
+            print('Checkpoint: imported fixture opened Live; returning to home', flush=True)
+            harness.adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+            tap(movies, 100)
+            return
+        time.sleep(.3)
+    raise RuntimeError('Neither home Movies nor imported QA Live was visible')
+
 def snapshot(name):
     (PROOF / f'{name}.png').write_bytes(harness.adb('exec-out', 'screencap', '-p', timeout=45))
     (PROOF / f'{name}.xml').write_bytes(harness.adb('shell', 'cat', '/sdcard/qa.xml', check=False))
@@ -114,11 +134,13 @@ def run():
     harness.start()
     assert harness.tap_label(r'(?:^|\n)(?:M3U|Xtream Codes)(?:\n|$)', 90), 'No free setup'
     RESULT['free_setup_opened'] = True
+    print('Checkpoint: free setup opened', flush=True)
     snapshot('01-setup')
     harness.adb('shell', 'am', 'force-stop', harness.PKG)
     harness.preload(harness.VALID)
     harness.start()
-    tap(r'(?:^|\n)(?:Movies|Films)(?:\n|$)', 100)
+    enter_movies()
+    print('Checkpoint: movies opened', flush=True)
     if not harness.tap_label(r'(?:^|\n)QA seek movie(?:\n|$)', 6):
         tap('QA movies', 20)
         tap(TITLE, 30)
@@ -131,6 +153,7 @@ def run():
     if not harness.tap_label(r'(?:^|\n)Pause(?:\n|$)', 2):
         harness.adb('shell', 'input', 'tap', '460', '240')
         tap(r'(?:^|\n)Pause(?:\n|$)', 6)
+    print('Checkpoint: movie paused', flush=True)
     before, duration = timeline()
     assert duration == 90, (before, duration)
     snapshot('02-paused')
