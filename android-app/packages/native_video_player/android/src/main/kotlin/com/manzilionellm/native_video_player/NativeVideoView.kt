@@ -29,6 +29,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.C
 import androidx.media3.common.ColorInfo
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Timeline
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -1767,6 +1768,25 @@ class NativeVideoView(
                 // l'AudioTrack vraiment rendu (ou le délai dépassé). Sinon
                 // le plein écran en créerait un second par-dessus.
                 beginDispose(result)
+            }
+            "returnToLiveDefaultIfBehind" -> {
+                val timeline = player.currentTimeline
+                val index = player.currentMediaItemIndex
+                if (call.arguments == dartEpoch && !released && !disposeStarted &&
+                    !suspended && !castSuspended && !pausedByFocus && !vodMode &&
+                    AppForeground.allowsReopen() && player.isPlaying &&
+                    player.currentMediaItem?.localConfiguration?.tag == sessions.generation &&
+                    index in 0 until timeline.windowCount) {
+                    val window = timeline.getWindow(index, Timeline.Window())
+                    val anchor = window.defaultPositionMs
+                    // Le point recommandé peut se trouver plusieurs segments
+                    // derrière le bord absolu. Respecter ce choix du manifeste.
+                    if (window.isLive && window.isDynamic && window.isSeekable &&
+                        anchor != C.TIME_UNSET && anchor - player.currentPosition >= 8_000L) {
+                        player.seekToDefaultPosition()
+                    }
+                }
+                result.success(null)
             }
             "seekTo" -> {
                 val ms = (call.argument<Number>("ms"))?.toLong() ?: 0L

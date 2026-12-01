@@ -1,0 +1,116 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:in_app_purchase/in_app_purchase.dart';
+import 'package:in_app_purchase_platform_interface/in_app_purchase_platform_interface.dart'
+    show InAppPurchasePlatform;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tv_king/features/pricing/presentation/handset_commerce_gate.dart';
+import 'package:tv_king/l10n/generated/app_localizations.dart';
+
+class _TestStore extends InAppPurchasePlatform {
+  var availabilityChecks = 0;
+  var purchases = 0;
+  var restores = 0;
+
+  @override
+  Stream<List<PurchaseDetails>> get purchaseStream => const Stream.empty();
+
+  @override
+  Future<bool> isAvailable() async {
+    availabilityChecks++;
+    return true;
+  }
+
+  @override
+  Future<ProductDetailsResponse> queryProductDetails(
+    Set<String> identifiers,
+  ) async {
+    return ProductDetailsResponse(
+      productDetails: [
+        ProductDetails(
+          id: 'zuno_mobile_lifetime',
+          title: 'ZUNO',
+          description: 'Produit de test',
+          price: '12,00 €',
+          rawPrice: 12,
+          currencyCode: 'EUR',
+        ),
+      ],
+      notFoundIDs: [],
+    );
+  }
+
+  @override
+  Future<void> restorePurchases({String? applicationUserName}) async {
+    restores++;
+  }
+
+  @override
+  Future<bool> buyNonConsumable({required PurchaseParam purchaseParam}) async {
+    expect(purchaseParam.productDetails.id, 'zuno_mobile_lifetime');
+    purchases++;
+    return true;
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  for (final paid in [false, true]) {
+    testWidgets(
+      'politique en cache hors ligne et achat explicite, paid=$paid',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'zuno.handset.play.paid': paid,
+          'zuno.handset.play.paid.available': paid,
+        });
+        // Initialise la façade officielle avant d'y substituer la boutique de test.
+        InAppPurchase.instance;
+        final previous = InAppPurchasePlatform.instance;
+        final store = _TestStore();
+        InAppPurchasePlatform.instance = store;
+        final transport = MockClient((request) async => http.Response('', 503));
+        try {
+          await http.runWithClient(() async {
+            await tester.pumpWidget(
+              const MaterialApp(
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                locale: Locale('fr'),
+                home: HandsetCommerceGate(child: Text('Catalogue témoin')),
+              ),
+            );
+            for (var i = 0; i < 10; i++) {
+              await tester.pump(const Duration(milliseconds: 30));
+            }
+            expect(store.purchases, 0);
+            if (!paid) {
+              expect(find.text('Catalogue témoin'), findsOneWidget);
+              expect(store.availabilityChecks, 0);
+              expect(store.restores, 0);
+              return;
+            }
+            expect(find.text('Catalogue témoin'), findsNothing);
+            expect(store.restores, 1);
+            // Le prix affiché doit être celui renvoyé par la boutique Play.
+            final visible = find.ancestor(
+              of: find.textContaining('12,00 €'),
+              matching: find.byType(FilledButton),
+            );
+            expect(visible, findsOneWidget);
+            await tester.tap(visible);
+            await tester.pump();
+            expect(store.purchases, 1);
+          }, () => transport);
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          InAppPurchasePlatform.instance = previous;
+          transport.close();
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+}

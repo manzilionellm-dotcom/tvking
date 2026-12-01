@@ -58,6 +58,7 @@ import 'tv_player_probe.dart';
 import 'tv_player_screen.dart';
 import 'tv_scaled_viewport.dart';
 import 'zuno_handset_navigation.dart';
+import '../../pricing/presentation/handset_commerce_gate.dart';
 import '../../voice/presentation/voice_hotkey.dart';
 import '../../voice/presentation/voice_navigation.dart';
 import 'tv_search_screen.dart';
@@ -536,6 +537,9 @@ class _TvSubscriptionBoundary extends StatelessWidget {
       final status = SubscriptionState.instance.status;
       if (status != SubscriptionStatus.frozen &&
           status != SubscriptionStatus.banned) {
+        if (usesZunoHandsetLayout && status != SubscriptionStatus.paid) {
+          return HandsetCommerceGate(child: navigator!);
+        }
         return navigator!;
       }
       return Navigator(
@@ -644,6 +648,7 @@ class _TvGateState extends State<TvGate> {
                 child: home,
                 builder: (_, id, child) => TvClipboardAutoImport(
                   key: ValueKey(id),
+                  inlineForm: usesZunoHandsetLayout,
                   onManual: () => Navigator.of(context).push<void>(
                     MaterialPageRoute<void>(builder: (_) => const TvShell(child: TvAddSourceScreen())),
                   ),

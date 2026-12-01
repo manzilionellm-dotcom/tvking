@@ -8,6 +8,8 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tv_king/core/flavor/flavor.dart';
+import 'package:tv_king/core/app/box_memory_budget.dart';
+import 'package:tv_king/features/playlists/data/playlist_import_limits.dart';
 import 'package:tv_king/features/playlists/data/clipboard_import_failure.dart';
 import 'package:tv_king/features/playlists/data/playlist_database.dart';
 import 'package:tv_king/features/playlists/data/playlist_repository.dart';
@@ -143,17 +145,95 @@ void main() {
 
   test('refus du compte et limitation HTTP rapportés sans identifiants ni source orpheline', () async {
     const raw = 'http://provider.invalid/sub/get.php?username=u&password=fixture';
-    for (final status in [401, 429]) {
+    for (final status in [401, 403, 429, 451]) {
       final requests = <Uri>[];
       await expectLater(connect(raw, (request) async {
         requests.add(request.url);
         return http.Response('', status);
       }), throwsA(isA<ClipboardImportFailure>().having((e) => e.reason, 'reason',
-          status == 401 ? ClipboardImportReason.accessDenied : ClipboardImportReason.unavailable)));
-      expect(requests, [Uri.parse(raw)]);
+          status == 401 || status == 403 ? ClipboardImportReason.accessDenied : ClipboardImportReason.unavailable)));
+      expect(requests.toSet(), {Uri.parse(raw)});
       expect(await db.query('playlists'), isEmpty);
     }
   });
+
+  test('HTTP 884 vide : un seul export puis un compte vérifié sur la même origine', () async {
+    const raw = 'http://fixture.invalid/get.php?username=demo&password=fixture&type=m3u_plus&output=ts';
+    final requests = <Uri>[];
+    final saved = await connect(raw, (request) async {
+      final uri = request.url;
+      requests.add(uri);
+      expect(uri.host, 'fixture.invalid');
+      if (uri.path == '/get.php') return http.Response('', 884);
+      expect(uri.path, '/player_api.php');
+      expect(uri.queryParameters['username'], 'demo');
+      expect(uri.queryParameters['password'], 'fixture');
+      final Object data = switch (uri.queryParameters['action']) {
+        null => {'user_info': {'auth': 1, 'status': 'Active'}},
+        'get_live_categories' => [{'category_id': '1', 'category_name': 'Fixture'}],
+        'get_live_streams' => [{'stream_id': 27, 'name': 'Fixture', 'category_id': '1', 'direct_source': ''}],
+        _ => throw StateError('Unexpected endpoint'),
+      };
+      return http.Response(jsonEncode(data), 200);
+    });
+    expect(saved.type, PlaylistType.xtream);
+    expect(saved.channelCount, 1);
+    expect(requests.where((u) => u.path == '/get.php'), hasLength(1));
+    expect((await db.query('channels')).single['stream_url'], 'http://fixture.invalid/demo/fixture/27.ts');
+  });
+
+  test('un export 884 exige une authentification réussie avant tout accès au catalogue', () async {
+    const raw = 'http://fixture.invalid/get.php?username=demo&password=fixture&type=m3u_plus&output=ts';
+    for (final account in [
+      {'auth': 0, 'status': 'Active'},
+      {'auth': 1, 'status': 'Expired'},
+    ]) {
+      final requests = <Uri>[];
+      await expectLater(connect(raw, (request) async {
+        requests.add(request.url);
+        if (request.url.path == '/get.php') return http.Response('', 884);
+        return http.Response(jsonEncode({'user_info': account}), 200);
+      }), throwsA(isA<ClipboardImportFailure>().having(
+          (failure) => failure.reason, 'reason', ClipboardImportReason.accessDenied)));
+      expect(requests.map((u) => u.path), ['/get.php','/player_api.php']);
+      expect(requests.last.queryParameters.containsKey('action'), isFalse);
+      expect(await db.query('playlists'), isEmpty);
+    }
+  });
+
+  test('catalogue handset 57 778 entrées, 928 catégories, lecture SQLite complète', () async {
+    if (const String.fromEnvironment('ZUNO_EDITION') != 'handset') return;
+    BoxMemoryBudget.debugTier = BoxRamTier.balanced;
+    addTearDown(() => BoxMemoryBudget.debugTier = null);
+    expect(handsetLiveChannelLimit(BoxRamTier.tight), 50000);
+    final raw = 'http://fixture.invalid/get.php?username=demo&password=fixture&type=m3u_plus&output=ts';
+    final saved = await connect(raw, (request) async {
+      if (request.url.path == '/get.php') return http.Response('', 884);
+      final Object data = switch (request.url.queryParameters['action']) {
+        null => {'user_info': {'auth': 1, 'status': 'Active'}},
+        'get_live_categories' => [
+          for (int i = 1; i <= 928; i++) {'category_id': '$i', 'category_name': 'Group $i'},
+        ],
+        'get_live_streams' => [
+          for (int i = 1; i <= 57778; i++)
+            {'stream_id': i, 'name': 'Channel $i', 'category_id': '${1 + (i - 1) % 928}', 'direct_source': ''},
+        ],
+        _ => throw StateError('Unexpected endpoint'),
+      };
+      return http.Response(jsonEncode(data), 200);
+    });
+    expect(saved.channelCount, 57778);
+    final counts = (await db.rawQuery('SELECT COUNT(*) AS n FROM channels')).single;
+    expect(counts['n'], 57778);
+    expect(repo.currentChannels, hasLength(57778));
+    expect(repo.currentChannels.last.name, 'Channel 57778');
+    await PlaylistDatabase.instance.closeForTesting();
+    await repo.initialize();
+    db = await PlaylistDatabase.instance.database;
+    expect(repo.currentChannels, hasLength(57778));
+    expect((await repo.getActivePlaylist())?.channelCount, 57778);
+    expect(repo.currentChannels.last.name, 'Channel 57778');
+  }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('après une interruption, seul le brouillon automatique de l’ancien processus est retiré', () async {
     Future<int> insert(String name, {int? session, int? synced, int active = 0}) =>

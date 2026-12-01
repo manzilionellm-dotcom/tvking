@@ -3,9 +3,46 @@ import 'package:native_video_player/native_video_player.dart';
 import 'package:tv_king/features/channels/domain/channel.dart';
 import 'package:tv_king/features/player/domain/reconnect_plan.dart';
 import 'package:tv_king/features/tv/core/tv_zap.dart';
+import 'package:tv_king/features/tv/core/handset_live_recovery.dart';
 
 void main() {
   const delay = Duration(milliseconds: ReconnectPlan.zapSettleMs);
+
+  testWidgets('un geste terminé remplace le zap en attente et ouvre une seule fois',
+      (tester) async {
+    final gate = TvZapCommit<int>();
+    final opened = <int>[];
+    gate.arm(delay, () => opened.add(1));
+    gate.arm(delay, () => opened.add(2), commitNow: true);
+    expect(opened, [2]);
+    await tester.pump(delay);
+    expect(opened, [2]);
+  });
+
+  test('le rattrapage ignore le démarrage, les petits gels et la pause volontaire', () {
+    final state = HandsetLiveRecovery();
+    bool sample(int seconds, {bool buffering = false, bool rendered = true, bool live = true}) =>
+        state.observe(now: Duration(seconds: seconds), live: live, rendered: rendered,
+            buffering: buffering, playing: !buffering);
+    expect(sample(0, buffering: true, rendered: false), isFalse);
+    expect(sample(8), isFalse);
+    expect(sample(10, buffering: true), isFalse);
+    expect(sample(13), isFalse);
+    expect(sample(20, buffering: true), isFalse);
+    expect(sample(28), isTrue);
+    expect(sample(29), isFalse);
+    expect(sample(30, buffering: true), isFalse);
+    expect(sample(38), isFalse);
+    state.keepDelayedPosition();
+    expect(sample(61), isFalse);
+    expect(sample(62, buffering: true), isFalse);
+    expect(sample(82), isFalse);
+    state.reset();
+    expect(sample(100), isFalse);
+    expect(sample(101, buffering: true), isFalse);
+    expect(sample(111, live: false), isFalse);
+    expect(sample(112), isFalse);
+  });
 
   testWidgets('relâcher la touche ouvre une seule fois avant la fin du délai', (
     tester,

@@ -91,12 +91,15 @@ import '../../subscription/data/subscription_state.dart';
 import '../core/tv_dimens.dart';
 import '../core/tv_remote_map.dart';
 import '../core/tv_zap.dart';
+import '../core/handset_live_recovery.dart';
+import 'zuno_handset_navigation.dart';
 import '../core/tv_provider_channel_name.dart';
 import 'tv_channel_guide_screen.dart';
 import 'tv_cinema_common.dart';
 
 const _fastZapBuild = kFreeZunoPlayer && bool.fromEnvironment('ZUNO_LAB_FAST_ZAP');
-bool get _fastZap => _fastZapBuild && AppPlatform.isZunoAndroidTv;
+bool get _fastZap => _fastZapBuild &&
+    (AppPlatform.isZunoAndroidTv || usesZunoHandsetLayout);
 
 enum _ZapPicture { normal, previous, covered }
 
@@ -106,6 +109,7 @@ class TvPlayerScreen extends StatefulWidget {
     required this.channels,
     required this.startIndex,
     this.startAtUrl,
+    this.previousPlaybackRelease,
   });
 
   /// Liste pour le zap (Haut/Bas) — généralement la catégorie courante.
@@ -116,6 +120,7 @@ class TvPlayerScreen extends StatefulWidget {
   /// « Reprendre depuis le début ». Vide : on ouvre le direct,
   /// comme avant. Un zap revient au direct.
   final String? startAtUrl;
+  final Future<void>? previousPlaybackRelease;
 
   @override
   State<TvPlayerScreen> createState() => _PlayerAccessState();
@@ -194,6 +199,7 @@ class _PlayerAccessState extends State<TvPlayerScreen> {
       channels: _channels,
       startIndex: _index,
       startAtUrl: widget.startAtUrl,
+      previousPlaybackRelease: widget.previousPlaybackRelease,
     );
   }
 }
@@ -203,11 +209,13 @@ class _TvPlayerSession extends StatefulWidget {
     required this.channels,
     required this.startIndex,
     this.startAtUrl,
+    this.previousPlaybackRelease,
   });
 
   final List<Channel> channels;
   final int startIndex;
   final String? startAtUrl;
+  final Future<void>? previousPlaybackRelease;
 
   @override
   State<_TvPlayerSession> createState() => _TvPlayerScreenState();
@@ -288,6 +296,8 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
   // nouvel appui). Un seul setUrl au lieu d'un par répétition de touche.
   final _zapSettle = TvZapCommit<PhysicalKeyboardKey>();
   _ZapPicture _zapPicture = _ZapPicture.normal;
+  final _liveRecovery = HandsetLiveRecovery();
+  final _playbackClock = Stopwatch()..start();
 
   bool get _profilePermitsPrevious =>
       ProfileRepository.instance.isReady && SubscriptionState.instance.isLoaded &&
@@ -371,8 +381,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
   // source. [_playingUrl] = l'adresse réellement ouverte ; [_alts] = la liste
   // des adresses à essayer (calculée au 1er échec seulement).
   late String _playingUrl;
-  List<String>? _alts;
-  int _altIdx = 0;
+  LiveFallbackUrls? _alts;
   bool _altRemembered = false;
 
   /// Budget de reconnexion : au moins [_kMaxRecover], et assez pour essayer
@@ -416,7 +425,10 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
     } else {
       _playingUrl = LiveFallback.preferred(_current.streamUrl);
     }
-    _controller = NativeVideoController(initialUrl: _playingUrl);
+    _controller = NativeVideoController(
+      initialUrl: _playingUrl,
+      previousAndroidPlaybackRelease: widget.previousPlaybackRelease,
+    );
     // Identique d'un build à l'autre : Flutter ne redessine pas la
     // SurfaceView quand le bandeau ou le numéro de chaîne change.
     _stableVideo = _PinnedVideo(key: _videoKey, controller: _controller);
@@ -524,6 +536,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
   void _suspendOutside(bool forceStop) {
     _coverPrevious();
     _appActive = false;
+    _liveRecovery.reset();
     _cancelRecover();
     _zapSettle.cancel();
     if (NativeVideoController.backgroundPauseOnly && !forceStop) {
@@ -644,6 +657,18 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       }
     }
     if (_zapHolding) return;
+    if (usesZunoHandsetLayout && _liveRecovery.observe(
+      now: _playbackClock.elapsed,
+      live: _current.isLive && _appActive && !_casting && !_catchup &&
+          !_fatal && !_recoverArmed && !_isRecording && !_startingRecording &&
+          _livePausedAt == null && !_controller.hasError && !_controller.isEnded &&
+          !_controller.nativeRetrying,
+      rendered: _controller.hasRenderedCurrentSource,
+      buffering: _controller.isBuffering,
+      playing: _controller.isPlaying,
+    )) {
+      unawaited(_controller.returnToLiveDefaultIfBehind());
+    }
     if (_controller.proxyNeedsUserAction) {
       if (!_fatal) _showFatal();
       return;
@@ -707,7 +732,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
         LiveFallback.remember(_current.streamUrl, _playingUrl);
         BlackBox.instance.info(
           'PLAYER',
-          'secours du direct OK (adresse ${_altIdx + 1}/${_alts?.length ?? 1})',
+          'secours du direct OK (adresse ${(_alts?.index ?? 0) + 1}/${_alts?.length ?? 1})',
         );
       }
     }
@@ -753,6 +778,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
   }
 
   void _open({bool reuse = false, bool finishingZap = false}) {
+    _liveRecovery.reset();
     if (!finishingZap) _zapPicture = _ZapPicture.normal;
     _lastProgress = DateTime.now();
     _lastPos = Duration.zero;
@@ -761,7 +787,6 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
     _recoverAttempts = 0;
     _cancelRecover();
     _alts = null;
-    _altIdx = 0;
     _altRemembered = false;
     if (mounted)
       setState(() {
@@ -833,14 +858,17 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
           defaultTargetPlatform == TargetPlatform.macOS ||
           defaultTargetPlatform == TargetPlatform.linux);
 
-  void _zap(int delta, {PhysicalKeyboardKey? releaseKey}) {
+  void _zap(int delta, {PhysicalKeyboardKey? releaseKey, bool completedSwipe = false}) {
     final int n = widget.channels.length;
     if (n <= 1) return;
     final next = tvNextZapIndex(_index, delta, n);
     // Tant que l’image de départ manque, une rafale de touches reste groupée.
-    final shortPress = _fastZap && releaseKey != null && !_zapHolding &&
+    final handsetSwipe = usesZunoHandsetLayout && completedSwipe;
+    final readyForZap = _fastZap && !_zapHolding &&
         _zapPicture == _ZapPicture.normal && _controller.hasRenderedCurrentSource &&
-        !_controller.isBuffering && !_controller.holdFrame && _healthyForPreview;
+        !_controller.isBuffering && !_controller.holdFrame;
+    final shortPress = readyForZap && (releaseKey != null || handsetSwipe) &&
+        _healthyForPreview;
     if (_fastZap) {
       final preview = shortPress && _profilePermitsPrevious &&
           tvMayPreviewZapChannel(_current) && tvMayPreviewZapChannel(widget.channels[next]);
@@ -866,6 +894,10 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
         _open(finishingZap: true);
       },
       releaseKey: shortPress ? releaseKey : null,
+      // Le geste est déjà terminé. Une nouvelle rafale avant la première
+      // image reste groupée sur la dernière chaîne demandée.
+      commitNow: readyForZap && handsetSwipe && _appActive && !_casting &&
+          !_pip.isInPipMode && !_startingRecording && !_isRecording,
     );
   }
 
@@ -959,16 +991,16 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       return;
     }
     final String before = _playingUrl;
-    final List<String> alts = _alts ??= LiveFallback.candidates(
+    final alts = _alts ??= LiveFallbackUrls(
       _current,
-      PlaylistRepository.instance.currentChannels,
+      () => PlaylistRepository.instance.currentChannels,
+      deferBackups: usesZunoHandsetLayout,
     );
+    _playingUrl = alts.next(_playingUrl);
     if (alts.length > 1) {
-      _altIdx = (_altIdx + 1) % alts.length;
-      _playingUrl = alts[_altIdx];
       BlackBox.instance.warn(
         'PLAYER',
-        'secours du direct : adresse ${_altIdx + 1}/${alts.length}',
+        'secours du direct : adresse ${alts.index + 1}/${alts.length}',
       );
     }
     final bool same = _playingUrl == before;
@@ -1578,6 +1610,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
   void _backToLive() {
     _livePausedAt = null;
     _catchup = false;
+    _liveRecovery.reset();
     _playingUrl = LiveFallback.preferred(_current.streamUrl);
     _controller.setUrl(_playingUrl);
     _showOverlayTemporarily();
@@ -1629,6 +1662,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       // On retient l'heure murale. Tant que le tampon (45 s) suffit,
       // Lecture reprend ce flux. Plus longtemps, et seulement si le
       // fournisseur a un catch-up, on ouvrira le timeshift.
+      _liveRecovery.keepDelayedPosition();
       _livePausedAt = DateTime.now();
       _lastProgress = _livePausedAt!;
       _controller.pause();
@@ -1901,9 +1935,9 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
             onVerticalDragEnd: (DragEndDetails d) {
               final double v = d.primaryVelocity ?? 0;
               if (v < -250) {
-                _zap(1); // glissé vers le HAUT → chaîne suivante
+                _zap(1, completedSwipe: true); // glissé vers le HAUT → chaîne suivante
               } else if (v > 250) {
-                _zap(-1); // glissé vers le BAS → chaîne précédente
+                _zap(-1, completedSwipe: true); // glissé vers le BAS → chaîne précédente
               }
             },
             child: ColoredBox(

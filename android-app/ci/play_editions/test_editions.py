@@ -92,7 +92,8 @@ class EditionTests(unittest.TestCase):
         auto_code, auto_name = version_for('auto')
         handset_code, handset_name = version_for('handset')
         self.assertGreater(handset_code, auto_code)
-        self.assertEqual(handset_name, auto_name)
+        # Les deux éditions du même package peuvent être livrées séparément.
+        self.assertGreaterEqual(int(handset_name), int(auto_name))
         self.assertEqual(app.get(A + 'label'), 'ZUNO')
         metadata = {m.get(A + 'name'): m.get(A + 'value') for m in app.findall('meta-data')}
         self.assertEqual(metadata[EDITION_KEY], 'mobile')
