@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.fspath(pathlib.Path('lab/android-app/test/perf').resolve()))
 import clipboard_matrix as harness
+from clock_frame import clock
 
 PROOF = pathlib.Path('proof')
 ROOT = harness.ROOT
@@ -88,6 +89,23 @@ def timeline(timeout=8):
     raise ValueError('Movie timeline unavailable')
 
 
+def assert_frame(name, expected):
+    frame = PROOF / f'{name}.png'
+    deadline = time.monotonic() + 8
+    last = None
+    while time.monotonic() < deadline:
+        frame.write_bytes(harness.adb('exec-out', 'screencap', '-p'))
+        try:
+            last = clock(frame)
+            if abs(last - expected) <= 1:
+                RESULT.setdefault('optical_seconds', {})[name] = last
+                return
+        except ValueError:
+            pass
+        time.sleep(.3)
+    raise AssertionError(f'{name} film frame={last} but player position={expected}')
+
+
 def run():
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 18223), Provider)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -116,14 +134,17 @@ def run():
     before, duration = timeline()
     assert duration == 90, (before, duration)
     snapshot('02-paused')
+    assert_frame('02-paused', before)
     tap(r'\+10\s*s', 12)
     forward, _ = timeline()
     assert forward == min(before + 10, duration), (before, forward)
     snapshot('03-forward')
+    assert_frame('03-forward', forward)
     tap(r'[−-]10\s*s', 12)
     backward, _ = timeline()
     assert backward == before, (before, backward)
     snapshot('04-back')
+    assert_frame('04-back', backward)
     # The Flutter Slider exposes Android's SeekBar accessibility role.
     tree = ET.fromstring(harness.adb('shell', 'cat', '/sdcard/qa.xml'))
     seekbar = next(node for node in tree.iter('node') if node.get('class') == 'android.widget.SeekBar')
@@ -132,6 +153,7 @@ def run():
     dragged, _ = timeline()
     assert 58 <= dragged <= 78, dragged
     snapshot('05-drag')
+    assert_frame('05-drag', dragged)
     RESULT.update(duration=duration, paused=before, forward=forward, backward=backward, scrub=dragged)
     server.shutdown()
 
