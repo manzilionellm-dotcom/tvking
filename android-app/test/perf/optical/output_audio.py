@@ -24,6 +24,10 @@ def run(adb,out):
     with raw_file.open("wb") as stream:
         rec=subprocess.Popen(["parec","--raw","--device="+source,"--rate=16000","--channels=1",
                               "--format=s16le","--latency-msec=20"],stdout=stream)
+    digital=None
+    if os.environ.get("BENCH_EMULATOR_AUDIO")=="1":
+        digital=subprocess.Popen(["/usr/bin/python3",str(Path(__file__).with_name("emulator_audio.py")),
+                                  str(evidence/"digital.s16le"),"--duration","65"])
     time.sleep(9)
     with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:18224/cut/15",method="POST"),timeout=4) as ack:
         if ack.status!=202:raise RuntimeError("cut unavailable")
@@ -37,6 +41,9 @@ def run(adb,out):
             break
         time.sleep(.5)
     rec.wait(timeout=15)
+    if digital is not None:
+        status=digital.wait(timeout=15)
+        (evidence/"digital-status.json").write_text(json.dumps({"returncode":status}))
     if raw_file.stat().st_size < 16000*2:
         raise RuntimeError("no complete second of sink output")
     subprocess.run(["ffmpeg","-v","error","-y","-f","s16le","-ar","16000","-ac","1","-i",
