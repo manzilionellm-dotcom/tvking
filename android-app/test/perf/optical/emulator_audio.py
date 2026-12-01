@@ -9,16 +9,21 @@ from emulator_controller_pb2 import AudioFormat, AudioPacket
 
 
 def record(output, duration):
+    home = Path.home()
     directories = [Path(os.environ["XDG_RUNTIME_DIR"]) / "avd/running",
-                   Path(os.environ["HOME"]) / ".android/avd/running"]
+                   home / ".local/run/avd/running", home / ".android/avd/running",
+                   Path("/run/user") / str(os.getuid()) / "avd/running"]
+    discovered = []
     token = None
     for directory in directories:
         for path in directory.glob("pid_*_info.ini"):
             settings = dict(line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)
-            if settings.get("grpc.port", "").strip() == "8554":
+            settings = {key.strip(): value.strip() for key,value in settings.items()}
+            discovered.append(sorted(key for key in settings if key.startswith("grpc.") or key=="port.grpc"))
+            if settings.get("grpc.port", settings.get("port.grpc", "")) == "8554":
                 token = settings.get("grpc.token", "").strip()
     if not token:
-        raise RuntimeError("local emulator did not advertise an authenticated audio endpoint")
+        raise RuntimeError("audio endpoint unavailable; observed discovery key names: "+str(discovered))
     output.parent.mkdir(exist_ok=True, parents=True)
     fmt = AudioFormat(samplingRate=16000, channels=AudioFormat.Mono, format=AudioFormat.AUD_FMT_S16)
     with grpc.insecure_channel("127.0.0.1:8554") as channel, output.open("wb") as samples, output.with_suffix(".csv").open("w") as log:
