@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 1ea49d02481a6476c4be7ca09b93262c6a1dc496
+          ref: 66024594f1640d00d6c21297f3adc4a1fad2ecee
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -101,6 +101,14 @@ jobs:
           new='    component=adb("shell","cmd","package","resolve-activity","--brief","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-p",pkg).decode().strip().splitlines()[-1]\n    if "/" not in component: raise RuntimeError("no launchable Smarters component: "+component)\n    adb("shell","am","start","-W","-n",component)'
           assert s.count(old)==1
           p.write_text(s.replace(old,new))
+          quality=Path("zap_quality.py").read_text().split("def start():",1)[0]
+          Path("native_quality.py").write_text(quality)
+          h=Path("handset_probe.py")
+          source=h.read_text()
+          anchor='        result["output_audio"] = score_output_audio(ch)'
+          replacement=anchor+'\n        from native_quality import capture_quality\n        capture_quality()'
+          assert source.count(anchor)==1
+          h.write_text(source.replace(anchor,replacement))
           PYCODE
           mkdir -p "$RUNNER_TEMP/proof/smarters" "$RUNNER_TEMP/proof/zuno"
           export BENCH_EVIDENCE="$RUNNER_TEMP/proof/smarters"
@@ -108,7 +116,7 @@ jobs:
           adb shell am force-stop "$BENCH_PACKAGE"
           export BENCH_EVIDENCE="$RUNNER_TEMP/proof/zuno" BENCH_PACKAGE="$zpkg" APK_SHA256=7b92cb7c9a1732119a6b31d6c6e2b38f77efe9ac3f442d5cc72339ce5b3c5fd8
           sed -i "s/com\.sevenmotion\.tv\.seven_tv/$BENCH_PACKAGE/g" avd_smoke.py seed_avd.py
-          /usr/bin/python3 handset_probe.py || echo "ZUNO: see the captured driver outcome"
+          /usr/bin/python3 -c 'from handset_probe import campaign,save; campaign(); save()' || echo "ZUNO: see the captured driver outcome"
       - name: Fermer le téléphone et garder les témoins
         if: always()
         run: |
