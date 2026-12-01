@@ -96,6 +96,25 @@ jobs:
               print('aucun bloc kotlin{} (déjà propre)')
           PYEOF
 
+      - name: Use the Maven Central mirror for the runner and Flutter composite build
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.gradle/init.d
+          cat >~/.gradle/init.d/zuno-central-mirror.gradle <<'GRADLE'
+          def centralMirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories.maven { url = centralMirror }
+          }
+          gradle.beforeProject { project ->
+              project.buildscript.repositories.maven { url = centralMirror }
+              project.repositories.configureEach { repository ->
+                  if (repository instanceof MavenArtifactRepository &&
+                      repository.url?.host in ['repo.maven.apache.org', 'repo1.maven.org']) {
+                      repository.url = centralMirror
+                  }
+              }
+          }
+          GRADLE
       - name: Build and check the isolated handset APK
         run: |
           set -euo pipefail
