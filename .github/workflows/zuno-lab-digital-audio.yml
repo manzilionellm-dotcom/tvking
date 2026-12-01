@@ -41,7 +41,7 @@ jobs:
           mkdir -p "$BENCH_EVIDENCE"
           cd "$RUNNER_TEMP"
           sudo apt-get -qq update
-          sudo apt-get -qq install -y libprotobuf-dev python3-grpcio python3-grpc-tools pulseaudio pulseaudio-utils ffmpeg fonts-dejavu-core tesseract-ocr python3-pil python3-numpy
+          sudo apt-get -qq install -y protobuf-compiler libprotobuf-dev python3-grpcio python3-protobuf pulseaudio pulseaudio-utils ffmpeg fonts-dejavu-core tesseract-ocr python3-pil python3-numpy
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           sdkmanager 'system-images;android-29;default;x86_64' emulator >/dev/null
           avdmanager create avd --name bench --package 'system-images;android-29;default;x86_64' --device pixel_2 <<< no
@@ -80,7 +80,7 @@ jobs:
           PY_AUDIO
           export PYTHONPATH="$RUNNER_TEMP/emuprotos"
           mkdir -p "$PYTHONPATH"
-          /usr/bin/python3 -m grpc_tools.protoc -I"$ANDROID_HOME/emulator/lib" -I/usr/include --python_out="$PYTHONPATH" --grpc_python_out="$PYTHONPATH" "$ANDROID_HOME/emulator/lib/emulator_controller.proto"
+          protoc -I"$ANDROID_HOME/emulator/lib" -I/usr/include --python_out="$PYTHONPATH" "$ANDROID_HOME/emulator/lib/emulator_controller.proto"
           "$ANDROID_HOME/emulator/emulator" -grpc 8554 -grpc-use-token -avd bench -no-window -no-snapshot -no-boot-anim -audio pa -no-metrics -gpu swiftshader -accel on -cores 2 -memory 2048 > "$RUNNER_TEMP/avd.log" 2>&1 &
           avd=$!
           trap 'kill "$provider" "$avd" 2>/dev/null || true' EXIT
