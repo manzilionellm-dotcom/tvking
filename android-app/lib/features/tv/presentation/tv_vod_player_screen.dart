@@ -53,6 +53,7 @@ import '../core/tv_tokens.dart';
 import '../core/tv_app_tokens.dart';
 import 'tv_cinema_common.dart';
 import 'tv_playback_quality.dart';
+import 'zuno_handset_navigation.dart';
 
 class TvVodPlayerScreen extends StatefulWidget {
   const TvVodPlayerScreen({
@@ -104,6 +105,10 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
   Duration? _seekTarget;
   Timer? _seekTimer;
   int _repeat = 0;
+  Duration? _movieScrubPosition;
+  bool get _touchMovie => usesZunoHandsetLayout && !_item.isEpisode;
+  bool get _canSeekMovie => _touchMovie && _appActive && !_desktopCasting &&
+      !_pip.isInPipMode && !_fatal && !_tracksOpen && _c.duration > Duration.zero;
 
   // Panneau audio / sous-titres.
   bool _tracksOpen = false;
@@ -145,6 +150,7 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
     _pip = ZunoPipService.instance.acquire(
       onSuspend: (bool forceStop) {
         _appActive = false;
+        _movieScrubPosition = null;
         _vodTimer?.cancel();
         _vodTimer = null;
         _vodArmed = false;
@@ -233,6 +239,7 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
   }
 
   void _onPipState() {
+    if (_pip.isInPipMode) _movieScrubPosition = null;
     if (mounted) setState(() {});
     _finishAfterPip();
   }
@@ -543,7 +550,8 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
   void _armHide() {
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(seconds: 5), () {
-      if (!mounted || _tracksOpen || _fatal || !_c.isPlaying) return;
+      if (!mounted || _tracksOpen || _fatal || !_c.isPlaying ||
+          _movieScrubPosition != null) return;
       setState(() {
         _overlay = false;
         _zone = _Zone.timeline;
@@ -587,6 +595,22 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
       setState(() => _seekTarget = null);
       _saveProgress();
     });
+  }
+
+  // Le curseur affiche le temps sous le doigt. Seul le relâchement
+  // demande un saut au décodeur, même après un long déplacement.
+  void _seekMovie(Duration position) {
+    if (!_canSeekMovie) return;
+    _seekTimer?.cancel();
+    final target = Duration(milliseconds:
+        position.inMilliseconds.clamp(0, _c.duration.inMilliseconds));
+    setState(() {
+      _seekTarget = null;
+      _movieScrubPosition = null;
+    });
+    _c.seekTo(target);
+    _saveProgress();
+    _showOverlay();
   }
 
   void _togglePlay() {
@@ -961,7 +985,8 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
           onKeyEvent: _onKey,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: _togglePlay,
+            onTap: _touchMovie && !_overlay && !_desktopCasting &&
+                    !_pip.isInPipMode ? _showOverlay : _togglePlay,
             child: ColoredBox(
               color: Colors.black,
               child: Stack(
@@ -1016,6 +1041,7 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
                             _seekTimer?.cancel();
                             setState(() {
                               _desktopCasting = active;
+                              _movieScrubPosition = null;
                               _seekTarget = null;
                               _tracksOpen = false;
                             });
@@ -1062,9 +1088,78 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
     ),
   );
 
+  Widget _movieTimeline(BuildContext context, Duration position, Duration duration) {
+    final palette = TvAppTokens.playbackOf(context);
+    final view = View.of(context);
+    // Le lecteur de cinéma est posé sur le canevas TV de 1280 unités.
+    // Convertir la cible tactile de 48 dp dans les unités de ce canevas.
+    final scale = MediaQuery.sizeOf(context).width /
+        (view.physicalSize.width / view.devicePixelRatio);
+    final touch = kMinInteractiveDimension * scale;
+    final ready = _canSeekMovie;
+    final end = duration.inMilliseconds;
+    final max = end > 0 ? end.toDouble() : 1.0;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {}, // Un bouton désactivé ne met pas le film en pause.
+      child: Row(children: <Widget>[
+      for (final direction in const [-1, 0, 1])
+        IconButton(
+          constraints: BoxConstraints.tightFor(width: touch, height: touch),
+          padding: EdgeInsets.zero,
+          tooltip: switch (direction) {
+            -1 => '−10 s',
+            1 => '+10 s',
+            _ => _c.isPlaying ? context.l10n.playerPause : context.l10n.tvCinemaPlay,
+          },
+          color: palette.accentBright,
+          iconSize: touch * 0.58,
+          icon: Icon(switch (direction) {
+            -1 => Icons.replay_10_rounded,
+            1 => Icons.forward_10_rounded,
+            _ => _c.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+          }),
+          onPressed: direction == 0 ? _togglePlay : ready
+              ? () => _seekMovie((_seekTarget ?? _c.position) +
+                    Duration(seconds: 10 * direction))
+              : null,
+        ),
+      Expanded(
+        child: SizedBox(
+          height: touch,
+          child: Slider(
+            key: const ValueKey<String>('movie-seek-slider'),
+            value: position.inMilliseconds.toDouble().clamp(0.0, max),
+            max: max,
+            activeColor: palette.accentBright,
+            semanticFormatterCallback: (value) =>
+                formatClock(Duration(milliseconds: value.round())),
+            onChangeStart: ready ? (value) {
+              _seekTimer?.cancel();
+              _hideTimer?.cancel();
+              setState(() {
+                _seekTarget = null;
+                _movieScrubPosition = Duration(milliseconds: value.round());
+              });
+            } : null,
+            onChanged: ready ? (value) => setState(() {
+              _movieScrubPosition = Duration(milliseconds: value.round());
+            }) : null,
+            onChangeEnd: ready ? (value) =>
+                _seekMovie(Duration(milliseconds: value.round())) : null,
+          ),
+        ),
+      ),
+      Text(duration > Duration.zero
+          ? '${formatClock(position)} / ${formatClock(duration)}'
+          : formatClock(position),
+        style: palette.figure(18, color: palette.text)),
+    ]));
+  }
+
   Widget _buildOverlay(BuildContext context) {
     final Duration d = _c.duration;
-    final Duration p = _seekTarget ?? _c.position;
+    final Duration p = _movieScrubPosition ?? _seekTarget ?? _c.position;
     final double frac = d > Duration.zero
         ? (p.inMilliseconds / d.inMilliseconds).clamp(0.0, 1.0)
         : 0;
@@ -1139,7 +1234,9 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Row(
+                if (_touchMovie)
+                  _movieTimeline(context, p, d)
+                else Row(
                   children: <Widget>[
                     Icon(
                       _c.isPlaying
