@@ -32,8 +32,8 @@ jobs:
       APK: ZUNO-handset-123.apk
       AAB: ZUNO-handset-123.aab
       TAG: zuno-mobile-download-123-1794999782
-      RUNTIME_RUN: '46624375136'
-      RUNTIME_SHA: 746138a2b4497cc51611fc2525ad0f87f5c31621
+      RUNTIME_RUN: '46626430747'
+      RUNTIME_SHA: 4bbed44423dfa19419128fa14334c5c49273b4d3
       LANG: C.UTF-8
     steps:
       - name: Exiger le build officiel et la preuve Android terminés
