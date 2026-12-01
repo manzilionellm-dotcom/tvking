@@ -5,8 +5,7 @@ import os
 import time
 from pathlib import Path
 import grpc
-from emulator_controller_pb2 import AudioFormat
-from emulator_controller_pb2_grpc import EmulatorControllerStub
+from emulator_controller_pb2 import AudioFormat, AudioPacket
 
 
 def record(output, duration):
@@ -25,7 +24,9 @@ def record(output, duration):
     with grpc.insecure_channel("127.0.0.1:8554") as channel, output.open("wb") as samples, output.with_suffix(".csv").open("w") as log:
         writer=csv.writer(log)
         writer.writerow(["packet_epoch_us","received_monotonic_ns","first_sample","sample_count"])
-        packets=EmulatorControllerStub(channel).streamAudio(fmt, timeout=duration,
+        method=channel.unary_stream("/android.emulation.control.EmulatorController/streamAudio",
+            request_serializer=AudioFormat.SerializeToString, response_deserializer=AudioPacket.FromString)
+        packets=method(fmt, timeout=duration,
             metadata=(("authorization","Bearer "+token),))
         try:
             for packet in packets:
