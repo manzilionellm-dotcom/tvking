@@ -22,7 +22,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - name: Extraire la source témoin exacte
-        run: git fetch --depth=1 origin 8161d23ac657a76907586effff17bee74f7d0ffe
+        run: git fetch --depth=1 origin 8161d23ac657a76907586effff17bee74f7d0ffe bb0d6015fd256cc980b65f6e5c2f171a2a6e57b2
       - name: Vérifier que le produit est exactement le candidat124
         run: |
           python3 - <<'PYPRODUCT'
@@ -57,10 +57,34 @@ jobs:
             -g 30 -pix_fmt yuv420p -movflags +faststart \
             android-app/packages/native_video_player/android/src/androidTest/assets/contrast_sdr.mp4
       - name: Préparer le module Android de test
-        working-directory: android-app
         run: |
-          flutter create . --platforms=android --no-pub --project-name tv_king
+          # Le test appelle directement NativeVideoView. Un hôte minimal
+          # évite de configurer les autres lecteurs de l'application (mpv),
+          # tout en compilant le plugin de production à son chemin exact.
+          flutter create artifacts/vod-host --platforms=android --no-pub --project-name zuno_surface_qa
+          python3 - <<'PYHOST'
+          from pathlib import Path
+          import json
+          plugin = Path('android-app/packages/native_video_player').resolve()
+          Path('artifacts/vod-host/pubspec.yaml').write_text(
+              'name: zuno_surface_qa\npublish_to: none\n'
+              'environment:\n  sdk: ">=3.5.0 <4.0.0"\n'
+              'dependencies:\n  flutter:\n    sdk: flutter\n'
+              '  native_video_player:\n    path: ' + json.dumps(str(plugin)) + '\n')
+          PYHOST
+      - name: Résoudre uniquement le vrai plugin natif
+        working-directory: artifacts/vod-host
+        run: |
           flutter pub get
+          python3 - <<'PYPLUGINS'
+          from pathlib import Path
+          import json
+          plugins = json.loads(Path('.flutter-plugins-dependencies').read_text())['plugins']['android']
+          expected = Path('../../android-app/packages/native_video_player').resolve()
+          assert len(plugins) == 1 and plugins[0]['name'] == 'native_video_player', plugins
+          assert Path(plugins[0]['path']).resolve() == expected
+          print('Instrumentation liée au seul plugin natif de production :', expected)
+          PYPLUGINS
       - name: Prouver la régression puis la correction sur le vrai lecteur
         run: bash android-app/ci/run-vod-surface-tests.sh
       - name: Conserver les preuves, y compris en cas d’échec

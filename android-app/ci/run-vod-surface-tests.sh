@@ -5,6 +5,7 @@ set -euo pipefail
 
 vod_repo="$(git rev-parse --show-toplevel)"
 vod_out="$vod_repo/artifacts/vod-surface"
+vod_host="$vod_repo/artifacts/vod-host"
 vod_sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK Android absent}}"
 vod_serial=emulator-5554
 vod_avd=zuno_vod_surface_35
@@ -18,6 +19,8 @@ vod_pid=''
 mkdir -p "$vod_out"
 cp "$vod_native" "$vod_original"
 git rev-parse HEAD > "$vod_out/source-sha.txt"
+mkdir -p "$vod_out/host"
+cp "$vod_host/pubspec.yaml" "$vod_host/pubspec.lock" "$vod_host/.flutter-plugins-dependencies" "$vod_out/host/"
 
 vod_collect() {
   local vod_phase_out="$vod_out/$vod_phase"
@@ -30,7 +33,7 @@ vod_collect() {
       "$vod_phase_out/" > "$vod_phase_out/pull.txt" 2>&1 || true
   fi
   local vod_build
-  for vod_build in "$vod_repo/android-app/build/native_video_player" \
+  for vod_build in "$vod_host/build/native_video_player" \
     "$vod_repo/android-app/packages/native_video_player/android/build"; do
     if [[ -d "$vod_build/outputs/androidTest-results" ]]; then
       mkdir -p "$vod_phase_out/junit"
@@ -82,7 +85,7 @@ vod_run() {
   local vod_classes="$1"
   mkdir -p "$vod_out/$vod_phase"
   adb -s "$vod_serial" logcat -c
-  (cd "$vod_repo/android-app/android" && ./gradlew :native_video_player:connectedDebugAndroidTest \
+  (cd "$vod_host/android" && ./gradlew :native_video_player:connectedDebugAndroidTest \
     "-Pandroid.testInstrumentationRunnerArguments.class=$vod_classes" \
     -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true \
     '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g' \
@@ -116,8 +119,8 @@ PY
 # doit pouvoir satisfaire le second passage du vrai lecteur.
 cp "$vod_original" "$vod_native"
 git diff --exit-code -- "$vod_native_path"
-rm -rf "$vod_repo/android-app/build/native_video_player/outputs/androidTest-results" \
-  "$vod_repo/android-app/build/native_video_player/reports/androidTests" \
+rm -rf "$vod_host/build/native_video_player/outputs/androidTest-results" \
+  "$vod_host/build/native_video_player/reports/androidTests" \
   "$vod_repo/android-app/packages/native_video_player/android/build/outputs/androidTest-results" \
   "$vod_repo/android-app/packages/native_video_player/android/build/reports/androidTests"
 adb -s "$vod_serial" shell rm -rf \
