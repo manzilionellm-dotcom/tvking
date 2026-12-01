@@ -16,7 +16,9 @@ def record(output, duration):
     discovered = []
     token = None
     for directory in directories:
-        for path in directory.glob("pid_*_info.ini"):
+        # Recent emulator releases place the discovery file below a
+        # process-number directory (avd/running/<pid>/pid_*_info.ini).
+        for path in directory.rglob("pid_*_info.ini"):
             settings = dict(line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)
             settings = {key.strip(): value.strip() for key,value in settings.items()}
             discovered.append(sorted(key for key in settings if key.startswith("grpc.") or key=="port.grpc"))
