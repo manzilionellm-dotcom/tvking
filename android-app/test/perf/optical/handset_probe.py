@@ -137,7 +137,7 @@ def begin():
     result["initial_age_s"] = source_age(initial[-1])
 
 
-def campaign(start_playback=begin, requested=8):
+def campaign(start_playback=begin, requested=8, cut_durations=(5,15,60)):
     start_playback()
     ch = 1
     try:
@@ -167,7 +167,7 @@ def campaign(start_playback=begin, requested=8):
         if not streak:
             break
     # Observe before/after the gate's actual restore event. No post-cut input is sent.
-    for duration in (5,15,60):
+    for duration in cut_durations:
         start,_,_ = moving(ch,15)
         if not start:
             break
