@@ -16,9 +16,20 @@ def start():
     probe.route_witness()
     probe.adb("reverse","tcp:18225","tcp:18225")
     launch()
-    try: probe.tap(probe.find(r"(?:^|\n)(?:live(?: tv)?|direct)(?:\n|$)",20))
-    except RuntimeError: pass
-    row=probe.find(r"bench\s*00001",35)
+    # Attendre le vrai menu (le démarrage à froid peut dépasser 20 s dans l'AVD chargé).
+    row=None
+    for _ in range(3):
+        try:
+            row=probe.find(r"bench\s*00001",6)
+            break
+        except RuntimeError:
+            probe.tap(probe.find(r"(?:^|\n)(?:live(?: tv)?|direct)(?:\n|$)",75))
+        try:
+            row=probe.find(r"bench\s*00001",28)
+            break
+        except RuntimeError:
+            pass
+    if row is None: raise RuntimeError("Live menu did not reach the channel rail")
     prior,_,_=probe.moving(1,12,archive="before-channel-open")
     lo=time.monotonic_ns()
     probe.tap(row)
