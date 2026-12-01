@@ -48,7 +48,10 @@ def version_for(edition):
             reserved = data.get('reservedHandsetVersionCode')
             if reserved is None or reserved <= code:
                 raise ValueError('Le code réservé téléphone doit dépasser le code adaptatif')
-            return reserved, name
+            mobile_name = data.get('handsetVersionName', name)
+            if not isinstance(mobile_name, str) or not re.fullmatch(r'[1-9][0-9]{0,8}', mobile_name):
+                raise ValueError('Nom de version téléphone invalide')
+            return reserved, mobile_name
         return code, name
     previous, uploaded, code = (data[k] for k in (
         'lastPublishedVersionCode', 'lastUploadedVersionCode', 'versionCode'))
@@ -140,6 +143,25 @@ def prepare(edition):
     if 'val kBoxMinSdk = 24' not in code:
         raise ValueError('minSdk Play absent')
     gradle.write_text(code)
+    if edition == 'handset' and PACKAGES[edition] == 'com.sevenmotion.tv.seven_tv':
+        # Le plugin officiel Flutter ouvre la feuille de paiement Google Play.
+        # Les constructions TV, les autres marques et les LAB ne l'embarquent pas.
+        pubspec = APP / 'pubspec.yaml'
+        source = pubspec.read_text()
+        anchor = '\ndependencies:\n'
+        if source.count(anchor) != 1 or '\n  in_app_purchase:' in source:
+            raise ValueError('Dépendances Google Play inattendues')
+        pubspec.write_text(source.replace(anchor, anchor + '  in_app_purchase: 3.3.1\n'))
+        strings = json.loads((APP / 'ci/play_editions/handset_commerce_strings.json').read_text())
+        for locale, messages in strings.items():
+            arb = APP / 'lib/l10n' / f'app_{locale}.arb'
+            catalogue = json.loads(arb.read_text())
+            if messages.keys() & catalogue.keys():
+                raise ValueError('Clé de traduction dupliquée')
+            catalogue.update(messages)
+            arb.write_text(json.dumps(catalogue, ensure_ascii=False, indent=2) + '\n')
+        shutil.copyfile(APP / 'ci/play_editions/handset_commerce_gate.dart.fixture',
+                        APP / 'lib/features/pricing/presentation/handset_commerce_gate.dart')
     proguard = APP / 'android/app/proguard-rules.pro'
     shutil.copyfile(APP / 'ci/proguard-rules.pro', proguard)
     # WorkManager démarre avant Flutter. Room instancie la base par réflexion.

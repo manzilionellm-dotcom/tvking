@@ -1,0 +1,104 @@
+{
+  "ar": {
+    "zunoBuyOnce": "شراء لمرة واحدة",
+    "zunoRestorePurchase": "استعادة عملية الشراء",
+    "zunoPurchasePending": "يعالج Google Play عملية الشراء.",
+    "zunoPurchaseUnavailable": "التحقق غير متاح مؤقتًا. حاول مجددًا."
+  },
+  "da": {
+    "zunoBuyOnce": "Engangskøb",
+    "zunoRestorePurchase": "Gendan køb",
+    "zunoPurchasePending": "Google Play behandler dit køb.",
+    "zunoPurchaseUnavailable": "Bekræftelse er midlertidigt utilgængelig. Prøv igen."
+  },
+  "de": {
+    "zunoBuyOnce": "Einmalig kaufen",
+    "zunoRestorePurchase": "Kauf wiederherstellen",
+    "zunoPurchasePending": "Google Play verarbeitet deinen Kauf.",
+    "zunoPurchaseUnavailable": "Die Prüfung ist vorübergehend nicht verfügbar. Bitte versuche es erneut."
+  },
+  "en": {
+    "zunoBuyOnce": "Buy once",
+    "zunoRestorePurchase": "Restore purchase",
+    "zunoPurchasePending": "Google Play is processing your purchase.",
+    "zunoPurchaseUnavailable": "Verification is temporarily unavailable. Please try again."
+  },
+  "es": {
+    "zunoBuyOnce": "Compra única",
+    "zunoRestorePurchase": "Restaurar compra",
+    "zunoPurchasePending": "Google Play está procesando tu compra.",
+    "zunoPurchaseUnavailable": "La verificación no está disponible temporalmente. Inténtalo de nuevo."
+  },
+  "fr": {
+    "zunoBuyOnce": "Achat unique",
+    "zunoRestorePurchase": "Restaurer mon achat",
+    "zunoPurchasePending": "Google Play traite votre achat.",
+    "zunoPurchaseUnavailable": "Vérification momentanément indisponible. Réessayez."
+  },
+  "hi": {
+    "zunoBuyOnce": "एक बार खरीदें",
+    "zunoRestorePurchase": "खरीद बहाल करें",
+    "zunoPurchasePending": "Google Play आपकी खरीद पर काम कर रहा है।",
+    "zunoPurchaseUnavailable": "अभी पुष्टि नहीं हो पा रही है। फिर कोशिश करें।"
+  },
+  "it": {
+    "zunoBuyOnce": "Acquisto una tantum",
+    "zunoRestorePurchase": "Ripristina acquisto",
+    "zunoPurchasePending": "Google Play sta elaborando il tuo acquisto.",
+    "zunoPurchaseUnavailable": "La verifica è temporaneamente non disponibile. Riprova."
+  },
+  "nb": {
+    "zunoBuyOnce": "Engangskjøp",
+    "zunoRestorePurchase": "Gjenopprett kjøp",
+    "zunoPurchasePending": "Google Play behandler kjøpet ditt.",
+    "zunoPurchaseUnavailable": "Bekreftelse er midlertidig utilgjengelig. Prøv igjen."
+  },
+  "nl": {
+    "zunoBuyOnce": "Eenmalige aankoop",
+    "zunoRestorePurchase": "Aankoop herstellen",
+    "zunoPurchasePending": "Google Play verwerkt je aankoop.",
+    "zunoPurchaseUnavailable": "Verificatie is tijdelijk niet beschikbaar. Probeer het opnieuw."
+  },
+  "pt": {
+    "zunoBuyOnce": "Compra única",
+    "zunoRestorePurchase": "Restaurar compra",
+    "zunoPurchasePending": "O Google Play está processando sua compra.",
+    "zunoPurchaseUnavailable": "A verificação está temporariamente indisponível. Tente novamente."
+  },
+  "ru": {
+    "zunoBuyOnce": "Разовая покупка",
+    "zunoRestorePurchase": "Восстановить покупку",
+    "zunoPurchasePending": "Google Play обрабатывает покупку.",
+    "zunoPurchaseUnavailable": "Проверка временно недоступна. Попробуйте ещё раз."
+  },
+  "so": {
+    "zunoBuyOnce": "Hal mar iibso",
+    "zunoRestorePurchase": "Soo celi iibsiga",
+    "zunoPurchasePending": "Google Play ayaa ka shaqaynaya iibsigaaga.",
+    "zunoPurchaseUnavailable": "Xaqiijinta hadda lama heli karo. Mar kale isku day."
+  },
+  "sv": {
+    "zunoBuyOnce": "Engångsköp",
+    "zunoRestorePurchase": "Återställ köp",
+    "zunoPurchasePending": "Google Play behandlar ditt köp.",
+    "zunoPurchaseUnavailable": "Verifiering är tillfälligt otillgänglig. Försök igen."
+  },
+  "sw": {
+    "zunoBuyOnce": "Nunua mara moja",
+    "zunoRestorePurchase": "Rejesha ununuzi",
+    "zunoPurchasePending": "Google Play inashughulikia ununuzi wako.",
+    "zunoPurchaseUnavailable": "Uthibitishaji haupatikani kwa sasa. Jaribu tena."
+  },
+  "tr": {
+    "zunoBuyOnce": "Tek seferlik satın al",
+    "zunoRestorePurchase": "Satın alımı geri yükle",
+    "zunoPurchasePending": "Google Play satın alma işlemini gerçekleştiriyor.",
+    "zunoPurchaseUnavailable": "Doğrulama geçici olarak kullanılamıyor. Tekrar deneyin."
+  },
+  "zh": {
+    "zunoBuyOnce": "一次性购买",
+    "zunoRestorePurchase": "恢复购买",
+    "zunoPurchasePending": "Google Play 正在处理你的购买。",
+    "zunoPurchaseUnavailable": "暂时无法验证，请重试。"
+  }
+}

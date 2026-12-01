@@ -40,3 +40,13 @@ jobs:
           flutter test --no-pub --reporter expanded \
             test/features/tv/handset_movie_seek_test.dart \
             test/features/tv/zuno_pip_player_widget_test.dart
+      - name: Préparer l'édition officielle du téléphone
+        run: |
+          python3 ci/play_editions/prepare.py --edition handset
+          flutter pub get
+          flutter gen-l10n
+      - name: Vérifier la boutique Google Play et l'accès gratuit hors ligne
+        run: |
+          flutter analyze --no-fatal-infos --no-fatal-warnings lib/features/pricing/presentation/handset_commerce_gate.dart
+          cp ci/play_editions/handset_commerce_test.dart.fixture test/handset_commerce_test.dart
+          flutter test --no-pub --reporter expanded --dart-define=ZUNO_EDITION=handset test/handset_commerce_test.dart
