@@ -1,4 +1,4 @@
-name: Android TV 16 · comparative full-screen audio, zaps and recovery
+name: Android TV 16 · full-screen TiviMate channel buttons and timed recovery
 on:
   push:
     branches: [bench/zuno-handset-3-android-20261201]
@@ -18,6 +18,7 @@ jobs:
     env:
       ANDROID_SERIAL: emulator-5554
       APK_FILENAME: tivimate.apk
+      BENCH_SELECTION_MODE: channel-key
       BENCH_PACKAGE: ar.tvplayer.tv
       APK_SHA256: beaebb25bf818450bf496d4cefb16885b190f156815dea280c31eaae0909ee6c
     steps:
