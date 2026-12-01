@@ -137,15 +137,15 @@ def begin():
     result["initial_age_s"] = source_age(initial[-1])
 
 
-def campaign():
-    begin()
+def campaign(start_playback=begin, requested=8):
+    start_playback()
     ch = 1
     try:
         result["output_audio"] = score_output_audio(ch)
     except (OSError,ValueError,subprocess.SubprocessError) as error:
         result["output_audio"] = {"status":"capture_unavailable", "reason":str(error)[:180]}
     save()
-    for trial in range(1,9):
+    for trial in range(1,requested+1):
         target = 3 if ch == 1 else 1
         before, _, _ = moving(ch, 12)
         if not before:
@@ -203,11 +203,12 @@ def campaign():
         if not recovered:
             break
 
-try:
-    campaign()
-except Exception as error:
-    result["driver_error"] = str(error)[:300]
-    save()
-    raise
-finally:
-    save()
+if __name__ == "__main__":
+    try:
+        campaign()
+    except Exception as error:
+        result["driver_error"] = str(error)[:300]
+        save()
+        raise
+    finally:
+        save()
