@@ -2,6 +2,7 @@
 import base64
 import collections
 import http.server
+import io
 import json
 import os
 import pathlib
@@ -14,6 +15,7 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
+from PIL import Image
 
 PKG = os.environ["TEST_PACKAGE"]
 OUT = pathlib.Path("proof")
@@ -65,7 +67,10 @@ class Provider(http.server.BaseHTTPRequestHandler):
             name = "Direct" if uri.path == "/direct.m3u" else "Other"
             mime = "audio/x-mpegurl"
             payload = ("#EXTM3U\n" + "".join(f'#EXTINF:-1 group-title="Fixtures",Matrix {name} {i}\n{ROOT}/{i}.ts\n' for i in [1,2])).encode()
-        elif uri.path.endswith(".ts"):
+        elif uri.path.endswith(".m3u8"):
+            mime = "application/vnd.apple.mpegurl"
+            payload = (f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:12\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:12,\n{ROOT}/1.ts\n#EXT-X-ENDLIST\n").encode()
+        elif uri.path.endswith(".ts") or re.search(r"/qa/test/[12]$",uri.path):
             mime = "video/mp2t"
             payload = pathlib.Path("qa.ts").read_bytes()
         else:
@@ -192,6 +197,53 @@ def home(text,db):
     return bool(db and re.search(r"matrix (api|direct) 1|(?:^|\n)(?:live|live tv|direct)(?:\n|$)",text,re.I))
 
 
+def tap_label(regex, timeout):
+    end = time.monotonic()+timeout
+    while time.monotonic()<end:
+        try:
+            targets=labels()
+        except subprocess.TimeoutExpired:
+            targets=[]
+        for label,bounds in targets:
+            if re.search(regex,label,re.I):
+                coords=[int(x) for x in re.findall(r"\d+",bounds)]
+                if len(coords)==4:
+                    l,t,r,b=coords
+                    adb("shell","input","tap",str((l+r)//2),str((t+b)//2))
+                    return True
+        time.sleep(0.3)
+    return False
+
+
+def playback_after_import():
+    # Premier appui seulement APRÈS confirmation du catalogue déjà actif.
+    navigation = []
+    if not tap_label(r"Matrix API 1(?:\n|$)",4):
+        navigation.append(("Direct",tap_label(r"(?:^|\n)(?:live|live tv|direct)(?:\n|$)",15)))
+        navigation.append(("Chaîne",tap_label(r"Matrix API 1(?:\n|$)",16)))
+    else:
+        navigation.append(("Chaîne",True))
+    # Les trois repères couleur viennent de la vidéo témoin, pas du texte de l'app.
+    observed=[]
+    end=time.monotonic()+23
+    while time.monotonic()<end:
+        data=adb("exec-out","screencap","-p")
+        img=Image.open(io.BytesIO(data)).convert("RGB")
+        if img.width>img.height:
+            line=[img.getpixel((int(img.width*x),img.height//2)) for x in (0.25,0.5,0.75)]
+            a,b,c=line
+            match=(a[0]>160 and a[1]<90 and a[2]<90 and b[0]>160 and b[1]>160 and b[2]<90 and c[0]<90 and c[1]>160 and c[2]>160)
+            if match:
+                crop=img.crop((img.width//4,img.height//4,3*img.width//4,5*img.height//12)).resize((40,16))
+                signature=bytes(x//16 for x in crop.tobytes())
+                if all(signature!=x for x in observed):
+                    observed.append(signature)
+                    (OUT/f"api-fullscreen-{len(observed)}.png").write_bytes(data)
+                if len(observed)>=3: break
+        time.sleep(0.4)
+    return {"navigation":navigation,"distinct_fullscreen_witnesses":len(observed),
+            "provider_video_requested":any(e["path"].endswith((".m3u8",".ts")) or re.search(r"/qa/test/[12]$",e["path"]) for e in EVENTS)}
+
 def main():
     if adb("shell","getprop","ro.kernel.qemu").strip()!=b"1":
         raise RuntimeError("Only disposable emulators are supported")
@@ -211,6 +263,7 @@ def main():
     RESULTS["get_884_seen"] = any(e["path"]=="/get.php" for e in EVENTS)
     if RESULTS["exact_884_then_xtream"]["passed"]:
         RESULTS["home_after_api"]=inspect("home_after_api",24,home)
+        RESULTS["playback_after_api"] = playback_after_import()
         before=source()
         preload(OTHER)
         start()
