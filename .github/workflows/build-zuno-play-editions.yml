@@ -76,6 +76,16 @@ jobs:
         run: |
           flutter test --reporter expanded --dart-define=RUN_PANEL_CONNECTION=true --dart-define=BACKEND_URL=http://127.0.0.1:18789 test/features/subscription/panel_connection_test.dart
           flutter test --reporter expanded --dart-define=RUN_PANEL_CONNECTION=true --dart-define=BACKEND_URL=http://127.0.0.1:18789 test/features/subscription/panel_connection_websocket_test.dart
+      - name: Vérifier la navigation avec la vraie porte commerciale du téléphone
+        run: |
+          python3 ci/play_editions/prepare.py --edition handset
+          flutter pub get
+          flutter gen-l10n
+          flutter test --no-pub --reporter expanded \
+            --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true \
+            --dart-define=ZUNO_EDITION=handset --dart-define=ZUNO_COMMERCE_PREPARED=true \
+            --plain-name 'commerce préparé : la route cinéma survit au changement de canevas' \
+            test/features/tv/zuno_tv_variant_focus_test.dart
   bundles:
     name: AAB ZUNO ${{ matrix.edition }}
     needs: verify

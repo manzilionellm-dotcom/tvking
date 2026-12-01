@@ -80,6 +80,10 @@ class TvApp extends StatefulWidget {
 
 class _TvAppState extends State<TvApp> {
   final ZunoHandsetNavigation _handsetRoutes = ZunoHandsetNavigation();
+  // Le canevas téléphone change de parents pendant la rotation. Conserver
+  // aussi la porte commerciale : son chargement initial masque le Navigator
+  // une frame, ce qui ferait perdre la route cinéma malgré la clé de celui-ci.
+  final GlobalKey _subscriptionBoundaryKey = GlobalKey();
 
   @override
   void dispose() {
@@ -165,7 +169,9 @@ class _TvAppState extends State<TvApp> {
           builder: (BuildContext context, Widget? child) {
             if (child == null) return const SizedBox.shrink();
             final navigator = kFreeZunoPlayer
-                ? _TvSubscriptionBoundary(child: child) : child;
+                ? _TvSubscriptionBoundary(
+                    key: _subscriptionBoundaryKey, child: child)
+                : child;
             final viewport = usesZunoHandsetLayout
                 ? ValueListenableBuilder<bool>(
                     valueListenable: _handsetRoutes.legacyPage,
@@ -525,7 +531,7 @@ class _DialogBtn extends StatelessWidget {
 /// Une suspension confirmée démonte le navigateur de lecture, y compris une
 /// route déjà poussée. Son propre navigateur garde les actions d’activation.
 class _TvSubscriptionBoundary extends StatelessWidget {
-  const _TvSubscriptionBoundary({required this.child});
+  const _TvSubscriptionBoundary({super.key, required this.child});
 
   final Widget child;
 

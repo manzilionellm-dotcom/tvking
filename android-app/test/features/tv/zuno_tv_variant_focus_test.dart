@@ -1,6 +1,8 @@
 import 'package:tv_king/features/tv/presentation/tv_app.dart';
 import 'package:tv_king/features/tv/presentation/tv_hub_screen.dart';
 import 'package:tv_king/features/tv/presentation/tv_activation_screen.dart';
+import 'package:tv_king/features/pricing/presentation/handset_commerce_gate.dart';
+import 'package:tv_king/features/voice/presentation/voice_navigation.dart';
 import 'package:tv_king/features/subscription/data/subscription_state.dart';
 import 'package:tv_king/features/subscription/data/now_playing.dart';
 import 'package:tv_king/features/profiles/data/profile_repository.dart';
@@ -47,6 +49,28 @@ class _RouteCounter extends NavigatorObserver {
     if (previousRoute != null) playerPushes++;
     super.didPush(route, previousRoute);
   }
+}
+
+// Une route avec un état modifié permet de distinguer sa conservation d'une
+// reconstruction visuellement semblable. Le Navigator et ses parents restent
+// ceux de TvApp, sans reproduire son builder ni lui ajouter une clé de test.
+class _CinemaRouteProbe extends StatefulWidget {
+  const _CinemaRouteProbe();
+
+  @override
+  State<_CinemaRouteProbe> createState() => _CinemaRouteProbeState();
+}
+
+class _CinemaRouteProbeState extends State<_CinemaRouteProbe> {
+  int position = 17;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: Center(child: TextButton(
+      onPressed: () => setState(() => position = 42),
+      child: Text('Position témoin : $position'),
+    )),
+  );
 }
 
 void main() {
@@ -397,6 +421,79 @@ void main() {
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.android),
       skip: const String.fromEnvironment('ZUNO_EDITION') != 'handset');
+
+  testWidgets('commerce préparé : la route cinéma survit au changement de canevas', (tester) async {
+    final subscription = SubscriptionState.instance;
+    await subscription.resetForTesting();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('subscription.block');
+    await prefs.setBool('zuno.handset.play.paid', false);
+    await subscription.initialize();
+    await ParentalControls.instance.setKidsMode(false);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.reset);
+    final transport = MockClient((request) async => http.Response(
+      jsonEncode({'mode': 'free', 'productId': 'zuno_mobile_lifetime'}), 200,
+    ));
+    try {
+      await http.runWithClient(() async {
+        await tester.pumpWidget(const TvApp());
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 30));
+        }
+        final gate = find.byType(HandsetCommerceGate);
+        // Le fichier source ordinaire est un simple passe-plat. Ce test doit
+        // réellement charger la porte Stateful générée pour le bundle Play.
+        expect(tester.widget(gate), isA<StatefulWidget>());
+        final gateState = tester.state(gate);
+        final navigator = VoiceNavigation.navigatorKey.currentState!;
+        navigator.push<void>(MaterialPageRoute<void>(
+          settings: const RouteSettings(name: '/cinema-temoin'),
+          builder: (_) => const _CinemaRouteProbe(),
+        ));
+        // L'observer bascule le canevas avant la réponse de rotation Android.
+        // Garder le portrait plusieurs frames reproduit ce délai réel.
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 30));
+        }
+        expect(VoiceNavigation.navigatorKey.currentState, same(navigator),
+            reason: 'ZUNO_NAVIGATOR_RECREATED');
+        expect(tester.state(gate), same(gateState));
+        expect(find.byType(_CinemaRouteProbe), findsOneWidget);
+        expect(navigator.canPop(), isTrue);
+        await tester.tap(find.text('Position témoin : 17'));
+        await tester.pump();
+        final routeState = tester.state(find.byType(_CinemaRouteProbe));
+        for (final size in [const Size(800, 360), const Size(360, 800)]) {
+          tester.view.physicalSize = size;
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(VoiceNavigation.navigatorKey.currentState, same(navigator),
+              reason: 'ZUNO_NAVIGATOR_RECREATED');
+          expect(tester.state(gate), same(gateState));
+          expect(tester.state(find.byType(_CinemaRouteProbe)), same(routeState));
+          expect(find.text('Position témoin : 42'), findsOneWidget);
+          expect(navigator.canPop(), isTrue);
+        }
+        navigator.pop();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(VoiceNavigation.navigatorKey.currentState, same(navigator));
+        expect(tester.state(gate), same(gateState));
+        expect(find.byType(_CinemaRouteProbe), findsNothing);
+        expect(find.byType(TvHubScreen), findsOneWidget);
+      }, () => transport);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 10));
+      transport.close();
+      await subscription.resetForTesting();
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android),
+      skip: !kFreeZunoPlayer ||
+          const String.fromEnvironment('ZUNO_EDITION') != 'handset' ||
+          !const bool.fromEnvironment('ZUNO_COMMERCE_PREPARED'));
 
   for (final cause in ['frozen', 'banned', 'kids']) {
     testWidgets('le lecteur actif retire sa surface après ${cause}', (tester) async {
