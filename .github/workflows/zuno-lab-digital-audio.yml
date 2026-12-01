@@ -1,4 +1,4 @@
-name: ZUNO LAB · verify guest audio with a guest-generated 1100 Hz control
+name: ZUNO LAB · calibrate digital guest audio via the emulator discovery endpoint
 on:
   push:
     branches: [bench/zuno-visible-playback-20261130]
