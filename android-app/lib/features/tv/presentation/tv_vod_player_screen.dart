@@ -107,7 +107,10 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
   int _repeat = 0;
   Duration? _movieScrubPosition;
   bool get _touchMovie => usesZunoHandsetLayout && !_item.isEpisode;
-  bool get _canSeekMovie => _touchMovie && _appActive && !_desktopCasting &&
+  // Sur PC, la souris contrôle aussi les épisodes. L’attente d’une SurfaceView
+  // concerne uniquement le décodeur des films sur les téléphones Android.
+  bool get _pointerTimeline => CastPlatform.isWindows || _touchMovie;
+  bool get _canSeekMovie => _pointerTimeline && _appActive && !_desktopCasting &&
       !_pip.isInPipMode && !_fatal && !_tracksOpen && _c.duration > Duration.zero;
 
   // Panneau audio / sous-titres.
@@ -993,7 +996,7 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
           onKeyEvent: _onKey,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: _touchMovie && !_overlay && !_desktopCasting &&
+            onTap: _pointerTimeline && !_overlay && !_desktopCasting &&
                     !_pip.isInPipMode ? _showOverlay : _togglePlay,
             child: ColoredBox(
               color: Colors.black,
@@ -1242,7 +1245,7 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                if (_touchMovie)
+                if (_pointerTimeline)
                   _movieTimeline(context, p, d)
                 else Row(
                   children: <Widget>[
@@ -1508,7 +1511,7 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
                 .display(28, color: TvAppTokens.playbackOf(context).text),
           ),
           const SizedBox(height: 14),
-          if (_touchMovie && _fatal)
+          if (_pointerTimeline && _fatal)
             TextButton.icon(
               key: const ValueKey<String>('movie-retry-button'),
               onPressed: _retryFailedPlayback,
