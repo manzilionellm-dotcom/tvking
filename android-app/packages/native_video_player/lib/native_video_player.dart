@@ -10,6 +10,7 @@
 //      rendue dans une vraie fenêtre, pas dans une texture Flutter) puis
 //      rattache le controller à l'instance native.
 // =========================================================
+import 'dart:async' show unawaited;
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
@@ -20,6 +21,11 @@ import 'package:flutter/widgets.dart';
 
 import 'playback_lease.dart';
 import 'spoken_track.dart';
+import 'video_quality.dart';
+
+export 'video_quality.dart';
+
+enum NativeProxyFailure { configuration, authentication, connection, stream }
 
 /// Une piste audio ou de sous-titres proposée par le fichier en cours.
 @immutable
@@ -96,8 +102,8 @@ abstract class NativeVideoBackend {
   /// Caler la fréquence de l'écran sur le flux. Ignoré hors Android.
   void setFrameRateMatch(bool enabled) {}
 
-  /// Contraste léger. Ignoré hors Android, et refusé sur la box tant
-  /// que le filtre quitterait la Surface.
+  /// Contraste léger. Le moteur Android applique un véritable effet vidéo ;
+  /// les autres moteurs peuvent ne pas proposer ce réglage.
   void setLightContrast(bool enabled) {}
 
   /// Le widget qui affiche la vidéo.
@@ -111,6 +117,7 @@ class NativeVideoController extends ChangeNotifier {
     this.initialUrl,
     String? preferredAudio,
     this.openAsVod = false,
+    Future<void>? previousAndroidPlaybackRelease,
   }) {
     if (preferredAudio != null && preferredAudio.isNotEmpty) {
       _preferredAudio = preferredAudio;
@@ -125,11 +132,44 @@ class NativeVideoController extends ChangeNotifier {
         audiblePlayers.claim(_leaseId);
         _backend!.open(_openArgs(url));
       }
+    } else if (previousAndroidPlaybackRelease != null) {
+      // La nouvelle SurfaceView peut être construite pendant que l'ancienne
+      // se libère. Aucune URL ne part avant son accusé, y compris si le
+      // spectateur change de chaîne ou quitte ce nouvel écran entre-temps.
+      _waitingForPreviousRelease = true;
+      unawaited(previousAndroidPlaybackRelease.then<void>((_) {
+        _waitingForPreviousRelease = false;
+        final channel = _channel;
+        if (!_disposed && channel != null) _openAttachedSource(channel);
+      }, onError: (Object _, StackTrace __) {
+        if (!_disposed) {
+          hasError = true;
+          notifyListeners();
+        }
+      }));
     }
   }
 
   /// Fabrique du moteur hors Android (null sur la box : lecteur natif).
   static NativeVideoBackend Function()? backendFactory;
+
+  /// Connexion choisie pour UNE ouverture de média. Zuno Android renseigne
+  /// ce rappel après avoir chargé ses réglages locaux. Absent (ou null),
+  /// les arguments et la connexion du lecteur restent ceux d'origine.
+  /// La copie empêche un changement de réglage de modifier une ouverture
+  /// déjà en attente d'attachement. Ne jamais journaliser cette carte :
+  /// elle peut contenir les identifiants du relais de la personne.
+  static Map<String, Object?>? Function(String url)? playbackProxyForUrl;
+
+  Map<String, Object?>? _playbackProxy(String url) {
+    final proxy = playbackProxyForUrl?.call(url);
+    return proxy == null ? null : Map<String, Object?>.unmodifiable(proxy);
+  }
+
+  /// Préférence chargée au démarrage, avant de créer le premier lecteur.
+  /// Android l'applique ; les autres moteurs déclarent leurs propres capacités.
+  /// Coupé par défaut : sortie directe du décodeur, sans passe OpenGL.
+  static bool defaultLightContrast = false;
 
   /// Langue audio de l'application (« fr », « en »…). Lue à chaque
   /// ouverture si l'appelant n'en passe pas une plus précise (film).
@@ -139,6 +179,21 @@ class NativeVideoController extends ChangeNotifier {
   /// chaîne (et en cas de coupures) : l'app le range dans sa boîte noire.
   /// Plusieurs lignes séparées par « \n ». Null = ignoré.
   static void Function(String diagnostic)? onAudioDiagnostic;
+
+  /// Diagnostic de l'image envoyé par le lecteur natif : ce que le flux
+  /// annonce, quel décodeur le lit, et ce que le correctif « Dolby Vision
+  /// + HDR10+ » a retiré. Une ligne par appel. Null = ignoré.
+  static void Function(String line)? onVideoDiagnostic;
+
+  /// Repli du correctif « film Dolby Vision + HDR10+ » (clés Amazon
+  /// MT8696 : écran d'une seule couleur, le son continue). Vrai = ancien
+  /// comportement, le flux part tel quel au décodeur. Faux par défaut.
+  static bool hybridHdrOff = false;
+
+  /// Réglage « Compatibilité HDR » : vrai = retirer Dolby Vision et HDR10+
+  /// du flux HEVC sur cette box, le film passe en HDR10 simple. Faux par
+  /// défaut. Pris en compte à la prochaine ouverture.
+  static bool hdrCompat = false;
 
   /// Sonde PCM du diagnostic. Faux par défaut : le processeur natif
   /// reste inactif (NOT_SET), le son ne change pas.
@@ -216,6 +271,8 @@ class NativeVideoController extends ChangeNotifier {
       ch.invokeMethod<void>('setBackgroundFlutterOnly', backgroundFlutterOnly);
       ch.invokeMethod<void>('setLegacyHoldFrame', legacyHoldFrame);
       ch.invokeMethod<void>('setOutput48k', output48k);
+      ch.invokeMethod<void>('setHybridHdrOff', hybridHdrOff);
+      ch.invokeMethod<void>('setHdrCompat', hdrCompat);
     }
   }
 
@@ -240,7 +297,13 @@ class NativeVideoController extends ChangeNotifier {
   MethodChannel? _channel;
   String? _pendingUrl;
   bool _attached = false;
+  bool _waitingForPreviousRelease = false;
   bool _disposed = false;
+
+  /// Une session Cast peut déjà jouer quand une nouvelle vue locale est
+  /// construite. Garder le verrou avant l'arrivée de sa PlatformView évite
+  /// d'ouvrir brièvement une seconde connexion au fournisseur.
+  bool _castSuspended = false;
 
   /// Génération du dernier [setUrl]. Les événements natifs d'une génération
   /// précédente (zap très rapide) sont ignorés jusqu'à l'accusé `ack`.
@@ -284,8 +347,17 @@ class NativeVideoController extends ChangeNotifier {
   /// Passe à true au 1er onRenderedFirstFrame → on peut masquer le logo.
   bool firstFrame = false;
 
+  // L’horloge audio peut aussi lever le chargement historique. Seul un
+  // rendu confirmé pour cette ouverture autorise à garder son image au zap.
+  int? _renderedEpoch;
+  bool get hasRenderedCurrentSource => _renderedEpoch == _epoch;
+
   /// Erreur de lecture remontée par ExoPlayer (l'écran déclenche _recover).
   bool hasError = false;
+  NativeProxyFailure? proxyFailure;
+  bool get proxyNeedsUserAction =>
+      proxyFailure == NativeProxyFailure.configuration ||
+      proxyFailure == NativeProxyFailure.authentication;
 
   /// true : le natif garde la dernière image. L'écran ne pose pas
   /// de panneau opaque par-dessus (ce panneau faisait un écran noir
@@ -314,9 +386,12 @@ class NativeVideoController extends ChangeNotifier {
   /// Le .so sait décoder la vidéo. Faux avec le binaire audio de la v104.
   bool ffmpegVideoReady = false;
 
-  /// Le matériel accepte un filtre de contraste sans quitter la Surface.
-  /// Faux dans cette version.
+  /// Capacité annoncée par le moteur. Inconnue avant sa première réponse.
   bool contrastHardware = false;
+
+  /// État du traitement confirmé par le natif, distinct de la préférence.
+  bool contrastApplied = false;
+  String? contrastReason;
 
   /// Dernier appui « FFmpeg » refusé parce que la vidéo n'est pas dans le .so.
   bool engineRejectedFfmpeg = false;
@@ -332,8 +407,17 @@ class NativeVideoController extends ChangeNotifier {
   /// Nom du décodeur vidéo créé (pour l'écran, pas une mesure de qualité).
   String videoDecoderName = '';
 
+  /// Dimensions reçues de la sortie vidéo, pour donner à la fenêtre PiP le ratio
+  /// réel du flux. Aucune piste ni qualité vidéo n'est changée par ce relevé.
+  int videoWidth = 0;
+  int videoHeight = 0;
+
+  /// Mesures du décodeur et métadonnées source, sans estimation par le nom.
+  NativeVideoQuality videoQuality = const NativeVideoQuality();
+
   String _imageEngine = 'hardware';
   bool _frameRateMatch = false;
+  bool _lightContrast = defaultLightContrast;
 
   // Paramètres du dernier setUrl (rejoués si la vue native arrive après).
   Map<String, dynamic>? _pendingArgs;
@@ -346,10 +430,15 @@ class NativeVideoController extends ChangeNotifier {
     _channel = ch;
     ch.setMethodCallHandler(_onNativeCall);
     _audioFlagChannels.add(ch);
+    // Le canal livre ses messages dans l'ordre. Le natif pose ce verrou
+    // dès la réception de suspendForCast : l'URL ci-dessous sera mémorisée
+    // pour le retour local, sans préparer ni ouvrir son flux pendant le Cast.
+    if (_castSuspended) ch.invokeMethod<void>('suspendForCast');
     // Avant l'URL : le premier décodeur est déjà le bon (pas un
     // second démarrage si le choix n'est pas le matériel).
     ch.invokeMethod<void>('setEngine', _imageEngine);
     ch.invokeMethod<void>('setFrameRateMatch', _frameRateMatch);
+    ch.invokeMethod<void>('setContrast', _lightContrast);
     // Diagnostic audio. Tout est faux par défaut : sonde inactive,
     // AAC toujours sur FFmpeg, pas d'essai du décodeur de la box.
     ch.invokeMethod<void>('setAudioProbe', audioProbeEnabled);
@@ -361,6 +450,13 @@ class NativeVideoController extends ChangeNotifier {
     ch.invokeMethod<void>('setBackgroundFlutterOnly', backgroundFlutterOnly);
     ch.invokeMethod<void>('setLegacyHoldFrame', legacyHoldFrame);
     ch.invokeMethod<void>('setOutput48k', output48k);
+    // Avant l'URL : le décodeur du premier film lit déjà le bon réglage.
+    ch.invokeMethod<void>('setHybridHdrOff', hybridHdrOff);
+    ch.invokeMethod<void>('setHdrCompat', hdrCompat);
+    if (!_waitingForPreviousRelease) _openAttachedSource(ch);
+  }
+
+  void _openAttachedSource(MethodChannel ch) {
     final String? url = _pendingUrl ?? initialUrl;
     if (url != null) {
       audible = true;
@@ -374,9 +470,11 @@ class NativeVideoController extends ChangeNotifier {
   /// natif choisisse la voix avant la première image.
   Map<String, dynamic> _openArgs(String url) {
     final String? lang = preferredAudio;
+    final proxy = _playbackProxy(url);
     return <String, dynamic>{
       'url': url,
       'epoch': _epoch,
+      if (proxy != null) 'httpProxy': proxy,
       if (openAsVod) 'vod': true,
       if (lang != null && lang.isNotEmpty) 'preferredAudio': lang,
     };
@@ -389,6 +487,7 @@ class NativeVideoController extends ChangeNotifier {
     if (_disposed) return;
     audible = false;
     _epoch++;
+    videoQuality = videoQuality.withAiPicture(null).withCadence(null);
     _backend?.silence();
     _channel?.invokeMethod<void>('silence');
     if (!_disposed) notifyListeners();
@@ -402,6 +501,13 @@ class NativeVideoController extends ChangeNotifier {
   /// Applique un événement d'état (natif Android OU moteur PC).
   void applyBackendEvent(String method, Object? arguments) {
     if (_disposed) return;
+    // Le cycle de vie concerne l'application, pas le flux. Pendant un zap
+    // l'ack peut être différé jusqu'au retour au premier plan : filtrer ce
+    // message laisserait le verrou d'arrière-plan collé sur l'ancien état.
+    if (method == 'appBackground') {
+      appInBackground = arguments == true;
+      return;
+    }
     // Accusé du setUrl en cours. Un ack d'un zap déjà remplacé est ignoré,
     // sinon les événements de l'ancienne chaîne passeraient.
     if (method == 'ack') {
@@ -411,7 +517,17 @@ class NativeVideoController extends ChangeNotifier {
     }
     // Ces messages décrivent le moteur, pas une image de l'ancienne
     // chaîne : on les prend même entre deux zap.
-    if (method == 'engine' || method == 'imageCaps' || method == 'contrast') {
+    if (method == 'contrast' || method == 'contrastReason') {
+      if (method == 'contrast') {
+        contrastApplied = arguments == true;
+        if (contrastApplied) contrastReason = null;
+      } else {
+        contrastReason = arguments is String ? arguments : null;
+      }
+      if (!_disposed) notifyListeners();
+      return;
+    }
+    if (method == 'engine' || method == 'imageCaps') {
       _readEngine(arguments);
       if (!_disposed) notifyListeners();
       return;
@@ -419,10 +535,50 @@ class NativeVideoController extends ChangeNotifier {
     if (!_acceptEvents) return;
     final _Ev call = _Ev(method, arguments);
     switch (call.method) {
+      case 'aiPicture':
+        // L'événement natif active l'IA seulement après une vraie image
+        // traitée. Une erreur/une copie figée/un autre lecteur invalide cette
+        // preuve ; un callback tardif ne peut pas la rallumer dans cet état.
+        final NativeAiPictureStatus? previous = videoQuality.aiPicture;
+        final NativeAiPictureStatus? status =
+            !audible || _castSuspended || hasError || holdFrame ||
+                    nativeRetrying || isEnded || engineExhausted
+                ? null
+                : NativeAiPictureStatus.read(call.arguments);
+        videoQuality = videoQuality.withAiPicture(status);
+        if (identical(previous, status) ||
+            (status != null && status.hasSamePresentation(previous))) return;
+      case 'videoSize':
+        videoQuality = videoQuality.withVideoSize(call.arguments);
+        videoWidth = videoQuality.outputWidth;
+        videoHeight = videoQuality.outputHeight;
+      case 'videoSource':
+        videoQuality = videoQuality.withSourceFormat(call.arguments);
+      case 'videoCadence':
+        videoQuality = videoQuality.withCadence(call.arguments);
+      case 'videoQualityReset':
+        videoQuality = const NativeVideoQuality();
+        videoWidth = 0;
+        videoHeight = 0;
+      case 'videoFormat':
+        // Compatibilité avec les moteurs plus anciens. Un format déclaré
+        // suffit au ratio PiP, mais ne devient pas une mesure de qualité.
+        if (call.arguments is Map) {
+          final Map<Object?, Object?> data =
+              call.arguments as Map<Object?, Object?>;
+          int dimension(Object? value) =>
+              value is num && value.isFinite && value > 0 && value <= 32768
+                  ? value.toInt()
+                  : 0;
+          videoWidth = dimension(data['width']);
+          videoHeight = dimension(data['height']);
+        }
       case 'buffering':
         isBuffering = call.arguments as bool;
+        if (isBuffering) videoQuality = videoQuality.withCadence(null);
       case 'playing':
         isPlaying = call.arguments as bool;
+        if (!isPlaying) videoQuality = videoQuality.withCadence(null);
       case 'position':
         {
           // Certaines box ne rappellent pas « firstFrame » quand on réutilise
@@ -438,32 +594,50 @@ class NativeVideoController extends ChangeNotifier {
           }
         }
       case 'firstFrame':
+        _renderedEpoch = _epoch;
         firstFrame = true;
         isBuffering = false;
         holdFrame = false;
         nativeRetrying = false;
       case 'ended':
         isEnded = true;
+        videoQuality = videoQuality.withAiPicture(null);
       case 'error':
         hasError = true;
+        proxyFailure = switch (call.arguments) {
+          {'proxyFailure': 'configuration'} => NativeProxyFailure.configuration,
+          {'proxyFailure': 'authentication'} => NativeProxyFailure.authentication,
+          {'proxyFailure': 'connection'} => NativeProxyFailure.connection,
+          {'proxyFailure': 'stream'} => NativeProxyFailure.stream,
+          _ => null,
+        };
         nativeRetrying = false;
+        videoQuality = videoQuality.withAiPicture(null).withCadence(null);
       case 'holdFrame':
         holdFrame = call.arguments == true;
-        if (holdFrame) isBuffering = false;
+        if (holdFrame) {
+          isBuffering = false;
+          videoQuality = videoQuality.withAiPicture(null).withCadence(null);
+        }
       case 'reconnecting':
         nativeRetrying = call.arguments == true;
+        if (nativeRetrying) videoQuality = videoQuality.withAiPicture(null);
       case 'duration':
         duration = Duration(milliseconds: call.arguments as int);
       case 'cues':
         cues = (call.arguments as String?) ?? '';
       case 'reopen':
+        _renderedEpoch = null;
+        videoQuality = videoQuality.withAiPicture(null);
         firstFrame = false;
         isBuffering = true;
         hasError = false;
+        proxyFailure = null;
         reopenCount++;
       case 'engineExhausted':
         engineExhausted = true;
         isBuffering = false;
+        videoQuality = videoQuality.withAiPicture(null);
       case 'videoDecoder':
         videoDecoderName = (call.arguments as String?) ?? '';
       case 'tracks':
@@ -489,10 +663,10 @@ class NativeVideoController extends ChangeNotifier {
         final String line = (call.arguments as String?) ?? '';
         if (line.isNotEmpty) onAudioDiagnostic?.call(line);
         return;
-      case 'appBackground':
-        // L'activité a coupé (vrai) ou est revenue (faux). Pas un état
-        // d'image : on ne notifie pas l'écran.
-        appInBackground = call.arguments == true;
+      case 'videoDiag':
+        // Diagnostic de l'image : même principe, rien ne change à l'écran.
+        final Object? raw = call.arguments;
+        if (raw is String && raw.isNotEmpty) onVideoDiagnostic?.call(raw);
         return;
     }
     if (!_disposed) notifyListeners();
@@ -535,6 +709,9 @@ class NativeVideoController extends ChangeNotifier {
   /// de coupure, [startAt] démarre directement à une position (« Reprendre »),
   /// [preferredAudio] / [preferredText] choisissent d'office la piste dans la
   /// langue de l'utilisateur si le fichier la propose.
+  /// [waitForSurface] réserve la préparation Android à une surface visible
+  /// et mesurable. Opt-in du cinéma tactile : les autres lecteurs gardent
+  /// leur démarrage historique, y compris les épisodes et la télévision.
   void setUrl(
     String url, {
     bool vod = false,
@@ -542,12 +719,15 @@ class NativeVideoController extends ChangeNotifier {
     String? preferredAudio,
     String? preferredText,
     bool keepPicture = false,
+    bool waitForSurface = false,
   }) {
     if (_disposed) return;
     // On prend le son AVANT d'ouvrir : les autres lecteurs sont coupés
     // tout de suite (volume 0 + arrêt), puis seulement on charge.
-    audible = true;
-    audiblePlayers.claim(_leaseId);
+    if (!_waitingForPreviousRelease) {
+      audible = true;
+      audiblePlayers.claim(_leaseId);
+    }
     // Nouvelle génération : les événements encore en route (ancienne chaîne)
     // seront ignorés jusqu'à l'ack natif de CELLE-CI.
     _epoch++;
@@ -562,6 +742,10 @@ class NativeVideoController extends ChangeNotifier {
     }
     final String? lang = _preferredAudio ?? appAudioLanguage;
     hasError = false;
+    proxyFailure = null;
+    videoWidth = 0;
+    videoHeight = 0;
+    videoQuality = const NativeVideoQuality();
     engineExhausted = false;
     engineRejectedFfmpeg = false;
     isEnded = false;
@@ -587,10 +771,13 @@ class NativeVideoController extends ChangeNotifier {
       cues = '';
     }
     notifyListeners();
+    final proxy = _playbackProxy(url);
     final Map<String, dynamic> args = <String, dynamic>{
       'url': url,
       'epoch': _epoch,
+      if (proxy != null) 'httpProxy': proxy,
       if (vod) 'vod': true,
+      if (waitForSurface) 'waitForSurface': true,
       if (startAt > Duration.zero) 'startMs': startAt.inMilliseconds,
       if (lang != null && lang.isNotEmpty) 'preferredAudio': lang,
       if (preferredText != null) 'preferredText': preferredText,
@@ -599,11 +786,25 @@ class NativeVideoController extends ChangeNotifier {
       // PC : pas d'ack. On accepte les événements tout de suite.
       _ackedEpoch = _epoch;
       _backend!.open(args);
-    } else if (_channel != null) {
+    } else if (_channel != null && !_waitingForPreviousRelease) {
       _channel!.invokeMethod<void>('setUrl', args);
     } else {
       _pendingUrl = url; // pas encore rattaché : on jouera ça à l'attach.
       _pendingArgs = args;
+    }
+  }
+
+  /// Avance vers la position recommandée par le fournisseur uniquement si
+  /// le direct défile encore loin derrière. Une commande d'un ancien zap
+  /// ne peut pas déplacer la nouvelle chaîne.
+  Future<void> returnToLiveDefaultIfBehind() async {
+    if (_disposed || !_acceptEvents) return;
+    try {
+      await _channel?.invokeMethod<void>('returnToLiveDefaultIfBehind', _epoch);
+    } on PlatformException {
+      // La vue peut déjà être détachée durant le retour ou la mise en veille.
+    } on MissingPluginException {
+      // Le lecteur d'une autre plateforme peut ne pas proposer cette opération.
     }
   }
 
@@ -671,6 +872,7 @@ class NativeVideoController extends ChangeNotifier {
   }
 
   void setLightContrast(bool enabled) {
+    _lightContrast = enabled;
     if (_backend != null) {
       _backend!.setLightContrast(enabled);
       return;
@@ -708,6 +910,36 @@ class NativeVideoController extends ChangeNotifier {
   void play() => _backend != null ? _backend!.play() : _channel?.invokeMethod<void>('play');
 
   void pause() => _backend != null ? _backend!.pause() : _channel?.invokeMethod<void>('pause');
+
+  /// Passation volontaire au Cast : ferme le flux local même si l'app reste
+  /// au premier plan. Ce verrou est distinct du cycle de vie Home/retour.
+  Future<void> suspendForCast() async {
+    if (_disposed) throw StateError('Lecteur fermé');
+    videoQuality = videoQuality.withAiPicture(null).withCadence(null);
+    final MethodChannel? channel = _channel;
+    if (channel == null) {
+      // Le moteur PC conserve sa passation propre ; ce verrou est celui
+      // de la vue Android qui n'a pas encore rejoint son controller.
+      if (_backend != null) throw StateError('Lecteur pas encore prêt');
+      _castSuspended = true;
+      isPlaying = false;
+      // Aucun flux local n'existe encore. Pas de notification synchrone :
+      // l'appel est autorisé depuis initState, avant la création de la vue.
+      return;
+    }
+    _castSuspended = true;
+    await channel.invokeMethod<void>('suspendForCast');
+    isPlaying = false;
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> resumeAfterCast() async {
+    if (_disposed) return;
+    // Si le Cast finit avant l'attachement, la première URL doit retrouver
+    // le chemin local normal et aucun ancien verrou ne doit être rejoué.
+    _castSuspended = false;
+    await _channel?.invokeMethod<void>('resumeAfterCast');
+  }
 
   /// App en arrière-plan (Home, multitâche) : ARRÊT, pas pause. Le natif
   /// rend le décodeur, l'AudioTrack et le focus audio. Hors Android, une

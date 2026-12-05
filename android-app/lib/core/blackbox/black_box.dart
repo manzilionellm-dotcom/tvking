@@ -40,6 +40,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../app/repair_flags.dart';
+import '../crash/crash_device_label.dart';
 import 'black_box_line.dart';
 import 'black_box_redaction.dart';
 
@@ -55,6 +56,7 @@ class BlackBoxLastExit {
     required this.nativeDescription,
     required this.pssMb,
     required this.rssMb,
+    this.deviceLabel = '',
   });
 
   /// Vrai si la session précédente ne s'est PAS terminée proprement.
@@ -72,11 +74,16 @@ class BlackBoxLastExit {
   final int pssMb;
   final int rssMb;
 
+  /// Fabricant, modèle et API. Vide si l'OS ne les a pas donnés.
+  /// Jamais une MAC ni un identifiant de flux.
+  final String deviceLabel;
+
   String get headline {
-    if (!brutal) return 'Dernière session terminée normalement.';
-    final String r = nativeReason.isEmpty ? 'raison inconnue (Android < 11)' : nativeReason;
     final String mem = pssMb > 0 ? ' · mémoire $pssMb Mo' : '';
-    return 'FERMETURE BRUTALE · $r$mem';
+    final String device = deviceLabel.isEmpty ? '' : ' · $deviceLabel';
+    if (nativeReason.isNotEmpty) return 'SORTIE ANDROID · $nativeReason$mem$device';
+    if (!brutal) return 'Dernière session passée en arrière-plan. Cause de sortie inconnue.';
+    return 'Session interrompue · cause Android inconnue$device';
   }
 }
 
@@ -142,13 +149,13 @@ class BlackBox {
     _lastExit = await _analysePreviousSession();
 
     // 2) Nouvelle session : marqueur « pas encore sortie proprement ».
-    _writeSession(clean: false);
     _breadcrumb = '';
     try {
       final PackageInfo p = await PackageInfo.fromPlatform();
       _appVersion = '${p.version}+${p.buildNumber}';
     } catch (_) {}
 
+    _writeSession(clean: false);
     _line(BbLevel.info, 'BOOT',
         '===== démarrage $flavor v$_appVersion =====');
     if (_lastExit != null) {
@@ -186,8 +193,14 @@ class BlackBox {
     );
   }
 
+  Future<T?> _androidDevice<T>(String method) async {
+    if (defaultTargetPlatform != TargetPlatform.android) return null;
+    return _device.invokeMethod<T>(method);
+  }
+
   Future<BlackBoxLastExit?> _analysePreviousSession() async {
     bool hadSession = false;
+    int? previousPid;
     bool clean = true;
     DateTime? at;
     try {
@@ -197,6 +210,7 @@ class BlackBox {
         final Map<String, dynamic> j =
             jsonDecode(await f.readAsString()) as Map<String, dynamic>;
         clean = j['clean'] == true;
+        previousPid = (j['pid'] as num?)?.toInt();
         final int ts = (j['at'] as num?)?.toInt() ?? 0;
         if (ts > 0) at = DateTime.fromMillisecondsSinceEpoch(ts);
       }
@@ -206,42 +220,64 @@ class BlackBox {
     String lastAction = '';
     try {
       final File? c = _crumbFile;
-      if (c != null && await c.exists()) lastAction = (await c.readAsString()).trim();
+      if (c != null && await c.exists()) lastAction = redactBlackBox((await c.readAsString()).trim());
     } catch (_) {}
 
+    bool? nativeFault;
     String reason = '';
     String desc = '';
     int pss = 0;
     int rss = 0;
+    String deviceLabel = '';
     try {
-      final Object? raw = await _device.invokeMethod<Object?>('getLastExitInfo');
-      if (raw is List && raw.isNotEmpty) {
-        // La plus récente en premier (ordre Android).
-        final Map<Object?, Object?> m = raw.first as Map<Object?, Object?>;
-        reason = (m['reasonName'] ?? '').toString();
-        desc = (m['description'] ?? '').toString();
-        pss = (m['pssMb'] as num?)?.toInt() ?? 0;
-        rss = (m['rssMb'] as num?)?.toInt() ?? 0;
-        final int ts = (m['timestamp'] as num?)?.toInt() ?? 0;
-        if (ts > 0) at = DateTime.fromMillisecondsSinceEpoch(ts);
+      final Object? info = await _androidDevice<Object?>('getDeviceInfo');
+      if (info is Map) {
+        deviceLabel = crashDeviceLabel(
+          manufacturer: '${info['manufacturer'] ?? ''}',
+          model: '${info['model'] ?? ''}',
+          sdk: '${info['sdk'] ?? ''}',
+        );
+      }
+    } catch (_) {}
+    try {
+      final Object? raw = await _androidDevice<Object?>('getLastExitInfo');
+      if (raw is List && at != null) {
+        final int since = at.millisecondsSinceEpoch;
+        final int now = DateTime.now().millisecondsSinceEpoch;
+        // API 30+ peut renvoyer plusieurs arrêts, y compris un service du paquet.
+        // Les anciennes sessions sans PID sont bornées par l'heure et le processus principal.
+        for (final Object? entry in raw) {
+          if (entry is! Map || entry['isMainProcess'] != true) continue;
+          final int timestamp = (entry['timestamp'] as num?)?.toInt() ?? 0;
+          if (timestamp < since || timestamp > now) continue;
+          if (previousPid != null && entry['pid'] != previousPid) continue;
+          nativeFault = entry['isFault'] as bool?;
+          reason = (entry['reasonName'] ?? '').toString();
+          desc = redactBlackBox((entry['description'] ?? '').toString());
+          pss = (entry['pssMb'] as num?)?.toInt() ?? 0;
+          rss = (entry['rssMb'] as num?)?.toInt() ?? 0;
+          at = DateTime.fromMillisecondsSinceEpoch(timestamp);
+          break;
+        }
       }
     } catch (_) {}
 
     return BlackBoxLastExit(
-      brutal: !clean,
+      brutal: nativeFault ?? !clean,
       at: at,
       lastAction: lastAction,
       nativeReason: reason,
       nativeDescription: desc,
       pssMb: pss,
       rssMb: rss,
+      deviceLabel: deviceLabel,
     );
   }
 
   Future<void> _logDevice() async {
     try {
-      final Object? d = await _device.invokeMethod<Object?>('getDeviceInfo');
-      final Object? m = await _device.invokeMethod<Object?>('getMemoryInfo');
+      final Object? d = await _androidDevice<Object?>('getDeviceInfo');
+      final Object? m = await _androidDevice<Object?>('getMemoryInfo');
       if (d is Map) {
         _line(BbLevel.info, 'DEVICE',
             '${d['manufacturer']} ${d['model']} · Android ${d['release']} (API ${d['sdk']})'
@@ -268,7 +304,15 @@ class BlackBox {
     // Même expurgation que le journal : ce fichier est relu au boot suivant.
     _breadcrumb = RepairFlags.blackBoxRaw ? action : redactBlackBox(action);
     try {
-      _crumbFile?.writeAsStringSync(_breadcrumb, flush: true);
+      // Écriture SYNCHRONE (dans le noyau avant de rendre la main : survit à
+      // une mort du processus, c'est tout son rôle), mais SANS fsync : pendant
+      // un import, ce fichier est réécrit à chaque lot de catégories (~230
+      // fois pour 919 catégories) et chaque fsync sur le fil UI pouvait
+      // attendre derrière les écritures SQLite. Repli : blackBoxFsyncAll.
+      _crumbFile?.writeAsStringSync(
+        _breadcrumb,
+        flush: RepairFlags.blackBoxFsyncAll,
+      );
     } catch (_) {}
     if (action.isNotEmpty) _line(BbLevel.info, 'ACTION', action);
   }
@@ -277,7 +321,7 @@ class BlackBox {
   Future<void> logMemory(String context) async {
     if (!_ready) return;
     try {
-      final Object? raw = await _device.invokeMethod<Object?>('getProcessMemory');
+      final Object? raw = await _androidDevice<Object?>('getProcessMemory');
       final int rss = ProcessInfo.currentRss ~/ (1024 * 1024);
       if (raw is Map) {
         final bool low = raw['lowMemory'] == true;
@@ -409,7 +453,8 @@ class BlackBox {
         jsonEncode(<String, Object>{
           'clean': clean,
           'at': DateTime.now().millisecondsSinceEpoch,
-          'version': _appVersion,
+          if (_appVersion != '?') 'version': _appVersion,
+          'pid': pid,
         }),
         flush: true,
       );

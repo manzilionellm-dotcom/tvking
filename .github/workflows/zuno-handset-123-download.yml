@@ -1,0 +1,118 @@
+name: ZUNO mobile 123 — téléchargement versionné signé
+on:
+  push:
+    branches: [ccr-b93e1afd-gwirw0]
+    paths: [.github/workflows/zuno-handset-123-download.yml]
+permissions:
+  contents: read
+concurrency:
+  group: zuno-mobile-download-123-1794999782
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/ccr-b93e1afd-gwirw0'
+    environment: zuno-app-production
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: manzilionellm-dotcom/tvking
+      BUILD_RUN: '46620922119'
+      BUILD_SHA: 2a546a4b273657fd3bc751464ad1617a48c09fce
+      ARTIFACT: '15473277976'
+      ARCHIVE_SHA256: c5c09e337f7e87ad519361453b4e60ee5d2766a6f859374e86b163bc0fb98451
+      APK_SHA256: 196f9527e95da00f4fccafb8e221928162b6651487a49e232a05f1dd5799bd98
+      AAB_SHA256: 88192e09fb6c01c8c55164f8a8cf9cb92ad6fdda30c722def16eaa79abe9f52e
+      APK_SIZE: '127924054'
+      AAB_SIZE: '102187613'
+      CERT_SHA256: 5145b8e019f6d5fb96a207f2e73673fd954f799966fd598889211556cbdf9e61
+      APK: ZUNO-handset-123.apk
+      AAB: ZUNO-handset-123.aab
+      TAG: zuno-mobile-download-123-1794999782
+      RUNTIME_RUN: '46626430747'
+      RUNTIME_SHA: 4bbed44423dfa19419128fa14334c5c49273b4d3
+      LANG: C.UTF-8
+    steps:
+      - name: Exiger le build officiel et la preuve Android terminés
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN" | jq -e --arg sha "$BUILD_SHA" \
+            '.head_sha==$sha and .workflow_id==403768966 and .conclusion=="success" and .head_branch=="ccr-b93e1afd-gwirw0"' >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/$RUNTIME_RUN" | jq -e --arg sha "$RUNTIME_SHA" \
+            '.head_sha==$sha and .conclusion=="success"' >/dev/null
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT" | jq -e --arg sha "$BUILD_SHA" --argjson run "$BUILD_RUN" --arg digest "sha256:$ARCHIVE_SHA256" \
+            '.name==("zuno-play-handset-"+$sha) and .expired==false and .workflow_run.id==$run and .workflow_run.head_sha==$sha and .digest==$digest' >/dev/null
+      - name: Vérifier les fichiers signés exacts
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT/zip" > official.zip
+          printf '%s  official.zip\n' "$ARCHIVE_SHA256" | sha256sum -c -
+          unzip -p official.zip "$APK" > "$APK"
+          unzip -p official.zip "$AAB" > "$AAB"
+          printf '%s  %s\n' "$APK_SHA256" "$APK" "$AAB_SHA256" "$AAB" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          test "$(stat -c %s "$APK")" = "$APK_SIZE"
+          test "$(stat -c %s "$AAB")" = "$AAB_SIZE"
+          android_tools="$ANDROID_HOME/build-tools/36.0.0"
+          if [[ ! -x "$android_tools/apksigner" ]]; then
+            android_tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n1)"
+          fi
+          "$android_tools/apksigner" verify --verbose --print-certs "$APK" > signature.txt
+          grep -Eq "^(Signer #1|V3.0 Signer:) certificate SHA-256 digest: $CERT_SHA256$" signature.txt
+          "$android_tools/aapt" dump badging "$APK" > manifest.txt
+          grep -F "package: name='com.sevenmotion.tv.seven_tv' versionCode='1794999782' versionName='123'" manifest.txt
+          grep '^native-code:' manifest.txt > architectures.txt
+          for abi in armeabi-v7a arm64-v8a x86_64; do grep -F "'$abi'" architectures.txt; done
+          jarsigner -verify "$AAB" > aab-signature.txt
+          grep -F 'jar verified.' aab-signature.txt
+          keytool -printcert -jarfile "$AAB" > aab-cert.txt
+          aab_cert="$(grep -m1 -oE 'SHA256: [0-9A-F:]+' aab-cert.txt | cut -d' ' -f2 | tr -d ':' | tr 'A-F' 'a-f')"
+          test "$aab_cert" = "$CERT_SHA256"
+      - name: Créer le téléchargement versionné sans remplacement
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" > releases.json
+          jq --arg tag "$TAG" '[.[][] | select(.tag_name==$tag)]' releases.json > match.json
+          matches="$(jq 'length' match.json)"
+          if [[ "$matches" = 0 ]]; then
+            cat > release-notes.txt <<NOTES
+          ZUNO Mobile 123, paquet com.sevenmotion.tv.seven_tv, versionCode 1794999782.
+
+          Films sur téléphone : avance et recul de 10 secondes, barre tactile de déplacement et indication du temps pendant le déplacement. Accès gratuit actif, gestion du mode commercial depuis le panel Atlas.
+
+          Source officielle : $BUILD_SHA. Construction : $BUILD_RUN. Vérification Android : $RUNTIME_RUN.
+          APK signé : $APK_SHA256.
+          AAB signé : $AAB_SHA256.
+          Les deux fichiers utilisent le certificat officiel ZUNO. Le téléchargement versionné ne modifie aucun canal de mise à jour automatique.
+          NOTES
+            gh release create "$TAG" --target "$BUILD_SHA" --draft --prerelease --latest=false --title 'ZUNO Mobile 123 · fichiers signés 1794999782' --notes-file release-notes.txt
+          else
+            test "$matches" = 1
+            jq -e --arg sha "$BUILD_SHA" '.[0].target_commitish==$sha and .[0].prerelease==true' match.json >/dev/null
+          fi
+          release="$(gh release view "$TAG" --json apiUrl --jq '.apiUrl | split("/") | last')"
+          for file in "$APK" "$AAB" SHA256SUMS.txt; do
+            digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            size="$(stat -c %s "$file")"
+            gh api "repos/$GH_REPO/releases/$release/assets" > assets.json
+            count="$(jq --arg name "$file" '[.[] | select(.name==$name)] | length' assets.json)"
+            if [[ "$count" = 0 ]]; then
+              test "$(gh release view "$TAG" --json isDraft --jq '.isDraft')" = true
+              gh release upload "$TAG" "$file"
+            fi
+            gh api "repos/$GH_REPO/releases/$release/assets" | jq -e --arg name "$file" --arg digest "$digest" --argjson size "$size" \
+              '[.[] | select(.name==$name)] | length==1 and .[0].digest==$digest and .[0].size==$size' >/dev/null
+          done
+          gh api "repos/$GH_REPO/releases/$release/assets" | jq -e --arg apk "$APK" --arg aab "$AAB" \
+            'length==3 and ([.[].name] | sort)==([$apk,$aab,"SHA256SUMS.txt"] | sort)' >/dev/null
+          if [[ "$(gh release view "$TAG" --json isDraft --jq '.isDraft')" = true ]]; then
+            gh release edit "$TAG" --draft=false --prerelease --latest=false
+          fi
+          curl -fsSL --retry 4 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$TAG/$APK" -o public.apk
+          printf '%s  public.apk\n' "$APK_SHA256" | sha256sum -c -
