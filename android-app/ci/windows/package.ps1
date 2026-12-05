@@ -125,7 +125,7 @@ try {
     $manifest = [ordered]@{
         versionCode = $Build
         versionName = $Version
-        url = 'https://github.com/manzilionellm-dotcom/tvking/releases/download/zuno-windows/Zuno-Setup.exe'
+        url = "https://github.com/manzilionellm-dotcom/tvking/releases/download/zuno-windows-$Version/Zuno-Setup.exe"
         sha256 = $sha
         size = $size
         mandatory = $false

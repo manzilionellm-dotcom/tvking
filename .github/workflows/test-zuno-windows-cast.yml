@@ -92,7 +92,7 @@ jobs:
         run: |
           set -e
           flutter analyze --no-fatal-infos --no-fatal-warnings
-          flutter test test/features/cast test/features/tv/desktop test/core/update test/features/playlists/schema_repair_test.dart test/features/tv/handset_movie_seek_test.dart --reporter expanded
+          flutter test test/features/cast test/features/tv/desktop test/core/update test/core/storage/zuno_data_dir_test.dart test/features/playlists/schema_repair_test.dart test/features/tv/handset_movie_seek_test.dart --reporter expanded
 
       - name: Version Windows du candidat
         shell: bash

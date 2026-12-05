@@ -53,7 +53,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-zuno-windows
+  group: ${{ github.event_name == 'workflow_dispatch' && 'publish-zuno-windows' || format('build-zuno-windows-{0}', github.ref) }}
   cancel-in-progress: false
 
 defaults:
@@ -177,18 +177,19 @@ jobs:
         run: |
           set -e
           flutter analyze --no-fatal-infos --no-fatal-warnings
-          flutter test test/features/cast test/features/tv/desktop test/core/update --reporter expanded
+          flutter test test/features/cast test/features/tv/desktop test/core/update test/core/storage/zuno_data_dir_test.dart test/features/playlists/schema_repair_test.dart test/features/tv/handset_movie_seek_test.dart --reporter expanded
 
-      - name: Numéro de version (celui de la box + n° de build PC)
+      - name: Version Windows du candidat
         shell: bash
         run: |
-          set -e
-          VN=$(curl -fsSL "https://github.com/${{ github.repository }}/releases/download/zuno-tv/version.json" 2>/dev/null \
-            | tr -d ' \n' | grep -oE '"versionName":"[^"]*"' | grep -oE '[0-9]+' | head -1 || true)
-          VN=${VN:-88}
-          echo "WIN_VERSION=$VN.0.${{ github.run_number }}" >> "$GITHUB_ENV"
-          echo "WIN_BUILD=${{ github.run_number }}" >> "$GITHUB_ENV"
-          echo "version PC = $VN.0.${{ github.run_number }}"
+          python - <<'PYWIN'
+          import json, os
+          from pathlib import Path
+          version = json.loads(Path("ci/windows/version.json").read_text())
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              print(f"WIN_VERSION={version['versionName']}", file=output)
+              print(f"WIN_BUILD={version['versionCode']}", file=output)
+          PYWIN
 
       # PowerShell (PAS bash) : sous Git Bash, la valeur « /D_SILENCE… » de
       # CL était convertie en chemin Windows (conversion POSIX de MSYS) →
@@ -234,9 +235,13 @@ jobs:
           ./ci/windows/package.ps1 -Version $env:WIN_VERSION -Build $env:WIN_BUILD `
             -Commit '${{ github.sha }}' -RequireSignature:($env:PUBLISH_REQUESTED -eq 'true')
 
-      - name: Vérifier le paquet et installer puis désinstaller sans lancer l'app
+      - name: Vérifier le ZIP, installer le programme, le lancer puis le désinstaller
         shell: pwsh
         run: ./ci/windows/verify-package.ps1 -Commit '${{ github.sha }}'
+
+      - name: Tester la mise à niveau de la version client
+        shell: pwsh
+        run: ./ci/windows/online-smoke.ps1
 
       - name: Résultat de la compilation Windows
         shell: pwsh
@@ -305,6 +310,28 @@ jobs:
           assert manifest['versionCode'] == int(os.environ['WIN_BUILD'])
           assert manifest['versionName'] == os.environ['WIN_VERSION']
           PYEOF
+      - name: Publier les fichiers versionnés utilisés par zuno8k.com/pc
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="zuno-windows-$WIN_VERSION"
+          if gh release view "$tag" --json tagName >/dev/null 2>&1; then
+            staging=$(mktemp -d)
+            gh release download "$tag" -D "$staging" -p '*'
+            for file in Zuno-Setup.exe zuno-windows.zip version.json build-manifest.json SHA256SUMS.txt; do
+              cmp "dist/$file" "$staging/$file"
+            done
+            if [[ $(gh release view "$tag" --json isDraft --jq .isDraft) == true ]]; then
+              gh release edit "$tag" --draft=false --latest=false
+            fi
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --draft --latest=false \
+              --title "ZUNO Windows $WIN_VERSION" --notes "Installateur Windows x64 et archive portable. Téléchargement : https://zuno8k.com/pc" \
+              dist/Zuno-Setup.exe dist/zuno-windows.zip dist/version.json dist/build-manifest.json dist/SHA256SUMS.txt
+            gh release edit "$tag" --draft=false --latest=false
+          fi
       - name: Publier sur la release zuno-windows
         shell: bash
         env:
