@@ -1,3 +1,5 @@
+import '../../cast/data/cast_platform.dart';
+import '../desktop/desktop_shell.dart';
 import '../../../core/i18n/somali_localizations.dart';
 
 // =========================================================
@@ -173,7 +175,12 @@ class _TvAppState extends State<TvApp> {
                     builder: (context, legacy, page) =>
                         ZunoHandsetViewport(legacyPage: legacy, child: page!),
                   )
-                : TvScaledViewport(designWidth: kTvDesignWidth, child: navigator);
+                : TvScaledViewport(
+                    designWidth: kTvDesignWidth,
+                    child: CastPlatform.isWindows
+                        ? DesktopCastOverlay(child: navigator)
+                        : navigator,
+                  );
             return VoiceHotkey(child: TvRemoteShortcuts(child: viewport));
           },
           // Sonde d'image : seulement si le build passe une URL publique.

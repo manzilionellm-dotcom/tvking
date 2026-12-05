@@ -14,11 +14,14 @@
 //  migrations.
 // =========================================================
 
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import '../../../core/blackbox/black_box.dart';
+
+import '../../../core/storage/zuno_data_dir.dart';
 
 class PlaylistDatabase {
   PlaylistDatabase._();
@@ -32,6 +35,7 @@ class PlaylistDatabase {
   static const int _kDbVersion = 7;
 
   Database? _db;
+  Future<Database>? _opening;
 
   /// Chemin de fichier pour les tests (SQLite réel, sans path_provider).
   /// `null` en production : la base reste dans le dossier de l'app.
@@ -40,8 +44,11 @@ class PlaylistDatabase {
 
   Future<Database> get database async {
     if (_db != null) return _db!;
-    _db = await _open();
-    return _db!;
+    try {
+      return _db = await (_opening ??= _open());
+    } finally {
+      _opening = null;
+    }
   }
 
   /// Ferme la connexion. Les tests s'en servent entre deux fichiers.
@@ -54,8 +61,12 @@ class PlaylistDatabase {
 
   Future<Database> _open() async {
     final String? forced = debugFilePath;
-    final String dbPath = forced ??
-        p.join((await getApplicationDocumentsDirectory()).path, _kDbFileName);
+    String? dbPath = forced;
+    if (dbPath == null) {
+      final Directory dir = await zunoDataDirectory();
+      await migrateWindowsDocumentsFile(_kDbFileName, dir);
+      dbPath = p.join(dir.path, _kDbFileName);
+    }
 
     if (kDebugMode) {
       debugPrint('[DB] Ouverture de la base SQLite : $dbPath');
