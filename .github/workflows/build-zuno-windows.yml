@@ -1,0 +1,24 @@
+name: Build Zuno (Windows)
+on:
+  workflow_dispatch:
+    inputs:
+      confirme:
+        description: 'Confirmation de livraison client sur la branche de production'
+        required: false
+        default: ''
+        type: string
+      publish:
+        description: 'Publier les paquets Windows contrôlés'
+        required: false
+        default: 'false'
+        type: choice
+        options: ['false', 'true']
+permissions: {}
+jobs:
+  choisir-branche:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Indiquer la branche de construction Windows
+        run: |
+          echo "::error::Choisissez la branche ccr-b93e1afd-gwirw0 dans Run workflow."
+          exit 1
