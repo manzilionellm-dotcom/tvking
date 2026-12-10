@@ -304,7 +304,18 @@ class _TvSettingsScreenState extends State<TvSettingsScreen> {
   }
 
   ({String label, Color color}) _statusOf(BuildContext context) {
-    switch (SubscriptionState.instance.status) {
+    final SubscriptionStatus status = SubscriptionState.instance.status;
+    // L'ancienne licence Atlas ne conditionne plus le lecteur Nova gratuit.
+    // Les suspensions explicites restent affichées par le switch commun.
+    if (kNovatubeTv &&
+        status != SubscriptionStatus.frozen &&
+        status != SubscriptionStatus.banned) {
+      return (
+        label: context.l10n.novatubeStatusFree,
+        color: TvAppTokens.of(context).success,
+      );
+    }
+    switch (status) {
       // Mêmes teintes que la barre d'accueil (_license) : le thème
       // clair du panel les recolore, un vert/bleu/ambre en dur non.
       case SubscriptionStatus.paid:
@@ -367,9 +378,12 @@ class _TvSettingsScreenState extends State<TvSettingsScreen> {
         mono: true,
         value2: _busy ? context.l10n.tvChecking : st.label,
         value2Color: _busy ? TvAppTokens.of(context).muted : st.color,
-        description:
-            '${context.l10n.tvDeviceAddressHelp}  ·  OK = ${context.l10n.tvRefreshStatus}',
-        onSelect: kNovatubeTv ? () => open(const TvNovatubeWelcomeScreen(licenseOnly: true)) : (_busy ? () {} : _refresh),
+        description: kNovatubeTv
+            ? context.l10n.novatubeDeviceCodeHelp
+            : '${context.l10n.tvDeviceAddressHelp}  ·  OK = ${context.l10n.tvRefreshStatus}',
+        onSelect: kNovatubeTv
+            ? () => open(const TvNovatubeWelcomeScreen(deviceOnly: true))
+            : (_busy ? () {} : _refresh),
       ),
       if (!kIsPlayBuild && !kNovatubeTv)
         _SettingEntry(

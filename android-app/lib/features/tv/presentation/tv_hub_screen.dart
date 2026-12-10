@@ -552,11 +552,13 @@ class _TvHubScreenState extends State<TvHubScreen> {
   }
 
   static bool _isActive(SubscriptionStatus s) =>
-      s == SubscriptionStatus.paid || s == SubscriptionStatus.trialActive;
+      kNovatubeTv
+          ? SubscriptionState.instance.canUsePlayer
+          : s == SubscriptionStatus.paid || s == SubscriptionStatus.trialActive;
 
-  /// Licence changée : rafraîchit la barre du bas ET, si l'accès vient de
-  /// s'ouvrir (activation faite dans le panel), va chercher la source TOUT DE
-  /// SUITE — c'est le moment exact où le revendeur vient d'assigner l'abonnement.
+  /// État changé : rafraîchit la barre du bas et les sources associées dès
+  /// que l'accès est ouvert. Pour Nova, il s'agit d'une éventuelle levée
+  /// de blocage explicite ; les autres éditions gardent leur activation.
   void _onLicenseChange() {
     final bool active = _isActive(SubscriptionState.instance.status);
     if (active && !_wasActive && !BootGuard.instance.safeMode) {
@@ -1213,7 +1215,18 @@ class _TvHubScreenState extends State<TvHubScreen> {
   }
 
   ({String label, Color color}) _license(BuildContext context) {
-    switch (SubscriptionState.instance.status) {
+    final SubscriptionStatus status = SubscriptionState.instance.status;
+    // Le bandeau décrit le lecteur gratuit, sans inventer une licence payée
+    // ni afficher l'échéance d'un ancien essai qui ne limite plus la lecture.
+    if (kNovatubeTv &&
+        status != SubscriptionStatus.frozen &&
+        status != SubscriptionStatus.banned) {
+      return (
+        label: context.l10n.novatubeStatusFree,
+        color: TvAppTokens.of(context).success,
+      );
+    }
+    switch (status) {
       case SubscriptionStatus.paid:
         // Date de fin connue : on dit combien de jours il reste, en
         // couleur d'alerte la dernière semaine. À vie ou date inconnue :

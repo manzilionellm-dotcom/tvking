@@ -25,6 +25,7 @@ import '../../../core/app/novatube_tv_edition.dart';
 import '../../device/data/device_identity.dart';
 import '../domain/activation_pace.dart';
 import '../domain/heartbeat_coalesce.dart';
+import 'novatube_atlas.dart';
 import 'subscription_backend.dart';
 
 /// Résultat d'une synchro avec le Worker.
@@ -163,8 +164,9 @@ class SubscriptionState extends ChangeNotifier {
       if (_remote.frozen) return SubscriptionStatus.frozen;
       if (_remote.paid) return SubscriptionStatus.paid;
       if (_remote.expired) return SubscriptionStatus.trialExpired;
-      // NovaTube TV : fiche enregistrée mais aucune licence ouverte →
-      // « en attente » (jamais un essai inventé par la box).
+      // Fiche enregistrée mais aucune licence ouverte : le statut distant
+      // reste exact. Le droit d'utiliser le lecteur gratuit NovaTube est
+      // séparé dans canUsePlayer ; il ne transforme pas ce statut en payé.
       if (_remote.pending) return SubscriptionStatus.unknown;
       return SubscriptionStatus.trialActive;
     }
@@ -184,15 +186,15 @@ class SubscriptionState extends ChangeNotifier {
 
     if (_firstLaunchAt == null) return SubscriptionStatus.unknown;
 
-    // NovaTube TV : l'essai de 10 jours est calculé par le SERVEUR. Sans
-    // échéance déjà confirmée par lui, la box reste « en attente » (les
-    // listes peuvent être ajoutées, la lecture attend la licence).
+    // NovaTube TV : conserver l'état commercial du serveur sans inventer
+    // d'essai hors ligne. Cet état ne limite plus le lecteur gratuit ;
+    // canUsePlayer conserve seulement les blocages administratifs explicites.
     if (kNovatubeTv) {
       return _trialUntilCache > nowMs
           ? SubscriptionStatus.trialActive
           : (_trialUntilCache > 0
-              ? SubscriptionStatus.trialExpired
-              : SubscriptionStatus.unknown);
+                ? SubscriptionStatus.trialExpired
+                : SubscriptionStatus.unknown);
     }
 
     // 3) Essai : on privilégie l'échéance ABSOLUE émise par le serveur
@@ -218,14 +220,23 @@ class SubscriptionState extends ChangeNotifier {
     return remaining > 0 ? remaining : 0;
   }
 
-  /// True si l'app doit afficher un écran bloquant (gelé, banni,
-  /// ou essai expiré non payé). Utilisé par `_AppEntry` au boot.
+  /// Vrai lorsqu'un blocage explicite interdit l'utilisation du lecteur.
+  /// NovaTube est gratuit : un ancien essai expiré n'est plus un blocage.
+  /// Les autres éditions conservent leur condition d'abonnement habituelle.
   bool get shouldBlockUser {
     final SubscriptionStatus s = status;
     return s == SubscriptionStatus.frozen ||
         s == SubscriptionStatus.banned ||
-        s == SubscriptionStatus.trialExpired;
+        (!kNovatubeTv && s == SubscriptionStatus.trialExpired);
   }
+
+  /// Droit d'utiliser le lecteur, distinct de la licence connue par Atlas.
+  /// Pour NovaTube, aucune activation ni connexion au panel n'est requise.
+  /// On attend seulement les préférences locales pour ne pas ouvrir une
+  /// liste avant d'avoir relu un éventuel blocage gelé/banni mémorisé.
+  /// L'authentification de chaque source et sa disponibilité restent gérées
+  /// par son importeur ; ce droit n'accorde aucun abonnement au fournisseur.
+  bool get canUsePlayer => (!kNovatubeTv || _loaded) && !shouldBlockUser;
 
   /// Charge l'état depuis SharedPreferences. Si c'est le 1er
   /// lancement absolu, on écrit `firstLaunchAt = now()` pour
@@ -282,6 +293,11 @@ class SubscriptionState extends ChangeNotifier {
     await prefs.remove(_kPaidUntilKey);
     _firstLaunchAt = null;
     _paidUntil = null;
+    _remote = RemoteSubscriptionStatus.unknown;
+    _blockCache = '';
+    _trialUntilCache = 0;
+    _hwmMs = 0;
+    syncHint = null;
     _loaded = false;
     notifyListeners();
   }
@@ -354,6 +370,18 @@ class SubscriptionState extends ChangeNotifier {
       return RemoteSyncOutcome.offline;
     }
     final RemoteSubscriptionStatus snap = read.status;
+    // Un conflit de clé ne confirme aucun changement de droit. NovaTube
+    // reste gratuit, mais cette réponse non authentifiée ne peut pas lever
+    // un blocage explicite déjà connu. Un vrai état authentifié efface le
+    // code d'assistance dans readStatus et suit ensuite le chemin normal.
+    if (kNovatubeTv &&
+        snap.pending &&
+        NovatubeAtlas.instance.recoveryCode.value != null &&
+        shouldBlockUser) {
+      syncHint = status == SubscriptionStatus.banned ? 'banned' : 'frozen';
+      notifyListeners();
+      return RemoteSyncOutcome.applied;
+    }
     _remote = snap;
     if (!snap.exists && snap.status == 'unknown') {
       syncHint = 'offline';

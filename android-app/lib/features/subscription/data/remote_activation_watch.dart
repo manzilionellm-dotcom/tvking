@@ -191,9 +191,13 @@ class RemoteActivationWatch {
   /// Vrai tant que l'accueil ne peut pas s'ouvrir, ou qu'il s'ouvre
   /// mais qu'aucune chaîne n'est encore en cache.
   bool get _isWaiting {
-    final SubscriptionStatus s = SubscriptionState.instance.status;
-    final bool open =
-        s == SubscriptionStatus.paid || s == SubscriptionStatus.trialActive;
+    final SubscriptionState state = SubscriptionState.instance;
+    final SubscriptionStatus s = state.status;
+    // NovaTube peut déjà lire une liste personnelle sans licence Atlas.
+    // Ne pas maintenir la cadence d'attente d'activation dans ce cas.
+    final bool open = kNovatubeTv
+        ? state.canUsePlayer
+        : s == SubscriptionStatus.paid || s == SubscriptionStatus.trialActive;
     final bool has = PlaylistRepository.instance.currentChannels.isNotEmpty;
     return !open || !has;
   }

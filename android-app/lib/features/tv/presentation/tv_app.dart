@@ -486,13 +486,28 @@ class _DialogBtn extends StatelessWidget {
   }
 }
 
-/// Porte d'entrée. L'app s'ouvre si :
-///   • l'appareil est PAYÉ (activé par le revendeur), OU
-///   • le client a ajouté SA PROPRE liste (The Few ne vend pas de liste →
-///     on lui donne le droit d'apporter sa playlist) → des chaînes locales.
-/// Sinon → écran d'activation (prix + MAC + « J'ajoute ma propre liste »).
+/// Porte d'entrée : NovaTube ouvre sa liste sans activation commerciale.
+/// Sans liste, il propose de l'ajouter. Les autres éditions conservent leur
+/// accès habituel et les blocages administratifs explicites restent appliqués.
 class TvGate extends StatefulWidget {
   const TvGate({super.key});
+
+  /// Décision sans construire l'accueil ni démarrer ses services. Elle est
+  /// aussi exercée dans les tests avec les vrais états locaux/distants.
+  static bool canShowHome({required bool hasOwnList}) {
+    final SubscriptionState state = SubscriptionState.instance;
+    if (kNovatubeTv) return state.canUsePlayer && hasOwnList;
+    // Règle historique des autres éditions, inchangée.
+    final SubscriptionStatus s = state.status;
+    final bool active =
+        s == SubscriptionStatus.paid || s == SubscriptionStatus.trialActive;
+    final bool mustBlock =
+        s == SubscriptionStatus.trialExpired ||
+        s == SubscriptionStatus.frozen ||
+        s == SubscriptionStatus.banned;
+    return active || (hasOwnList && !mustBlock);
+  }
+
   @override
   State<TvGate> createState() => _TvGateState();
 }
@@ -522,47 +537,21 @@ class _TvGateState extends State<TvGate> {
 
   @override
   Widget build(BuildContext context) {
-    final SubscriptionStatus s = SubscriptionState.instance.status;
-    // L'app s'ouvre dès que l'appareil a un ACCÈS valide : abonnement PAYÉ
-    // OU ESSAI EN COURS. Le revendeur peut activer un essai gratuit (Test
-    // 24 h / 48 h / 7 j) depuis le panel → la TV doit se débloquer pareil,
-    // pas seulement pour un abonnement payant. Ou si le client a apporté sa
-    // propre liste (Xtream).
-    final bool active =
-        s == SubscriptionStatus.paid || s == SubscriptionStatus.trialActive;
-    // VERROU « après 7 jours, paiement obligatoire » : si le SERVEUR a tranché
-    // que l'accès est fini (essai expiré) ou coupé (gelé / banni), on BLOQUE —
-    // MÊME si des chaînes sont déjà en cache. Sans ça, un client ayant chargé
-    // sa source pendant l'essai continuerait à regarder GRATUITEMENT après les
-    // 7 jours (les chaînes restaient en base locale). C'est la fuite à fermer.
-    final bool mustBlock =
-        s == SubscriptionStatus.trialExpired ||
-        s == SubscriptionStatus.frozen ||
-        s == SubscriptionStatus.banned;
     final bool hasOwnList =
         PlaylistRepository.instance.currentChannels.isNotEmpty;
-    // `hasOwnList` n'ouvre l'accueil QUE si le statut n'est PAS bloquant. Cas
-    // d'usage : statut INCONNU (serveur injoignable) → on ne verrouille pas un
-    // client légitime sur une coupure réseau ; le verrou serveur reprend la
-    // main dès que la connexion revient (et device-source ne livre plus la
-    // source une fois l'essai expiré).
-    // NovaTube TV : la lecture exige un essai ou une licence CONFIRMÉS par
-    // le serveur (cahier des charges). Les listes s'ajoutent quand même
-    // depuis l'écran d'accueil NovaTube, et restent après expiration.
-    // Premier démarrage NovaTube : « Bienvenue » tant qu'aucune liste n'est
-    // ajoutée, même si l'essai serveur est déjà ouvert (cahier des charges).
-    final bool showHome = kNovatubeTv
-        ? (active && hasOwnList)
-        : (active || (hasOwnList && !mustBlock));
+    // NovaTube est un lecteur gratuit : une liste personnelle suffit dès
+    // que les préférences locales ont été lues, même hors ligne, sans
+    // licence ou après l'ancien essai. Les blocages explicites restent
+    // appliqués par canUsePlayer. Sans liste, on garde l'écran d'ajout.
+    final bool showHome = TvGate.canShowHome(hasOwnList: hasOwnList);
     final Widget home = showHome
         // NovaTube TV : pas de publicité de démarrage. Celles du panel sont
         // publiées pour les box Zuno (même espace « tv » côté serveur).
         ? (kNovatubeTv
-            ? const TvHubScreen()
-            : const TvStartupAdGate(child: TvHubScreen()))
-        // Édition NovaTube TV : « Bienvenue sur NovaTube » (deux grands
-        // boutons M3U / Xtream + code MK). La règle d'accès ci-dessus est la
-        // MÊME : seul l'écran affiché change. Zuno : écran d'activation.
+              ? const TvHubScreen()
+              : const TvStartupAdGate(child: TvHubScreen()))
+        // NovaTube propose M3U / Xtream et l'identifiant de l'appareil.
+        // Les autres éditions conservent leur écran d'activation.
         : const TvShell(
             child: kNovatubeTv
                 ? TvNovatubeWelcomeScreen()
