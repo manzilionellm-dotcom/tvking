@@ -49,7 +49,7 @@ for firewall in iptables ip6tables; do
   adb shell "$firewall" -w -I OUTPUT 1 '!' -o lo -j REJECT
   adb shell "$firewall" -w -C OUTPUT '!' -o lo -j REJECT
 done
-python3 "$here/benchmark_launcher.py" "$apk" "$out" "$work" "$image"
+python3 "${NOVATUBE_LAUNCH_DRIVER:-$here/benchmark_launcher.py}" "$apk" "$out" "$work" "$image"
 if [[ -n ${BENCH_VIDEO_AFTER_LAUNCH:-} ]]; then python3 "$BENCH_VIDEO_AFTER_LAUNCH" "$out"; fi
 if [[ -n ${BENCH_LOCAL_APK:-} ]]; then
   # Mesures de lecture sur le même moteur compilé avec le serveur d'essai local.
