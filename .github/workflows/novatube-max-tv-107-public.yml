@@ -1,0 +1,89 @@
+name: NOVATUBE MAX 1.0.7 · publier l’APK signé pour téléchargement direct
+on:
+  push:
+    branches: [distribution/novatube-max-tv-107-public]
+    paths:
+      - '.github/workflows/novatube-max-tv-107-public.yml'
+      - '.github/novatube-max-direct/apk-1.0.7.patch.zst'
+      - '.github/novatube-max-direct/apk-1.0.7.patch.sha256'
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: novatube-max-official-direct-download
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'manzilionellm-dotcom/tvking'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      TAG: novatube-max-direct
+      NAME: NOVATUBE-MAX.apk
+      BASE_SHA: c3879264f1877ff37711547e1866512e77c70915c59cfcd1af35e428c9f7c39d
+      FINAL_SHA: b99a2f61632dd03a612e45b77f523b1c8dfee195fac3142ef48e6ba76a817862
+      FINAL_CERT: 569c8fd1f14c29e8b8b4f931abaaada994a0613a258c315c3ea486d10fff526f
+      APP_SHA: 91721b0b95982334c16d432dfafd3e02d797248f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/novatube-max-direct
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48583601773
+          name: novatube-max-107-universal-signing-base
+          path: base
+      - name: Reconstituer uniquement les octets déjà signés hors CI
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd base && sha256sum --check SHA256SUMS.txt)
+          echo "$BASE_SHA  base/universal-base.apk" | sha256sum --check
+          test "$(jq -r '.APP_SHA' base/aab-build-identity.json)" = "$APP_SHA"
+          delta_dir=.github/novatube-max-direct
+          (cd "$delta_dir" && sha256sum --check apk-1.0.7.patch.sha256)
+          zstd -d --memory=512MB --patch-from=base/universal-base.apk "$delta_dir/apk-1.0.7.patch.zst" -o "$NAME"
+          printf '%s  %s\n' "$FINAL_SHA" "$NAME" | sha256sum --check
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$bt/apksigner" verify --verbose --print-certs "$NAME" > final-signature.txt
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          report = Path('final-signature.txt').read_text()
+          signers = set(re.findall(r'certificate SHA-256 digest: ([0-9a-f]{64})', report))
+          if signers != {os.environ['FINAL_CERT']}: raise SystemExit('Certificat inattendu')
+          PY
+          "$bt/aapt2" dump badging "$NAME" > final-badging.txt
+          grep -F "package: name='com.sevenmotion.novatube.tv' versionCode='1795880002' versionName='1.0.7'" final-badging.txt
+          grep -Eq "^(minSdkVersion|sdkVersion):'24'$" final-badging.txt
+          grep -Eq "^targetSdkVersion:'36'$" final-badging.txt
+      - name: Publier l’APK puis le télécharger sans authentification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft,assets > existing.json; then
+            jq -e '(.isDraft == false)' existing.json >/dev/null
+            if jq -e --arg name "$NAME" 'any(.assets[]; .name == $name)' existing.json >/dev/null; then
+              # Une relance est idempotente. Un autre APK portant ce nom doit être identifié avant remplacement.
+              jq -e --arg name "$NAME" --arg digest "sha256:$FINAL_SHA" 'any(.assets[]; .name == $name and .digest == $digest)' existing.json >/dev/null
+            else
+              gh release upload "$TAG" "$NAME" -R "$GITHUB_REPOSITORY"
+            fi
+          else
+            gh release create "$TAG" "$NAME" -R "$GITHUB_REPOSITORY" --target "$APP_SHA" --latest=false \
+              --title 'NOVATUBE MAX · téléchargement Android' \
+              --notes 'Version 1.0.7 (1795880002) pour téléphone et Android TV. APK signé pour installation directe.'
+          fi
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$NAME"
+          for attempt in 1 2 3 4 5; do
+            if curl -fsSL --retry 2 "$url" -o downloaded.apk && echo "$FINAL_SHA  downloaded.apk" | sha256sum --check; then
+              printf 'APK signé et vérifié publiquement : %s\n' "$url" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
