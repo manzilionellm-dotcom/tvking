@@ -1,0 +1,63 @@
+name: NOVATUBE 1.0.6 · calibrer le test de la galerie téléphone
+on:
+  push:
+    branches: [test/novatube-max-gallery-phone-baseline]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  phone-gallery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      OMP_THREAD_LIMIT: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: novatube-max-tv-gallery-atlas-986310ab12c072798cd0e2e636dab87cb39c2169
+          run-id: 48560789162
+          github-token: ${{ github.token }}
+          path: phone-apk
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 77ce78f49b65f674e8493e8573a6dcc7b62eae6d
+          path: atlas
+          sparse-checkout: android-app/cloudflare
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Tester sur téléphone, sélectionner la vidéo récente et décoder son audio
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo chmod a+rw /dev/kvm
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y ffmpeg tesseract-ocr python3-pil
+          cd phone-apk
+          echo "f229563aa3c0b325df227973aae2c7b6c3c4debecec7c16662fea2290c2332c9  lecteur-emulateur.apk" | sha256sum -c -
+          sha=$(sha256sum lecteur-emulateur.apk | cut -d ' ' -f1)
+          cd ..
+          (cd atlas/android-app/cloudflare && npm ci --no-audit --no-fund)
+          ATLAS_PORT=8788 node android-app/ci/novatube_tv/atlas_local_server.mjs atlas/android-app/cloudflare "$RUNNER_TEMP/atlas.json" > "$RUNNER_TEMP/atlas.log" 2>&1 &
+          atlas_pid=$!
+          trap 'kill "$atlas_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log" && break; sleep 1; done
+          grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log"
+          bash android-app/ci/novatube_phone_gallery/run.sh phone-apk/lecteur-emulateur.apk "$RUNNER_TEMP/phone-gallery" "$sha"
+      - name: Conserver le rapport, la grille Android et la vidéo enregistrée
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: phone-gallery-baseline-1.0.6-${{ github.sha }}
+          path: ${{ runner.temp }}/phone-gallery/
+          if-no-files-found: warn
+          retention-days: 7
