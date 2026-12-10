@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [lecture, comparaison-tv]
+        scenario: ${{ fromJSON(contains(github.event.head_commit.message, '[comparaison-tv]') && '["comparaison-tv"]' || (contains(github.event.head_commit.message, '[lecture]') && '["lecture"]' || '["lecture", "comparaison-tv"]')) }}
     env:
       OMP_THREAD_LIMIT: '1'
       OPENBLAS_NUM_THREADS: '1'
@@ -85,7 +85,7 @@ jobs:
           NOVATUBE_LAUNCH_IMAGE: 'system-images;android-36;android-tv;x86_64'
           BENCH_VIDEO_AFTER_LAUNCH: ${{ github.workspace }}/android-app/ci/novatube_tv/competitor_playback.py
         run: |
-          bash android-app/ci/novatube_tv/benchmark_launcher.sh \
+          bash android-app/ci/novatube_tv/benchmark_tv36_launcher.sh \
             candidate/NOVATUBE-MAX-TV-1.0.5-QA.apk "$RUNNER_TEMP/mesures"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
