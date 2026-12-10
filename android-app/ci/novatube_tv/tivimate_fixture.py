@@ -2,6 +2,8 @@
 """Essai TiviMate 5.3.3 sur émulateur TV36 jetable. Transmission explicite du consentement requise."""
 
 import argparse
+import csv
+import io
 import hashlib
 import statistics
 import json
@@ -12,6 +14,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
+from PIL import Image, ImageOps
 
 from channel_failure_benchmark import PORT, PLAYLIST, Scenario, PlaybackUI, TITLES, exercise, fixture, launch as nova_launch, observe, summarize
 from benchmark_launcher import preflight, start, foreground, shell
@@ -49,6 +52,56 @@ def box(node):
     coords=list(map(int,re.findall(r'\d+',node.get('bounds',''))))
     if len(coords)!=4: return None
     return (coords[0]+coords[2])/2,(coords[1]+coords[3])/2
+
+
+def rendered_controls(data):
+    """Normalise les lignes de focus inversées avant reconnaissance des libellés TV."""
+    with Image.open(io.BytesIO(data)) as original:
+        gray=original.convert('L')
+    small=gray.resize((gray.width//4, gray.height//4))
+    padded=Image.new('L',(small.width+2,small.height+2))
+    padded.paste(small.point(lambda v: 255 if v>170 else 0),(1,1))
+    pix=padded.load()
+    for y in range(1,small.height+1):
+        for x in range(1,small.width+1):
+            if pix[x,y]!=255: continue
+            seen=[(x,y)]; pix[x,y]=0; left=right=x; top=bottom=y
+            for ax,ay in seen:
+                left=min(left,ax);right=max(right,ax);top=min(top,ay);bottom=max(bottom,ay)
+                for nx,ny in ((ax-1,ay),(ax+1,ay),(ax,ay-1),(ax,ay+1)):
+                    if pix[nx,ny]==255:
+                        pix[nx,ny]=0;seen.append((nx,ny))
+            if right-left<17 or bottom-top<4 or bottom-top>26: continue
+            rect=((left-1)*4,(top-1)*4,right*4,bottom*4)
+            gray.paste(ImageOps.invert(gray.crop(rect)),rect)
+    buf=io.BytesIO();gray.save(buf,format='PNG')
+    tsv=subprocess.check_output(['tesseract','stdin','stdout','--psm','11','tsv'],input=buf.getvalue(),
+                                stderr=subprocess.DEVNULL,timeout=10).decode()
+    grouped={}
+    for q in csv.DictReader(io.StringIO(tsv),delimiter='\t'):
+        if not (q.get('text') or '').strip(): continue
+        key=tuple(q[k] for k in ('block_num','par_num','line_num'))
+        x,y,w,h=[int(q[k]) for k in ('left','top','width','height')]
+        grouped.setdefault(key,[]).append((q['text'],x,y,x+w,y+h))
+    return {normalize(' '.join(t[0] for t in line)):
+            ((min(t[1] for t in line)+max(t[3] for t in line))//2,
+             (min(t[2] for t in line)+max(t[4] for t in line))//2) for line in grouped.values()}
+
+
+def remote_choice(ui, marker, screen, focus, trace):
+    """Relie un libellé visible au focus TV avec les flèches ou avec un toucher sur sa ligne."""
+    point=screen.get(marker)
+    if point is None: return False
+    if focus is not None:
+        pos=box(focus)
+        bounds=list(map(int,re.findall(r'\d+',focus.get('bounds',''))))
+        if pos and len(bounds)==4 and bounds[0]<=point[0]<=bounds[2] and bounds[1]<=point[1]<=bounds[3]:
+            ui.adb('shell','input','keyevent','KEYCODE_DPAD_CENTER')
+            trace.append({'label':marker,'input':'OK on visibly focused matching rectangle'})
+            return True
+    ui.adb('shell','input','tap',*map(str,point))
+    trace.append({'label':marker,'input':'visible control tap'})
+    return True
 
 
 def activate(ui, label, trace):
@@ -135,10 +188,17 @@ def navigate_tivimate(ui, component, report, evidence, lock):
     typed = False
     last, unchanged, type_attempts = None, 0, 0
     url_field_expected = False
+    paste_attempts=0
+    source_visits=0
+    next_attempts=0
+    form_loops=0
     ui.adb('shell', 'am', 'start', '-n', component)
     for _ in range(48):
         ctrls,focus,editors = native_controls(ui)
-        public,_ = visible(ui)
+        public,editor = visible(ui)
+        screenshot=ui.adb('exec-out','screencap','-p',binary=True)
+        for label,point in rendered_controls(screenshot).items():
+            public.setdefault(label,point)
         layout = ' '.join(public)
         labels = list(public) + list(ctrls)
         report['last_screen_controls'] = [v for v in labels if len(v)<120][:70]
@@ -149,7 +209,7 @@ def navigate_tivimate(ui, component, report, evidence, lock):
                       'editors':len(editors), 'local_playlist_requests':gets, 'segments':delivered})
         if len(shots) <= 35:
             (Path(report['diagnostic_folder'])/f'wizard-{len(shots):02d}.png').write_bytes(
-                ui.adb('exec-out','screencap','-p',binary=True))
+                screenshot)
         if 'terms of use' in public and 'accept' in public:
             raise RuntimeError('Unexpected return to terms after authorized acceptance')
         if any(s in layout for s in ('subscribe to premium', 'sign in to your account', 'payment method')):
@@ -169,6 +229,40 @@ def navigate_tivimate(ui, component, report, evidence, lock):
             type_attempts += 1
             time.sleep(.6)
             continue
+        sources=('paste from clipboard' in layout or 'select local playlist' in layout) and 'm3u playlist' in layout
+        if sources:
+            source_visits+=1
+            url_seen=('channels m3u' in layout or ('127' in layout and '18471' in layout))
+            # Une URL copiée avec l'API Android ordinaire. Le collage est déclenché dans TiviMate même.
+            if not paste_attempts and not typed:
+                ui.adb('shell','am','start','-W','-n','test.qa.fixtureclip/.Copy')
+                time.sleep(1.0)
+                ui.adb('shell','input','keyevent','KEYCODE_DPAD_UP')
+                ui.adb('shell','input','keyevent','KEYCODE_DPAD_DOWN')
+                ui.adb('shell','input','keyevent','KEYCODE_DPAD_CENTER')
+                trace.append({'action':'normal Paste from clipboard in confirmed M3U source form'})
+                paste_attempts+=1;time.sleep(.6);continue
+            if (url_seen or typed or (paste_attempts and next_attempts<2)) and next_attempts<5:
+                # The verified 720p source form has a separate Next column. The right-arrow focuses it.
+                if 'next' in public and next_attempts%2==0:
+                    remote_choice(ui,'next',public,focus,trace)
+                else:
+                    ui.adb('shell','input','keyevent','KEYCODE_DPAD_UP')
+                    ui.adb('shell','input','keyevent','KEYCODE_DPAD_RIGHT')
+                    ui.adb('shell','input','keyevent','KEYCODE_DPAD_CENTER')
+                next_attempts+=1
+                trace.append({'action':'submit M3U source using right-hand Next', 'url_visible':url_seen})
+                time.sleep(.8);continue
+            if source_visits<11:
+                if not remote_choice(ui,'enter url',public,focus,trace):
+                    ui.adb('shell','input','keyevent','KEYCODE_DPAD_LEFT')
+                    ui.adb('shell','input','keyevent','KEYCODE_DPAD_UP')
+                    ui.adb('shell','input','keyevent','KEYCODE_DPAD_UP')
+                    ui.adb('shell','input','keyevent','KEYCODE_DPAD_CENTER')
+                url_field_expected=True;typed=False;next_attempts=0
+                time.sleep(.4);continue
+            raise RuntimeError('Local M3U source was not accepted using clipboard or normal URL dialog')
+        if gets or ('playlist is processed' in layout) or ('playlist name' in layout): typed=True
         if not typed and any(marker in layout for marker in ('username','password','mac address','portal address')):
             ui.adb('shell','input','keyevent','KEYCODE_BACK')
             url_field_expected=False
@@ -182,20 +276,20 @@ def navigate_tivimate(ui, component, report, evidence, lock):
             if row:
                 t=activate(ui,row,trace)
             else:
-                t=time.monotonic();ui.adb('shell','input','tap',*map(str,public[visual_row]))
+                t=time.monotonic();remote_choice(ui,visual_row,public,focus,trace)
             first=observe(ui,t,6,'A')
             if first['motion_upper_s'] is not None:
                 return first|{'opening_metric':'channel selection dispatch to full-screen motion'}
             # Le premier choix peut ouvrir une prévisualisation. Ne valider que si le guide ou un segment A le confirme.
             with lock: a_segments = evidence['delivered']['A']
             after,_,_ = native_controls(ui)
-            if a_segments or any(is_A(v) for v in after):
+            if a_segments or any(is_A(v) for v in after) or visual_row:
                 t=time.monotonic();ui.adb('shell','input','keyevent','KEYCODE_DPAD_CENTER')
                 again=observe(ui,t,16,'A')
                 if again['motion_upper_s'] is not None:
                     return again|{'opening_metric':'full-screen confirmation dispatch to verified motion'}
             raise RuntimeError('Guide selected A but full-screen video movement was not confirmed')
-        if not typed and (editors or url_field_expected) and (url_field_expected or 'url' in layout or 'address' in layout):
+        if not typed and (editors or editor or (url_field_expected and ('enter url' in layout or 'done' in layout))) and (url_field_expected or 'url' in layout or 'address' in layout):
             if editors and not any(n.get('focused')=='true' for n in editors):
                 pos=box(editors[0]);ui.adb('shell','input','tap',str(int(pos[0])),str(int(pos[1])))
             ui.adb('shell','input','text',PLAYLIST)
@@ -203,8 +297,13 @@ def navigate_tivimate(ui, component, report, evidence, lock):
             typed = True; url_field_expected=False
             trace.append({'action':'enter local fixture URL'})
             continue
-        options = (('done','finish','save playlist','next','ok','all channels','tv guide','channels','live tv','got it')
-                   if typed else ('add playlist','add your playlist','m3u playlist','enter url','playlist url','m3u url'))
+        if url_field_expected and not typed:
+            form_loops+=1
+            if form_loops>=3:
+                ui.adb('shell','input','keyevent','KEYCODE_BACK')
+                url_field_expected=False
+        options = (('done','finish','save playlist','next','ok','got it','all channels','tv guide','channels','live tv')
+                   if typed else ('add playlist','add your playlist','enter url','playlist url','m3u url','done','next','ok'))
         choice = next((v for v in options if v in ctrls or v in public),None)
         event = (choice, tuple(sorted(ctrls)), gets, bool(delivered['A']))
         unchanged = unchanged+1 if last==event else 0; last=event
@@ -221,8 +320,7 @@ def navigate_tivimate(ui, component, report, evidence, lock):
                     ui.adb('shell','input','tap',*map(str,public[choice]))
                     trace.append({'input':'visible playlist-control fallback','label':choice})
             elif choice in public:
-                ui.adb('shell','input','tap',*map(str,public[choice]))
-                trace.append({'input':'visible standard playlist control','label':choice})
+                remote_choice(ui,choice,public,focus,trace)
             if choice in ('enter url','playlist url','m3u url'):
                 url_field_expected=True
         time.sleep(.5)

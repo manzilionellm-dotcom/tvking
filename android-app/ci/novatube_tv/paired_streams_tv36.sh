@@ -32,7 +32,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-sdkmanager platform-tools emulator 'build-tools;35.0.0' "$image"
+sdkmanager platform-tools emulator 'platforms;android-35' 'build-tools;35.0.0' "$image"
 export PATH="$sdk/platform-tools:$sdk/build-tools/35.0.0:$PATH"
 export ANDROID_SERIAL="$serial"
 # Initialiser la clé utilisée par adbd sur les images TV vierges, avant le démarrage du système.
@@ -79,6 +79,44 @@ for setting in animator_duration_scale transition_animation_scale window_animati
   adb shell settings put global "$setting" 0
 done
 adb shell svc power stayon true
+# Uniquement une activité de mire, sans permission ni accès réseau. Son tampon contient l'URL de test.
+clip="$work/clip"
+mkdir -p "$clip/classes" "$clip/dex"
+cat > "$clip/AndroidManifest.xml" <<'XML'
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="test.qa.fixtureclip">
+  <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35"/>
+  <application android:label="Local test clipboard" android:theme="@android:style/Theme.Material.NoActionBar">
+    <activity android:name=".Copy" android:exported="true"/>
+  </application>
+</manifest>
+XML
+cat > "$clip/Copy.java" <<'JAVA'
+package test.qa.fixtureclip;
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+public class Copy extends Activity {
+    private boolean sent = false;
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus || sent) return;
+        sent = true;
+        getSystemService(ClipboardManager.class).setPrimaryClip(
+            ClipData.newPlainText("Local test fixture", "http://127.0.0.1:18471/channels.m3u"));
+        getWindow().getDecorView().postDelayed(this::finish, 600);
+    }
+}
+JAVA
+platform="$sdk/platforms/android-35/android.jar"
+javac -source 8 -target 8 -classpath "$platform" -d "$clip/classes" "$clip/Copy.java"
+jar cf "$clip/code.jar" -C "$clip/classes" .
+d8 --min-api 24 --lib "$platform" --output "$clip/dex" "$clip/code.jar"
+aapt package -f -M "$clip/AndroidManifest.xml" -I "$platform" -F "$clip/unsigned.apk"
+zip -qj "$clip/unsigned.apk" "$clip/dex/classes.dex"
+zipalign -f 4 "$clip/unsigned.apk" "$clip/aligned.apk"
+keytool -genkeypair -alias fixture -keyalg RSA -keysize 2048 -validity 2 -dname CN=Fixture -keystore "$clip/signing.p12" -storepass disposable -keypass disposable
+apksigner sign --ks "$clip/signing.p12" --ks-pass pass:disposable --out "$clip/clipboard.apk" "$clip/aligned.apk"
+adb install "$clip/clipboard.apk"
 python3 "$here/tivimate_fixture.py" "$out" --bootstrap --tivimate-apk "$TIVIMATE_APK" --nova-apk "$apk"
 adb reverse tcp:8788 tcp:8788
 python3 "$here/tivimate_fixture.py" "$out" --consent-tivimate-533 --player TiviMate
