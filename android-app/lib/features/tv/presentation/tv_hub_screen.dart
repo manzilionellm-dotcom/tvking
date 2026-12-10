@@ -1411,6 +1411,28 @@ class _TvHubScreenState extends State<TvHubScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final bool handset = kNovatubeTv &&
+        (CastPlatform.isAndroidHandset || defaultTargetPlatform == TargetPlatform.iOS);
+    if (!handset) return _buildHub(context, false);
+    final view = View.of(context);
+    final Size actual = view.physicalSize / view.devicePixelRatio;
+    if (actual.width <= 0 || actual.height <= 0) return _buildHub(context, false);
+    return FittedBox(
+      fit: BoxFit.fill,
+      child: SizedBox(
+        width: actual.width,
+        height: actual.height,
+        child: MediaQuery(
+          data: MediaQueryData.fromView(view),
+          child: Builder(builder: (context) => SafeArea(
+            child: _buildHub(context, true),
+          )),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHub(BuildContext context, bool compact) {
     final Map<String, HomeSectionConfig> homeLayout = _homeLayout;
     final bool hasVisibleShelves = hasVisibleTvHomeShelves(
       _shelves,
@@ -1500,7 +1522,7 @@ class _TvHubScreenState extends State<TvHubScreen> {
                       if (TvAppTokens.of(context).ghost)
                         const Positioned.fill(child: PhantomWeave()),
                       Padding(
-                        padding: const EdgeInsets.symmetric(
+                        padding: compact ? const EdgeInsets.symmetric(horizontal: 12, vertical: 6) : const EdgeInsets.symmetric(
                           horizontal: TvDimens.safeH,
                           vertical: TvDimens.safeV,
                         ),
@@ -1508,7 +1530,16 @@ class _TvHubScreenState extends State<TvHubScreen> {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: <Widget>[
                             // ---------- BARRE DU HAUT ----------
-                            Row(
+                            if (compact) Row(children: <Widget>[
+                              const TvLogo(width: 110),
+                              const Spacer(),
+                              IconButton(tooltip: context.l10n.tvNavSearch, onPressed: () => VoiceNavigation.openSearch(), icon: const Icon(Icons.search)),
+                              IconButton(tooltip: tvProfileLabel(context, ProfileRepository.instance.active), icon: const Icon(Icons.person_outline), onPressed: () {
+                                StartupPickerSession.shown = true;
+                                Navigator.of(context).push<bool>(MaterialPageRoute<bool>(builder: (_) => const TvProfilePickerScreen())).then((_) => _openLiveIfPending());
+                              }),
+                              if (CastPlatform.novaTubeMobileCast) const CastButton(manualPlayback: true),
+                            ]) else Row(
                               children: <Widget>[
                                 const TvLogo(width: 150),
                                 const SizedBox(width: 18),
@@ -1564,7 +1595,7 @@ class _TvHubScreenState extends State<TvHubScreen> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TvAppTokens.of(context).display(
-                                TvDimens.title,
+                                compact ? 19 : TvDimens.title,
                                 color: TvAppTokens.of(context).text,
                               ),
                             ),
@@ -1602,6 +1633,7 @@ class _TvHubScreenState extends State<TvHubScreen> {
                                   return TvCinematicHome(
                                     board: board,
                                     blur: blur,
+                                    compact: compact,
                                     onPlay: (TonightPiece piece) {
                                       final WatchEntry? watch = piece.watch;
                                       final Channel? channel = piece.channel;
@@ -1638,7 +1670,14 @@ class _TvHubScreenState extends State<TvHubScreen> {
                             // d'activation en petit, discret. Les textes
                             // sont ceux d'avant (rien d'inventé : pas de
                             // « jours restants » si la box ne le sait pas).
-                            Row(
+                            if (compact) Wrap(
+                              spacing: 8, runSpacing: 4,
+                              children: <Widget>[
+                                if (lic.label.isNotEmpty) Text(lic.label, style: TvAppTokens.of(context).ui(12, color: lic.color)),
+                                Text(displayMac(_mac, showPrefix: RepairFlags.macShowPrefix), textDirection: TextDirection.ltr, style: TvAppTokens.of(context).mono(12, color: TvAppTokens.of(context).muted)),
+                                if (src.isNotEmpty) Text(src, maxLines: 1, overflow: TextOverflow.ellipsis, style: TvAppTokens.of(context).ui(12, color: TvAppTokens.of(context).mutedDim)),
+                              ],
+                            ) else Row(
                               children: <Widget>[
                                 if (lic.label.isNotEmpty) ...<Widget>[
                                   Container(
