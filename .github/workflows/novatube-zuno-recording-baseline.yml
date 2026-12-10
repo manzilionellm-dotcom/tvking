@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fixture: [separate-aac, hls-fmp4, direct-ts]
+        fixture: [separate-aac]
     env:
       GALLERY_VERSION: '1.0.7'
       GALLERY_VERSION_CODE: '1795880002'

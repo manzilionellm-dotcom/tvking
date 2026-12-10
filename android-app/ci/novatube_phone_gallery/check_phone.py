@@ -25,6 +25,21 @@ PICKER_CLIENT = "test.qa.gallerypick"
 READER = "test.qa.galleryaudio"
 
 
+class PhoneScenario(Scenario):
+    def adb(self, *args, timeout=20, binary=False):
+        if args[:2] != ("exec-out", "screencap"):
+            return super().adb(*args, timeout=timeout, binary=binary)
+        # Le compositeur de l'émulateur a déjà dépassé 20 s sur des premiers
+        # rendus. Réessayer uniquement cette lecture, jamais un geste utilisateur.
+        for attempt in range(3):
+            try:
+                return super().adb(*args, timeout=max(timeout, 40), binary=binary)
+            except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+                if attempt == 2:
+                    raise
+                time.sleep(1)
+
+
 def touch(ui, point):
     ui.adb("shell", "input", "tap", *map(str, point))
     time.sleep(.35)
@@ -184,6 +199,27 @@ def select_from_gallery(ui, device, out, digest):
             "tap": list(point), "selected": selection, "independent_android_decoder": decoded}
 
 
+def measure_tail(movie, out, elapsed):
+    # Le début peut être lisible alors que des fragments suivants sont perdus.
+    # Contrôler aussi les images et le son des quatre dernières secondes publiques.
+    start = str(max(0, elapsed - 4))
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-ss", start, "-i", str(movie)]
+    frames = subprocess.check_output(cmd + ["-map", "0:v:0", "-vf", "fps=2,scale=160:90",
+                                     "-an", "-f", "framemd5", "-"], text=True, timeout=30)
+    distinct = len({line.rsplit(",", 1)[-1].strip() for line in frames.splitlines()
+                    if line and not line.startswith("#")})
+    if distinct < 3:
+        raise RuntimeError("Les dernières images enregistrées sont absentes ou figées")
+    wav = out / "tail.wav"
+    try:
+        subprocess.run(cmd + ["-map", "0:a:0", "-vn", "-ac", "1", "-ar", "8000", str(wav)],
+                       check=True, timeout=30)
+        tone = audio_tone(wav, out / "tail.pcm", "A")
+    finally:
+        wav.unlink(missing_ok=True)
+    return {"start_s": float(start), "distinct_video_frames": distinct, "audio": tone}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
@@ -193,7 +229,7 @@ def main():
     opts = parser.parse_args()
     opts.out.mkdir(exist_ok=True, parents=True)
     device = Device(opts.serial)
-    ui = Scenario(opts.out, opts.serial, package=PACKAGE)
+    ui = PhoneScenario(opts.out, opts.serial, package=PACKAGE)
     report = {"status": "incomplete", "package": PACKAGE, "apk_sha256": opts.sha256, "manual_export": False, "fixture": opts.fixture}
     features = device.shell("pm", "list", "features").splitlines()
     report["device"] = {"android_api": device.shell("getprop", "ro.build.version.sdk"),
@@ -245,6 +281,7 @@ def main():
             duration = float(measured["probe"]["format"].get("duration", 0))
             if measured.get("status") != "passed" or not 11 <= duration <= 45:
                 raise RuntimeError("Flux du MP4 produit invalide ou durée inattendue")
+            report["tail_decode"] = measure_tail(movie, opts.out, duration)
         device.shell("am", "force-stop", PACKAGE)
         report["gallery"] = select_from_gallery(ui, device, opts.out, digest)
         if device.rows().get(row["id"]) != row:
