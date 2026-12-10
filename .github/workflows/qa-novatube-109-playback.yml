@@ -1,0 +1,70 @@
+name: NOVATUBE 1.0.9 · import et lecture de l’APK officiel
+on:
+  push:
+    branches: [qa/novatube-max-109-official-playback-20261210]
+    paths:
+      - '.github/workflows/qa-novatube-109-playback.yml'
+      - 'android-app/ci/qa4k/rendu.py'
+      - 'android-app/ci/novatube_tv/*release_playback_smoke*'
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: novatube-109-official-playback-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  official-playback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      FINAL_CERT: 569c8fd1f14c29e8b8b4f931abaaada994a0613a258c315c3ea486d10fff526f
+      FINAL_SHA: 846698f00ca56dc4238403e52abdf32847aa22a0ca29ff13eb3a8d008a74cf8a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48593920913
+          name: novatube-max-109-universal-signing-base-a3131cc368bbe3df7a6127486e624fc82d7e7da7
+          path: base
+      - name: Reconstruire sans compilation les octets signés à contrôler
+        run: |
+          set -euo pipefail
+          recipe=.github/novatube-max-direct/apk-1.0.9.publication.json
+          jq -e --arg sha "$FINAL_SHA" '.app_sha == "a3131cc368bbe3df7a6127486e624fc82d7e7da7" and .build_run_id == "48593920913" and .final_sha256 == $sha' "$recipe" >/dev/null
+          base_sha=$(jq -r '.base_sha256' "$recipe")
+          patch_sha=$(jq -r '.patch_sha256' "$recipe")
+          printf '%s  base/universal-base.apk\n' "$base_sha" | sha256sum --check
+          printf '%s  .github/novatube-max-direct/apk-1.0.9.patch.zst\n' "$patch_sha" | sha256sum --check
+          zstd -d --memory=512MB --patch-from=base/universal-base.apk .github/novatube-max-direct/apk-1.0.9.patch.zst -o signed.apk
+          printf '%s  signed.apk\n' "$FINAL_SHA" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/official-playback"
+          sha256sum signed.apk > "$RUNNER_TEMP/official-playback/host-apk-sha256.txt"
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$bt/apksigner" verify --verbose --print-certs signed.apk > "$RUNNER_TEMP/official-playback/signed-signature.txt"
+          cert=$(sed -nE 's/^.*[[:space:]]certificate SHA-256 digest: ([0-9a-f]{64})$/\1/p' "$RUNNER_TEMP/official-playback/signed-signature.txt" | sort -u)
+          test "$cert" = "$FINAL_CERT"
+          "$bt/aapt2" dump badging signed.apk > "$RUNNER_TEMP/official-playback/signed-badging.txt"
+          printf 'FINAL_APK=%s/signed.apk\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+      - name: Importer et lire une seule mire par les commandes normales
+        run: |
+          set -euo pipefail
+          sudo chmod a+rw /dev/kvm
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y ffmpeg tesseract-ocr python3-pil
+          bash android-app/ci/novatube_tv/run_release_playback_smoke.sh
+      - name: Conserver empreinte installée, captures et diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: novatube-109-official-playback-${{ github.sha }}
+          path: ${{ runner.temp }}/official-playback/
+          if-no-files-found: warn
+          retention-days: 7
