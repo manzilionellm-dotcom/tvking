@@ -69,6 +69,9 @@ def fixture():
             if code == 200 and len(parts) == 3 and parts[1] in ("A", "B") and parts[2].endswith(".ts"):
                 with lock:
                     evidence["delivered"][parts[1]] += 1
+                    number = re.fullmatch(r"segment(\d+)\.ts", parts[2])
+                    if parts[1] == "A" and number:
+                        evidence["latest_A_segment_served"] = max(evidence.get("latest_A_segment_served", -1), int(number[1]))
                     if parts[1] == "A" and evidence["restored_at"] is not None and evidence["first_A_after_restore"] is None:
                         evidence["first_A_after_restore"] = time.monotonic() - evidence["restored_at"]
 

@@ -69,6 +69,6 @@ if [[ -n ${BENCH_LOCAL_APK:-} ]]; then
   adb install -r "$BENCH_LOCAL_APK"
   adb shell pm clear com.sevenmotion.novatube.tv.qa
   adb reverse tcp:8788 tcp:8788
-  python3 "$here/channel_failure_benchmark.py" "$out"
+  python3 "${BENCH_PLAYBACK_SCRIPT:-$here/channel_failure_benchmark.py}" "$out"
 fi
 
