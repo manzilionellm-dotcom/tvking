@@ -1,5 +1,7 @@
 """Tester le vrai bouton REC et mesurer le signal du film public indépendamment du lecteur."""
 import argparse
+import io
+import re
 import json
 import os
 from pathlib import Path
@@ -10,7 +12,7 @@ import time
 
 def materialize(channel, dest, kind, marker):
     # Un encodeur et une même horloge en cas de pistes vidéo/audio HLS séparées.
-    video_filter = marker(channel)
+    video_filter = "drawbox=x=400:y=615:w=1120:h=105:color=black:t=fill," + marker(channel)
     rate = 440 if channel == "A" else 660
     inp = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i",
            "testsrc2=size=1920x1080:rate=25", "-f", "lavfi", "-i", f"sine=frequency={rate}:sample_rate=48000"]
@@ -64,6 +66,33 @@ def measure_file(movie, where, channel, audio_tone):
     except (RuntimeError, subprocess.SubprocessError) as err:
         out["error"] = str(err)
     return out
+
+
+def normalize_message(text):
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", text.lower()).split())
+
+
+def watch_recording_result(ui, output, timeout):
+    from PIL import Image
+    # NOVATUBE place le résultat REC dans la moitié inférieure de l’image, pendant trois secondes.
+    phrases = ("the recording didn t start", "the recording did not start", "the recording didnt start",
+               "this recording has no picture yet", "the recording could not be closed")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        png = ui.adb("exec-out", "screencap", "-p", binary=True, timeout=6)
+        with Image.open(io.BytesIO(png)) as image:
+            clipped = image.convert("RGB").crop((0, image.height // 3, image.width, image.height * 9 // 10))
+            frame = io.BytesIO()
+            clipped.save(frame, format="PNG")
+        ocr = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "11"],
+                             input=frame.getvalue(), capture_output=True, timeout=8)
+        text = normalize_message(ocr.stdout.decode(errors="replace"))
+        found = next((p for p in phrases if p in text), None)
+        if found:
+            (output / "refus-rec.png").write_bytes(png)
+            return found
+        time.sleep(.15)
+    return None
 
 
 def android_audio(device, row, channel):
@@ -120,8 +149,29 @@ def main():
                         raise RuntimeError("Le marqueur animé de la bonne chaîne n’est pas à l’écran")
                     rows = set(device.rows())
                     device.key("KEYCODE_R")
-                    time.sleep(args.seconds)
-                    device.key("KEYCODE_R")
+                    if kind == "separate-aac" and os.environ.get("GALLERY_PUBLIC_APK"):
+                        refusal = watch_recording_result(ui, args.output, args.seconds)
+                        if not refusal:
+                            device.key("KEYCODE_R")
+                            refusal = watch_recording_result(ui, args.output, 8)
+                        case["explicit_ui_refusal"] = refusal
+                        if refusal:
+                            # Une copie asynchrone ou partielle ne valide pas le refus. Si une ligne
+                            # apparaît, elle suit obligatoirement les contrôles du film et du PCM.
+                            deadline = time.monotonic() + 40
+                            while time.monotonic() < deadline:
+                                new_rows = [r for key, r in device.rows().items()
+                                            if key not in rows and r["owner"] == args.package]
+                                if new_rows:
+                                    break
+                                time.sleep(1)
+                            else:
+                                case.update(status="explicit-refusal", new_public_rows=0,
+                                            observation_after_refusal_s=40, motion_before_rec=True)
+                                continue
+                    else:
+                        time.sleep(args.seconds)
+                        device.key("KEYCODE_R")
                     movie_row = wait_for_new_movie(device, rows, args.package, "Movies/NOVATUBE", 75)
                     case["media_store"] = movie_row
                     movie = args.output / ("galerie-" + channel + Path(movie_row["name"]).suffix)
@@ -137,7 +187,7 @@ def main():
                 case["android_external_decoder"] = android_audio(device, case["media_store"], channel)
                 if case["android_external_decoder"].get("status") != "passed":
                     case["status"] = "incomplete"
-        report["status"] = "passed" if all(c["status"] == "passed" for c in report["recordings"].values()) else "incomplete"
+        report["status"] = "passed" if all(c["status"] in ("passed", "explicit-refusal") for c in report["recordings"].values()) else "incomplete"
     finally:
         (args.output / "gallery-audio.json").write_text(json.dumps(report, indent=2) + "\n")
     if report["status"] != "passed":

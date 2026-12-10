@@ -95,6 +95,49 @@ bench=$(realpath "$3")
 case_name=$4
 expected=$5
 echo "$expected  $apk" | sha256sum --check
-adb install --no-streaming "$apk"
+package_of() {
+  aapt dump badging "$1" | sed -n "s/^package: name='\([^']*\)'.*/\1/p"
+}
+package=$(package_of "$apk")
+[[ "$package" == com.sevenmotion.novatube.tv.qa || "$package" == com.sevenmotion.novatube.tv.qa.audio ]]
+if [[ -n ${PREVIOUS_APK:-} && -n ${GALLERY_PUBLIC_APK:-} ]]; then
+  old_package=$(package_of "$PREVIOUS_APK")
+  new_package=$(package_of "$GALLERY_PUBLIC_APK")
+  [[ "$old_package" == com.sevenmotion.novatube.tv.qa && "$new_package" == "$package" ]]
+  old_cert=$(apksigner verify --print-certs "$PREVIOUS_APK" | awk '/certificate SHA-256 digest:/ {print $NF; exit}')
+  new_cert=$(apksigner verify --print-certs "$GALLERY_PUBLIC_APK" | awk '/certificate SHA-256 digest:/ {print $NF; exit}')
+  [[ "$old_cert" == 1fff2b87d804552f5af70729ba3b78a32d625cd0e73dc23be5b98d81b5b77cfb ]]
+  adb install --no-streaming "$PREVIOUS_APK"
+  old_uid=$(adb shell pm list packages -U "$old_package" | tr -d '\r' | awk -v pkg="package:$old_package" '$1==pkg {print $2}')
+  [[ "$old_uid" == uid:[0-9]* ]]
+  old_path=$(adb shell pm path "$old_package" | tr -d '\r' | sed -n 's/^package://p')
+  old_digest=$(adb shell sha256sum "$old_path" | cut -d ' ' -f1)
+  [[ "$old_digest" == d0af8c11b617597fb1cb2665e53b2ad9d0dea88913437507c7f13159609917ad ]]
+  # -r doit réussir avec l'ancien APK toujours installé. Sur deux packages,
+  # on vérifie aussi que l'APK d'origine est encore intact.
+  adb install -r --no-streaming "$GALLERY_PUBLIC_APK"
+  new_uid=$(adb shell pm list packages -U "$new_package" | tr -d '\r' | awk -v pkg="package:$new_package" '$1==pkg {print $2}')
+  [[ "$new_uid" == uid:[0-9]* ]]
+  if [[ "$old_package" == "$new_package" ]]; then
+    mode=update
+    [[ "$old_uid" == "$new_uid" && "$old_cert" == "$new_cert" ]]
+  else
+    mode=coexistence
+    [[ "$old_uid" != "$new_uid" ]]
+  fi
+  new_path=$(adb shell pm path "$new_package" | tr -d '\r' | sed -n 's/^package://p')
+  new_digest=$(adb shell sha256sum "$new_path" | cut -d ' ' -f1)
+  [[ "$new_digest" == "$(sha256sum "$GALLERY_PUBLIC_APK" | cut -d ' ' -f1)" ]]
+  if [[ "$mode" == coexistence ]]; then
+    [[ "$old_digest" == "$(adb shell sha256sum "$old_path" | cut -d ' ' -f1)" ]]
+  fi
+  python3 - "$out/installation-publique.json" "$old_package" "$new_package" "$mode" "$old_digest" "$new_digest" "$old_uid" "$new_uid" "$old_cert" "$new_cert" <<'PYMETA'
+from pathlib import Path
+import json,sys
+path,old,new,mode,before,after,old_uid,new_uid,old_cert,new_cert = sys.argv[1:]
+Path(path).write_text(json.dumps(dict(old=old,new=new,mode=mode,old_sha256=before,new_sha256=after,old_uid=old_uid,new_uid=new_uid,old_signer=old_cert,new_signer=new_cert,prior_uninstalled=False),indent=2))
+PYMETA
+fi
+adb install -r --no-streaming "$apk"
 bash "$here/gallery_audio_reader/install.sh"
-python3 "$here/gallery_audio_probe.py" --bench-dir "$bench" --output "$out" --apk-sha "$expected" --secondary "$case_name"
+python3 "$here/gallery_audio_probe.py" --bench-dir "$bench" --output "$out" --apk-sha "$expected" --secondary "$case_name" --package "$package"
