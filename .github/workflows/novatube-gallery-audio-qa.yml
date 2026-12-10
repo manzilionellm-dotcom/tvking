@@ -1,0 +1,75 @@
+name: NOVATUBE MAX TV — audio du fichier de galerie
+on:
+  push:
+    branches: [qa/novatube-max-gallery-audio-20261210]
+    paths: ['.github/workflows/novatube-gallery-audio-qa.yml', 'android-app/ci/novatube_tv/gallery_audio_reader/**', 'android-app/ci/novatube_tv/gallery_audio_probe.py', 'android-app/ci/novatube_tv/record_gallery_tv36.sh']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  lecture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [video-high-av-low, ac3, separate-aac]
+    env:
+      FIXTURE_KIND: ${{ matrix.kind }}
+      OMP_THREAD_LIMIT: '1'
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          run-id: 48516997564
+          github-token: ${{ github.token }}
+          name: lecteur-emulateur-a4c38bdb1a0be6589e049872fdeff46a0880ca3e
+          path: essai-local
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 77b9118b0e5c70260ed3cd19eea08bd554a3802f
+          path: pilot
+          sparse-checkout: |
+            android-app/ci/novatube_tv
+            android-app/ci/novatube_play_review
+            android-app/lib/l10n
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 77ce78f49b65f674e8493e8573a6dcc7b62eae6d
+          path: atlas
+          persist-credentials: false
+          sparse-checkout: android-app/cloudflare
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Enregistrer les deux mires, puis décoder les fichiers de galerie
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo chmod a+rw /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0 ffmpeg tesseract-ocr python3-pil
+          (cd atlas/android-app/cloudflare && npm ci --no-audit --no-fund)
+          ATLAS_PORT=8788 node pilot/android-app/ci/novatube_tv/atlas_local_server.mjs atlas/android-app/cloudflare "$RUNNER_TEMP/atlas.json" > "$RUNNER_TEMP/atlas.log" 2>&1 &
+          atlas_pid=$!
+          trap 'kill "$atlas_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log" && break; sleep 1; done
+          grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log"
+          bash android-app/ci/novatube_tv/record_gallery_tv36.sh essai-local/lecteur-emulateur.apk "$RUNNER_TEMP/mesures" pilot/android-app/ci/novatube_tv "$FIXTURE_KIND" e7214f948ea98dce732696cadeedcbc393c5ded015524e6b690ee21a03a655fc
+      - name: Archiver les mesures et les essais non confirmés
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: galerie-1.0.5-${{ matrix.kind }}-${{ github.sha }}
+          path: ${{ runner.temp }}/mesures/
+          if-no-files-found: warn
+          retention-days: 7
