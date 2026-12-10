@@ -1,7 +1,7 @@
 name: Essai écran 4K Player et NOVATUBE MAX 1.0.9
 on:
   push:
-    branches: ['qa/4kplayer-rendu-109b-20261210']
+    branches: ['qa/4kplayer-rendu-109c-20261210']
     paths: ['.github/workflows/qa-4kplayer-rendu-109.yml', 'android-app/ci/qa4k/rendu.py']
   workflow_dispatch:
 permissions:
@@ -21,25 +21,10 @@ jobs:
           path: atlas
           sparse-checkout: android-app/cloudflare
           persist-credentials: false
-      - name: Attendre l’APK exact du build de l’édition 1.0.9
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          root="repos/$GITHUB_REPOSITORY/actions/runs/48593920913"
-          name='novatube-max-phone-gallery-atlas-a3131cc368bbe3df7a6127486e624fc82d7e7da7'
-          for i in $(seq 1 80); do
-            names=$(gh api "$root/artifacts" --jq '.artifacts[].name')
-            if grep -Fqx "$name" <<< "$names"; then exit 0; fi
-            status=$(gh api "$root" --jq '.status')
-            if [[ "$status" == completed ]]; then echo "Build terminé sans le binaire attendu"; exit 1; fi
-            sleep 15
-          done
-          exit 1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: novatube-max-phone-gallery-atlas-a3131cc368bbe3df7a6127486e624fc82d7e7da7
+          artifact-ids: 16429508975
+          merge-multiple: true
           run-id: 48593920913
           github-token: ${{ github.token }}
           path: phone-apk

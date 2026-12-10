@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw, ImageStat
 
 CI = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CI / "novatube_phone_gallery"))
-from check_phone import Device, PhoneScenario, play_fixture, PACKAGE
+from check_phone import PhoneScenario, PACKAGE
 from competitor_playback import visible
 from record_review import normalise
 from phone_fixtures import PORT, ORIGIN
@@ -89,6 +89,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self,*ignored): pass
     def do_GET(self):
         path=self.path.split("?")[0].lstrip("/")
+        # Journal limité à nos noms de fichiers synthétiques ; aucune URL client.
+        self.server.http_requests.append([round(time.monotonic()-self.server.origin,1), path])
         body=get_fixture(self,path)
         if body is None:
             self.send_error(404); return
@@ -144,21 +146,60 @@ def launch(ui,component):
     ui.adb("shell","am","start","-W","-n",component)
     time.sleep(2)
 
-def open_nova(ui, first):
+def fields(ui):
+    """Lit les vrais champs éditables de l'écran, sans toucher aux données privées."""
+    ui.adb("shell","uiautomator","dump","/sdcard/qa4k-fields.xml",timeout=12)
+    root=ET.fromstring(ui.adb("exec-out","cat","/sdcard/qa4k-fields.xml"))
+    result=[]
+    for node in root.iter("node"):
+        if node.get("package") != ui.package or not node.get("class","").endswith("EditText"):
+            continue
+        bounds=list(map(int,re.findall(r"\d+",node.get("bounds",""))))
+        if len(bounds)!=4 or bounds[2]<=bounds[0] or bounds[3]<=bounds[1]: continue
+        label=" ".join(node.get(key,"") for key in ("resource-id","hint","text","content-desc")).lower()
+        result.append((label, ((bounds[0]+bounds[2])//2,(bounds[1]+bounds[3])//2)))
+    return result
+
+def open_nova(ui, first, details):
     component=ui.adb("shell","cmd","package","resolve-activity","--brief","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER",ui.package).strip().splitlines()[-1]
     if "/" not in component: raise RuntimeError("Installed APK has no public launcher")
     launch(ui,component)
     if first:
-        # The imported benchmark chart is stationary, so use the geometry-specific pixel gate below.
-        ui.local_pattern_motion=lambda: None
-        play_fixture(ui,Device(ui.serial))
+        ui.allow_notifications()
+        point=ui.lab_import_button()
+        ui.adb("shell","input","tap",*map(str,point))
+        deadline=time.monotonic()+25
+        point=None
+        while time.monotonic()<deadline:
+            editors=fields(ui)
+            # L'ancien banc touchait le mot URL avec OCR : le titre pouvait
+            # recevoir le tap sans donner le focus au champ. On touche le centre
+            # du véritable EditText qui porte l'étiquette M3U/URL.
+            point=next((point for label,point in editors if re.search(r"m3u|http|url",label)
+                        and not re.search(r"epg|name|nom|optional",label)),None)
+            if point: break
+            time.sleep(.6)
+        if point is None: raise RuntimeError("Le véritable champ URL M3U n'est pas accessible")
+        ui.adb("shell","input","tap",*map(str,point))
+        ui.adb("shell","input","text",ORIGIN+"/channels.m3u")
+        details.setdefault("onboarding_actions",[]).append("entered synthetic URL in M3U EditText")
+        # Enter peut être consommé par l'IME : fermer le clavier puis toucher
+        # le bouton affiché donne la même action utilisateur sur tous les skins.
+        ui.key("KEYCODE_BACK",.7)
+        button=ui.accessibility_point(r"connect.*load|connexion|connecter|charger|add the list",package=ui.package)
+        if button is None:
+            button=ui.find("connect|connexion|load|charger",timeout=7)
+        if button is None: raise RuntimeError("Bouton de validation M3U introuvable")
+        ui.adb("shell","input","tap",*map(str,button))
+        details["onboarding_actions"].append("tapped visible playlist submit")
+        if not ui.lab_home(35): raise RuntimeError("La liste M3U n'est pas arrivée sur l'accueil après validation")
     else:
         if not ui.lab_home(24): raise RuntimeError("Stored NOVATUBE playlist did not reopen")
-        ui.tap_word("live|direct",timeout=12)
-        ui.tap_word("mire",bounds=(.12,0,.75,1),timeout=14)
-        if not ui.find("cast",bounds=(.55,0,1,.3),timeout=2):
-            pt=ui.find("mire",bounds=(.12,0,.65,.85),timeout=2)
-            if pt: ui.adb("shell","input","tap",*map(str,pt))
+    ui.tap_word("live|direct",timeout=12)
+    ui.tap_word("mire",bounds=(.12,0,.75,1),timeout=14)
+    if not ui.find("cast",bounds=(.55,0,1,.3),timeout=2):
+        pt=ui.find("mire",bounds=(.12,0,.65,.85),timeout=2)
+        if pt: ui.adb("shell","input","tap",*map(str,pt))
 
 def fill_legacy(ui):
     ui.adb("shell","uiautomator","dump","/sdcard/qa4k-ui.xml",timeout=10)
@@ -218,14 +259,15 @@ def open_legacy(ui,first,details):
             if typed: continue
         candidates=(["save","add","ok","done","next"] if typed and editor else [])+[
           "allow","while using the app","mire locale","mire","add m3u xtream","add playlist","add m3u","m3u playlist","m3u url","playlist url","manage playlists",
-          "change playlist","manage playlist","add server","add portal","manage portals","playlists","playlist","select playlist","server settings","servers","portals",
+          "change playlist","manage playlist","change server","add server","add portal","manage portals","playlists","playlist","select playlist","server settings","servers","portals",
           "settings","setting","network","refresh","retry"]+ (["all channels","all","live tv","live"] if typed else [])
         chosen=next((k for k in candidates if k in controls and seen[(tuple(matched),k)]<2),None)
         if chosen:
+            details.setdefault("onboarding_actions",[]).append(chosen)
             seen[(tuple(matched),chosen)]+=1; ui.adb("shell","input","tap",*map(str,controls[chosen])); time.sleep(1.0); continue
         bucket=(tuple(matched),"read")
         seen[bucket]+=1
-        if seen[bucket]==2 and any(seen[(tuple(matched),k)] for k in ("settings","setting","playlist","manage playlists")):
+        if seen[bucket]==2 and any(seen[(tuple(matched),k)] for k in ("settings","setting","playlist","manage playlists","change server")):
             ui.key("KEYCODE_BACK",1)
             continue
         if seen[bucket]>=4: raise RuntimeError("The public 4K Player screen did not offer a working local-playlist action. Observed: "+", ".join(matched))
@@ -235,7 +277,7 @@ def open_legacy(ui,first,details):
 def main():
     parser=argparse.ArgumentParser(); parser.add_argument("media",type=Path); parser.add_argument("output",type=Path); args=parser.parse_args()
     make_media(args.media)
-    state=http.server.ThreadingHTTPServer(("127.0.0.1",PORT),Handler); state.media=args.media; state.mode="fixed"; state.origin=time.monotonic(); state.requests=[]
+    state=http.server.ThreadingHTTPServer(("127.0.0.1",PORT),Handler); state.media=args.media; state.mode="fixed"; state.origin=time.monotonic(); state.requests=[]; state.http_requests=[]
     threading.Thread(target=state.serve_forever,daemon=True).start()
     args.output.mkdir(parents=True,exist_ok=True)
     results={}
@@ -244,10 +286,10 @@ def main():
         ui=ChartScenario(traces,"emulator-5554",package=package)
         for mode in ("fixed","adaptive"):
             record=results[title+"-"+mode]={"package":package,"status":"unmeasured","observed_screens":[]}
-            state.mode=mode; state.requests=[]; state.origin=time.monotonic()
+            state.mode=mode; state.requests=[]; state.http_requests=[]; state.origin=time.monotonic()
             try:
                 if title=="4kplayer": open_legacy(ui,mode=="fixed",record)
-                else: open_nova(ui,mode=="fixed")
+                else: open_nova(ui,mode=="fixed",record)
                 record.update(measure(ui,dest,mode,state)); record["status"]="measured"
             except Exception as exc:
                 record["reason"]=str(exc)
@@ -257,8 +299,13 @@ def main():
                 if title=="4kplayer" and mode=="fixed" and not state.requests:
                     results[title+"-adaptive"]={"package":package,"status":"unmeasured","reason":"Fixed fixture onboarding unavailable on same device."}; break
             finally:
+                record["fixture_http_requests"]=list(state.http_requests)
                 (args.output/"results.json").write_text(json.dumps(results,indent=2)+"\n")
     state.shutdown()
     print(json.dumps({k:[v["status"],v.get("reason"),v.get("video_rect_px")] for k,v in results.items()},indent=2))
+    # Un job vert ne doit jamais être interprété comme un comparatif validé
+    # quand aucune image n'a été vue. Les preuves restent téléversées « always ».
+    if len(results)!=4 or any(value["status"]!="measured" for value in results.values()):
+        raise SystemExit(2)
 
 if __name__=="__main__": main()
