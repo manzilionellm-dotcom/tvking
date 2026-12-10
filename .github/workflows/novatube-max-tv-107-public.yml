@@ -74,9 +74,9 @@ jobs:
               gh release upload "$TAG" "$NAME" -R "$GITHUB_REPOSITORY"
             fi
           else
-            gh release create "$TAG" "$NAME" -R "$GITHUB_REPOSITORY" --target "$APP_SHA" --latest=false \
+            gh release create "$TAG" "$NAME" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
               --title 'NOVATUBE MAX · téléchargement Android' \
-              --notes 'Version 1.0.7 (1795880002) pour téléphone et Android TV. APK signé pour installation directe.'
+              --notes "Version 1.0.7 (1795880002) pour téléphone et Android TV. APK signé pour installation directe. Code source : $APP_SHA."
           fi
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$NAME"
           for attempt in 1 2 3 4 5; do
