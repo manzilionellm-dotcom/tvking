@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 
-from channel_failure_benchmark import PORT, Scenario, PlaybackUI, TITLES, exercise, fixture, launch as nova_launch, observe, summarize
+from channel_failure_benchmark import PORT, PLAYLIST, Scenario, PlaybackUI, TITLES, exercise, fixture, launch as nova_launch, observe, summarize
 from benchmark_launcher import preflight, start, foreground, shell
 from competitor_playback import normalize, prepare, visible
 
@@ -21,44 +21,131 @@ PKG = 'ar.tvplayer.tv'
 SHA = 'beaebb25bf818450bf496d4cefb16885b190f156815dea280c31eaae0909ee6c'
 
 
-def accept_terms(ui, component):
-    # La commande est choisie par son identifiant sémantique et son paquet, pas par une position fixe.
-    ui.adb('shell', 'am', 'start', '-n', component)
+def native_controls(ui):
+    path = '/data/local/tmp/tivi-native.xml'
+    ui.adb('shell','rm','-f',path)
+    ui.adb('shell','uiautomator','dump',path,timeout=10)
+    root = ET.fromstring(ui.adb('exec-out','cat',path))
+    parents = {child:parent for parent in root.iter() for child in parent}
+    controls, focus, elements = {}, None, []
+    for node in root.iter('node'):
+        if node.get('package') != PKG or node.get('enabled')!='true': continue
+        coords = tuple(map(int,re.findall(r'\d+',node.get('bounds',''))))
+        if len(coords)!=4 or coords[2]<=coords[0] or coords[3]<=coords[1]: continue
+        name = normalize(node.get('text','') or node.get('content-desc',''))
+        if node.get('focused')=='true': focus = node
+        if node.get('class','').endswith('EditText'): elements.append(node)
+        if not name or len(name)>125: continue
+        action=node
+        while action is not None and not any(action.get(k)=='true' for k in ('focusable','clickable')):
+            action=parents.get(action)
+        if action is None or action.get('package')!=PKG or len(list(action.iter()))>12: continue
+        controls.setdefault(name,[]).append(action)
+    return controls,focus,elements
+
+
+def box(node):
+    if node is None: return None
+    coords=list(map(int,re.findall(r'\d+',node.get('bounds',''))))
+    if len(coords)!=4: return None
+    return (coords[0]+coords[2])/2,(coords[1]+coords[3])/2
+
+
+def activate(ui, label, trace):
+    # Sur la TV, le toucher peut seulement donner le focus. OK est réservé au libellé désigné.
+    previous=None; stationary=0
+    for step in range(14):
+        controls,focus,_=native_controls(ui)
+        matches=controls.get(label,[])
+        if len(matches)!=1: raise RuntimeError(f'No unique accessible control for {label}')
+        target=matches[0]
+        if focus is target or (focus is not None and focus in list(target.iter())):
+            dispatched=time.monotonic()
+            ui.adb('shell','input','keyevent','KEYCODE_DPAD_CENTER')
+            trace.append({'label':label,'input':'DPAD_CENTER','focus_confirmed':True})
+            time.sleep(.2)
+            return dispatched
+        fc,tc=box(focus),box(target)
+        trace.append({'target':label,'focus_xy':fc,'target_xy':tc})
+        stationary=stationary+1 if previous==fc else 0
+        previous=fc
+        if fc is None or tc is None:
+            directions=['RIGHT','DOWN','LEFT','UP']
+        else:
+            dx,dy=tc[0]-fc[0],tc[1]-fc[1]
+            h='RIGHT' if dx>=0 else 'LEFT';v='DOWN' if dy>=0 else 'UP'
+            directions=[h,v] if abs(dx)>=abs(dy) else [v,h]
+            directions+=['LEFT' if h=='RIGHT' else 'RIGHT', 'UP' if v=='DOWN' else 'DOWN']
+        # Le texte d'une longue licence peut défiler sans déplacement du focus. Autoriser trois flèches.
+        direction=directions[min(stationary//3,len(directions)-1)]
+        ui.adb('shell','input','keyevent','KEYCODE_DPAD_'+direction)
+        time.sleep(.2)
+    raise RuntimeError(f'D-pad could not establish focus on {label}')
+
+
+def accept_terms(ui, component, report):
+    ui.adb('shell','am','start','-n',component)
+    for _ in range(6):
+        controls,_=visible(ui);terms=' '.join(controls)
+        if ('terms of use' in terms or 'indemnif' in terms) and 'accept' in controls: break
+        time.sleep(.8)
+    else: raise RuntimeError('No verified TiviMate terms screen and Accept control')
+    report['remote_actions']=[]
+    activate(ui,'accept',report['remote_actions'])
     for _ in range(5):
-        controls, _ = visible(ui)
-        terms = ' '.join(controls)
-        if 'terms of use' in terms or 'indemnif' in terms:
-            break
-        time.sleep(1)
-    else:
-        raise RuntimeError('No verified TiviMate terms screen; no acceptance submitted')
-    dest = '/sdcard/tivimate-consent-node.xml'
-    ui.adb('shell', 'uiautomator', 'dump', dest, timeout=10)
-    tree = ET.fromstring(ui.adb('exec-out', 'cat', dest))
-    parents = {child: node for node in tree.iter() for child in node}
-    matches = set()
-    for node in tree.iter('node'):
-        labels = {normalize(node.get(k, '')) for k in ('text', 'content-desc')}
-        if node.get('package') != PKG or not labels.intersection({'accept', 'i agree', 'i accept'}):
-            continue
-        target = node
-        while target is not None and target.get('clickable') != 'true':
-            target = parents.get(target)
-        if target is None or target.get('package') != PKG or target.get('enabled') != 'true':
-            continue
-        bounds = [int(x) for x in re.findall(r'\d+', node.get('bounds', ''))]
-        if len(bounds) == 4 and bounds[2] > bounds[0] and bounds[3] > bounds[1]:
-            matches.add(((bounds[0]+bounds[2])//2, (bounds[1]+bounds[3])//2))
-    if len(matches) != 1:
-        raise RuntimeError('Could not uniquely verify the enabled Accept button; no acceptance submitted')
-    ui.adb('shell', 'input', 'tap', *map(str, matches.pop()))
-    for _ in range(5):
-        controls, _ = visible(ui)
-        if 'accept' not in controls and not any('indemnif' in label for label in controls):
-            if any(label in controls for label in ('add playlist','add your playlist','m3u playlist','settings','tv guide')):
-                return
+        controls,_=visible(ui)
+        if 'terms of use' not in controls and not any('indemnif' in l for l in controls):
+            report['terms_action']='confirmed transition away from the terms screen after focused Accept'
+            return
         time.sleep(.6)
-    raise RuntimeError('Tapped the authorized control once; entry to playlist setup was not confirmed')
+    raise RuntimeError('TV focus and OK verified on Accept, but the terms screen persisted')
+
+
+def navigate_tivimate(ui, component, report):
+    trace=report.setdefault('remote_actions',[])
+    typed=False; last=None; unchanged=0
+    ui.adb('shell','am','start','-n',component)
+    for _ in range(40):
+        ctrls,focus,editors=native_controls(ui)
+        labels=set(ctrls)
+        public_labels,_=visible(ui)
+        layout=' '.join(public_labels)
+        report['last_screen_controls']=[v for v in public_labels if len(v)<120][:70]
+        if 'terms of use' in public_labels and 'accept' in public_labels:
+            raise RuntimeError('Unexpected return to terms after authorized acceptance')
+        channel=normalize(TITLES['A']); target_label=next((v for v in ctrls if v==channel),None)
+        if target_label:
+            start=activate(ui,target_label,trace)
+            first=observe(ui,start,6,'A')
+            if first['motion_upper_s'] is not None:
+                return first|{'opening_metric':'focused selection dispatch to full-screen motion'}
+            # Un appui supplémentaire sur la même chaîne ouvre le plein écran depuis certains guides.
+            controls,focus,_=native_controls(ui)
+            if channel in controls:
+                t=activate(ui,channel,trace);again=observe(ui,t,16,'A')
+                if again['motion_upper_s'] is not None:
+                    return again|{'opening_metric':'focused guide confirmation to full-screen motion'}
+            raise RuntimeError('Channel A selected but full-screen video movement unverified')
+        if editors and not typed and any(x in layout for x in ('playlist','url','address')):
+            if not any(n.get('focused')=='true' for n in editors):
+                e=box(editors[0]);ui.adb('shell','input','tap',str(int(e[0])),str(int(e[1])))
+            ui.adb('shell','input','text',PLAYLIST)
+            ui.adb('shell','input','keyevent','KEYCODE_ENTER');time.sleep(.6)
+            typed=True;trace.append({'action':'enter local fixture URL'});continue
+        options=(('next','done','finish','save playlist','ok','all channels','tv guide','channels','live tv','got it') if typed else
+                 ('add playlist','add your playlist','m3u playlist','enter url','playlist url','m3u url'))
+        choice=next((v for v in options if v in labels),None)
+        event=(choice, tuple(sorted(labels)))
+        unchanged=unchanged+1 if event==last else 0;last=event
+        if unchanged>2: raise RuntimeError('Wizard made no further progress: '+str(choice))
+        if choice:
+            activate(ui,choice,trace)
+        elif typed:
+            t=time.monotonic();post=observe(ui,t,3,'A')
+            if post['motion_upper_s'] is not None:
+                return post|{'opening_metric':'post-wizard playback observation; excludes selection latency'}
+        time.sleep(.5)
+    raise RuntimeError('Playlist wizard did not reach playable test channel')
 
 
 def calibrate(ui, report):
@@ -157,12 +244,12 @@ def main():
     ui = (Scenario if tivi else PlaybackUI)(folder, serial, package=pkg)
     try:
         if tivi:
-            accept_terms(ui, player['component'])
+            accept_terms(ui, player['component'], report)
             report['terms_action'] = 'authorized Accept confirmed via standard app UI on this emulator'
         ui.adb('reverse', f'tcp:{PORT}', f'tcp:{PORT}')
         with fixture() as (evidence, lock):
             def begin():
-                return prepare(ui, player['component'], report) if tivi else nova_launch(ui,0,evidence,lock,report)
+                return navigate_tivimate(ui, player['component'], report) if tivi else nova_launch(ui,0,evidence,lock,report)
             opened = report['opening'] = begin()
             if opened.get('motion_upper_s') is None:
                 raise RuntimeError('Channel A did not display verified full-screen movement')

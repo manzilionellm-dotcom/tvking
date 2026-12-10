@@ -82,5 +82,7 @@ adb shell svc power stayon true
 python3 "$here/tivimate_fixture.py" "$out" --bootstrap --tivimate-apk "$TIVIMATE_APK" --nova-apk "$apk"
 adb reverse tcp:8788 tcp:8788
 python3 "$here/tivimate_fixture.py" "$out" --consent-tivimate-533 --player TiviMate
-python3 "$here/tivimate_fixture.py" "$out" --player NOVATUBE
+if python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("opening") else 1)' "$out/tivimate-fixture/results.json"; then
+  python3 "$here/tivimate_fixture.py" "$out" --player NOVATUBE
+fi
 
