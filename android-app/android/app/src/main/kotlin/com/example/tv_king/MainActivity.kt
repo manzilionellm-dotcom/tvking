@@ -9,6 +9,10 @@ import android.os.Build
 import android.util.Log
 import android.util.Rational
 import android.view.KeyEvent
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.manzilionellm.native_video_player.logic.AppForeground
 import io.flutter.embedding.android.FlutterFragment
 import io.flutter.embedding.android.FlutterFragmentActivity
@@ -29,6 +33,9 @@ import kotlin.math.roundToInt
  */
 class MainActivity : FlutterFragmentActivity() {
     private var pipChannel: MethodChannel? = null
+    private var liveWindowOwner: Int? = null
+    private var previousBars: SystemBars? = null
+    private data class SystemBars(val statusVisible: Boolean, val navVisible: Boolean, val behavior: Int)
     private var playbackActive = false
     private var activityVisible = false
     private var videoRatio = Rational(16, 9)
@@ -70,6 +77,15 @@ class MainActivity : FlutterFragmentActivity() {
         ).also { channel ->
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "setLiveFullscreen" -> {
+                        val owner = call.argument<Int>("owner")
+                        val active = call.argument<Boolean>("active") == true
+                        if (owner != null && (active || liveWindowOwner == owner)) {
+                            liveWindowOwner = if (active) owner else null
+                            updateLiveWindow()
+                        }
+                        result.success(null)
+                    }
                     "isPipSupported" -> result.success(supportsPhonePip())
                     "setPlaybackActive" -> {
                         // Flutter n'arme Home que pour la vidéo locale en
@@ -114,6 +130,8 @@ class MainActivity : FlutterFragmentActivity() {
         FieldKeyNav.channel?.setMethodCallHandler(null)
         FieldKeyNav.channel = null
         FieldKeyNav.armed = false
+        liveWindowOwner = null
+        updateLiveWindow()
         pipChannel?.setMethodCallHandler(null)
         pipChannel = null
         playbackActive = false
@@ -153,6 +171,30 @@ class MainActivity : FlutterFragmentActivity() {
             packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
         return !television &&
             packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
+
+    private fun updateLiveWindow() {
+        // La fenêtre PiP et ses commandes appartiennent à Android. La prochaine
+        // fenêtre normale retrouve le plein écran ou ses barres précédentes.
+        if (physicalPipMode() || (liveWindowOwner == null && previousBars == null)) return
+        val decor = window.decorView
+        val controller = WindowCompat.getInsetsController(window, decor)
+        val status = WindowInsetsCompat.Type.statusBars()
+        val navigation = WindowInsetsCompat.Type.navigationBars()
+        if (liveWindowOwner != null) {
+            if (previousBars == null) {
+                val insets = ViewCompat.getRootWindowInsets(decor) ?: return
+                previousBars = SystemBars(insets.isVisible(status), insets.isVisible(navigation), controller.systemBarsBehavior)
+            }
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(status or navigation)
+        } else {
+            val previous = previousBars ?: return
+            previousBars = null
+            controller.systemBarsBehavior = previous.behavior
+            if (previous.statusVisible) controller.show(status) else controller.hide(status)
+            if (previous.navVisible) controller.show(navigation) else controller.hide(navigation)
+        }
     }
 
     private fun physicalPipMode(): Boolean =
@@ -242,6 +284,7 @@ class MainActivity : FlutterFragmentActivity() {
         newConfig: Configuration,
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (!isInPictureInPictureMode) updateLiveWindow()
         // Ne pas forcer visible=true ici : une fermeture peut annoncer la
         // sortie PiP après onStop, alors que la vidéo doit rester arrêtée.
         publishPipState()
@@ -252,6 +295,9 @@ class MainActivity : FlutterFragmentActivity() {
         // Focus perdu seul = overlay encore sur l'app. On ne coupe pas.
         AppForeground.onWindowFocus(hasFocus)
         // La fenêtre peut obtenir son focus après la première image Flutter.
-        if (hasFocus) focusFlutterViewIfNeeded()
+        if (hasFocus) {
+            focusFlutterViewIfNeeded()
+            updateLiveWindow()
+        }
     }
 }

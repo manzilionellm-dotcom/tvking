@@ -32,7 +32,7 @@ import '../desktop/desktop_cast_controls.dart';
 import '../data/zuno_pip_service.dart';
 
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:native_video_player/native_video_player.dart';
@@ -124,6 +124,11 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     with WidgetsBindingObserver {
   late final NativeVideoController _controller;
   late final ZunoPipPlayback _pip;
+  static const _windowChannel = MethodChannel('com.sevenmotion.zuno/pip');
+  static int _nextWindowOwner = 0;
+  late final int _windowOwner = ++_nextWindowOwner;
+  bool _requestedFullscreen = false;
+
 
   /// Même instance pendant toute la vie du lecteur. Un zap ne fait
   /// qu'un setState pour le bandeau : reconstruire [NativeVideoView]
@@ -339,6 +344,32 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
   Channel get _current => widget.channels[_index];
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _setLiveFullscreen(ModalRoute.isCurrentOf(context) ?? false);
+  }
+
+  void _setLiveFullscreen(bool active) {
+    if (!kNovatubeTv || kIsWeb || defaultTargetPlatform != TargetPlatform.android ||
+        active == _requestedFullscreen) return;
+    _requestedFullscreen = active;
+    unawaited(_updateWindow(active));
+  }
+
+  Future<void> _updateWindow(bool active) async {
+    try {
+      await _windowChannel.invokeMethod<void>('setLiveFullscreen', <String, Object>{
+        'owner': _windowOwner,
+        'active': active,
+      });
+    } on MissingPluginException {
+      // Un hôte de test peut ne pas posséder de fenêtre Android.
+    } on PlatformException {
+      // L'activité peut avoir été détruite juste avant le retour de la route.
+    }
+  }
+
+  @override
   void initState() {
     super.initState();
     if (widget.startAtUrl == null) _traceStart('open_screen');
@@ -503,6 +534,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
 
   @override
   void dispose() {
+    _setLiveFullscreen(false);
     _traceEnd('closed');
     _pip.dispose();
     TvActivity.leave();

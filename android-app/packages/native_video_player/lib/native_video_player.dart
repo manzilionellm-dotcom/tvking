@@ -993,6 +993,7 @@ class NativeVideoView extends StatelessWidget {
           layoutDirection: TextDirection.ltr,
           creationParams: const <String, bool>{
             'recordingTap': bool.fromEnvironment('NOVATUBE_TV') && bool.fromEnvironment('NOVATUBE_LOCAL_RECORDINGS'),
+            'novaTubeAutoQuality': bool.fromEnvironment('NOVATUBE_TV'),
           },
           creationParamsCodec: const StandardMessageCodec(),
           onFocus: () => params.onFocusChanged(true),

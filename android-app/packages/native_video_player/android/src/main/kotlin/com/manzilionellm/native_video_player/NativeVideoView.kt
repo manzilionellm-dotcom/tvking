@@ -63,7 +63,6 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
@@ -220,6 +219,7 @@ class NativeVideoView(
     messenger: BinaryMessenger,
     id: Int,
     recordingEnabled: Boolean = false,
+    private val novaTubeAutoQuality: Boolean = false,
 ) : PlatformView, MethodChannel.MethodCallHandler, AnalyticsListener {
 
     private val appContext: Context = context
@@ -1300,35 +1300,11 @@ class NativeVideoView(
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
             .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
 
-        // QUALITÉ HLS (plusieurs débits dans la même chaîne). On part des
-        // défauts Media3 (montée après 10 s de réserve, descente seulement
-        // si le matelas tombe sous 25 s, 70 % du débit mesuré). On change
-        // UNE chose : on ne JETTE jamais les images déjà en mémoire pour
-        // monter plus vite (max largeur/hauteur à jeter = 0). Les jeter
-        // faisait un trou noir au moment du changement de résolution.
-        //
-        // Ce qu'on ne fait PAS (ça a bloqué des chaînes, v99) :
-        //   • aucun plafond de débit ou de taille « ou rien » ;
-        //   • si aucune qualité ne « rentre » dans l'écran, on joue QUAND
-        //     MÊME la piste (exceed = true) — une chaîne 4K sur une TV
-        //     1080p doit démarrer, pas rester sur le logo ;
-        //   • pas de tunneling audio/vidéo (écran noir fréquent sur ces box) ;
-        //   • un changement de qualité non « sans couture » est autorisé :
-        //     mieux vaut un bref raccord qu'une image qui ne bouge plus.
-        // Un flux à UNE piste (.ts) ignore tout ça : une seule qualité.
-        val trackSelector = DefaultTrackSelector(
-            appContext,
-            AdaptiveTrackSelection.Factory(
-                /* minDurationForQualityIncreaseMs = */ 10_000,
-                /* maxDurationForQualityDecreaseMs = */ 25_000,
-                /* minDurationToRetainAfterDiscardMs = */ 25_000,
-                /* maxWidthToDiscard = */ 0,
-                /* maxHeightToDiscard = */ 0,
-                /* bandwidthFraction = */ 0.7f,
-            ),
-        )
+        // A single-variant stream keeps its source quality. Only eligible adaptive tracks
+        // participate in bandwidth selection, and explicit overrides take precedence.
+        val trackSelector = DefaultTrackSelector(appContext, AdaptiveVideoPolicy.factory(novaTubeAutoQuality))
         trackSelector.setParameters(
-            trackSelector.buildUponParameters()
+            AdaptiveVideoPolicy.viewport(trackSelector.buildUponParameters(), novaTubeAutoQuality)
                 .setExceedVideoConstraintsIfNecessary(true)
                 .setExceedRendererCapabilitiesIfNecessary(true)
                 .setAllowVideoNonSeamlessAdaptiveness(true)

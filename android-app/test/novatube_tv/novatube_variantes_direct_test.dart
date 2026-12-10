@@ -188,6 +188,44 @@ void main() {
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
+  testWidgets('le plein écran rend les barres au guide puis à la liste',
+      (tester) async {
+    const bridge = MethodChannel('com.sevenmotion.zuno/pip');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final requests = <Map<Object?, Object?>>[];
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      if (call.method == 'setLiveFullscreen') {
+        requests.add(Map<Object?, Object?>.of(call.arguments as Map));
+      }
+      return null;
+    });
+    try {
+      await show(tester, const SizedBox());
+      final nav = tester.state<NavigatorState>(find.byType(Navigator));
+      unawaited(nav.push<void>(MaterialPageRoute(
+        builder: (_) => TvPlayerScreen(
+          channels: PlaylistRepository.instance.currentChannels, startIndex: 0),
+      )));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      unawaited(nav.push<void>(MaterialPageRoute(builder: (_) => const Scaffold())));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      nav.pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      nav.pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(requests.map((r) => r['active']), [true, false, true, false]);
+      expect(requests.map((r) => r['owner']).toSet(), hasLength(1));
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 10));
+      messenger.setMockMethodCallHandler(bridge, null);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android), skip: !kNovatubeTv);
+
   const compactBuild =
       kNovatubeTv && bool.fromEnvironment('NOVATUBE_COMPACT_ZAP');
   final notice = find.byKey(const ValueKey('compact-zap-notice'));

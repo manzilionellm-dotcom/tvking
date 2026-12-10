@@ -15,7 +15,10 @@ class NativeVideoViewFactory(
     private val messenger: BinaryMessenger,
 ) : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
-        val recording = (args as? Map<*, *>)?.get("recordingTap") == true
-        return NativeVideoView(context, messenger, viewId, recording)
+        val options = args as? Map<*, *>
+        return NativeVideoView(context, messenger, viewId,
+            recordingEnabled = options?.get("recordingTap") == true,
+            novaTubeAutoQuality = options?.get("novaTubeAutoQuality") == true,
+        )
     }
 }
