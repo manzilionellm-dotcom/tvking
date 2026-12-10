@@ -115,8 +115,8 @@ jobs:
           set -euo pipefail
           flutter test --no-pub --dart-define=NOVATUBE_TV=true \
             --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
-            test/novatube_tv test/features/playlists/open_source_input_test.dart test/features/playlists/keep_old_lists_test.dart
-          flutter test --no-pub test/novatube_tv/novatube_free_player_test.dart
+            test/novatube_tv test/features/playlists/keep_old_lists_test.dart
+          flutter test --no-pub test/novatube_tv/novatube_free_player_test.dart test/features/playlists/open_source_input_test.dart
           flutter test --no-pub --dart-define=NOVATUBE_TV=true --dart-define=PLAY_BUILD=true \
             --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
             test/novatube_tv/novatube_handset_keyboard_test.dart test/novatube_tv/novatube_welcome_screen_test.dart

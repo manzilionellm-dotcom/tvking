@@ -271,6 +271,57 @@ void main() {
           );
         },
       );
+
+      for (final bool malformed in <bool>[false, true]) {
+        test(
+          '$status puis 409 avec assistance ${malformed ? 'malformée' : 'absente'} : blocage conservé',
+          () async {
+            reply = (_) => http.Response(jsonEncode(_serverState(status)), 200);
+            await state.initialize();
+            expect(await state.refreshRemote(), RemoteSyncOutcome.applied);
+            reply = (_) => http.Response(
+              jsonEncode(<String, Object?>{
+                'ok': false,
+                'error': 'device_key_conflict',
+                if (malformed)
+                  'recovery': <String, Object>{
+                    'status': 'pending',
+                    'code': 482913,
+                  },
+              }),
+              409,
+            );
+            expect(await state.refreshRemote(), RemoteSyncOutcome.applied);
+            expect(NovatubeAtlas.instance.recoveryCode.value, isNull);
+            expect(state.remote.status, status);
+            expect(state.canUsePlayer, isFalse);
+            expect(state.shouldBlockUser, isTrue);
+            expect(TvGate.canShowHome(hasOwnList: true), isFalse);
+            expect(
+              (await SharedPreferences.getInstance()).getString(
+                'subscription.block',
+              ),
+              status,
+            );
+
+            // L'absence de code d'assistance ne bloque pas une vraie levée
+            // du blocage reçue ensuite par une réponse authentifiée.
+            reply = (_) =>
+                http.Response(jsonEncode(_serverState('inactive')), 200);
+            expect(await state.refreshRemote(), RemoteSyncOutcome.applied);
+            expect(state.remote.pending, isTrue);
+            expect(state.remote.paid, isFalse);
+            expect(state.canUsePlayer, isTrue);
+            expect(TvGate.canShowHome(hasOwnList: true), isTrue);
+            expect(
+              (await SharedPreferences.getInstance()).getString(
+                'subscription.block',
+              ),
+              isEmpty,
+            );
+          },
+        );
+      }
     }
 
     test(
@@ -286,13 +337,47 @@ void main() {
         );
         await state.initialize();
         expect(await state.refreshRemote(), RemoteSyncOutcome.applied);
-        expect(state.remote.pending, isTrue);
+        expect(state.remote, RemoteSubscriptionStatus.unknown);
+        expect(state.status, SubscriptionStatus.unknown);
+        expect(state.syncHint, isNull);
         expect(state.remote.paid, isFalse);
         expect(state.canUsePlayer, isTrue);
         expect(NovatubeAtlas.instance.servedSources, isNull);
         expect(NovatubeAtlas.instance.recoveryCode.value, '482913');
         expect(await NovatubeIdentity.instance.deviceKey, 'a' * 64);
         expect(requests.single.url.path, '/api/novatube4k/register');
+      },
+    );
+
+    test(
+      '409 avant initialize : le blocage banned en préférences est conservé',
+      () async {
+        SharedPreferences.setMockInitialValues(_preferences(block: 'banned'));
+        reply = (_) => http.Response(
+          jsonEncode(<String, Object?>{
+            'ok': false,
+            'error': 'device_key_conflict',
+          }),
+          409,
+        );
+        expect(state.isLoaded, isFalse);
+        expect(await state.refreshRemote(), RemoteSyncOutcome.applied);
+        expect(state.remote, RemoteSubscriptionStatus.unknown);
+        expect(state.syncHint, isNull);
+        expect(state.canUsePlayer, isFalse);
+        expect(
+          (await SharedPreferences.getInstance()).getString(
+            'subscription.block',
+          ),
+          'banned',
+        );
+
+        await state.initialize();
+        expect(state.isLoaded, isTrue);
+        expect(state.status, SubscriptionStatus.banned);
+        expect(state.shouldBlockUser, isTrue);
+        expect(state.canUsePlayer, isFalse);
+        expect(TvGate.canShowHome(hasOwnList: true), isFalse);
       },
     );
   }, skip: kNovatubeTv ? false : 'Contrat Atlas propre à NovaTube');

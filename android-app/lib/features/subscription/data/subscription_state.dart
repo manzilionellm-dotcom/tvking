@@ -370,15 +370,12 @@ class SubscriptionState extends ChangeNotifier {
       return RemoteSyncOutcome.offline;
     }
     final RemoteSubscriptionStatus snap = read.status;
-    // Un conflit de clé ne confirme aucun changement de droit. NovaTube
-    // reste gratuit, mais cette réponse non authentifiée ne peut pas lever
-    // un blocage explicite déjà connu. Un vrai état authentifié efface le
-    // code d'assistance dans readStatus et suit ensuite le chemin normal.
-    if (kNovatubeTv &&
-        snap.pending &&
-        NovatubeAtlas.instance.recoveryCode.value != null &&
-        shouldBlockUser) {
-      syncHint = status == SubscriptionStatus.banned ? 'banned' : 'frozen';
+    // Ce verdict dédié au HTTP 409 n'est pas un état authentifié : garder
+    // l'état et les préférences, même avant leur chargement au démarrage.
+    // Aucun code d'assistance n'est nécessaire pour préserver ce cache.
+    // Un vrai état inactive/pending passe par mapState (une autre instance)
+    // et suit le chemin normal pour confirmer une levée de blocage.
+    if (kNovatubeTv && identical(snap, NovatubeAtlas.pendingStatus)) {
       notifyListeners();
       return RemoteSyncOutcome.applied;
     }
