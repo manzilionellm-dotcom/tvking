@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from PIL import Image, ImageOps
 
-from channel_failure_benchmark import PORT, PLAYLIST, Scenario, PlaybackUI, TITLES, exercise, fixture, launch as nova_launch, observe, summarize
+from channel_failure_benchmark import PORT, PLAYLIST, Scenario, PlaybackUI, TITLES, exercise, fixture, launch as nova_launch, observe, read_marker, summarize
 from benchmark_launcher import preflight, start, foreground, shell
 from competitor_playback import normalize, prepare, visible
 
@@ -182,6 +182,26 @@ def accept_terms(ui, component, report):
     raise RuntimeError('TV focus and OK verified on Accept, but the terms screen persisted')
 
 
+def initial_guide_frame(ui,start):
+    """Le guide TiviMate 5.3.3 en 720p affiche la vignette du canal dans son rectangle supérieur gauche."""
+    evidence={'first_preview_s':None,'moving_preview_s':None,'first_fullscreen_s':None,'moving_fullscreen_s':None}
+    prior={'preview':None,'fullscreen':None}
+    while time.monotonic()<start+6:
+        data=ui.adb('exec-out','screencap','-p',binary=True,timeout=6)
+        with Image.open(io.BytesIO(data)) as frame:
+            if frame.size!=(1280,720): raise RuntimeError('Unexpected guide dimensions')
+            for name,img in [('fullscreen',frame),('preview',frame.crop((22,16,447,256)))]:
+                ch,value=read_marker(img)
+                elapsed=round(time.monotonic()-start,3)
+                if ch!='A': prior[name]=None;continue
+                if evidence['first_'+name+'_s'] is None: evidence['first_'+name+'_s']=elapsed
+                if prior[name] is not None and 0<(value-prior[name])%(1<<20)<(1<<19):
+                    evidence['moving_'+name+'_s']=elapsed
+                    return evidence
+                prior[name]=value
+    return evidence
+
+
 def navigate_tivimate(ui, component, report, evidence, lock):
     trace = report.setdefault('remote_actions', [])
     shots = report.setdefault('wizard_screens', [])
@@ -277,15 +297,18 @@ def navigate_tivimate(ui, component, report, evidence, lock):
                 t=activate(ui,row,trace)
             else:
                 t=time.monotonic();remote_choice(ui,visual_row,public,focus,trace)
-            first=observe(ui,t,6,'A')
-            if first['motion_upper_s'] is not None:
-                return first|{'opening_metric':'channel selection dispatch to full-screen motion'}
+            selection=initial_guide_frame(ui,t)
+            report['first_selection']=selection
+            if selection['moving_fullscreen_s'] is not None:
+                return {'first_visible_upper_s':selection['first_fullscreen_s'],
+                        'motion_upper_s':selection['moving_fullscreen_s'],'opening_metric':'channel selection dispatch to full-screen motion'}
             # Le premier choix peut ouvrir une prévisualisation. Ne valider que si le guide ou un segment A le confirme.
             with lock: a_segments = evidence['delivered']['A']
             after,_,_ = native_controls(ui)
             if a_segments or any(is_A(v) for v in after) or visual_row:
-                t=time.monotonic();ui.adb('shell','input','keyevent','KEYCODE_DPAD_CENTER')
-                again=observe(ui,t,16,'A')
+                confirmation=time.monotonic();ui.adb('shell','input','keyevent','KEYCODE_DPAD_CENTER')
+                report['first_selection']['time_until_fullscreen_confirmation_s']=round(confirmation-t,3)
+                again=observe(ui,confirmation,16,'A')
                 if again['motion_upper_s'] is not None:
                     return again|{'opening_metric':'full-screen confirmation dispatch to verified motion'}
             raise RuntimeError('Guide selected A but full-screen video movement was not confirmed')
@@ -350,6 +373,84 @@ def calibrate(ui, report):
             return next_key, prev_key
         break
     raise RuntimeError('Two-channel remote round trip unverified')
+
+
+def live_guide(ui, target, report):
+    serial = report.setdefault('guide_entries',[])
+    initiated=time.monotonic()
+    channel = 'be mire hd' if target=='A' else 'fr mire fhd'
+    # BACK ramène au guide en mode lecture. Inspecter le guide avant de viser une chaîne.
+    for event in ('KEYCODE_BACK','KEYCODE_DPAD_LEFT','KEYCODE_DPAD_CENTER'):
+        ui.adb('shell','input','keyevent',event)
+        time.sleep(.45)
+        screen,_=visible(ui)
+        png=ui.adb('exec-out','screencap','-p',binary=True)
+        for label,point in rendered_controls(png).items(): screen.setdefault(label,point)
+        if 'be mire hd' in screen and 'fr mire fhd' in screen: break
+        if 'tv guide' in screen or 'preview' in screen:
+            key='tv guide' if 'tv guide' in screen else 'preview'
+            ui.adb('shell','input','tap',*map(str,screen[key]))
+    else: raise RuntimeError('Guide was not visible, no channel selection dispatched')
+    ctrls,focus,_=native_controls(ui)
+    position=box(focus)
+    point=screen[channel]
+    started=time.monotonic()
+    serial.append({'target':target,'guide_open_s':round(started-initiated,3),
+                   'focus':position,'point':point})
+    if position and abs(point[1]-position[1])<110:
+        if abs(point[1]-position[1])>18:
+            ui.adb('shell','input','keyevent','KEYCODE_DPAD_DOWN' if point[1]>position[1] else 'KEYCODE_DPAD_UP')
+        ui.adb('shell','input','keyevent','KEYCODE_DPAD_CENTER')
+    else:
+        ui.adb('shell','input','tap',*map(str,point))
+    # Ce guide peut d'abord activer la vignette du canal. La confirmation plein écran fait partie du temps total.
+    time.sleep(.35)
+    ui.adb('shell','input','keyevent','KEYCODE_DPAD_CENTER')
+    return started
+
+
+def tivi_switch(ui,target,mode,report):
+    first=target=='A'
+    if mode=='guide':
+        start=live_guide(ui,target,report)
+    else:
+        seq={
+            'number':('KEYCODE_1' if first else 'KEYCODE_2',),
+            'number_ok':('KEYCODE_1' if first else 'KEYCODE_2','KEYCODE_ENTER'),
+            'down_ok':('KEYCODE_DPAD_UP' if first else 'KEYCODE_DPAD_DOWN','KEYCODE_DPAD_CENTER'),
+            'up_ok':('KEYCODE_DPAD_DOWN' if first else 'KEYCODE_DPAD_UP','KEYCODE_DPAD_CENTER'),
+            'dpad_up':('KEYCODE_DPAD_DOWN' if first else 'KEYCODE_DPAD_UP',),
+        }[mode]
+        start=time.monotonic()
+        for i,k in enumerate(seq):
+            if i: time.sleep(.25)
+            ui.adb('shell','input','keyevent',k)
+    result=observe(ui,start,18,target)
+    return result|{'gesture':mode,'clock':'guide row-selection initiation to fullscreen motion' if mode=='guide' else 'first remote key dispatch to fullscreen motion'}
+
+
+def tivi_calibrate(ui,report,evidence,lock):
+    trace=report['remote_calibration']=[]
+    for mode in ('number','number_ok','down_ok','up_ok','guide','dpad_up'):
+        for target in ('B','A'):
+            with lock: before=dict(evidence['delivered'])
+            trial={'mode':mode,'target':target}
+            trace.append(trial)
+            try: seen=tivi_switch(ui,target,mode,report)
+            except RuntimeError as err: trial['reason']=str(err); break
+            with lock: trial['extra_segments']={n:evidence['delivered'][n]-before[n] for n in before}
+            trial['confirmed']=seen['motion_upper_s'] is not None
+            if not trial['confirmed']:
+                png=ui.adb('exec-out','screencap','-p',binary=True)
+                name=f'pilot-{mode}-{target}.png'
+                (Path(report['diagnostic_folder'])/name).write_bytes(png)
+                trial['screen']=list(rendered_controls(png))[:35]
+                break
+        else: return mode
+        if observe(ui,time.monotonic(),3,'A')['motion_upper_s'] is None:
+            try: tivi_switch(ui,'A','guide',report)
+            except RuntimeError: pass
+    raise RuntimeError('Numeric keys, arrows and explicit guide selection did not confirm both A and B')
 
 
 def bootstrap(args):
@@ -433,13 +534,22 @@ def main():
             if opened.get('motion_upper_s') is None:
                 raise RuntimeError('Channel A did not display verified full-screen movement')
             try:
-                next_key, prev_key = calibrate(ui, report)
+                if tivi:
+                    gesture=tivi_calibrate(ui,report,evidence,lock)
+                    report['zap_gesture']=gesture
+                else:
+                    next_key, prev_key = calibrate(ui, report)
                 trials = report['zaps'] = []
                 for i in range(20):
-                    target, key = ('B', next_key) if i % 2 == 0 else ('A', prev_key)
-                    start = time.monotonic()
-                    ui.adb('shell','input','keyevent',key)
-                    seen = observe(ui,start,15,target)
+                    target='B' if i%2==0 else 'A'
+                    if tivi:
+                        key=gesture
+                        seen=tivi_switch(ui,target,gesture,report)
+                    else:
+                        key=next_key if target=='B' else prev_key
+                        start = time.monotonic()
+                        ui.adb('shell','input','keyevent',key)
+                        seen=observe(ui,start,15,target)
                     trials.append({'n':i+1, 'target':target, 'key':key, **seen})
                     report['zap_summary'] = summarize(trials)
                     if seen['motion_upper_s'] is None:
