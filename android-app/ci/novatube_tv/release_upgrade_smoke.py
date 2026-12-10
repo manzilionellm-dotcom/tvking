@@ -43,8 +43,21 @@ def snapshot(label):
     adb('shell', 'uiautomator', 'dump', '/sdcard/release-smoke.xml', timeout=35)
     text = adb('shell', 'cat', '/sdcard/release-smoke.xml')
     (OUT / f'{label}-ui.xml').write_text(text)
-    with (OUT / f'{label}.png').open('wb') as screenshot:
-        subprocess.run(['adb', 'exec-out', 'screencap', '-p'], stdout=screenshot, check=True, timeout=20)
+    # Le premier rendu du compositeur virtuel peut dépasser 20 secondes.
+    # Comme dans le banc galerie existant, seules ces lectures sont réessayées :
+    # aucune installation et aucun geste utilisateur ne l'est silencieusement.
+    for capture_attempt in range(3):
+        try:
+            data = subprocess.run(['adb', 'exec-out', 'screencap', '-p'],
+                                  stdout=subprocess.PIPE, check=True, timeout=45).stdout
+            if not data.startswith(b'\x89PNG\r\n\x1a\n') or not data.endswith(bytes.fromhex('0000000049454e44ae426082')):
+                raise RuntimeError('Capture PNG incomplète')
+            (OUT / f'{label}.png').write_bytes(data)
+            break
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError, RuntimeError):
+            if capture_attempt == 2:
+                raise
+            time.sleep(1)
     return ET.fromstring(text)
 
 
