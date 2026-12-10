@@ -87,6 +87,8 @@ class Probe:
         root = None
         for attempt in range(2):
             try:
+                # Une erreur uiautomator ne doit jamais relire le dump précédent.
+                self.adb("shell", "rm", "-f", target)
                 self.adb("shell", "uiautomator", "dump", target, timeout=20)
                 raw = self.adb("exec-out", "cat", target)
                 (self.private / (str(self.counter) + ".xml")).write_text(raw)
@@ -153,6 +155,24 @@ class Probe:
                     return True
         return False
 
+
+    def open_home_module(self, root, label, purpose):
+        # HOME est un carrousel : le premier tap recentre une tuile latérale.
+        # Le second tap utilise impérativement la nouvelle position constatée.
+        for attempt in range(2):
+            target = self.find(root, names=(label,))
+            if target is None:
+                return root, "home_module_label_not_observable"
+            self.tap(target, purpose, label.upper())
+            time.sleep(3)
+            root = self.screen(purpose + "_after_tap_" + str(attempt + 1))
+            stop = self.blocker(root)
+            if stop:
+                return root, stop
+            if self.foreground() != COMPONENT:
+                return root, None
+        return root, "home_carousel_module_not_opened_after_two_observed_taps"
+
     def navigate(self):
         self.adb("logcat", "-c")
         self.adb("shell", "am", "force-stop", PKG)
@@ -176,7 +196,9 @@ class Probe:
                     live = self.find(root, names=("live tv",))
                     if live is None:
                         return "live_tv_unavailable_after_existing_playlist_selection"
-                self.tap(live, "open_live_tv", "LIVE TV")
+                root, reason = self.open_home_module(root, "live tv", "open_live_tv")
+                if reason:
+                    return reason
                 break
         else:
             return "public_live_tv_entry_unavailable"
@@ -210,7 +232,9 @@ class Probe:
                 continue
             live = self.find(root, names=("live tv",))
             if live is not None and direct_count < 2:
-                self.tap(live, "open_live_tv_after_existing_playlist", "LIVE TV")
+                root, reason = self.open_home_module(root, "live tv", "open_live_tv_after_existing_playlist")
+                if reason:
+                    return reason
                 direct_count += 1
                 continue
             candidates = []
@@ -242,6 +266,14 @@ class Probe:
                     self.tap(full, "fullscreen_observed_control", "fullscreen")
                     root = self.screen("after_fullscreen")
                     self.clear_system_overlay(root)
+                else:
+                    surface = self.find(root, ids=("surfaceView",))
+                    box = bounds(surface) if surface is not None else None
+                    screen_size = self.result["screens"][-1].get("screen_px", [1920, 1080])
+                    if box and surface.get("clickable") == "true" and (box[2]-box[0])*(box[3]-box[1]) < screen_size[0]*screen_size[1]*.75:
+                        self.tap(surface, "fullscreen_by_observed_small_video_surface")
+                        root = self.screen("after_surface_fullscreen")
+                        self.clear_system_overlay(root)
                 return self.measure()
             categories = []
             for n in root.iter("node"):
@@ -281,11 +313,9 @@ class Probe:
         change = self.find(root, names=("change server",))
         if change is None:
             return root, "public_change_server_entry_unavailable"
-        self.tap(change, "open_existing_playlist_selector", "CHANGE SERVER")
-        root = self.screen("existing_playlist_selector")
-        stop = self.blocker(root)
-        if stop:
-            return root, stop
+        root, reason = self.open_home_module(root, "change server", "open_existing_playlist_selector")
+        if reason:
+            return root, reason
         servers = self.find(root, ids=("server_list",))
         if servers is None:
             return root, "public_server_list_not_visible"
@@ -498,8 +528,10 @@ class Probe:
             if button is None:
                 self.result["engine_matrix"].append({"ui_player": label, "status": "unavailable", "reason": "public_settings_entry_not_visible"})
                 break
-            self.tap(button, "open_public_settings", "SETTINGS")
-            root = self.screen("engine_settings")
+            root, reason = self.open_home_module(root, "settings", "open_public_settings")
+            if reason:
+                self.result["engine_matrix"].append({"ui_player": label, "status": "unavailable", "reason": reason})
+                break
             button = self.find(root, names=("choose live player",))
             if button is None:
                 self.result["engine_matrix"].append({"ui_player": label, "status": "unavailable", "reason": "choose_live_player_not_visible"})
