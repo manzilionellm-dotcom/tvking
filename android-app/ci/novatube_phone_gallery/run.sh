@@ -26,7 +26,7 @@ echo "$expected  $apk" | sha256sum -c -
 sdkmanager emulator platform-tools 'platforms;android-35' 'build-tools;35.0.0' "$image"
 apksigner verify --print-certs "$apk" > "$out/apk-signature.txt"
 aapt dump badging "$apk" > "$out/apk-badging.txt"
-rg -q "^package: name='com.sevenmotion.novatube.tv.qa.audio' versionCode='1795880001' versionName='1.0.6'" "$out/apk-badging.txt"
+grep -q "^package: name='com.sevenmotion.novatube.tv.qa.audio' versionCode='1795880001' versionName='1.0.6-qa'" "$out/apk-badging.txt"
 printf 'no\n' | avdmanager create avd --force --name nova-gallery --package "$image" --device pixel_2
 emulator -avd nova-gallery -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics \
   -gpu swiftshader -accel on -memory 3072 -cores 2 -camera-front none -camera-back none > "$out/emulator.log" 2>&1 &
