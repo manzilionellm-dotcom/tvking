@@ -1,0 +1,76 @@
+name: Lecture publique du 4K Player original
+on:
+  push:
+    branches: ['qa/4kplayer-live-original-20261210']
+    paths: ['.github/workflows/qa-4kplayer-live-original.yml', 'android-app/ci/qa4k/live_original.py', 'android-app/ci/qa4k/review-public.pem']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  live-video:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Essayer Live TV dans l'APK d'origine sans changer ses sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/4k-live-public"
+          private="$RUNNER_TEMP/4k-live-private"
+          mkdir -p "$out" "$private"
+          sudo chmod a+rw /dev/kvm
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y python3-pil
+          curl -fL --retry 3 https://github.com/manzilionellm-dotcom/tvking/releases/download/apk-reference/mnziuuuuu.apk -o "$RUNNER_TEMP/4k.apk"
+          echo "3252f904c3cad76c28a0ea0099c53eeba7adb933cf155a55edfb952ab6e33165  $RUNNER_TEMP/4k.apk" | sha256sum -c -
+          image='system-images;android-30;google_apis;x86_64'
+          sdkmanager emulator platform-tools 'build-tools;35.0.0' "$image"
+          export PATH="$ANDROID_SDK_ROOT/emulator:$ANDROID_SDK_ROOT/platform-tools:$ANDROID_SDK_ROOT/build-tools/35.0.0:$PATH"
+          printf 'no\n' | avdmanager create avd --force --name compared --package "$image" --device pixel_2
+          emulator -avd compared -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu swiftshader -accel on -memory 3072 -cores 2 -camera-front none -camera-back none > "$private/emulator.log" 2>&1 &
+          emu_pid=$!
+          trap 'kill "$emu_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 175); do
+            kill -0 "$emu_pid"
+            [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]] && break
+            sleep 2
+          done
+          [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]
+          adb shell settings put system screen_off_timeout 600000
+          adb shell settings put system accelerometer_rotation 0
+          adb shell settings put system user_rotation 0
+          adb shell wm size 1080x1920
+          adb shell wm density 320
+          adb shell svc power stayon true
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb install --no-streaming "$RUNNER_TEMP/4k.apk"
+          python3 android-app/ci/qa4k/live_original.py "$RUNNER_TEMP/4k.apk" "$out" "$private"
+      - name: Chiffrer les diagnostics pour la revue privée
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -d "$RUNNER_TEMP/4k-live-private" ]; then
+            mkdir -p "$RUNNER_TEMP/4k-live-public"
+            tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/4k-live-private.tar.gz" 4k-live-private
+            openssl cms -encrypt -binary -aes-256-cbc -in "$RUNNER_TEMP/4k-live-private.tar.gz" -out "$RUNNER_TEMP/4k-live-public/diagnostics.p7m" -outform DER -recip android-app/ci/qa4k/review-public.pem
+            rm "$RUNNER_TEMP/4k-live-private.tar.gz"
+          fi
+      - name: Conserver seulement les preuves filtrées
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: 4kplayer-live-original-${{ github.sha }}
+          path: ${{ runner.temp }}/4k-live-public/
+          if-no-files-found: warn
+          retention-days: 7
