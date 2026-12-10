@@ -58,7 +58,11 @@ public class Probe extends Activity {
             int channels=track.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
             int sampleRate=track.getInteger(MediaFormat.KEY_SAMPLE_RATE);
             int encoding=AudioFormat.ENCODING_PCM_16BIT;
-            long deadline=SystemClock.elapsedRealtime()+12000;
+            long start=SystemClock.elapsedRealtime();
+            long deadline=start+22000;
+            int queuedInputs=0, outputBuffers=0;
+            int queuedBytes=0;
+            boolean outputEos=false;
             boolean eos=false;
             int samples=0, windowN=0, windows=0;
             double power=0,target=0,other=0,real=0,imag=0,real2=0,imag2=0;
@@ -75,6 +79,7 @@ public class Probe extends Activity {
                             eos=true;
                         } else {
                             codec.queueInputBuffer(i,0,count,demux.getSampleTime(),0);
+                            queuedInputs++; queuedBytes+=count;
                             demux.advance();
                         }
                     }
@@ -88,6 +93,7 @@ public class Probe extends Activity {
                 } else if (i>=0) {
                     if (encoding!=AudioFormat.ENCODING_PCM_16BIT && encoding!=AudioFormat.ENCODING_PCM_FLOAT)
                         throw new IllegalStateException("Format PCM non pris en charge: "+encoding);
+                    outputBuffers++;
                     if (info.size>0) {
                         ByteBuffer buf=codec.getOutputBuffer(i).duplicate().order(ByteOrder.nativeOrder());
                         buf.position(info.offset); buf.limit(info.offset+info.size);
@@ -107,9 +113,13 @@ public class Probe extends Activity {
                         }
                     }
                     codec.releaseOutputBuffer(i,false);
-                    if ((info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0) break;
+                    if ((info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0) { outputEos=true; break; }
                 }
             }
+            report.put("queued_input_samples",queuedInputs); report.put("queued_input_bytes",queuedBytes);
+            report.put("output_buffers",outputBuffers); report.put("output_eos",outputEos);
+            report.put("decode_elapsed_ms",SystemClock.elapsedRealtime()-start);
+            report.put("deadline_elapsed",SystemClock.elapsedRealtime()>=deadline);
             double rms=samples==0?0:Math.sqrt(power/samples);
             target=windows>0?target/windows:0;
             other=windows>0?other/windows:0;

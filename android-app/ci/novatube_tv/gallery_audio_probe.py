@@ -12,7 +12,7 @@ import time
 
 def materialize(channel, dest, kind, marker):
     # Un encodeur et une même horloge en cas de pistes vidéo/audio HLS séparées.
-    video_filter = marker(channel)
+    video_filter = "drawbox=x=400:y=615:w=1120:h=105:color=black:t=fill," + marker(channel)
     rate = 440 if channel == "A" else 660
     inp = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi", "-i",
            "testsrc2=size=1920x1080:rate=25", "-f", "lavfi", "-i", f"sine=frequency={rate}:sample_rate=48000"]
@@ -49,10 +49,35 @@ def materialize(channel, dest, kind, marker):
     return subprocess.Popen(args)
 
 
+def aac_packet_headers(movie):
+    listing = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "a:0",
+        "-read_intervals", "%+#12", "-show_packets", "-show_entries", "packet=pos,size", "-of", "json", str(movie)]))
+    rows = []
+    with Path(movie).open("rb") as stream:
+        for packet in listing.get("packets", []):
+            stream.seek(int(packet["pos"]))
+            sample = stream.read(int(packet["size"]))
+            offset = frames = 0
+            while offset + 7 <= len(sample):
+                a = sample[offset:offset+7]
+                if a[0] != 255 or a[1] & 0xF6 != 0xF0:
+                    break
+                size = (a[3] & 3) << 11 | a[4] << 3 | (a[5] >> 5)
+                if size < (7 if a[1] & 1 else 9) or offset + size > len(sample):
+                    break
+                frames += 1
+                offset += size
+            rows.append(frames if offset == len(sample) else 0)
+    return {"examined": len(rows), "with_complete_adts": sum(n > 0 for n in rows),
+            "adts_frames_per_sample": rows}
+
+
 def measure_file(movie, where, channel, audio_tone):
     probe = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",
                        "format=format_name,duration:stream=codec_type,codec_name,duration", "-of", "json", str(movie)]))
     out = {"probe": probe, "status": "incomplete"}
+    if any(s.get("codec_name") == "aac" for s in probe.get("streams", [])):
+        out["aac_packets"] = aac_packet_headers(movie)
     try:
         # Deux empreintes de trame décodées distinctes excluent vidéo absente ou fixe.
         frames = subprocess.check_output(["ffmpeg", "-v", "error", "-nostdin", "-i", str(movie), "-map", "0:v:0",
