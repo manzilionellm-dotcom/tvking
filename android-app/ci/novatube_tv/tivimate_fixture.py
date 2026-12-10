@@ -91,7 +91,34 @@ def accept_terms(ui, component, report):
         time.sleep(.8)
     else: raise RuntimeError('No verified TiviMate terms screen and Accept control')
     report['remote_actions']=[]
-    activate(ui,'accept',report['remote_actions'])
+    # Le panneau bloque le bouton tant que le texte n'a pas défilé. Des flèches ne valident rien.
+    for batch in range(9):
+        screen, _ = visible(ui)
+        body = ' '.join(screen)
+        if 'english version prevails' in body or ('severability' in body and 'language' in body):
+            report['terms_scrolled_to_end']=True
+            break
+        ui.adb('shell','input','keyevent','KEYCODE_PAGE_DOWN')
+        for _ in range(6):
+            ui.adb('shell','input','keyevent','KEYCODE_DPAD_DOWN')
+            time.sleep(.08)
+        time.sleep(.3)
+    # TAB est une action Android standard de déplacement du focus. La validation demeure limitée
+    # à l'unique bouton Accept appartenant à TiviMate, jamais à Decline, à un lien ou à un autre texte.
+    accepted=False
+    for step in range(12):
+        ctrls,focus,_=native_controls(ui)
+        matches=ctrls.get('accept',[])
+        if len(matches)==1 and focus is not None and (focus is matches[0] or focus in list(matches[0].iter()) or
+                (matches[0] in list(focus.iter()) and len(list(focus.iter()))<=5)):
+            ui.adb('shell','input','keyevent','KEYCODE_DPAD_CENTER')
+            report['remote_actions'].append({'label':'accept','input':'DPAD_CENTER','focus_confirmed':True})
+            accepted=True
+            break
+        report['remote_actions'].append({'target':'accept','tab':step,'focus_xy':box(focus)})
+        ui.adb('shell','input','keyevent','KEYCODE_TAB');time.sleep(.12)
+    if not accepted:
+        activate(ui,'accept',report['remote_actions'])
     for _ in range(5):
         controls,_=visible(ui)
         if 'terms of use' not in controls and not any('indemnif' in l for l in controls):
