@@ -1,0 +1,227 @@
+name: NOVATUBE MAX QA · phases de zapping sur Android TV
+
+on:
+  push:
+    branches: [qa/novatube-zap-phases-105-20261210]
+    paths:
+      - '.github/workflows/novatube-zap-phases.yml'
+      - 'android-app/**'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: novatube-zap-phases-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  CI: 'true'
+  FLUTTER_SUPPRESS_ANALYTICS: 'true'
+  APP_SHA: ${{ github.sha }}
+  ZUNO_APP_ID: com.sevenmotion.novatube.tv
+  ZUNO_APP_LABEL: NOVATUBE MAX
+  NOVATUBE_VERSION_CODE: '1795880000'
+  NOVATUBE_VERSION_NAME: '1.0.5-qa'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+
+      - name: Préparer le manifeste et la marque de cette édition Play
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test ! -f android/key.properties
+          python3 ci/tv/patch_manifest.py android/app/src/main/AndroidManifest.xml
+          python3 ci/tv/patch_gradle.py android/app/build.gradle.kts
+          cp ci/proguard-rules.pro android/app/proguard-rules.pro
+          python3 ci/novatube_tv/prepare_local_recording.py
+          python3 ci/novatube_tv/prepare_build.py
+          python3 - <<'PYEOF'
+          from pathlib import Path
+          path = Path('pubspec.yaml')
+          source = path.read_text(encoding='utf-8')
+          anchor = '  shared_preferences: ^2.3.4\n'
+          if source.count(anchor) != 1 or '  shared_preferences_android:' in source:
+              raise SystemExit('Contrainte SharedPreferences inattendue : vérifier le pin TV.')
+          source = source.replace(anchor, anchor + '  shared_preferences_android: 2.5.0\n', 1)
+          path.write_text(source, encoding='utf-8')
+          PYEOF
+          flutter pub get
+          flutter gen-l10n
+          dart run flutter_launcher_icons -f flutter_launcher_icons_novatube_tv.yaml
+          python3 ci/tv/apply_splash.py
+          python3 ci/novatube_tv/prepare_build.py --splash-color
+          python3 ci/novatube_play_review/prepare_play.py
+          python3 ci/novatube_tv/apply_zap_phase_metrics.py
+          # Identité de test distincte pour installer les deux éditions côte à côte.
+          python3 - <<'PYCONFIG'
+          from pathlib import Path
+          gradle = Path('android/app/build.gradle.kts')
+          source = gradle.read_text()
+          identity = 'applicationId = "com.sevenmotion.novatube.tv"'
+          assert source.count(identity) == 1
+          gradle.write_text(source.replace(identity, 'applicationId = "com.sevenmotion.novatube.tv.qa"'))
+          manifest = Path('android/app/src/main/AndroidManifest.xml')
+          source = manifest.read_text()
+          label = 'android:label="NOVATUBE MAX"'
+          assert source.count(label) == 1
+          manifest.write_text(source.replace(label, 'android:label="NOVATUBE MAX QA"'))
+          PYCONFIG
+
+      - name: Compatibilité du plugin de luminosité avec Gradle
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          for path in Path.home().glob('.pub-cache/hosted/pub.dev/screen_brightness_android-*/android/build.gradle'):
+              kept, depth, inside = [], 0, False
+              for line in path.read_text().splitlines(keepends=True):
+                  if not inside and re.match(r'^\s*kotlin\s*\{', line):
+                      inside = True
+                      depth = line.count('{') - line.count('}')
+                      inside = depth > 0
+                      continue
+                  if inside:
+                      depth += line.count('{') - line.count('}')
+                      inside = depth > 0
+                  else:
+                      kept.append(line)
+              path.write_text(''.join(kept))
+          PY
+
+      - name: Tester la copie du code, le clavier et les fonctions de NovaTube
+        run: |
+          set -euo pipefail
+          flutter test --no-pub --dart-define=NOVATUBE_TV=true \
+            --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
+            test/novatube_tv test/features/cast test/features/player/live_fallback_test.dart
+          flutter test --no-pub test/features/player/live_fallback_test.dart
+          flutter test --no-pub --dart-define=NOVATUBE_TV=true --dart-define=PLAY_BUILD=true \
+            --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
+            test/novatube_tv/novatube_handset_keyboard_test.dart test/novatube_tv/novatube_welcome_screen_test.dart
+
+      - name: Compiler le lecteur instrumenté pour Atlas sur la boucle locale
+        run: |
+          set -euo pipefail
+          flutter build apk --release --no-pub --no-tree-shake-icons \
+            --android-skip-build-dependency-validation --target-platform android-x64 \
+            --build-name="$NOVATUBE_VERSION_NAME" --build-number="$NOVATUBE_VERSION_CODE" \
+            --obfuscate --split-debug-info=build/symbols-emulateur \
+            --dart-define=NOVATUBE_TV=true --dart-define=PLAY_BUILD=true \
+            --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
+            --dart-define=APP_BUILD_TS="$NOVATUBE_VERSION_CODE" --dart-define=GIT_SHA="$APP_SHA" \
+            --dart-define=NOVATUBE_QA_METRICS=true \
+            --dart-define=BACKEND_URL=http://127.0.0.1:8788 --target=lib/main_tv.dart
+          mkdir -p build/serveur-local
+          cp build/app/outputs/flutter-apk/app-release.apk build/serveur-local/lecteur-emulateur.apk
+          cp pubspec.lock build/serveur-local/pubspec.lock
+          cd build/serveur-local
+          sha256sum lecteur-emulateur.apk > SHA256SUMS.txt
+          echo "$GITHUB_SHA" > source-commit.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: lecteur-phases-${{ github.sha }}
+          path: android-app/build/serveur-local/
+          if-no-files-found: error
+          retention-days: 2
+
+  benchmark:
+    name: Étapes de lecture sur Android TV API 36
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          run-id: 48516997564
+          github-token: ${{ github.token }}
+          name: novatube-max-tv-qa-a4c38bdb1a0be6589e049872fdeff46a0880ca3e
+          path: candidate
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: lecteur-phases-${{ github.sha }}
+          path: essai-local
+      - name: Lire la version éprouvée du serveur de licence pour le banc isolé
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 77ce78f49b65f674e8493e8573a6dcc7b62eae6d
+          path: atlas
+          persist-credentials: false
+          sparse-checkout: android-app/cloudflare
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Préparer KVM et le décodage optique
+        run: |
+          set -euo pipefail
+          sudo chmod 666 /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg tesseract-ocr python3-pil libpulse0
+          (cd candidate && sha256sum -c SHA256SUMS.txt)
+          test "$(cat candidate/source-commit.txt)" = "a4c38bdb1a0be6589e049872fdeff46a0880ca3e"
+          (cd essai-local && sha256sum -c SHA256SUMS.txt)
+          test "$(cat essai-local/source-commit.txt)" = "$GITHUB_SHA"
+          test -f android-app/ci/novatube_tv/zap_phases.py
+          grep -q 'BENCH_PLAYBACK_SCRIPT' android-app/ci/novatube_tv/benchmark_launcher.sh
+      - name: Chronométrer les phases de zapping sur le flux de test
+        env:
+          BENCH_CHANNEL_ONLY: '1'
+          BENCH_PLAYBACK_SCRIPT: ${{ github.workspace }}/android-app/ci/novatube_tv/zap_phases.py
+          NOVATUBE_LAUNCH_IMAGE: 'system-images;android-36;android-tv;x86_64'
+          OMP_THREAD_LIMIT: '1'
+          OPENBLAS_NUM_THREADS: '1'
+          BENCH_LOCAL_APK: ${{ github.workspace }}/essai-local/lecteur-emulateur.apk
+        run: |
+          set -euo pipefail
+          (cd atlas/android-app/cloudflare && npm ci --no-audit --no-fund)
+          ATLAS_PORT=8788 node android-app/ci/novatube_tv/atlas_local_server.mjs \
+            atlas/android-app/cloudflare "$RUNNER_TEMP/atlas.json" > "$RUNNER_TEMP/atlas.log" 2>&1 &
+          atlas_pid=$!
+          trap 'kill "$atlas_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 90); do
+            grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log" && break
+            sleep 1
+          done
+          grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log"
+          bash android-app/ci/novatube_tv/benchmark_launcher.sh \
+            candidate/NOVATUBE-MAX-TV-1.0.5-QA.apk "$RUNNER_TEMP/launcher-report"
+          grep -Fxq 'feature:android.software.leanback' "$RUNNER_TEMP/launcher-report/system-features.txt"
+          test -s "$RUNNER_TEMP/launcher-report/zap-phases.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: phases-zapping-tv36-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/launcher-report/zap-phases.json
+            ${{ runner.temp }}/launcher-report/system-features.txt
+          if-no-files-found: warn
+          retention-days: 30
