@@ -80,11 +80,20 @@ def play_fixture(ui, device):
     touch(ui, point)
     if not ui.find("source|url|http|file|fichier|link|m3u8", timeout=22):
         raise RuntimeError("Le formulaire M3U n’est pas à l’écran")
-    # Le champ principal a le focus à l'ouverture. Done est l'action du clavier tactile.
+    # Sur téléphone le formulaire passe en portrait. Le champ M3U démarre sans focus.
+    ui.screenshot("01b-formulaire")
+    point = ui.find("url", bounds=(0, .13, 1, .62), timeout=12)
+    if point is None:
+        point = ui.accessibility_point(r"m3u\s+url|url\s+m3u", package=PACKAGE)
+    if point is None:
+        raise RuntimeError("Champ URL M3U du formulaire tactile introuvable")
+    touch(ui, point)
+    time.sleep(.6)
     ui.adb("shell", "input", "text", ORIGIN + "/channels.m3u")
+    ui.screenshot("01c-lien-saisi")
     ui.key("KEYCODE_ENTER", 1)
     if not ui.lab_home(6):
-        button = ui.find("add|ajouter|importer|import|save|enregistrer|connect", timeout=3)
+        button = ui.find("load|charger|importer|import|save|enregistrer|connect", timeout=3)
         if button:
             touch(ui, button)
     if not ui.lab_home(35):
