@@ -2,6 +2,8 @@
 import contextlib
 import functools
 import http.server
+import os
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -14,7 +16,7 @@ KINDS = ("hls-ts", "separate-aac", "hls-fmp4", "direct-ts")
 
 
 def source_options(realtime=True):
-    common = ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25",
+    common = ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=25",
               "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"]
     if realtime:
         common.insert(4, "-re")
@@ -22,7 +24,7 @@ def source_options(realtime=True):
 
 
 VIDEO = ["-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-         "-b:v", "800k", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0"]
+         "-b:v", "15M", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0"]
 AUDIO = ["-c:a", "aac", "-ac", "2", "-b:a", "128k"]
 HLS = ["-f", "hls", "-hls_time", "2", "-hls_list_size", "8", "-hls_delete_threshold", "4",
        "-hls_flags", "delete_segments+temp_file+independent_segments"]
@@ -110,8 +112,23 @@ def local_channel(kind):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         try:
             if kind == "direct-ts":
-                subprocess.run(source_options(False) + ["-t", "20", "-map", "0:v:0", "-map", "1:a:0"] + VIDEO + AUDIO
-                               + [str(root / "reference.mp4")], check=True, timeout=30)
+                subprocess.run(source_options(False) + ["-t", "12", "-map", "0:v:0", "-map", "1:a:0"] + VIDEO + AUDIO
+                               + [str(root / "reference.mp4")], check=True, timeout=160)
+                # Empreintes des pixels réellement encodés sur ce runner, avant toute
+                # transmission au téléphone. Le fichier est répété toutes les douze secondes.
+                witness = Path(os.environ["UHD_REFERENCE_DIR"])
+                witness.mkdir(parents=True, exist_ok=True)
+                probe = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams",
+                                                 "-of", "json", str(root / "reference.mp4")])
+                checked = json.loads(probe)["streams"][0]
+                if (checked["width"], checked["height"], checked["r_frame_rate"]) != (3840, 2160, "25/1"):
+                    raise RuntimeError("La mire UHD du runner n'est pas conforme")
+                (witness / "source-uhd.json").write_bytes(probe)
+                subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-threads", "2", "-i", str(root / "reference.mp4"),
+                                "-map", "0:v:0", "-an", "-fps_mode", "passthrough", "-pix_fmt", "yuv420p",
+                                "-f", "framemd5", str(witness / "reference-uhd.framemd5")],
+                               check=True, timeout=160)
+                stats["reference"] = {key: checked[key] for key in ("width", "height", "r_frame_rate", "duration", "nb_frames")}
             else:
                 generator, masks = start_hls(root, kind)
                 deadline = time.monotonic() + 40
