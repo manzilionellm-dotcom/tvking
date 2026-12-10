@@ -2,15 +2,10 @@
 import argparse
 import csv
 import io
-import contextlib
-import functools
-import http.server
 import json
 import re
 import subprocess
 import sys
-import tempfile
-import threading
 import time
 from pathlib import Path
 from xml.etree import ElementTree
@@ -24,50 +19,10 @@ from record_review import Scenario
 from verify_local_recording import Device, MEDIA, audio_tone, wait_for_new_movie
 from gallery_audio_probe import measure_file
 
-PORT = 18471
-ORIGIN = f"http://127.0.0.1:{PORT}"
+from phone_fixtures import local_channel, KINDS, ORIGIN
 PACKAGE = "com.sevenmotion.novatube.tv"
 PICKER_CLIENT = "test.qa.gallerypick"
 READER = "test.qa.galleryaudio"
-
-
-@contextlib.contextmanager
-def local_channel():
-    """Un seul direct H.264/AAC généré sur le runner, à la vitesse de la chaîne."""
-    with tempfile.TemporaryDirectory() as work:
-        root = Path(work)
-        (root / "channels.m3u").write_text(
-            '#EXTM3U\n#EXTINF:-1 tvg-id="qa.phone" group-title="Test",Mire locale\n'
-            + ORIGIN + "/live.m3u8\n")
-        process = subprocess.Popen([
-            "ffmpeg", "-nostdin", "-v", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25",
-            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-c:v", "libx264", "-threads", "2",
-            "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-b:v", "800k", "-g", "50", "-keyint_min", "50",
-            "-sc_threshold", "0", "-c:a", "aac", "-ac", "2", "-b:a", "128k", "-f", "hls", "-hls_time", "2",
-            "-hls_list_size", "8", "-hls_flags", "delete_segments+temp_file+independent_segments",
-            "-hls_segment_filename", str(root / "live-%08d.ts"), str(root / "live.m3u8")])
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT),
-            functools.partial(http.server.SimpleHTTPRequestHandler, directory=work))
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        try:
-            deadline = time.monotonic() + 40
-            while len(list(root.glob("*.ts"))) < 3:
-                if process.poll() is not None or time.monotonic() >= deadline:
-                    raise RuntimeError("Échec du générateur de chaîne HLS")
-                time.sleep(.2)
-            thread.start()
-            yield
-        finally:
-            if thread.is_alive():
-                server.shutdown()
-                thread.join()
-            server.server_close()
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
 
 
 def touch(ui, point):
@@ -234,11 +189,12 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--sha256", required=True)
+    parser.add_argument("--fixture", choices=KINDS, required=True)
     opts = parser.parse_args()
     opts.out.mkdir(exist_ok=True, parents=True)
     device = Device(opts.serial)
     ui = Scenario(opts.out, opts.serial, package=PACKAGE)
-    report = {"status": "incomplete", "package": PACKAGE, "apk_sha256": opts.sha256, "manual_export": False}
+    report = {"status": "incomplete", "package": PACKAGE, "apk_sha256": opts.sha256, "manual_export": False, "fixture": opts.fixture}
     features = device.shell("pm", "list", "features").splitlines()
     report["device"] = {"android_api": device.shell("getprop", "ro.build.version.sdk"),
         "fingerprint": device.shell("getprop", "ro.build.fingerprint"),
@@ -254,7 +210,8 @@ def main():
                                   "-c", "android.intent.category.LAUNCHER", PACKAGE).splitlines()[-1]
         if not component.startswith(PACKAGE + "/"):
             raise RuntimeError("Lanceur téléphone absent")
-        with local_channel():
+        with local_channel(opts.fixture) as evidence:
+            report["origin"] = evidence
             device.shell("am", "start", "-W", "-n", component)
             play_fixture(ui, device)
             report["live_motion"] = ui.report["local_playback_motion"]
@@ -269,6 +226,8 @@ def main():
                 report["second_touch_record"] = phone_control(ui, "REC", "10c-second-tap-record", timeout=5)
                 active = phone_control(ui, "Stop", "10d-recording-active", tap=False, timeout=12)
             if not active:
+                report["new_public_rows_after_rec"] = [row for key, row in device.rows().items()
+                                                       if key not in before and row["owner"] == PACKAGE]
                 raise RuntimeError("Le lecteur n’a pas montré la commande Stop après le tap sur REC")
             report["active_recording"] = active
             time.sleep(18)
