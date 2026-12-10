@@ -1,0 +1,80 @@
+name: Gallery AAC — native Android 11 before/after probe
+on:
+  push:
+    branches: [qa/novatube-gallery-aac-probe-20261210]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Tester les unités AAC et décoder les MP4 sur Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$PWD/android-app/ci/novatube_tv
+          mkdir -p "$RUNNER_TEMP/aac-probe/report" "$RUNNER_TEMP/aac-probe/classes"
+          cd "$RUNNER_TEMP/aac-probe"
+          if ! command -v kotlinc >/dev/null; then
+            curl --fail --location --retry 2 -o kotlinc.zip https://github.com/JetBrains/kotlin/releases/download/v2.1.0/kotlin-compiler-2.1.0.zip
+            unzip -q kotlinc.zip
+            export PATH="$PWD/kotlinc/bin:$PATH"
+          fi
+          command -v ffmpeg >/dev/null || sudo apt-get install -y ffmpeg
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'system-images;android-30;google_apis;x86_64' 'emulator' >/dev/null
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          kotlinc "$root/local_recording/GalleryExportPolicy.kt" "$root/audio_recording_tests/AdtsGalleryChecks.kt" -jvm-target 1.8 -include-runtime -d policy.jar
+          javac -source 8 -target 8 -classpath "$sdk:policy.jar" -d classes "$root/audio_recording_tests/GalleryAacProbe.java"
+          jar cf probe-code.jar -C classes .
+          "$ANDROID_HOME/build-tools/35.0.0/d8" --lib "$sdk" --min-api 24 --output probe.zip policy.jar probe-code.jar
+          ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=320x180:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 3 -c:v libx264 -preset ultrafast -g 25 -bf 0 -c:a aac -ac 2 -f mpegts input.ts
+          ffmpeg -loglevel error -y -i input.ts -c copy -bsf:a aac_adtstoasc ref.mp4
+          ffmpeg -loglevel error -y -i input.ts -map 0:a:0 -c copy -f adts source.aac
+          ffprobe -loglevel error -select_streams a:0 -show_packets -show_data_hash sha256 -show_entries packet=data_hash -of csv=p=0 ref.mp4 | sed 's/^SHA256://' | grep -E '^[0-9a-f]{64}$' > expected.hash
+          java -cp policy.jar com.example.tv_king.novatube.AdtsGalleryChecksKt source.aac expected.hash 48000
+          sudo chmod 666 /dev/kvm
+          echo no | avdmanager create avd --force --name gallery -k 'system-images;android-30;google_apis;x86_64' --device pixel_2
+          "$ANDROID_HOME/emulator/emulator" -avd gallery -port 5554 -accel on -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -memory 1536 -cores 2 > emulator.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          timeout 160 adb wait-for-device
+          timeout 200 bash -c 'until adb shell getprop sys.boot_completed | tr -d "\r" | grep -qx 1; do sleep 2; done'
+          adb shell getprop ro.build.fingerprint > report/fingerprint.txt
+          adb push probe.zip input.ts ref.mp4 /data/local/tmp/
+          for case in input ref; do
+            source=input.ts
+            if [[ "$case" == ref ]]; then source=ref.mp4; fi
+            base=/data/local/tmp
+            timeout 90 adb shell CLASSPATH=$base/probe.zip app_process /system/bin com.example.tv_king.novatube.GalleryAacProbe "$base/$source" "$base/$case-before.mp4" "$base/$case-after.mp4" "$base/$case.json"
+            for file in "$case.json" "$case-before.mp4" "$case-after.mp4"; do adb pull "$base/$file" report/ >/dev/null; done
+            jq . "report/$case.json"
+          done
+          cp ref.mp4 report/reference.mp4
+          python3 - <<'PY'
+          import json,subprocess
+          from pathlib import Path
+          root=Path('report')
+          def samples(f):
+              data=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','a:0','-show_packets','-show_data_hash','sha256','-show_entries','packet=data_hash','-of','json',f]));return [p['data_hash'] for p in data['packets']]
+          expected=samples('ref.mp4'); matches={}
+          for case in ('input','ref'):
+              info=json.loads((root/(case+'.json')).read_text()); fixed=info['correctedDecoded']; assert fixed.get('eos') and fixed['frames']>2*48000 and fixed['tone440PowerFraction']>.65 and fixed['rms']>.025, info
+              for suffix in ('before','after'):
+                  key=case+'-'+suffix; audio=samples(root/(key+'.mp4')); matches[key]={'aac_samples':len(audio),'matching_original_units':sum(x in set(expected) for x in audio)}
+                  if suffix=='after': assert all(x in set(expected) for x in audio) and len(audio)>=len(expected)*.9, matches
+          (root/'payloads.json').write_text(json.dumps(matches,indent=2)); print(matches)
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: gallery-native-aac-android11-${{ github.sha }}
+          path: ${{ runner.temp }}/aac-probe/report
