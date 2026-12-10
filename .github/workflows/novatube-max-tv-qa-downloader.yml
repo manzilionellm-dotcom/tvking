@@ -13,9 +13,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BUILD_COMMIT: a4c38bdb1a0be6589e049872fdeff46a0880ca3e
-  TESTED_APK: NOVATUBE-MAX-TV-1.0.5-QA.apk
-  TESTED_SHA256: d0af8c11b617597fb1cb2665e53b2ad9d0dea88913437507c7f13159609917ad
+  BUILD_COMMIT: 986310ab12c072798cd0e2e636dab87cb39c2169
+  TESTED_APK: NOVATUBE-MAX-TV-1.0.6-QA.apk
+  TESTED_SHA256: e484dbb70ddafbd3308d6f7661d80231706d8b486448038afed840a9cf5bb45c
   DOWNLOAD_TAG: novatube-max-tv-qa-download
   DOWNLOAD_FILE: NOVATUBE-MAX-TV-QA.apk
 
@@ -29,8 +29,8 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 48516997564
-          artifact-ids: 16390457695
+          run-id: 48560789162
+          artifact-ids: 16413597229
           path: candidate
       - name: Publier et vérifier le téléchargement public
         env:
@@ -54,7 +54,8 @@ jobs:
           fi
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$DOWNLOAD_TAG/$DOWNLOAD_FILE"
           for attempt in 1 2 3 4 5; do
-            if curl -fsSL --retry 2 "$url" -o public.apk && echo "$TESTED_SHA256  public.apk" | sha256sum --check; then
+            if curl -fsSL --retry 2 "$url" -o public.apk && echo "$TESTED_SHA256  public.apk" | sha256sum --check && \
+               curl -fsSL --retry 2 "https://novatube.zuno8k.com/max-qa.apk" -o downloader.apk && echo "$TESTED_SHA256  downloader.apk" | sha256sum --check; then
               echo "$url" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi

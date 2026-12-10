@@ -11,7 +11,7 @@ path = "/max-qa.apk"
 alias = f"https://{hostname}{path}"
 target = "https://github.com/manzilionellm-dotcom/tvking/releases/download/novatube-max-tv-qa-download/NOVATUBE-MAX-TV-QA.apk"
 worker = "novatube-max-qa-downloader"
-expected = "d0af8c11b617597fb1cb2665e53b2ad9d0dea88913437507c7f13159609917ad"
+expected = "e484dbb70ddafbd3308d6f7661d80231706d8b486448038afed840a9cf5bb45c"
 
 
 def verified_public_download():
