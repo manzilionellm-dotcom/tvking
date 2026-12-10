@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/novatube-max-phone-gallery-109.yml'
       - 'android-app/lib/**'
+      - 'android-app/test/novatube_tv/**'
       - 'android-app/android/**'
       - 'android-app/packages/native_video_player/**'
       - 'android-app/ci/novatube_phone_gallery/**'

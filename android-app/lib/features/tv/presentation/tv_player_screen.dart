@@ -128,6 +128,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
   static int _nextWindowOwner = 0;
   late final int _windowOwner = ++_nextWindowOwner;
   bool _requestedFullscreen = false;
+  bool _routePopped = false;
 
 
   /// Même instance pendant toute la vie du lecteur. Un zap ne fait
@@ -346,7 +347,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _setLiveFullscreen(ModalRoute.isCurrentOf(context) ?? false);
+    _setLiveFullscreen(!_routePopped && (ModalRoute.isCurrentOf(context) ?? false));
   }
 
   void _setLiveFullscreen(bool active) {
@@ -2019,6 +2020,11 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
       type: MaterialType.transparency,
       child: PopScope(
         canPop: true,
+        onPopInvokedWithResult: (bool didPop, Object? result) {
+          if (!didPop) return;
+          _routePopped = true;
+          _setLiveFullscreen(false);
+        },
         child: Focus(
           focusNode: _focus,
           autofocus: true,
