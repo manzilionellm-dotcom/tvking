@@ -90,6 +90,34 @@ def start(app):
     return fields
 
 
+def preflight(app):
+    # À la première ouverture le dialogue Android peut s'afficher après que -W a expiré.
+    # Observer l'activité réellement reprise et son processus, sans chronométrer cette initialisation.
+    pkg = app['package']
+    attempts = app['preflight_attempts'] = []
+    for explicit_only in (False, True):
+        shell('input', 'keyevent', 'KEYCODE_HOME')
+        shell('am', 'force-stop', pkg)
+        intent = [] if explicit_only else ['-a', 'android.intent.action.MAIN', '-c',
+                  'android.intent.category.' + app['launcher_category'], '-f', '0x10200000']
+        android_result = shell('am', 'start', *intent, '-n', app['component'])
+        outcome = {'intent': 'explicit component' if explicit_only else 'TV launcher',
+                   'android_start_error': 'Error' in android_result, 'foreground_confirmed': False}
+        attempts.append(outcome)
+        previous = ''
+        for _ in range(15):
+            pid = process(pkg)
+            if pid and foreground(pkg):
+                if previous == pid:
+                    outcome['foreground_confirmed'] = True
+                    return
+                previous = pid
+            else:
+                previous = ''
+            time.sleep(1)
+    raise RuntimeError('Aucune activité cible stable au premier plan après deux lancements indépendants')
+
+
 def trial(app, mode):
     package = app['package']
     if mode == 'COLD':
@@ -184,10 +212,7 @@ def main():
     for name in list(active):
         app = report['apps'][name]
         try:
-            start(app)
-            time.sleep(2)
-            if not foreground(app['package']):
-                raise RuntimeError('L’application quitte le premier plan à la première ouverture')
+            preflight(app)
         except (RuntimeError, OSError, subprocess.SubprocessError) as err:
             app['unavailable'] = str(err)
             active.remove(name)
@@ -220,3 +245,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

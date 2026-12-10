@@ -7,6 +7,9 @@ open its first stream. OS activity launch times are measured separately.
 """
 import argparse
 import contextlib
+import csv
+import re
+import xml.etree.ElementTree as ET
 import functools
 import http.server
 import io
@@ -137,6 +140,102 @@ def observe(ui, start, duration, target, stop_on_motion=True):
     return {"first_visible_upper_s": first, "motion_upper_s": moving, "samples": history}
 
 
+class PlaybackUI(Scenario):
+    """Use Flutter's semantics tree first, bounded OCR only for missing labels."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.stage = "initial"
+        self.trial_screen_seen = False
+        self.last_labels = []
+        size = self.adb("shell", "wm", "size")
+        self.width, self.height = map(int, re.findall(r"(\d+)x(\d+)", size)[-1])
+
+    def nodes(self):
+        path = "/data/local/tmp/nova-playback-hierarchy.xml"
+        try:
+            self.adb("shell", "rm", "-f", path)
+            self.adb("shell", "uiautomator", "dump", path, timeout=6)
+            root = ET.fromstring(self.adb("exec-out", "cat", path, timeout=3))
+        except (ET.ParseError, OSError, subprocess.SubprocessError):
+            return []
+        rows = []
+        for n in root.iter("node"):
+            if n.get("enabled") != "true" or n.get("package") != self.package:
+                continue
+            bounds = [int(x) for x in re.findall(r"\d+", n.get("bounds", ""))]
+            if len(bounds) != 4 or bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
+                continue
+            label = (n.get("text", "") + " " + n.get("content-desc", "")).lower()
+            # Flutter leaf semantics may carry an action or delegate to its
+            # parent. Ignore unlabeled and giant outer containers.
+            if not label.strip() or len(list(n.iter("node"))) > 8:
+                continue
+            if re.search(r"trial.{0,12}day|essai.{0,12}jour", label, re.S):
+                self.trial_screen_seen = True
+            xy = ((bounds[0]+bounds[2])//2, (bounds[1]+bounds[3])//2)
+            rows.extend((word, *xy) for word in re.findall(r"[\w]+", label))
+        self.last_labels = sorted({word for word, _, _ in rows if word in SAFE_UI_WORDS})
+        return rows
+
+    def ocr(self):
+        try:
+            data = self.adb("exec-out", "screencap", "-p", binary=True, timeout=5)
+            with Image.open(io.BytesIO(data)) as original:
+                image = original.convert("RGB")
+                image.thumbnail((832, 468))
+                buffer = io.BytesIO()
+                image.save(buffer, format="PNG")
+            proc = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "11", "tsv"],
+                                  input=buffer.getvalue(), capture_output=True, timeout=4,
+                                  env={**os.environ, "OMP_THREAD_LIMIT": "1"}, check=True)
+            rows = []
+            for row in csv.DictReader(io.StringIO(proc.stdout.decode(errors="replace")), delimiter="\t"):
+                word = re.sub(r"[^\w]+", "", (row["text"] or "").lower())
+                if word:
+                    x = (int(row["left"]) + int(row["width"])/2)*self.width/image.width
+                    y = (int(row["top"]) + int(row["height"])/2)*self.height/image.height
+                    rows.append((word, round(x), round(y)))
+            return rows
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return []
+
+    def words(self, name="current"):
+        return self.nodes() or self.ocr()
+
+    def find(self, expression, bounds=(0, 0, 1, 1), timeout=20):
+        until = time.monotonic() + timeout
+        while True:
+            for reader in (self.nodes, self.ocr):
+                for label, x, y in reader():
+                    if re.fullmatch(expression, label) and bounds[0] <= x/self.width <= bounds[2] and bounds[1] <= y/self.height <= bounds[3]:
+                        return x, y
+            if time.monotonic() >= until:
+                return None
+
+    def diagnostics(self, report):
+        report["last_stage"] = self.stage
+        try:
+            self.nodes()
+            reverse = self.adb("reverse", "--list", timeout=4)
+            report["atlas_local_port_forwarded"] = "tcp:8788 tcp:8788" in reverse
+            report["trial_displayed"] = self.trial_screen_seen
+            report["last_ui_labels"] = self.last_labels
+            image_data = self.adb("exec-out", "screencap", "-p", binary=True, timeout=6)
+            with Image.open(io.BytesIO(image_data)) as full:
+                # The welcome/home screens can display device identity. Keep
+                # only the top branding strip in diagnostics for these stages.
+                box = (0, 0, full.width, full.height//4) if self.stage in {"initial","source","form","submit","home"} else (0, 0, full.width, full.height)
+                image = full.crop(box).convert("RGB")
+                image.thumbnail((560, 315))
+                image.save(self.out/"failure-screen.jpg", quality=72)
+        except (OSError, ValueError, subprocess.SubprocessError) as err:
+            report["diagnostic_error"] = type(err).__name__
+
+
+SAFE_UI_WORDS = set("trial days left m3u playlist welcome xtream source add url link file movies films tonight favorites playlists settings live direct mire be fr hd fhd search retry responding error unable network stop access code".split())
+
+
 def launch(ui, setup_wait):
     package = ui.package
     component = ui.adb("shell", "cmd", "package", "resolve-activity", "--brief", "-a",
@@ -148,14 +247,31 @@ def launch(ui, setup_wait):
     if setup_wait:
         print(f"Load {PLAYLIST} and open {TITLES['A']} on {ui.serial}", flush=True)
         return observe(ui, time.monotonic(), setup_wait, "A") | {"opening_metric": "manual setup, excluded"}
-    ui.tap_word("m3u", timeout=45)
+    ui.stage = "source"
+    source_btn = ui.find("m3u", timeout=22)
+    if source_btn is None:
+        raise RuntimeError("Normal welcome screen did not expose its M3U button")
+    # D-pad CENTER on the initial focused M3U control is the established
+    # TV interaction. If focus was elsewhere, explicitly tap the known button.
+    ui.key("KEYCODE_DPAD_CENTER", 1)
+    ui.stage = "form"
+    if not ui.find("url|http|file|fichier|link|source|adresse", timeout=9):
+        ui.adb("shell", "input", "tap", *map(str, source_btn))
+        if not ui.find("url|http|file|fichier|link|source|adresse", timeout=15):
+            raise RuntimeError("Normal M3U form did not open")
     ui.adb("shell", "input", "text", PLAYLIST)
+    ui.stage = "submit"
     ui.key("KEYCODE_ENTER", 2)
     if not ui.find("tonight|ce soir", timeout=4):
         ui.key("KEYCODE_DPAD_CENTER", 1)
     if not ui.find("tonight|favorites|favourites|favoris", timeout=35):
         raise RuntimeError("Normal M3U import did not reach home")
-    ui.tap_word("live|direct", timeout=25)
+    ui.stage = "home"
+    live_button = ui.find("live|direct", timeout=18)
+    ui.key("KEYCODE_DPAD_CENTER", 2)
+    if not ui.find("mire", (.15, 0, .66, 1), timeout=8) and live_button is not None:
+        ui.adb("shell", "input", "tap", *map(str, live_button))
+    ui.stage = "grid"
     # Select BE by its regional label. If OCR drops the two-letter prefix,
     # use the upper Mire row (BE precedes FR in both playlist and sort order).
     point = ui.find("be", (.20, 0, .60, 1), timeout=4)
@@ -170,6 +286,7 @@ def launch(ui, setup_wait):
             time.sleep(.5)
     if point is None:
         raise RuntimeError("Could not identify BE: Mire HD in the two-row catalog")
+    ui.stage = "open_A"
     start = time.monotonic()
     ui.adb("shell", "input", "tap", *map(str, point))
     # A row tap can open the player directly or select the preview. Only a
@@ -271,7 +388,7 @@ def main():
         parser.error("Supply positive cut/zap counts and a nonnegative setup wait")
     args.output = args.output / ("channel-failure-" + args.package)
     args.output.mkdir(parents=True, exist_ok=True)
-    ui = Scenario(args.output, args.serial, package=args.package)
+    ui = PlaybackUI(args.output, args.serial, package=args.package)
     report = {"package": args.package, "status": "incomplete", "requested_zaps": args.zaps,
               "requested_outage_s": args.cut, "fixture_channels": TITLES, "timing": "Host dispatch to sampled composited frame, upper bound"}
     try:
@@ -287,6 +404,7 @@ def main():
         report["status"] = "passed"
     except Exception as exc:
         report["error"] = str(exc)
+        ui.diagnostics(report)
         raise
     finally:
         (args.output / "observations.json").write_text(json.dumps(report, indent=2) + "\n")

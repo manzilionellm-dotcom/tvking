@@ -5,7 +5,8 @@ apk=$(realpath "$1")
 out=$(mkdir -p "$2" && realpath "$2")
 here=$(dirname "$(realpath "$0")")
 sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK Android absent}}
-image=${NOVATUBE_LAUNCH_IMAGE:-system-images;android-30;google_apis;x86_64}
+image=${NOVATUBE_LAUNCH_IMAGE:-system-images;android-36;android-tv;x86_64}
+export OMP_THREAD_LIMIT=${OMP_THREAD_LIMIT:-1}
 work=$(mktemp -d)
 export ANDROID_AVD_HOME="$work/avds"
 mkdir -p "$ANDROID_AVD_HOME"
@@ -23,6 +24,10 @@ trap cleanup EXIT
 sdkmanager platform-tools emulator 'build-tools;35.0.0' "$image"
 export PATH="$sdk/platform-tools:$sdk/build-tools/35.0.0:$PATH"
 export ANDROID_SERIAL="$serial"
+# Initialiser la clé utilisée par adbd sur les images TV vierges, avant le démarrage du système.
+mkdir -p "$HOME/.android"
+if [[ ! -f "$HOME/.android/adbkey" ]]; then adb keygen "$HOME/.android/adbkey"; fi
+adb start-server
 printf 'no\n' | avdmanager create avd --force --name novatube-launch --package "$image" --device tv_1080p
 "$sdk/emulator/emulator" -avd novatube-launch -port 5580 -no-window -no-audio -no-snapshot \
   -gpu swiftshader -accel on -memory 1536 -cores 2 -no-boot-anim > "$work/emulator.log" 2>&1 &
@@ -33,6 +38,11 @@ for ((i=0;i<180;i++)); do
   sleep 2
 done
 [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]
+adb shell pm list features | tr -d '\r' > "$out/system-features.txt"
+if [[ ${BENCH_CHANNEL_ONLY:-0} != 1 ]]; then
+  grep -Fxq 'feature:android.software.leanback' "$out/system-features.txt"
+fi
+
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell wm size 1280x720
@@ -49,9 +59,11 @@ for firewall in iptables ip6tables; do
   adb shell "$firewall" -w -I OUTPUT 1 '!' -o lo -j REJECT
   adb shell "$firewall" -w -C OUTPUT '!' -o lo -j REJECT
 done
-python3 "$here/benchmark_launcher.py" "$apk" "$out" "$work" "$image"
-python3 "$here/first_usable_screen.py" "$out"
-if [[ -n ${BENCH_VIDEO_AFTER_LAUNCH:-} ]]; then python3 "$BENCH_VIDEO_AFTER_LAUNCH" "$out"; fi
+if [[ ${BENCH_CHANNEL_ONLY:-0} != 1 ]]; then
+  python3 "$here/benchmark_launcher.py" "$apk" "$out" "$work" "$image"
+  python3 "$here/first_usable_screen.py" "$out"
+  if [[ -n ${BENCH_VIDEO_AFTER_LAUNCH:-} ]]; then python3 "$BENCH_VIDEO_AFTER_LAUNCH" "$out"; fi
+fi
 if [[ -n ${BENCH_LOCAL_APK:-} ]]; then
   # Mesures de lecture sur le même moteur compilé avec le serveur d'essai local.
   adb install -r "$BENCH_LOCAL_APK"
@@ -59,3 +71,4 @@ if [[ -n ${BENCH_LOCAL_APK:-} ]]; then
   adb reverse tcp:8788 tcp:8788
   python3 "$here/channel_failure_benchmark.py" "$out"
 fi
+
