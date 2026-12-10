@@ -32,7 +32,10 @@ def package_state(label):
     (OUT / f'{label}-package.txt').write_text(raw)
     values = {}
     for name in ('userId', 'firstInstallTime', 'lastUpdateTime', 'versionCode', 'versionName'):
-        match = re.search(r'(?m)^\s*' + name + r'=([^\r\n]+)', raw)
+        # Android 14 nomme cette identité appId dans dumpsys ; les anciennes
+        # versions l'appelaient userId. La comparaison porte sur la même valeur.
+        field = r'(?:userId|appId)' if name == 'userId' else name
+        match = re.search(r'(?m)^\s*' + field + r'=([^\r\n]+)', raw)
         if not match:
             raise RuntimeError(f'État Android incomplet : {name}')
         values[name] = match.group(1).strip().split(' ')[0] if name == 'versionCode' else match.group(1).strip()
