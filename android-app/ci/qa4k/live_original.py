@@ -21,7 +21,7 @@ from PIL import Image, ImageChops, ImageStat
 PKG = "com.manthefew"
 COMPONENT = PKG + "/com.kkstore.fourkplayer.HomeActivity"
 EXPECTED = "3252f904c3cad76c28a0ea0099c53eeba7adb933cf155a55edfb952ab6e33165"
-GENERIC = {"live tv", "change server", "settings", "movies", "series", "playlists", "currently online", "all", "all channels", "news", "general", "loading", "loading channels", "please wait", "no channels", "no channels found", "no playlist", "no server", "retry", "refresh", "ok", "cancel", "back", "got it", "allow", "while using the app", "no internet connection", "network error", "server error", "connection failed", "trial expired", "activation required", "play", "full screen", "fullscreen"}
+GENERIC = {"favorite", "favorites", "recents", "reload", "refresh channels", "reload channels", "live tv", "change server", "settings", "movies", "series", "playlists", "currently online", "all", "all channels", "news", "general", "loading", "loading channels", "please wait", "no channels", "no channels found", "no playlist", "no server", "retry", "refresh", "ok", "cancel", "back", "got it", "allow", "while using the app", "no internet connection", "network error", "server error", "connection failed", "trial expired", "activation required", "play", "full screen", "fullscreen"}
 BAD = re.compile(r"adult|porn|xxx|\bsex\b|eroti|18\+")
 # Les titres complets des listes ne sortent pas de ce processus. Seul le nom
 # public reconnu dans cette liste blanche sert à expliquer le choix de chaîne.
@@ -45,6 +45,7 @@ class Probe:
         private.mkdir(parents=True, exist_ok=True)
         self.started = time.monotonic()
         self.counter = 0
+        self.playlist_initialized = False
         self.result = {"status": "unmeasured", "scope": "Original APK; normal public UI; existing list only", "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(), "actions": [], "screens": [], "limitations": ["Android 11 emulator, Pixel 2, x86_64, SwiftShader; not a physical TV", "No controlled source reference: no absolute color fidelity or source-quality score", "Display size is not decoded video resolution", "Surface presentation statistics are not source dropped-frame counters"]}
         if self.result["sha256"] != EXPECTED:
             raise RuntimeError("apk_hash_mismatch")
@@ -168,12 +169,20 @@ class Probe:
                 return stop
             live = self.find(root, names=("live tv",))
             if live is not None:
+                if not self.playlist_initialized:
+                    root, reason = self.initialize_existing_playlist(root)
+                    if reason:
+                        return reason
+                    live = self.find(root, names=("live tv",))
+                    if live is None:
+                        return "live_tv_unavailable_after_existing_playlist_selection"
                 self.tap(live, "open_live_tv", "LIVE TV")
                 break
         else:
             return "public_live_tv_entry_unavailable"
         selected_playlist = False
         selected_categories = set()
+        public_refresh_used = False
         direct_count = 1
         # Chaque action repose sur un noeud actuellement observé, jamais sur une
         # coordonnée mémorisée ni sur un tap aléatoire du premier élément.
@@ -250,8 +259,60 @@ class Probe:
                 self.tap(target, "open_observed_general_category", kind)
                 continue
             if step >= 5:
+                refresh = self.find(root, names=("refresh", "reload", "refresh channels", "reload channels"), ids=("refresh_button", "reload_button"))
+                if refresh is not None and not public_refresh_used:
+                    self.tap(refresh, "refresh_observed_public_channel_list_once")
+                    public_refresh_used = True
+                    continue
+                category_nodes = [n for n in root.iter("node") if n.get("resource-id", "").endswith(":id/cat_name") and bounds(n)]
+                system_categories_only = bool(category_nodes) and all(norm(n.get("text", "")) in ("favorite", "favorites", "recents", "recent") for n in category_nodes)
+                channel_nodes = [n for n in channel_container.iter("node") if n.get("text", "").strip()] if channel_container is not None else None
+                self.result["empty_list_observation"] = {"existing_playlist_selected": self.playlist_initialized, "system_categories_only": system_categories_only, "visible_channel_text_count": len(channel_nodes) if channel_nodes is not None else None, "public_refresh_visible": refresh is not None, "public_refresh_used": public_refresh_used}
+                if system_categories_only and channel_nodes == []:
+                    return "empty_channel_list_after_existing_playlist_selection"
                 return "no_safe_observable_channel_after_live_tv"
         return "live_tv_navigation_limit"
+
+
+    def initialize_existing_playlist(self, root):
+        # Le premier parcours a montré FAVORITE / RECENTS sans chaîne. Il est
+        # nécessaire de sélectionner la liste déjà présente par l'UI publique.
+        # Un simple choix local ne crée ni ne modifie aucun portail distant.
+        change = self.find(root, names=("change server",))
+        if change is None:
+            return root, "public_change_server_entry_unavailable"
+        self.tap(change, "open_existing_playlist_selector", "CHANGE SERVER")
+        root = self.screen("existing_playlist_selector")
+        stop = self.blocker(root)
+        if stop:
+            return root, stop
+        servers = self.find(root, ids=("server_list",))
+        if servers is None:
+            return root, "public_server_list_not_visible"
+        tiles = [n for n in servers.iter("node") if n.get("resource-id", "").endswith(":id/existing_portal_layout") and bounds(n)]
+        online = [n for n in tiles if any(norm(c.get("text", "")) == "currently online" for c in n.iter("node"))]
+        choice = online[0] if len(online) == 1 else tiles[0] if len(tiles) == 1 else None
+        self.result["existing_playlist_selection"] = {"visible_tile_count": len(tiles), "visible_online_tile_count": len(online), "selected_unambiguous_existing_tile": choice is not None}
+        if choice is None:
+            return root, "no_unambiguous_existing_playlist"
+        self.tap(choice, "select_existing_online_playlist_no_edits")
+        self.playlist_initialized = True
+        for attempt in range(7):
+            time.sleep(5)
+            root = self.screen("after_existing_playlist_selection")
+            if self.clear_system_overlay(root):
+                continue
+            stop = self.blocker(root)
+            if stop:
+                return root, stop
+            if self.find(root, names=("live tv",)) is not None:
+                return root, None
+            # Une sélection de serveur peut laisser le sélecteur affiché.
+            # Un unique retour public suffit alors, après un vrai délai de charge.
+            if attempt == 1 and self.find(root, ids=("server_list",)) is not None:
+                self.result["actions"].append({"at_s": self.elapsed(), "action": "public_back_key", "purpose": "return_after_existing_playlist_selection"})
+                self.adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        return root, "existing_playlist_selection_did_not_return_to_home"
 
     def media_evidence(self):
         try:
@@ -319,7 +380,7 @@ class Probe:
                 metrics.append(item)
         if pid is None:
             engines, codecs, formats = [], [], []
-        result = {"app_process_alive": alive, "log_pid_attributed": pid is not None, "observed_engine_tags": engines, "observed_codec_names": codecs, "output_formats": formats, "attributed_media_metrics": metrics, "unsatisfied_link_error": "UnsatisfiedLinkError" in log, "fatal_exception": "FATAL EXCEPTION" in log, "decoder_error_signal": bool(re.search(r"DecoderInitializationException|DecoderException|MediaCodec.*error|codec.*fatal", log, re.I))}
+        result = {"app_process_alive": alive, "log_pid_attributed": pid is not None, "observed_engine_tags": engines, "observed_codec_names": codecs, "output_formats": formats, "attributed_media_metrics": metrics, "media_metrics_scope": "UID history; not isolated by playback session", "unsatisfied_link_error": "UnsatisfiedLinkError" in log, "fatal_exception": "FATAL EXCEPTION" in log, "decoder_error_signal": bool(re.search(r"DecoderInitializationException|DecoderException|MediaCodec.*error|codec.*fatal", log, re.I))}
         return result
 
     def measure(self):
