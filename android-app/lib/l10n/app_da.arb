@@ -289,6 +289,8 @@
   "recordingsTitle": "Mine optagelser",
   "recordingsEmptyTitle": "Ingen optagelser",
   "recordingsEmptySubtitle": "Under afspilning skal du trykke på REC for at optage livestreamen.",
+  "recordingGallerySaving": "Gemmer i galleriet…",
+  "recordingGallerySaved": "Videoen er gemt i galleriet",
   "recordingStopped": "Optagelse stoppet — eksporter den til Galleriet",
   "recordingStopError": "Stopfejl: {error}",
   "recordingExported": "Eksporteret til Galleri › Movies som \"7MOTION_{name}\"",

@@ -913,6 +913,8 @@
   "@recordingsEmptySubtitle": {
     "description": "Texte UI : recordingsEmptySubtitle"
   },
+  "recordingGallerySaving": "Сохранение в галерею…",
+  "recordingGallerySaved": "Видео сохранено в галерее",
   "recordingStopped": "Запись остановлена — экспортируй её в Галерею",
   "@recordingStopped": {
     "description": "Texte UI : recordingStopped"

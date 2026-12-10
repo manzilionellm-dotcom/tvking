@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -67,6 +68,8 @@ void main() {
     expect(attempts.single.method, 'publishRecording');
     expect(attempts.single.arguments['srcPath'], source.path);
     expect(attempts.single.arguments['displayName'], 'test');
+    expect(attempts.single.arguments['recordedAtMillis'], recording.startedAt);
+    expect(await repo.finishRecording(recording, waitForGallery: true), isFalse);
     refuse = false;
     await Future.wait(
         [repo.retryDeviceCopy(failed), repo.retryDeviceCopy(failed)]);
@@ -92,5 +95,39 @@ void main() {
           isNull);
     }
     expect(attempts.length, 2);
+
+    final waiting = Completer<bool>();
+    final reachedAndroid = Completer<void>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      attempts.add(call);
+      reachedAndroid.complete();
+      return waiting.future;
+    });
+    final next = await repo.startRecording(
+        channelId: 'confirmation', channelName: 'Mire', filePath: source.path);
+    var displayedSuccess = false;
+    final stop = repo.finishRecording(next, waitForGallery: true)
+        .then((ok) => displayedSuccess = ok);
+    await reachedAndroid.future.timeout(const Duration(seconds: 5));
+    expect(displayedSuccess, isFalse);
+    expect(repo.current.firstWhere((r) => r.id == next.id).deviceCopyPending, isTrue);
+    waiting.complete(true);
+    expect(await stop, isTrue);
+    expect(repo.current.firstWhere((r) => r.id == next.id).deviceCopySaved, isTrue);
+    expect(attempts.length, 3);
+
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      attempts.add(call);
+      return true;
+    });
+    final interrupted = await repo.startRecording(
+        channelId: 'interruption', channelName: 'Mire', filePath: source.path);
+    final recovered = await repo.recoverOrphans();
+    expect(recovered.map((r) => r.id), contains(interrupted.id));
+    expect(await repo.finishRecording(interrupted, waitForGallery: true), isTrue);
+    final row = repo.current.firstWhere((r) => r.id == interrupted.id);
+    expect(row.autoStopReason, 'interruptedByOsKill');
+    expect(row.deviceCopySaved, isTrue);
+    expect(attempts.length, 4);
   });
 }

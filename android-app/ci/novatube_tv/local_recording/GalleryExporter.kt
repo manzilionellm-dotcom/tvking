@@ -31,6 +31,7 @@ import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -38,6 +39,7 @@ import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -57,6 +59,8 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class GalleryExporter(
     messenger: BinaryMessenger,
@@ -202,7 +206,10 @@ class GalleryExporter(
         val suffix = key?.let { UUID.nameUUIDFromBytes((context.packageName + "/" + it).toByteArray()) }
             ?: UUID.randomUUID()
         val publicName = "${stem}_${suffix}.mp4"
-        if (key != null && (restorePendingPublication(publicName) || alreadyPublished(publicName))) return ExportOutcome.success()
+        if (key != null && (restorePendingPublication(publicName) || alreadyPublished(publicName) ||
+                (relativeDirectory != tvDirectory && alreadyPublished(publicName, tvDirectory)))) {
+            return ExportOutcome.success()
+        }
 
         val srcFile = File(srcPath)
         if (!srcFile.isFile) {
@@ -222,7 +229,9 @@ class GalleryExporter(
             ?: return ExportOutcome.error("CONVERSION_FAILED", "Aucun MP4 H.264/AAC complet n'a été produit")
         return try {
             validatePortableMp4(dataFile, source)
-            insertIntoGallery(dataFile, publicName, key != null)
+            val takenAt = (args["recordedAtMillis"] as? Number)?.toLong()?.takeIf { it > 0L }
+                ?: srcFile.lastModified()
+            insertIntoGallery(dataFile, publicName, key != null, takenAt)
             ExportOutcome.success()
         } catch (e: ExportFailure) {
             ExportOutcome.error(e.code, e.message)
@@ -313,7 +322,16 @@ class GalleryExporter(
         }
     }
 
-    private val relativeDirectory = Environment.DIRECTORY_MOVIES + "/NOVATUBE/"
+    private val tvDirectory = Environment.DIRECTORY_MOVIES + "/NOVATUBE/"
+    private val relativeDirectory: String by lazy {
+        val mode = context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
+        val pm = context.packageManager
+        if (mode != Configuration.UI_MODE_TYPE_TELEVISION &&
+            !pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) &&
+            pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) {
+            Environment.DIRECTORY_DCIM + "/Camera/"
+        } else tvDirectory
+    }
     private val collection: android.net.Uri
         get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -322,13 +340,14 @@ class GalleryExporter(
         }
 
     @Suppress("DEPRECATION")
-    private fun legacyTarget(name: String) = File(
-        File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "NOVATUBE"), name,
-    )
+    private fun legacyTarget(name: String, directory: String = relativeDirectory): File {
+        val base = Environment.getExternalStoragePublicDirectory(directory.substringBefore('/'))
+        return File(File(base, directory.substringAfter('/').trimEnd('/')), name)
+    }
 
     /** Le répertoire et l'auteur font partie de l'identité, une autre vidéo homonyme est ignorée. */
     @Suppress("DEPRECATION")
-    private fun alreadyPublished(name: String): Boolean {
+    private fun alreadyPublished(name: String, directory: String = relativeDirectory): Boolean {
         val modern = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         val where = if (modern) {
             "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ? " +
@@ -336,8 +355,8 @@ class GalleryExporter(
         } else {
             "${MediaStore.MediaColumns.DATA} = ?"
         }
-        val args = if (modern) arrayOf(name, relativeDirectory, context.packageName)
-            else arrayOf(legacyTarget(name).absolutePath)
+        val args = if (modern) arrayOf(name, directory, context.packageName)
+            else arrayOf(legacyTarget(name, directory).absolutePath)
         val cursor = context.contentResolver.query(collection, arrayOf(MediaStore.MediaColumns.SIZE), where, args, null)
             ?: throw IOException("Catalogue vidéo Android indisponible")
         return cursor.use { it.moveToFirst() && it.getLong(0) > 0L }
@@ -364,10 +383,11 @@ class GalleryExporter(
         return false
     }
 
-    private fun insertIntoGallery(dataFile: File, name: String, remember: Boolean) {
+    private fun insertIntoGallery(dataFile: File, name: String, remember: Boolean, takenAt: Long) {
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.DATE_TAKEN, takenAt)
         }
         val resolver = context.contentResolver
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -390,11 +410,16 @@ class GalleryExporter(
                 }
             }
             // Un arrêt entre le renommage et l'indexation se reprend sur le fichier complet.
-            @Suppress("DEPRECATION")
-            values.put(MediaStore.Video.Media.DATA, target.absolutePath)
-            values.put(MediaStore.Video.Media.SIZE, target.length())
-            if (!alreadyPublished(name)) {
-                resolver.insert(collection, values) ?: throw IOException("Indexation du MP4 refusée")
+            // Le scanner publie aussi la durée, la date et les dimensions utilisées par les galeries.
+            target.setLastModified(takenAt)
+            val scanned = CountDownLatch(1)
+            var indexed: Uri? = null
+            MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), arrayOf("video/mp4")) { _, uri ->
+                indexed = uri
+                scanned.countDown()
+            }
+            if (!scanned.await(30, TimeUnit.SECONDS) || indexed == null || !alreadyPublished(name)) {
+                throw IOException("Le MP4 attend son indexation par la galerie Android")
             }
             return
         }

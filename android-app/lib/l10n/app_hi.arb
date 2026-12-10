@@ -913,6 +913,8 @@
   "@recordingsEmptySubtitle": {
     "description": "Texte UI : recordingsEmptySubtitle"
   },
+  "recordingGallerySaving": "गैलरी में सहेजा जा रहा है…",
+  "recordingGallerySaved": "वीडियो गैलरी में सहेजा गया",
   "recordingStopped": "रिकॉर्डिंग रुक गई — इसे गैलरी में एक्सपोर्ट करें",
   "@recordingStopped": {
     "description": "Texte UI : recordingStopped"

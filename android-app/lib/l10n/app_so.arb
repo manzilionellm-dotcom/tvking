@@ -913,6 +913,8 @@
   "@recordingsEmptySubtitle": {
     "description": "Texte UI : recordingsEmptySubtitle"
   },
+  "recordingGallerySaving": "Muuqaalka ayaa lagu kaydinayaa sawirrada…",
+  "recordingGallerySaved": "Muuqaalka waxaa lagu kaydiyey sawirrada",
   "recordingStopped": "Duubista waa la joojiyey — u dhoofi Sawirrada",
   "@recordingStopped": {
     "description": "Texte UI : recordingStopped"

@@ -289,6 +289,8 @@
   "recordingsTitle": "Mine opptak",
   "recordingsEmptyTitle": "Ingen opptak",
   "recordingsEmptySubtitle": "Under avspilling, trykk på REC for å ta opp direktestrømmen.",
+  "recordingGallerySaving": "Lagrer i galleriet…",
+  "recordingGallerySaved": "Videoen er lagret i galleriet",
   "recordingStopped": "Opptak stoppet — eksporter det til Galleriet",
   "recordingStopError": "Stoppfeil: {error}",
   "recordingExported": "Eksportert til Galleri › Movies som \"7MOTION_{name}\"",

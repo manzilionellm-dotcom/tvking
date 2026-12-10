@@ -289,6 +289,8 @@
   "recordingsTitle": "Mina inspelningar",
   "recordingsEmptyTitle": "Inga inspelningar",
   "recordingsEmptySubtitle": "Under uppspelning, tryck på REC för att spela in livesändningen.",
+  "recordingGallerySaving": "Sparar i galleriet…",
+  "recordingGallerySaved": "Videon har sparats i galleriet",
   "recordingStopped": "Inspelning stoppad — exportera den till Galleriet",
   "recordingStopError": "Stoppfel: {error}",
   "recordingExported": "Exporterad till Galleri › Movies som \"7MOTION_{name}\"",

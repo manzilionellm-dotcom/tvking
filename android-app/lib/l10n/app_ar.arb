@@ -289,6 +289,8 @@
   "recordingsTitle": "تسجيلاتي",
   "recordingsEmptyTitle": "لا توجد تسجيلات",
   "recordingsEmptySubtitle": "أثناء التشغيل، اضغط على REC لالتقاط البث المباشر.",
+  "recordingGallerySaving": "جارٍ الحفظ في المعرض…",
+  "recordingGallerySaved": "تم حفظ الفيديو في المعرض",
   "recordingStopped": "تم إيقاف التسجيل — صدّره إلى المعرض",
   "recordingStopError": "خطأ في الإيقاف: {error}",
   "recordingExported": "تم التصدير إلى المعرض › Movies باسم \"7MOTION_{name}\"",

@@ -913,6 +913,8 @@
   "@recordingsEmptySubtitle": {
     "description": "Texte UI : recordingsEmptySubtitle"
   },
+  "recordingGallerySaving": "A guardar na galeria…",
+  "recordingGallerySaved": "Vídeo guardado na galeria",
   "recordingStopped": "Gravação parada — exporta-a para a Galeria",
   "@recordingStopped": {
     "description": "Texte UI : recordingStopped"

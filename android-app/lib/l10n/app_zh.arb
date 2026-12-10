@@ -913,6 +913,8 @@
   "@recordingsEmptySubtitle": {
     "description": "Texte UI : recordingsEmptySubtitle"
   },
+  "recordingGallerySaving": "正在保存到相册…",
+  "recordingGallerySaved": "视频已保存到相册",
   "recordingStopped": "录制已停止 — 可导出到相册",
   "@recordingStopped": {
     "description": "Texte UI : recordingStopped"

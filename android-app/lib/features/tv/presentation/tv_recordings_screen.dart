@@ -186,8 +186,8 @@ class _RecordingRow extends StatelessWidget {
                             rec.deviceCopyFailed
                                 ? context.l10n.recordingExportFailed(rec.deviceCopyStatus!)
                                 : rec.deviceCopyPending
-                                    ? 'Movies/NOVATUBE …'
-                                    : '✓ Movies/NOVATUBE',
+                                    ? context.l10n.recordingGallerySaving
+                                    : context.l10n.recordingGallerySaved,
                             style: TextStyle(
                               fontSize: TvDimens.label,
                               color: TvAppTokens.of(context).muted,

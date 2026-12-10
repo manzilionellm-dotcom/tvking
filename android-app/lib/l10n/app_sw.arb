@@ -289,6 +289,8 @@
   "recordingsTitle": "Rekodi zangu",
   "recordingsEmptyTitle": "Hakuna rekodi",
   "recordingsEmptySubtitle": "Wakati wa kucheza, gusa REC ili kunasa mtiririko wa moja kwa moja.",
+  "recordingGallerySaving": "Inahifadhi kwenye matunzio…",
+  "recordingGallerySaved": "Video imehifadhiwa kwenye matunzio",
   "recordingStopped": "Rekodi imesimamishwa — isafirishe kwenye Ghala",
   "recordingStopError": "Hitilafu ya kusimamisha: {error}",
   "recordingExported": "Imesafirishwa kwa Ghala › Movies kama \"7MOTION_{name}\"",

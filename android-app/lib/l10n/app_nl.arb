@@ -913,6 +913,8 @@
   "@recordingsEmptySubtitle": {
     "description": "Texte UI : recordingsEmptySubtitle"
   },
+  "recordingGallerySaving": "Opslaan in de galerij…",
+  "recordingGallerySaved": "Video opgeslagen in de galerij",
   "recordingStopped": "Opname gestopt — exporteer hem naar de Galerij",
   "@recordingStopped": {
     "description": "Texte UI : recordingStopped"

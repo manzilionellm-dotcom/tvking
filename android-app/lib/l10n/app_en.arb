@@ -290,6 +290,8 @@
   "recordingsTitle": "My recordings",
   "recordingsEmptyTitle": "No recordings",
   "recordingsEmptySubtitle": "During playback, tap REC to capture the live stream.",
+  "recordingGallerySaving": "Saving to Gallery…",
+  "recordingGallerySaved": "Saved to Gallery",
   "recordingStopped": "Recording stopped — export it to the Gallery",
   "recordingStopError": "Stop error: {error}",
   "recordingExported": "Exported to Gallery › Movies as \"7MOTION_{name}\"",

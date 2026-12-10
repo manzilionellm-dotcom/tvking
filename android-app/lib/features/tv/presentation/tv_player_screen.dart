@@ -970,7 +970,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     } else {
       await _startRecording();
     }
-    _showOverlayTemporarily();
+    if (mounted) _showOverlayTemporarily();
   }
 
   Future<void> _startRecording() async {
@@ -1025,11 +1025,15 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
             _controller.setUrl(realUrl);
           }
         }
-        await repo.finishRecording(rec, publish: completed);
-        if (mounted && current()) {
+        if (completed && current() && RecordingRepository.publishesToGallery) {
+          _flash(context.l10n.recordingGallerySaving);
+        }
+        final saved = await repo.finishRecording(rec,
+            publish: completed, waitForGallery: completed);
+        if (current() && !_isRecording) {
           if (completed) {
             final size = await File(rec.filePath).length();
-            if (mounted && current()) _flash(context.l10n.tvRecordingSaved(_humanSize(size)));
+            if (current() && !_isRecording) _showRecordingResult(rec, size, saved);
           } else {
             _flash(context.l10n.tvRecordingError);
           }
@@ -1064,26 +1068,38 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     _relayPlayUrl = null;
     final String realUrl = rec.streamUrl ?? _playingUrl;
     int bytes = 0;
-    bool failed = false;
+    bool saved = false;
+    bool sameChannel() => mounted && _current.id == rec.channelId && _playingUrl == realUrl && !_isRecording;
     try {
-      bytes = await LocalStreamRelay.instance.stopRecording(realUrl);
-      failed = !await RecordingRepository.instance.finishRecording(rec, expectedBytes: bytes);
-    } catch (_) {
-      failed = true;
-    }
-    if (resumeDirect && mounted) {
-      _controller.setUrl(_playingUrl);
-    }
-    if (mounted) {
-      if (failed) {
-        _flash(context.l10n.tvRecordingCloseFailed);
-      } else {
-        _flash(
-          bytes > 0
-              ? context.l10n.tvRecordingSaved(_humanSize(bytes))
-              : context.l10n.tvRecordingEmpty,
-        );
+      try {
+        bytes = await LocalStreamRelay.instance.stopRecording(realUrl);
+      } finally {
+        if (resumeDirect && sameChannel()) _controller.setUrl(realUrl);
       }
+      if (bytes > 0 && sameChannel() && RecordingRepository.publishesToGallery) {
+        _flash(context.l10n.recordingGallerySaving);
+      }
+      saved = await RecordingRepository.instance.finishRecording(rec,
+          expectedBytes: bytes, waitForGallery: true);
+    } catch (_) {
+      saved = false;
+    }
+    if (sameChannel()) _showRecordingResult(rec, bytes, saved);
+  }
+
+  void _showRecordingResult(Recording rec, int bytes, bool saved) {
+    if (!saved) {
+      final status = RecordingRepository.instance.current
+          .where((r) => r.id == rec.id).firstOrNull;
+      _flash(status?.deviceCopyFailed == true
+          ? context.l10n.recordingExportFailed(status!.deviceCopyStatus!)
+          : context.l10n.tvRecordingCloseFailed);
+    } else if (bytes == 0) {
+      _flash(context.l10n.tvRecordingEmpty);
+    } else {
+      _flash(RecordingRepository.publishesToGallery
+          ? context.l10n.recordingGallerySaved
+          : context.l10n.tvRecordingSaved(_humanSize(bytes)));
     }
   }
 

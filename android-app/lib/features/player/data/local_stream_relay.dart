@@ -77,6 +77,9 @@ class LocalStreamRelay {
   final Map<String, _RelaySession> _sessions = <String, _RelaySession>{};
 
   /// `true` si une chaîne donnée est en cours d'enregistrement via le relais.
+  bool isRecordingFile(String path) =>
+      _sessions.values.any((session) => session.recordPath == path);
+
   bool isRecording(String realUrl) =>
       _sessions[realUrl]?.recordSink != null;
 

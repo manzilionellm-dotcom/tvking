@@ -21,12 +21,13 @@ import 'package:sqflite/sqflite.dart';
 
 import '../../../core/observability/structured_logger.dart';
 import '../../playlists/data/playlist_database.dart';
+import '../../player/data/local_stream_relay.dart';
 import '../domain/recording.dart';
 import 'gallery_exporter.dart';
 import 'http_recording_downloader.dart';
 
 // Le fichier est aussi utilisé par des éditions mobiles qui recopient ces
-// sources. Les deux constantes réservent la publication au LAB de cette TV.
+// sources. Ces deux constantes activent la galerie pour l’édition NOVATUBE MAX.
 const bool _publishLocalRecordings = bool.fromEnvironment('NOVATUBE_TV') &&
     bool.fromEnvironment('NOVATUBE_LOCAL_RECORDINGS');
 
@@ -35,7 +36,8 @@ class RecordingRepository {
   static final RecordingRepository instance = RecordingRepository._();
 
   bool _initialized = false;
-  final Set<int> _publishing = <int>{};
+  static const publishesToGallery = _publishLocalRecordings;
+  final Map<int, Future<bool>> _publishing = {};
   final StreamController<List<Recording>> _controller =
       StreamController<List<Recording>>.broadcast();
   List<Recording> _cache = const <Recording>[];
@@ -181,11 +183,13 @@ class RecordingRepository {
     return rec.copyWith(id: id);
   }
 
-  /// Renvoie false si les octets annoncés par le relais ne sont pas sur disque.
+  /// Vérifie la clôture du fichier puis, si demandé, attend sa visibilité dans la galerie.
   Future<bool> finishRecording(
     Recording rec, {
     bool publish = true,
     int? expectedBytes,
+    bool waitForGallery = false,
+    String? stopReason,
   }) async {
     await initialize();
     if (rec.id == null) return false;
@@ -205,25 +209,37 @@ class RecordingRepository {
         'ended_at': DateTime.now().millisecondsSinceEpoch,
         'file_size_bytes': size,
         if (queueCopy) 'device_copy_status': 'pending',
+        if (stopReason != null) 'auto_stop_reason': stopReason,
       },
       where: _publishLocalRecordings ? 'id = ? AND ended_at IS NULL' : 'id = ?',
       whereArgs: <Object>[rec.id!],
     );
     await _refresh();
-    if (queueCopy && changed == 1) unawaited(_publishToDevice(rec));
+    if (queueCopy && (changed == 1 || waitForGallery)) {
+      final status = _cache.where((row) => row.id == rec.id).firstOrNull?.deviceCopyStatus;
+      if (status == 'pending') {
+        final copy = _publishToDevice(rec);
+        if (waitForGallery) return copy;
+        unawaited(copy);
+      } else if (waitForGallery) {
+        return status == 'saved';
+      }
+    }
     return complete;
   }
 
-  /// Un remux peut être long. Le lecteur reprend immédiatement le direct ;
-  /// les Réglages suivent la fiche et permettent de relancer une copie ratée.
-  Future<void> _publishToDevice(Recording rec) async {
+  /// Deux demandes concurrentes attendent la même publication MediaStore.
+  Future<bool> _publishToDevice(Recording rec) => _publishing.putIfAbsent(rec.id!, () =>
+      _copyToDevice(rec).whenComplete(() { _publishing.remove(rec.id!); }));
+
+  Future<bool> _copyToDevice(Recording rec) async {
     final id = rec.id!;
-    if (!_publishing.add(id)) return;
     try {
       final result = await GalleryExporter.exportVideo(
         srcPath: rec.filePath,
         displayName: p.basenameWithoutExtension(rec.filePath),
         recordingKey: '${rec.id}-${rec.startedAt}-${p.basename(rec.filePath)}',
+        recordedAtMillis: rec.startedAt,
       );
       final db = await PlaylistDatabase.instance.database;
       await db.update(
@@ -233,13 +249,13 @@ class RecordingRepository {
         whereArgs: [id, 'pending'],
       );
       await _refresh();
+      return result.success;
     } catch (error) {
       // Une coupure de la base ou du moteur peut laisser « pending ». La
       // clé de publication permet de reprendre sans doubler le fichier.
       StructuredLogger.instance.warn(domain: 'rec', event: 'device_copy.interrupted',
           ctx: {'id': id, 'type': error.runtimeType.toString()});
-    } finally {
-      _publishing.remove(id);
+      return false;
     }
   }
 
@@ -274,24 +290,11 @@ class RecordingRepository {
   }) async {
     await initialize();
     final Database db = await PlaylistDatabase.instance.database;
-    int size = 0;
-    try {
-      final File f = File(filePath);
-      if (await f.exists()) {
-        size = await f.length();
-      }
-    } catch (_) {}
-    await db.update(
-      'recordings',
-      <String, Object?>{
-        'ended_at': DateTime.now().millisecondsSinceEpoch,
-        'file_size_bytes': size,
-        if (reason != null) 'auto_stop_reason': reason,
-      },
-      where: 'file_path = ? AND ended_at IS NULL',
-      whereArgs: <Object>[filePath],
-    );
-    await _refresh();
+    final rows = await db.query('recordings',
+        where: 'file_path = ? AND ended_at IS NULL', whereArgs: [filePath]);
+    for (final row in rows) {
+      await finishRecording(Recording.fromMap(row), stopReason: reason);
+    }
   }
 
   /// Phase 1 / F-01 : detecte et finalise les recordings "fantomes"
@@ -334,7 +337,8 @@ class RecordingRepository {
       // Ceinture + bretelles : si un job tourne reellement pour ce
       // path (cas exotique), on ne touche PAS — c'est un vrai
       // recording en cours.
-      if (dl.isRecordingFile(r.filePath)) {
+      if (dl.isRecordingFile(r.filePath) ||
+          LocalStreamRelay.instance.isRecordingFile(r.filePath)) {
         continue;
       }
       await finishRecordingByPath(

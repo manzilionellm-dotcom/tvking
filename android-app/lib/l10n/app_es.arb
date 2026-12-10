@@ -289,6 +289,8 @@
   "recordingsTitle": "Mis grabaciones",
   "recordingsEmptyTitle": "No hay grabaciones",
   "recordingsEmptySubtitle": "Durante la reproducción, toca REC para capturar el flujo en directo.",
+  "recordingGallerySaving": "Guardando en la galería…",
+  "recordingGallerySaved": "Vídeo guardado en la galería",
   "recordingStopped": "Grabación detenida — expórtala a la Galería",
   "recordingStopError": "Error al detener: {error}",
   "recordingExported": "Exportado a Galería › Movies como \"7MOTION_{name}\"",
