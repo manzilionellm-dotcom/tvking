@@ -1,0 +1,64 @@
+name: NOVATUBE MAX et TiviMate 5.3.3 · lecture sur le même Android TV
+on:
+  push:
+    branches: [qa/novatube-tivimate-playback-tv36-20261210]
+    paths: ['.github/workflows/novatube-tivimate-paired-tv36.yml', 'android-app/ci/novatube_tv/tivimate_fixture.py', 'android-app/ci/novatube_tv/paired_streams_tv36.sh', 'android-app/ci/novatube_tv/competitor_playback.py']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  lecture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      OMP_THREAD_LIMIT: '1'
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          run-id: 48516997564
+          github-token: ${{ github.token }}
+          name: lecteur-emulateur-a4c38bdb1a0be6589e049872fdeff46a0880ca3e
+          path: essai-local
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 77ce78f49b65f674e8493e8573a6dcc7b62eae6d
+          path: atlas
+          persist-credentials: false
+          sparse-checkout: android-app/cloudflare
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Préparer les deux lecteurs et les flux de mire
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo chmod a+rw /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0 ffmpeg tesseract-ocr python3-pil
+          export TIVIMATE_APK="$RUNNER_TEMP/tivimate-officiel.apk"
+          curl --fail --silent --show-error --location --retry 2 --max-time 60 'https://tivimate.com/apk' -o "$TIVIMATE_APK" || curl --fail --location --retry 2 --max-time 60 'https://files.tivimate.com/tivimate.apk' -o "$TIVIMATE_APK"
+          printf '%s  %s\n' beaebb25bf818450bf496d4cefb16885b190f156815dea280c31eaae0909ee6c "$TIVIMATE_APK" | sha256sum --check
+          (cd atlas/android-app/cloudflare && npm ci --no-audit --no-fund)
+          ATLAS_PORT=8788 node android-app/ci/novatube_tv/atlas_local_server.mjs atlas/android-app/cloudflare "$RUNNER_TEMP/atlas.json" > "$RUNNER_TEMP/atlas.log" 2>&1 &
+          atlas_pid=$!
+          trap 'kill "$atlas_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log" && break; sleep 1; done
+          grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log"
+          bash android-app/ci/novatube_tv/paired_streams_tv36.sh essai-local/lecteur-emulateur.apk "$RUNNER_TEMP/mesures"
+      - name: Archiver les mesures et les essais non confirmés
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: novatube-tivimate-paired-${{ github.sha }}
+          path: ${{ runner.temp }}/mesures/
+          if-no-files-found: warn
+          retention-days: 30
