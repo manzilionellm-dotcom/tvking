@@ -1,0 +1,72 @@
+name: NOVATUBE MAX 1.0.7 · préparer l’APK universel de signature
+on:
+  push:
+    branches: [distribution/novatube-max-tv-107-public]
+    paths: [.github/workflows/novatube-max-tv-107-universal-base.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  universal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      APP_SHA: 91721b0b95982334c16d432dfafd3e02d797248f
+      AAB: NOVATUBE-MAX-1.0.7-1795880002-unsigned.aab
+      BUNDLETOOL_SHA: a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
+    steps:
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48573796433
+          name: novatube-max-play-candidate-1795880002
+          path: candidate
+      - name: Vérifier le bundle Play et construire l’archive universelle
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          (cd candidate && sha256sum --check SHA256SUMS.txt)
+          test "$(jq -r '.APP_SHA' candidate/build-identity.json)" = "$APP_SHA"
+          test "$(jq -r '.NOVATUBE_VERSION_CODE' candidate/build-identity.json)" = '1795880002'
+          test "$(jq -r '.ZUNO_APP_ID' candidate/build-identity.json)" = 'com.sevenmotion.novatube.tv'
+          test "$(jq -r '.signing' candidate/build-identity.json)" = 'unsigned'
+          curl -fsSL --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$RUNNER_TEMP/bundletool.jar"
+          echo "$BUNDLETOOL_SHA  $RUNNER_TEMP/bundletool.jar" | sha256sum --check
+          java -jar "$RUNNER_TEMP/bundletool.jar" validate --bundle="candidate/$AAB"
+          # Cette clé temporaire sert uniquement à l'assemblage. Seuls l'APK de base et ses preuves quittent le runner.
+          keystore="$RUNNER_TEMP/assembly.p12"
+          password_file="$RUNNER_TEMP/assembly-pass"
+          trap 'rm -f "$keystore" "$password_file" "$RUNNER_TEMP/universal.apks"' EXIT
+          openssl rand -hex 32 > "$password_file"
+          keytool -genkeypair -alias assembly -keyalg RSA -keysize 2048 -validity 2 \
+            -dname 'CN=NOVATUBE 1.0.7 temporary packaging' -keystore "$keystore" -storetype PKCS12 \
+            -storepass:file "$password_file" -keypass:file "$password_file" >/dev/null
+          java -jar "$RUNNER_TEMP/bundletool.jar" build-apks \
+            --bundle="candidate/$AAB" --mode=universal --output="$RUNNER_TEMP/universal.apks" \
+            --ks="$keystore" --ks-key-alias=assembly --ks-pass="file:$password_file" --key-pass="file:$password_file"
+          mkdir output
+          unzip -p "$RUNNER_TEMP/universal.apks" universal.apk > output/universal-base.apk
+          test -s output/universal-base.apk
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$bt/aapt2" dump badging output/universal-base.apk > output/badging.txt
+          grep -F "package: name='com.sevenmotion.novatube.tv' versionCode='1795880002' versionName='1.0.7'" output/badging.txt
+          grep -Eq "^(minSdkVersion|sdkVersion):'24'$" output/badging.txt
+          grep -Eq "^targetSdkVersion:'36'$" output/badging.txt
+          "$bt/apksigner" verify --verbose --print-certs output/universal-base.apk > output/temporary-signature.txt
+          unzip -Z1 output/universal-base.apk > "$RUNNER_TEMP/entries"
+          for abi in armeabi-v7a arm64-v8a x86_64; do grep -Fx "lib/$abi/libapp.so" "$RUNNER_TEMP/entries"; done
+          cp candidate/build-identity.json output/aab-build-identity.json
+          cp candidate/SHA256SUMS.txt output/aab-sha256.txt
+          (cd output && sha256sum universal-base.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: novatube-max-107-universal-signing-base
+          path: output/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
