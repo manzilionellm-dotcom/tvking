@@ -200,6 +200,70 @@ void main() {
         {'view': 7, 'epoch': epoch, 'timeMs': 1200 + epoch});
   }
 
+  for (final started in [false, true]) {
+    final panne = started ? 'après la première image' : 'à l’ouverture';
+    testWidgets('une panne $panne ne sélectionne aucun homonyme', (tester) async {
+      // Les trois entrées Xtream du catalogue existent aussi sous ce nom
+      // normalisé. Leur flux est différent de cette édition régionale M3U.
+      const selected = Channel(
+        id: 'regional',
+        name: 'FR: FOX Sports 1 HD',
+        category: 'Sports',
+        streamUrl: 'https://regional.example.invalid/direct.m3u8',
+        isLive: true,
+      );
+      final next = PlaylistRepository.instance.currentChannels.first;
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final opened = <String>[];
+      late MethodChannel player;
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (call) async {
+        if (call.method == 'create') {
+          final id = (call.arguments as Map)['id'] as int;
+          player = MethodChannel('native_video_player/$id');
+          messenger.setMockMethodCallHandler(player, (method) async {
+            if (method.method == 'setUrl') {
+              opened.add((method.arguments as Map)['url'] as String);
+            }
+            return null;
+          });
+        }
+        return null;
+      });
+      try {
+        await show(tester, TvPlayerScreen(channels: [selected, next], startIndex: 0));
+        final native = tester.widget<NativeVideoView>(find.byType(NativeVideoView)).controller;
+        expect(opened, [selected.streamUrl]);
+        if (started) frame(native, 0);
+
+        for (final delay in [1, 2, 4, 8, 8]) {
+          native.applyBackendEvent('ack', opened.length - 1);
+          native.applyBackendEvent('error', null);
+          final before = opened.length;
+          await tester.pump(Duration(seconds: delay));
+          expect(opened.length, before + 1);
+          expect(opened.last, selected.streamUrl);
+        }
+        native.applyBackendEvent('ack', opened.length - 1);
+        native.applyBackendEvent('error', null);
+        await tester.pump(const Duration(seconds: 10));
+        expect(opened, List.filled(6, selected.streamUrl));
+        expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        await tester.pump();
+        expect(opened, List.filled(7, selected.streamUrl));
+        await tester.sendKeyEvent(LogicalKeyboardKey.channelDown);
+        await tester.pump(const Duration(milliseconds: 181));
+        expect(opened.last, next.streamUrl);
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 10));
+        messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+        if (opened.isNotEmpty) messenger.setMockMethodCallHandler(player, null);
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android), skip: !kNovatubeTv);
+  }
+
   testWidgets('un zap bref identifie la destination jusqu’à sa trame rendue',
       (tester) async {
     try {

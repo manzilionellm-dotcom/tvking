@@ -316,8 +316,9 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
   bool _everShownFrame = false;
 
   // SECOURS DU DIRECT (LiveFallback) : si la chaîne ne démarre pas, on essaie
-  // les autres formats du même serveur puis la même chaîne dans une autre
-  // source. [_playingUrl] = l'adresse réellement ouverte ; [_alts] = la liste
+  // les autres formats du même flux. Les éditions avec secours par nom
+  // peuvent aussi consulter le catalogue. [_playingUrl] = l'adresse
+  // réellement ouverte ; [_alts] = la liste
   // des adresses à essayer (calculée au 1er échec seulement).
   late String _playingUrl;
   List<String>? _alts;
@@ -923,9 +924,12 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
       return;
     }
     final String before = _playingUrl;
+    // Deux éditions régionales ou deux déclinaisons d'une chaîne peuvent
+    // avoir le même libellé. Dans NOVATUBE, seul un zap volontaire ouvre une
+    // autre entrée du catalogue ; la reconnexion garde le flux sélectionné.
     final List<String> alts = _alts ??= LiveFallback.candidates(
       _current,
-      PlaylistRepository.instance.currentChannels,
+      kNovatubeTv ? const <Channel>[] : PlaylistRepository.instance.currentChannels,
     );
     if (alts.length > 1) {
       _altIdx = (_altIdx + 1) % alts.length;

@@ -166,8 +166,16 @@ class BlackBox {
           '${x.lastAction.isEmpty ? '' : ' · dernière action : ${x.lastAction}'}'
           '${x.nativeDescription.isEmpty ? '' : ' · ${x.nativeDescription}'}');
     }
-    await _logDevice();
-    await logMemory('boot');
+    // Sampling Android memory may wait on the OS on low-RAM boxes. The
+    // session marker above and the lifecycle hooks below must be ready at
+    // startup, while these two diagnostic samples can follow the first frame.
+    if (kNovatubeTv && Platform.isAndroid) {
+      unawaited(WidgetsBinding.instance.waitUntilFirstFrameRasterized.then(
+        (_) => _logBootResources(),
+      ));
+    } else {
+      await _logBootResources();
+    }
 
     // 3) Sondes continues.
     _memTimer = Timer.periodic(_kMemoryEvery, (_) => logMemory('périodique'));
@@ -256,6 +264,11 @@ class BlackBox {
       rssMb: rss,
       deviceLabel: deviceLabel,
     );
+  }
+
+  Future<void> _logBootResources() async {
+    await _logDevice();
+    await logMemory('boot');
   }
 
   Future<void> _logDevice() async {
