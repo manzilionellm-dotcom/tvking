@@ -1,6 +1,8 @@
 """Measure only the fixture actually visible in an installed Android player's fullscreen view."""
 import argparse
 import collections
+import csv
+import os
 import http.server
 import io
 import json
@@ -17,10 +19,30 @@ CI = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CI / "novatube_phone_gallery"))
 from check_phone import Device, PhoneScenario, play_fixture, PACKAGE
 from competitor_playback import visible
+from record_review import normalise
 from phone_fixtures import PORT, ORIGIN
 
 COLORS = [(190,32,30),(36,184,30),(28,54,191),(181,155,33),(28,166,165),(167,34,170),(170,170,170),(49,49,49)]
 LEGACY = "com.manthefew"
+os.environ["OMP_THREAD_LIMIT"]="1"
+
+class ChartScenario(PhoneScenario):
+    def lab_import_button(self):
+        point=self.accessibility_point(r"add an? m3u playlist|ajouter une liste m3u",package=self.package)
+        return point if point else super().lab_import_button()
+
+    def words(self,name="current"):
+        path=self.screenshot(name)
+        with Image.open(path) as source:
+            screen=source.convert("RGB"); scale=min(1.,1280/max(screen.size))
+            if scale<1: screen=screen.resize(tuple(round(d*scale) for d in screen.size))
+            encoded=io.BytesIO(); screen.save(encoded,format="PNG")
+        text=subprocess.check_output(["tesseract","stdin","stdout","--psm","11","tsv"],input=encoded.getvalue(),stderr=subprocess.DEVNULL,timeout=45).decode()
+        words=[]
+        for w in csv.DictReader(io.StringIO(text),delimiter="\t"):
+            label=normalise(w["text"] or "")
+            if label: words.append((label,round((int(w["left"])+int(w["width"])/2)/scale),round((int(w["top"])+int(w["height"])/2)/scale)))
+        return words
 
 def make_media(root):
     root.mkdir(exist_ok=True, parents=True)
@@ -174,9 +196,13 @@ def save_legacy_screen(ui, dest):
 def open_legacy(ui,first,details):
     launch(ui,"com.manthefew/com.kkstore.fourkplayer.HomeActivity")
     typed=False; seen=collections.Counter()
-    for _ in range(20):
+    for step in range(35):
         if analyze(Image.open(io.BytesIO(ui.adb("exec-out","screencap","-p",binary=True)))): return
         controls,editor=visible(ui); page=" ".join(controls)
+        menu_words=set("live tv channels settings movies series account change choose player language general playlist playlists manage m3u add remove activate activation expiration device id code address mac key select server servers portal portals list lists content refresh reload trial online login local url http stream streaming xtream source sources parental audio guide favorites favourites all other options ok back support help profile media interface choose edit setting apk update display network links connect database provider information version delete app pin external loading categories groups bienvenue ajouter mes liste listes enregistrer ouvrir ma mon direct chaînes chaines tous toutes lien adresse code appareil fournisseur activation essai gratuit abonnement nom url ouvrir sources en français externe auto ouvrir retour continuer actualiser instructions".split())
+        safe=[" ".join(w for w in label.split() if w in menu_words) for label in controls]
+        screen_words=sorted(set(w for w in safe if w))
+        if screen_words not in details.setdefault("public_menu_words",[]): details["public_menu_words"].append(screen_words)
         # Expose only matched words rather than complete labels which could contain activation identifiers.
         labels=("no internet connection","please check your internet connection","network error","server error","connection failed",
           "trial expired","trial period has expired","trial has expired","expired","activation required","no playlist","scan qr","terms of use","internal server error",
@@ -190,17 +216,21 @@ def open_legacy(ui,first,details):
             try: typed=bool(fill_legacy(ui))
             except (ET.ParseError,subprocess.SubprocessError): pass
             if typed: continue
-        candidates=(["save playlist","enregistrer ma liste","enregistrer","save","add","ok","done","next"] if typed and editor else [])+[
-          "mire locale","start free trial","free trial","essai gratuit","commencer mon essai",
-          "ouvrir ma liste","ouvrir","direct","toutes les chaines","mes listes","ajouter m3u xtream","ajouter m3u",
-          "add m3u xtream codes","add m3u or xtream","enregistrer ma liste","open playlist","play playlist",
-          "mire locale","mire","all channels","all","live tv","live","add m3u xtream","add playlist",
-          "add m3u","m3u playlist","m3u url","playlist url","manage playlists","change playlist","playlists","playlist","allow","while using the app","retry","refresh"]
+        candidates=(["enregistrer et ouvrir","save and open","save playlist","enregistrer ma liste","enregistrer","save","add","ok","done","next"] if typed and editor else [])+[
+          "mire locale","start free trial","free trial","essai gratuit","commencer mon essai","ouvrir ma liste","ouvrir","direct","toutes les chaines","mes listes",
+          "ajouter m3u xtream","ajouter une liste m3u","ajouter m3u","lien m3u","add m3u xtream codes","add m3u or xtream","enregistrer ma liste",
+          "enregistrer et ouvrir","open playlist","play playlist",
+          "allow","while using the app","mire locale","mire","add m3u xtream","add playlist","add m3u","m3u playlist","m3u url","playlist url","manage playlists",
+          "change playlist","manage playlist","add server","add portal","manage portals","playlists","playlist","select playlist","server settings","servers","portals",
+          "settings","setting","network","refresh","retry"]+ (["all channels","all","live tv","live"] if typed else [])
         chosen=next((k for k in candidates if k in controls and seen[(tuple(matched),k)]<2),None)
         if chosen:
             seen[(tuple(matched),chosen)]+=1; ui.adb("shell","input","tap",*map(str,controls[chosen])); time.sleep(1.0); continue
         bucket=(tuple(matched),"read")
         seen[bucket]+=1
+        if seen[bucket]==2 and any(seen[(tuple(matched),k)] for k in ("settings","setting","playlist","manage playlists")):
+            ui.key("KEYCODE_BACK",1)
+            continue
         if seen[bucket]>=4: raise RuntimeError("The public 4K Player screen did not offer a working local-playlist action. Observed: "+", ".join(matched))
         time.sleep(1.5)
     raise RuntimeError("4K Player did not open the fixture using its public launcher and controls.")
@@ -214,7 +244,7 @@ def main():
     results={}
     for title,package in (("novatube-334.2.6",LEGACY),):
         dest=args.output/title; dest.mkdir(exist_ok=True); traces=args.media/(title+"-internal"); traces.mkdir(exist_ok=True)
-        ui=PhoneScenario(traces,"emulator-5554",package=package)
+        ui=ChartScenario(traces,"emulator-5554",package=package)
         for mode in ("fixed","adaptive"):
             record=results[title+"-"+mode]={"package":package,"status":"unmeasured","observed_screens":[]}
             state.mode=mode; state.requests=[]; state.origin=time.monotonic()
@@ -225,9 +255,7 @@ def main():
             except Exception as exc:
                 record["reason"]=str(exc)
                 record["requested_ts"]=list(state.requests)
-                if title=="novatube":
-                    # Store only synthetic test screens from the isolated NOVA emulator.
-                    (dest/(mode+"-blocker.png")).write_bytes(ui.adb("exec-out","screencap","-p",binary=True))
+                if title=="novatube": record["visible_public_words"]=save_legacy_screen(ui,dest/(mode+"-blocker-redacted.png"))
                 if package==LEGACY: record["visible_public_words"]=save_legacy_screen(ui,dest/(mode+"-blocker-redacted.png"))
                 if package==LEGACY and mode=="fixed" and not state.requests:
                     results[title+"-adaptive"]={"package":package,"status":"unmeasured","reason":"Fixed fixture onboarding unavailable on same device."}; break
