@@ -363,6 +363,23 @@ def select_url_editor(ui):
                    and e["bounds"][1]-30 <= y <= e["bounds"][3]]
         if len(related) == 1:
             return related[0]
+    # Flutter may expose both fields as empty EditText nodes while drawing their
+    # labels itself. The URL label lies inside the URL editor, whereas the
+    # http:// shortcut row is outside both editors.
+    words = ui.ocr() if candidates else []
+    rendered = []
+    for editor in candidates:
+        left, top, right, bottom = editor["bounds"]
+        inside = [(word, x, y) for word, x, y in words if left <= x <= right and top <= y <= bottom]
+        has_url_label = any(
+            abs(y - other_y) <= .15 * (bottom - top) and abs(x - other_x) <= .2 * (right - left)
+            for word, x, y in inside if word == "m3u"
+            for other_word, other_x, other_y in inside if other_word == "url"
+        )
+        if has_url_label:
+            rendered.append(editor)
+    if len(rendered) == 1:
+        return rendered[0]
     # On a touch layout the optional name follows the URL. Only select a
     # blank unlabeled editor if the other editable node explicitly says Name.
     if len(candidates) == 1 and len(ui.editors) >= 2:
