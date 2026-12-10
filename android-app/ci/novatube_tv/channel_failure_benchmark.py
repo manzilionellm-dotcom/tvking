@@ -189,8 +189,8 @@ def summarize(trials):
             "p95_s": values[math.ceil(.95 * len(values)) - 1] if values and len(values) == len(trials) else None}
 
 
-def exercise(args, ui, report, evidence, lock):
-    report["opening"] = launch(ui, args.setup_wait)
+def exercise(args, ui, report, evidence, lock, opening=None):
+    report["opening"] = launch(ui, args.setup_wait) if opening is None else opening
     if report["opening"]["motion_upper_s"] is None:
         raise RuntimeError("No independently verified full-screen movement on channel A")
     # Keep B available during A's outage. The independent probe reads only

@@ -51,3 +51,10 @@ for firewall in iptables ip6tables; do
 done
 python3 "$here/benchmark_launcher.py" "$apk" "$out" "$work" "$image"
 if [[ -n ${BENCH_VIDEO_AFTER_LAUNCH:-} ]]; then python3 "$BENCH_VIDEO_AFTER_LAUNCH" "$out"; fi
+if [[ -n ${BENCH_LOCAL_APK:-} ]]; then
+  # Mesures de lecture sur le même moteur compilé avec le serveur d'essai local.
+  adb install -r "$BENCH_LOCAL_APK"
+  adb shell pm clear com.sevenmotion.novatube.tv.qa
+  adb reverse tcp:8788 tcp:8788
+  python3 "$here/channel_failure_benchmark.py" "$out"
+fi
