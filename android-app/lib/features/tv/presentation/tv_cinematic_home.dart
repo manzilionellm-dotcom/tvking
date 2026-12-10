@@ -51,12 +51,14 @@ class TvCinematicHome extends StatelessWidget {
     required this.onFilms,
     required this.onSeries,
     this.onFavorites,
+    this.compact = false,
     required this.onServer,
     required this.onSettings,
   });
 
   final TonightBoard board;
   final bool blur;
+  final bool compact;
   final ValueChanged<TonightPiece> onPlay;
   final VoidCallback onLive;
   final VoidCallback onFilms;
@@ -79,7 +81,7 @@ class TvCinematicHome extends StatelessWidget {
     final String rowLabel = board.recommendations.isEmpty
         ? context.l10n.tvHomePopular
         : (vod ? context.l10n.tvHomeContinue : context.l10n.tvHomeFavorites);
-    return Column(
+    final Widget navigation = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         SizedBox(
@@ -119,6 +121,35 @@ class TvCinematicHome extends StatelessWidget {
             ],
           ),
         ),
+      ],
+    );
+    if (compact) {
+      final Size size = MediaQuery.sizeOf(context);
+      final double heroHeight = size.width > size.height
+          ? (size.height * .54).clamp(170.0, 240.0).toDouble()
+          : (size.width * .62).clamp(200.0, 280.0).toDouble();
+      return ListView(
+        padding: const EdgeInsets.only(bottom: 12),
+        children: <Widget>[
+          navigation,
+          const SizedBox(height: 10),
+          SizedBox(height: heroHeight, child: _Hero(
+            board: board, blur: blur, autofocus: false, compact: true,
+            onPlay: board.hero == null ? null : () => onPlay(board.hero!),
+          )),
+          if (row.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 12),
+            _RowLabel(rowLabel),
+            const SizedBox(height: 8),
+            SizedBox(height: 160, child: _CardRow(pieces: row, onPlay: onPlay)),
+          ],
+        ],
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        navigation,
         const SizedBox(height: 10),
         Expanded(
           flex: 70,
@@ -151,11 +182,13 @@ class _Hero extends StatelessWidget {
     required this.blur,
     required this.autofocus,
     required this.onPlay,
+    this.compact = false,
   });
 
   final TonightBoard board;
   final bool blur;
   final bool autofocus;
+  final bool compact;
   final VoidCallback? onPlay;
 
   @override
@@ -169,7 +202,7 @@ class _Hero extends StatelessWidget {
       if (meta.isNotEmpty) meta,
     ].join(' · ');
     final double? progress = hero?.progress;
-    final BorderRadius radius = BorderRadius.circular(22);
+    final BorderRadius radius = BorderRadius.circular(compact ? 16 : 22);
     return TvFocusBuilder(
       autofocus: autofocus,
       scale: TvFocusScale.small,
@@ -193,7 +226,7 @@ class _Hero extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: <Widget>[
-              _Backdrop(piece: hero, title: title, blur: blur),
+              _Backdrop(piece: hero, title: title, blur: blur, compact: compact),
               // Voile : le texte reste lisible quelle que soit l'image.
               DecoratedBox(
                 decoration: BoxDecoration(
@@ -208,9 +241,11 @@ class _Hero extends StatelessWidget {
                   ),
                 ),
               ),
-              if (onPlay != null) Center(child: _PulsePlay(active: focused)),
+              if (onPlay != null) Center(child: compact
+                  ? Transform.scale(scale: .65, child: _PulsePlay(active: false))
+                  : _PulsePlay(active: focused)),
               Padding(
-                padding: const EdgeInsets.fromLTRB(26, 20, 26, 20),
+                padding: compact ? const EdgeInsets.all(14) : const EdgeInsets.fromLTRB(26, 20, 26, 20),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
@@ -227,14 +262,14 @@ class _Hero extends StatelessWidget {
                     ),
                     const Spacer(),
                     FractionallySizedBox(
-                      widthFactor: 0.62,
+                      widthFactor: compact ? 0.76 : 0.62,
                       alignment: Alignment.centerLeft,
                       child: Text(
                         title,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TvAppTokens.of(context).ui(
-                          40,
+                          compact ? 22 : 40,
                           weight: FontWeight.w300,
                           color: TvAppTokens.of(context).text,
                           height: 1.08,
@@ -276,7 +311,8 @@ class _Hero extends StatelessWidget {
 /// Fond du bandeau : l'image de la source, agrandie. Floutée seulement
 /// si la box le supporte ; sinon elle est simplement assombrie.
 class _Backdrop extends StatelessWidget {
-  const _Backdrop({required this.piece, required this.title, required this.blur});
+  const _Backdrop({required this.piece, required this.title, required this.blur, this.compact = false});
+  final bool compact;
   final TonightPiece? piece;
   final String title;
   final bool blur;
@@ -291,14 +327,14 @@ class _Backdrop extends StatelessWidget {
       url: art,
       title: title,
       logo: logo,
-      logoScale: 0.5,
+      logoScale: compact ? 0.4 : 0.5,
     );
     // Un logo se montre net et entier, à droite : le flouter le rendrait
     // illisible. Une jaquette remplit le fond et reçoit le flou.
     if (logo) {
       return Align(
         alignment: Alignment.centerRight,
-        child: FractionallySizedBox(widthFactor: 0.5, child: image),
+        child: FractionallySizedBox(widthFactor: compact ? 0.36 : 0.5, child: image),
       );
     }
     if (!blur) return image;
