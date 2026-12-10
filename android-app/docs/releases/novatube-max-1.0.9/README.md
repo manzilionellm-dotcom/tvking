@@ -2,6 +2,10 @@
 
 Application : `com.sevenmotion.novatube.tv` · version `1.0.9` · code `1795880004`.
 
+**APK publié et téléchargement vérifié le 10 décembre 2026 à 20:03, heure de Stockholm.**
+
+[Télécharger la version 1.0.9](https://github.com/manzilionellm-dotcom/tvking/releases/download/novatube-max-direct/NOVATUBE-MAX-1.0.9.apk) · [Lien court Downloader](https://novatube.zuno8k.com/max.apk) · [Publication réussie](https://github.com/manzilionellm-dotcom/tvking/actions/runs/48623201616).
+
 Source construite : [`a3131cc368bbe3df7a6127486e624fc82d7e7da7`](https://github.com/manzilionellm-dotcom/tvking/commit/a3131cc368bbe3df7a6127486e624fc82d7e7da7), branche `fix/novatube-max-image-109`.
 
 ## Correctifs et portée
@@ -65,12 +69,16 @@ Référence : APK `com.manthefew`, version `334.2`. À ce stade, le même flux d
 - [Vérification des substituts Android du test](adaptive-policy-shims.log).
 - [Extraits des tests Flutter](flutter-tests.log).
 
-Le lien court [novatube.zuno8k.com/max.apk](https://novatube.zuno8k.com/max.apk) a été contrôlé avant promotion : redirection HTTP 302 vers l'alias GitHub `NOVATUBE-MAX.apk`, avec `Cache-Control: no-store`. Le workflow vérifie les octets téléchargés à cette adresse après promotion.
+Le lien court [novatube.zuno8k.com/max.apk](https://novatube.zuno8k.com/max.apk) a été contrôlé avant promotion : redirection HTTP 302 vers l'alias GitHub `NOVATUBE-MAX.apk`, avec `Cache-Control: no-store`. Le workflow a vérifié les octets téléchargés à cette adresse après promotion ; ils portent exactement le SHA-256 de l’APK signé testé.
 
-La publication préparée concerne le téléchargement direct de cet APK. Ce dossier ne prétend pas à une nouvelle validation ou publication dans Google Play.
+La publication effectuée concerne le téléchargement direct de cet APK. Ce dossier ne prétend pas à une nouvelle validation ou publication dans Google Play.
 
 ## Contrôle de publication
 
 La [première tentative](https://github.com/manzilionellm-dotcom/tvking/actions/runs/48619216129) a vérifié et mis à disposition le fichier versionné 1.0.9, puis restauré la 1.0.8 après l’échec du contrôle de l’alias générique. Le SHA reçu et les en-têtes n’étaient pas conservés dans cette première tentative ; sa cause exacte ne peut donc pas être attribuée rétrospectivement au cache.
 
-La révision du contrôleur reconstruit les URL attendues, vérifie les octets par des GET ordinaires, borne l’attente de propagation et conserve des diagnostics filtrés. Elle vérifie l’alias GitHub, le lien court Downloader, puis à nouveau l’alias avant de supprimer la sauvegarde temporaire. Les délais API et téléchargements laissent une réserve de restauration calculée depuis le début réel du job GitHub. Les onze scénarios simulés de ce contrôleur passent ; ils ne remplacent pas la vérification publique exécutée lors de la relance.
+La révision du contrôleur reconstruit les URL attendues, vérifie les octets par des GET ordinaires, borne l’attente de propagation et conserve des diagnostics filtrés. Elle vérifie l’alias GitHub, le lien court Downloader, puis à nouveau l’alias avant de supprimer la sauvegarde temporaire. Les délais API et téléchargements laissent une réserve de restauration calculée depuis le début réel du job GitHub. Les onze scénarios simulés de ce contrôleur passent ; la relance a ensuite effectué la vérification publique réelle avec succès.
+
+La relance a observé quatre réponses complètes correspondant encore à la 1.0.8 après le renommage. La cinquième lecture canonique a fourni la 1.0.9 après 57,615 secondes. Le lien Downloader, puis une nouvelle lecture canonique, ont ensuite fourni exactement le même APK 1.0.9. Cela confirme une désynchronisation temporaire du lien de téléchargement pendant cette promotion ; les en-têtes sont conservés sans URL signée. La 1.0.8 numérotée reste disponible.
+
+[Reçu de publication](publication-receipt.json) · [Diagnostics publics filtrés](download-diagnostics.jsonl).

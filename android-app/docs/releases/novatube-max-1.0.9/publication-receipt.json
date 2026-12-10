@@ -1,0 +1,41 @@
+{
+  "status": "published_and_download_verified",
+  "version_name": "1.0.9",
+  "version_code": 1795880004,
+  "publication_run_id": 48623201616,
+  "publication_commit": "357ee9dc3f610dbeb9af35d0ab313deb7b51290f",
+  "run_completed_at_utc": "2026-12-10T19:03:19Z",
+  "run_completed_at_stockholm": "2026-12-10T20:03:19+01:00",
+  "artifact_id": 16445365147,
+  "artifact_zip_sha256": "32af07718d861b8900e876423313ba442f428dbb79319b59f0358ab457e59796",
+  "apk_sha256": "846698f00ca56dc4238403e52abdf32847aa22a0ca29ff13eb3a8d008a74cf8a",
+  "stable_asset_id": 861771133,
+  "numbered_109_asset_id": 861769918,
+  "numbered_108_asset_id": 861248516,
+  "short_url": "https://novatube.zuno8k.com/max.apk",
+  "stable_url": "https://github.com/manzilionellm-dotcom/tvking/releases/download/novatube-max-direct/NOVATUBE-MAX.apk",
+  "versioned_url": "https://github.com/manzilionellm-dotcom/tvking/releases/download/novatube-max-direct/NOVATUBE-MAX-1.0.9.apk",
+  "public_verified_phases": [
+    {
+      "phase": "promotion-canonical",
+      "at_utc": "2026-12-10T19:03:06.569297+00:00",
+      "http_status": 200,
+      "sha256": "846698f00ca56dc4238403e52abdf32847aa22a0ca29ff13eb3a8d008a74cf8a"
+    },
+    {
+      "phase": "promotion-downloader",
+      "at_utc": "2026-12-10T19:03:09.157247+00:00",
+      "http_status": 200,
+      "sha256": "846698f00ca56dc4238403e52abdf32847aa22a0ca29ff13eb3a8d008a74cf8a"
+    },
+    {
+      "phase": "promotion-final-canonical",
+      "at_utc": "2026-12-10T19:03:12.215810+00:00",
+      "http_status": 200,
+      "sha256": "846698f00ca56dc4238403e52abdf32847aa22a0ca29ff13eb3a8d008a74cf8a"
+    }
+  ],
+  "canonical_attempts_before_final_bytes": 4,
+  "first_correct_canonical_elapsed_seconds": 57.615,
+  "comparison_4kplayer": "not_measured"
+}
