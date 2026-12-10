@@ -1,0 +1,209 @@
+{
+  "ffmpeg_version": "ffmpeg version 7.1.6-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
+  "metadata": {
+    "programs": [
+      {
+        "streams": [
+          {
+            "codec_name": "h264",
+            "profile": "High",
+            "width": 1920,
+            "height": 1080,
+            "pix_fmt": "yuv420p",
+            "color_range": "tv",
+            "color_space": "bt709",
+            "color_transfer": "bt709",
+            "color_primaries": "bt709"
+          }
+        ]
+      }
+    ],
+    "stream_groups": [],
+    "streams": [
+      {
+        "codec_name": "h264",
+        "profile": "High",
+        "width": 1920,
+        "height": 1080,
+        "pix_fmt": "yuv420p",
+        "color_range": "tv",
+        "color_space": "bt709",
+        "color_transfer": "bt709",
+        "color_primaries": "bt709"
+      }
+    ]
+  },
+  "source_swatches": [
+    [
+      190,
+      32,
+      30
+    ],
+    [
+      36,
+      184,
+      30
+    ],
+    [
+      28,
+      54,
+      191
+    ],
+    [
+      181,
+      155,
+      33
+    ],
+    [
+      28,
+      166,
+      165
+    ],
+    [
+      167,
+      34,
+      170
+    ],
+    [
+      170,
+      170,
+      170
+    ],
+    [
+      49,
+      49,
+      49
+    ]
+  ],
+  "decoded_swatches": [
+    [
+      188,
+      31,
+      29
+    ],
+    [
+      34,
+      182,
+      28
+    ],
+    [
+      27,
+      53,
+      191
+    ],
+    [
+      179,
+      154,
+      30
+    ],
+    [
+      26,
+      165,
+      163
+    ],
+    [
+      167,
+      33,
+      169
+    ],
+    [
+      170,
+      170,
+      170
+    ],
+    [
+      48,
+      48,
+      48
+    ]
+  ],
+  "artifact_sha256": "ef9e717ff6a8344c34e655408d49807f3f066326a3ad9a2b3b0b354700ca2c87",
+  "forced_bt601_swatches": [
+    [
+      175,
+      14,
+      30
+    ],
+    [
+      45,
+      207,
+      33
+    ],
+    [
+      30,
+      46,
+      185
+    ],
+    [
+      176,
+      159,
+      36
+    ],
+    [
+      38,
+      179,
+      162
+    ],
+    [
+      156,
+      9,
+      164
+    ],
+    [
+      170,
+      170,
+      170
+    ],
+    [
+      48,
+      48,
+      48
+    ]
+  ],
+  "android_swatches": [
+    [
+      176,
+      15,
+      32
+    ],
+    [
+      48,
+      209,
+      35
+    ],
+    [
+      32,
+      47,
+      186
+    ],
+    [
+      178,
+      160,
+      37
+    ],
+    [
+      40,
+      180,
+      164
+    ],
+    [
+      158,
+      11,
+      166
+    ],
+    [
+      171,
+      169,
+      171
+    ],
+    [
+      50,
+      48,
+      50
+    ]
+  ],
+  "decoded_swatches_vs_android_max_delta": 27,
+  "decoded_swatches_vs_android_mean_delta": 7.5,
+  "forced_bt601_swatches_vs_android_max_delta": 3,
+  "forced_bt601_swatches_vs_android_mean_delta": 1.5416666666666667
+}
