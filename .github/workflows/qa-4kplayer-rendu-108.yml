@@ -64,8 +64,8 @@ jobs:
           [[ $(adb shell getprop sys.boot_completed | tr -d '\r') == 1 ]]
           grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log"
           adb shell getprop ro.product.cpu.abilist > "$out/abis.txt"
-          aapt dump badging "$RUNNER_TEMP/4k.apk" | rg '^(package:|native-code|launchable-activity)' > "$out/4k-info.txt"
-          aapt dump badging phone-apk/lecteur-emulateur.apk | rg '^(package:|native-code|launchable-activity)' > "$out/nova-info.txt"
+          aapt dump badging "$RUNNER_TEMP/4k.apk" | grep -E '^(package:|native-code|launchable-activity)' > "$out/4k-info.txt"
+          aapt dump badging phone-apk/lecteur-emulateur.apk | grep -E '^(package:|native-code|launchable-activity)' > "$out/nova-info.txt"
           adb shell settings put system screen_off_timeout 600000
           adb shell settings put system accelerometer_rotation 0
           adb shell settings put system user_rotation 0
