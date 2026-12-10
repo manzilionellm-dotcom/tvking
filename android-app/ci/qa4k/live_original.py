@@ -327,22 +327,36 @@ class Probe:
             return root, "no_unambiguous_existing_playlist"
         self.tap(choice, "select_existing_online_playlist_no_edits")
         self.playlist_initialized = True
-        for attempt in range(7):
-            time.sleep(5)
-            root = self.screen("after_existing_playlist_selection")
+        selection_time = self.started + self.result["actions"][-1]["at_s"]
+        deadline = selection_time + 120
+        self.result["playlist_load_observations"] = []
+        # Le run précédent montrait un spinner de connexion encore visible.
+        # Ne jamais envoyer Back pendant cette attente : il pourrait interrompre
+        # le chargement. On borne l'observation à deux minutes sans le masquer.
+        while time.monotonic() < deadline:
+            time.sleep(min(8, max(0, deadline - time.monotonic())))
+            root = self.screen("waiting_for_existing_playlist_connection")
             if self.clear_system_overlay(root):
                 continue
             stop = self.blocker(root)
             if stop:
                 return root, stop
+            spinner = next((n for n in root.iter("node") if n.get("resource-id") == PKG + ":id/connecting_indicator_player" and bounds(n)), None) if root is not None else None
+            self.result["playlist_load_observations"].append({"seconds_since_selection": round(time.monotonic()-selection_time, 2), "connection_indicator_present": spinner is not None, "activity": self.foreground()})
+            self.flush()
+            if spinner is not None:
+                continue
             if self.find(root, names=("live tv",)) is not None:
                 return root, None
-            # Une sélection de serveur peut laisser le sélecteur affiché.
-            # Un unique retour public suffit alors, après un vrai délai de charge.
-            if attempt == 1 and self.find(root, ids=("server_list",)) is not None:
-                self.result["actions"].append({"at_s": self.elapsed(), "action": "public_back_key", "purpose": "return_after_existing_playlist_selection"})
+            if self.find(root, ids=("server_list",)) is not None:
+                self.result["actions"].append({"at_s": self.elapsed(), "action": "public_back_key", "purpose": "return_after_connection_indicator_disappeared"})
                 self.adb("shell", "input", "keyevent", "KEYCODE_BACK")
-        return root, "existing_playlist_selection_did_not_return_to_home"
+                time.sleep(3)
+                root = self.screen("home_after_completed_playlist_connection")
+                return root, None if self.find(root, names=("live tv",)) is not None else "home_not_observed_after_completed_playlist_connection"
+        self.result["playlist_connection_timeout_s"] = 120
+        self.result["back_sent_while_connection_indicator_visible"] = False
+        return root, "playlist_connection_not_completed_within_120s"
 
     def media_evidence(self):
         try:
@@ -408,9 +422,35 @@ class Probe:
                     item[key] = float(value) if "." in value else int(value)
             if item:
                 metrics.append(item)
+        http_responses = []
+        lines = log.splitlines()
+        for line in lines:
+            response = re.search(r"Unexpected response code\s+(\d{3})\b", line)
+            if not response:
+                continue
+            # Publication limitée au code observé et à deux noms de fichiers
+            # génériques. Ni hôte, ni chemin complet, ni query, ni message.
+            endpoint = re.search(r"/(player_api\.php|get\.php)(?:[?\s]|$)", line)
+            stamp = re.match(r"^\d{2}-\d{2}\s+(\d{2}:\d{2}:\d{2}\.\d{3})", line)
+            http_responses.append({"code": int(response[1]), "endpoint_kind": endpoint[1] if endpoint else "unclassified", "log_time": stamp[1] if stamp else None})
+        exceptions = []
+        for index, line in enumerate(lines):
+            match = re.search(r"\b((?:java|android|org|com)\.[A-Za-z0-9_.$]+(?:Exception|Error))(?=[:\s]|$)", line)
+            if not match:
+                continue
+            frames = []
+            for next_line in lines[index+1:index+24]:
+                frame = re.search(r"\bat ([A-Za-z0-9_.$]+)\(", next_line)
+                if frame and frame[1].startswith(("com.kkstore.fourkplayer.", "com.android.okhttp.", "java.net.", "java.util.Vector.")):
+                    frames.append(frame[1])
+                elif re.search(r"(?:Exception|Error):", next_line):
+                    break
+            entry = {"type": match[1], "filtered_stack_frames": frames}
+            if entry not in exceptions:
+                exceptions.append(entry)
         if pid is None:
-            engines, codecs, formats = [], [], []
-        result = {"app_process_alive": alive, "log_pid_attributed": pid is not None, "observed_engine_tags": engines, "observed_codec_names": codecs, "output_formats": formats, "attributed_media_metrics": metrics, "media_metrics_scope": "UID history; not isolated by playback session", "unsatisfied_link_error": "UnsatisfiedLinkError" in log, "fatal_exception": "FATAL EXCEPTION" in log, "decoder_error_signal": bool(re.search(r"DecoderInitializationException|DecoderException|MediaCodec.*error|codec.*fatal", log, re.I))}
+            engines, codecs, formats, exceptions, http_responses = [], [], [], [], []
+        result = {"app_process_alive": alive, "log_pid_attributed": pid is not None, "observed_engine_tags": engines, "observed_codec_names": codecs, "output_formats": formats, "attributed_media_metrics": metrics, "media_metrics_scope": "UID history; not isolated by playback session", "exceptions_without_messages_or_urls": exceptions, "http_response_events_without_urls": http_responses, "unsatisfied_link_error": "UnsatisfiedLinkError" in log, "fatal_exception": "FATAL EXCEPTION" in log, "decoder_error_signal": bool(re.search(r"DecoderInitializationException|DecoderException|MediaCodec.*error|codec.*fatal", log, re.I))}
         return result
 
     def measure(self):
