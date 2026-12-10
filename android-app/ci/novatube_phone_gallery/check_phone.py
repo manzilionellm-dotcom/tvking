@@ -1,5 +1,7 @@
 """Contrôle tactile de la publication automatique et du son depuis les vidéos récentes Android."""
 import argparse
+import csv
+import io
 import contextlib
 import functools
 import http.server
@@ -13,7 +15,7 @@ import time
 from pathlib import Path
 from xml.etree import ElementTree
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 CI = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CI / "novatube_play_review"))
@@ -71,6 +73,39 @@ def local_channel():
 def touch(ui, point):
     ui.adb("shell", "input", "tap", *map(str, point))
     time.sleep(.35)
+
+
+def phone_control(ui, label, name, tap=True, timeout=16):
+    # Le menu disparaît après quelques secondes. Lire la bande de libellés, puis toucher
+    # immédiatement l'icône verticale associée dans la même frame, sans nouvelle capture.
+    deadline = time.monotonic() + timeout
+    next_reveal = 0.0
+    while time.monotonic() < deadline:
+        shot = ui.screenshot("control-image")
+        with Image.open(shot) as image:
+            left, top = image.width // 6, round(image.height * .855)
+            region = image.convert("L").crop((left, top, image.width * 5 // 6, round(image.height * .945)))
+            region = ImageOps.autocontrast(region).point(lambda value: 255 if value > 128 else 0)
+            encoded = io.BytesIO()
+            region.save(encoded, format="PNG")
+        ocr = subprocess.check_output(["tesseract", "stdin", "stdout", "--psm", "11", "tsv"],
+                                      input=encoded.getvalue(), stderr=subprocess.DEVNULL, timeout=5)
+        items = [item for item in csv.DictReader(io.StringIO(ocr.decode()), delimiter="\t") if item.get("text")]
+        visible = any(item["text"].lower() in {"guide", "hardware", "favorite", "favori"} for item in items)
+        target = next((item for item in items if item["text"].lower().strip(".,:") == label.lower()), None)
+        if target and visible:
+            x = left + int(target["left"]) + int(target["width"]) // 2
+            label_y = top + int(target["top"]) + int(target["height"]) // 2
+            y = label_y - round(ui.height * .067)
+            (ui.out / (name + ".png")).write_bytes(shot.read_bytes())
+            if tap:
+                ui.adb("shell", "input", "tap", str(x), str(y))
+            return {"label": label, "x": x, "y": y, "screenshot": name + ".png"}
+        if not visible and time.monotonic() >= next_reveal:
+            touch(ui, (ui.width // 2, ui.height // 2))
+            next_reveal = time.monotonic() + 2.4
+        time.sleep(.15)
+    return None
 
 
 def play_fixture(ui, device):
@@ -224,9 +259,22 @@ def main():
             play_fixture(ui, device)
             report["live_motion"] = ui.report["local_playback_motion"]
             before = set(device.rows())
-            report["touch_record"] = ui.touch_record_control(True)
+            report["touch_record"] = phone_control(ui, "REC", "10-tap-record")
+            if not report["touch_record"]:
+                raise RuntimeError("Le bouton REC ne figure pas dans la barre du lecteur")
+            active = phone_control(ui, "Stop", "10b-recording-active", tap=False, timeout=10)
+            if not active:
+                # Si le premier tap survient au moment exact de la fermeture du menu, réessayer
+                # uniquement après avoir revu la commande REC (un enregistrement actif affiche Stop).
+                report["second_touch_record"] = phone_control(ui, "REC", "10c-second-tap-record", timeout=5)
+                active = phone_control(ui, "Stop", "10d-recording-active", tap=False, timeout=12)
+            if not active:
+                raise RuntimeError("Le lecteur n’a pas montré la commande Stop après le tap sur REC")
+            report["active_recording"] = active
             time.sleep(18)
-            report["touch_stop"] = ui.touch_record_control(False)
+            report["touch_stop"] = phone_control(ui, "Stop", "11-tap-stop")
+            if not report["touch_stop"]:
+                raise RuntimeError("La commande Stop du lecteur actif n’a pas pu être touchée")
             row = wait_for_new_movie(device, before, PACKAGE, "Movies/NOVATUBE", 90)
             if row["mime_type"] != "video/mp4" or not row["name"].startswith("NOVATUBE_"):
                 raise RuntimeError("Nom ou format de vidéo publié inattendu : " + str(row))
