@@ -1,0 +1,63 @@
+name: NOVATUBE MAX TV QA — publier l’APK pour Downloader
+on:
+  push:
+    branches: [distribution/novatube-max-tv-qa-downloader]
+    paths: [.github/workflows/novatube-max-tv-qa-downloader.yml]
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: novatube-max-tv-qa-download
+  cancel-in-progress: false
+
+env:
+  BUILD_COMMIT: a4c38bdb1a0be6589e049872fdeff46a0880ca3e
+  TESTED_APK: NOVATUBE-MAX-TV-1.0.5-QA.apk
+  TESTED_SHA256: d0af8c11b617597fb1cb2665e53b2ad9d0dea88913437507c7f13159609917ad
+  DOWNLOAD_TAG: novatube-max-tv-qa-download
+  DOWNLOAD_FILE: NOVATUBE-MAX-TV-QA.apk
+
+jobs:
+  publish:
+    if: github.repository == 'manzilionellm-dotcom/tvking'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Télécharger le binaire testé
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48516997564
+          artifact-ids: 16390457695
+          path: candidate
+      - name: Publier et vérifier le téléchargement public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t candidates < <(find candidate -type f -name "$TESTED_APK")
+          test "${#candidates[@]}" -eq 1
+          cp "${candidates[0]}" "$DOWNLOAD_FILE"
+          echo "$TESTED_SHA256  $DOWNLOAD_FILE" | sha256sum --check
+          if gh release view "$DOWNLOAD_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets > release.json; then
+            jq -e '(.isDraft == false) and (.isPrerelease == true)' release.json >/dev/null
+            if ! jq -e --arg file "$DOWNLOAD_FILE" --arg digest "sha256:$TESTED_SHA256" 'any(.assets[]; .name == $file and .digest == $digest)' release.json >/dev/null; then
+              gh release upload "$DOWNLOAD_TAG" "$DOWNLOAD_FILE" --repo "$GITHUB_REPOSITORY" --clobber
+            fi
+          else
+            gh release create "$DOWNLOAD_TAG" "$DOWNLOAD_FILE" --repo "$GITHUB_REPOSITORY" --target "$BUILD_COMMIT" \
+              --prerelease --latest=false --title 'NOVATUBE MAX TV — APK de test pour Downloader' \
+              --notes 'Canal de test Android TV. Le fichier NOVATUBE-MAX-TV-QA.apk conserve la même adresse lors des mises à jour de ce canal.'
+          fi
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$DOWNLOAD_TAG/$DOWNLOAD_FILE"
+          for attempt in 1 2 3 4 5; do
+            if curl -fsSL --retry 2 "$url" -o public.apk && echo "$TESTED_SHA256  public.apk" | sha256sum --check; then
+              echo "$url" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
