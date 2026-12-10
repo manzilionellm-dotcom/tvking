@@ -1,5 +1,7 @@
 """Contrôle tactile de la publication automatique et du son depuis les vidéos récentes Android."""
 import argparse
+import csv
+import io
 import contextlib
 import functools
 import http.server
@@ -13,7 +15,7 @@ import time
 from pathlib import Path
 from xml.etree import ElementTree
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 CI = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CI / "novatube_play_review"))
@@ -73,6 +75,39 @@ def touch(ui, point):
     time.sleep(.35)
 
 
+def phone_control(ui, label, name, tap=True, timeout=16):
+    # Le menu disparaît après quelques secondes. Lire la bande de libellés, puis toucher
+    # immédiatement l'icône verticale associée dans la même frame, sans nouvelle capture.
+    deadline = time.monotonic() + timeout
+    next_reveal = 0.0
+    while time.monotonic() < deadline:
+        shot = ui.screenshot("control-image")
+        with Image.open(shot) as image:
+            left, top = image.width // 6, round(image.height * .855)
+            region = image.convert("L").crop((left, top, image.width * 5 // 6, round(image.height * .945)))
+            region = ImageOps.autocontrast(region).point(lambda value: 255 if value > 128 else 0)
+            encoded = io.BytesIO()
+            region.save(encoded, format="PNG")
+        ocr = subprocess.check_output(["tesseract", "stdin", "stdout", "--psm", "11", "tsv"],
+                                      input=encoded.getvalue(), stderr=subprocess.DEVNULL, timeout=5)
+        items = [item for item in csv.DictReader(io.StringIO(ocr.decode()), delimiter="\t") if item.get("text")]
+        visible = any(item["text"].lower() in {"guide", "hardware", "favorite", "favori"} for item in items)
+        target = next((item for item in items if item["text"].lower().strip(".,:") == label.lower()), None)
+        if target and visible:
+            x = left + int(target["left"]) + int(target["width"]) // 2
+            label_y = top + int(target["top"]) + int(target["height"]) // 2
+            y = label_y - round(ui.height * .067)
+            (ui.out / (name + ".png")).write_bytes(shot.read_bytes())
+            if tap:
+                ui.adb("shell", "input", "tap", str(x), str(y))
+            return {"label": label, "x": x, "y": y, "screenshot": name + ".png"}
+        if not visible and time.monotonic() >= next_reveal:
+            touch(ui, (ui.width // 2, ui.height // 2))
+            next_reveal = time.monotonic() + 2.4
+        time.sleep(.15)
+    return None
+
+
 def play_fixture(ui, device):
     ui.allow_notifications()
     point = ui.lab_import_button()
@@ -80,11 +115,20 @@ def play_fixture(ui, device):
     touch(ui, point)
     if not ui.find("source|url|http|file|fichier|link|m3u8", timeout=22):
         raise RuntimeError("Le formulaire M3U n’est pas à l’écran")
-    # Le champ principal a le focus à l'ouverture. Done est l'action du clavier tactile.
+    # Sur téléphone le formulaire passe en portrait. Le champ M3U démarre sans focus.
+    ui.screenshot("01b-formulaire")
+    point = ui.find("url", bounds=(0, .13, 1, .62), timeout=12)
+    if point is None:
+        point = ui.accessibility_point(r"m3u\s+url|url\s+m3u", package=PACKAGE)
+    if point is None:
+        raise RuntimeError("Champ URL M3U du formulaire tactile introuvable")
+    touch(ui, point)
+    time.sleep(.6)
     ui.adb("shell", "input", "text", ORIGIN + "/channels.m3u")
+    ui.screenshot("01c-lien-saisi")
     ui.key("KEYCODE_ENTER", 1)
     if not ui.lab_home(6):
-        button = ui.find("add|ajouter|importer|import|save|enregistrer|connect", timeout=3)
+        button = ui.find("load|charger|importer|import|save|enregistrer|connect", timeout=3)
         if button:
             touch(ui, button)
     if not ui.lab_home(35):
@@ -215,9 +259,22 @@ def main():
             play_fixture(ui, device)
             report["live_motion"] = ui.report["local_playback_motion"]
             before = set(device.rows())
-            report["touch_record"] = ui.touch_record_control(True)
+            report["touch_record"] = phone_control(ui, "REC", "10-tap-record")
+            if not report["touch_record"]:
+                raise RuntimeError("Le bouton REC ne figure pas dans la barre du lecteur")
+            active = phone_control(ui, "Stop", "10b-recording-active", tap=False, timeout=10)
+            if not active:
+                # Si le premier tap survient au moment exact de la fermeture du menu, réessayer
+                # uniquement après avoir revu la commande REC (un enregistrement actif affiche Stop).
+                report["second_touch_record"] = phone_control(ui, "REC", "10c-second-tap-record", timeout=5)
+                active = phone_control(ui, "Stop", "10d-recording-active", tap=False, timeout=12)
+            if not active:
+                raise RuntimeError("Le lecteur n’a pas montré la commande Stop après le tap sur REC")
+            report["active_recording"] = active
             time.sleep(18)
-            report["touch_stop"] = ui.touch_record_control(False)
+            report["touch_stop"] = phone_control(ui, "Stop", "11-tap-stop")
+            if not report["touch_stop"]:
+                raise RuntimeError("La commande Stop du lecteur actif n’a pas pu être touchée")
             row = wait_for_new_movie(device, before, PACKAGE, "DCIM/Camera", 90)
             if row["mime_type"] != "video/mp4" or not row["name"].startswith("NOVATUBE_"):
                 raise RuntimeError("Nom ou format de vidéo publié inattendu : " + str(row))
