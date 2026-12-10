@@ -3,6 +3,7 @@ on:
   push:
     branches: [distribution/novatube-max-tv-108-public]
     paths:
+      - '.github/workflows/novatube-max-tv-108-public.yml'
       - '.github/novatube-max-direct/apk-1.0.8.publication.json'
       - '.github/novatube-max-direct/apk-1.0.8.patch.zst'
 permissions:
@@ -70,7 +71,9 @@ jobs:
           printf '%s  signed.apk\n' "$final_sha" | sha256sum --check
           bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$bt/apksigner" verify --verbose --print-certs signed.apk > signed-certs.txt
-          test "$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' signed-certs.txt | sort -u)" = "$FINAL_CERT"
+          grep -Fx 'Number of signers: 1' signed-certs.txt
+          signer=$(sed -nE 's/^.*[[:space:]]certificate SHA-256 digest: ([0-9a-f]{64})$/\1/p' signed-certs.txt | sort -u)
+          test "$signer" = "$FINAL_CERT"
           "$bt/aapt2" dump badging signed.apk > signed-badging.txt
           grep -F "package: name='com.sevenmotion.novatube.tv' versionCode='1795880003' versionName='1.0.8'" signed-badging.txt
           grep -Eq "^(minSdkVersion|sdkVersion):'24'$" signed-badging.txt
