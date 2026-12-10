@@ -71,14 +71,25 @@ done
 adb shell pm list features | tr -d '\r' > "$out/system-features.txt"
 grep -Fxq 'feature:android.software.leanback' "$out/system-features.txt"
 
-adb shell input keyevent KEYCODE_WAKEUP
-adb shell wm dismiss-keyguard
-adb shell wm size 1280x720
-adb shell wm density 240
+# Les services window/input/power peuvent encore démarrer après sys.boot_completed.
+retry_adb() {
+  local try
+  for try in {1..15}; do
+    if adb shell "$@"; then return 0; fi
+    sleep 2
+  done
+  printf 'Le service Android a échoué après stabilisation : %s\n' "$1" >&2
+  return 1
+}
+retry_adb input keyevent KEYCODE_WAKEUP
+# La TV officielle n'affiche pas toujours un keyguard. L'absence de service n'empêche pas l'essai TV.
+adb shell wm dismiss-keyguard || true
+retry_adb wm size 1280x720
+retry_adb wm density 240
 for setting in animator_duration_scale transition_animation_scale window_animation_scale; do
-  adb shell settings put global "$setting" 0
+  retry_adb settings put global "$setting" 0
 done
-adb shell svc power stayon true
+retry_adb svc power stayon true
 # Uniquement une activité de mire, sans permission ni accès réseau. Son tampon contient l'URL de test.
 clip="$work/clip"
 mkdir -p "$clip/classes" "$clip/dex"
