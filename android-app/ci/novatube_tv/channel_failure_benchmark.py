@@ -24,6 +24,7 @@ import tempfile
 import threading
 import time
 from urllib.request import Request, urlopen
+from urllib.parse import quote
 
 from PIL import Image
 
@@ -42,7 +43,7 @@ TITLES = {"A": "BE: Mire HD", "B": "FR: Mire FHD"}
 @contextlib.contextmanager
 def fixture():
     lock = threading.Lock()
-    evidence = {"blocked": None, "refused": 0, "delivered": {"A": 0, "B": 0}, "first_A_after_restore": None, "restored_at": None, "B_request_count": 0}
+    evidence = {"blocked": None, "refused": 0, "delivered": {"A": 0, "B": 0}, "first_A_after_restore": None, "restored_at": None, "B_request_count": 0, "playlist_gets": {"manual": 0, "atlas": 0}}
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         def do_GET(self):
@@ -60,6 +61,10 @@ def fixture():
             super().do_GET()
 
         def log_request(self, code="-", size="-"):
+            if code == 200 and self.path.split("?",1)[0] == "/channels.m3u":
+                mode = "atlas" if self.path == "/channels.m3u?origin=atlas" else "manual"
+                with lock:
+                    evidence["playlist_gets"][mode] += 1
             parts = self.path.split("/")
             if code == 200 and len(parts) == 3 and parts[1] in ("A", "B") and parts[2].endswith(".ts"):
                 with lock:
@@ -152,6 +157,7 @@ class PlaybackUI(Scenario):
         self.width, self.height = map(int, re.findall(r"(\d+)x(\d+)", size)[-1])
 
     def nodes(self):
+        self.editors = []
         path = "/data/local/tmp/nova-playback-hierarchy.xml"
         try:
             self.adb("shell", "rm", "-f", path)
@@ -174,6 +180,8 @@ class PlaybackUI(Scenario):
             if re.search(r"trial.{0,12}day|essai.{0,12}jour", label, re.S):
                 self.trial_screen_seen = True
             xy = ((bounds[0]+bounds[2])//2, (bounds[1]+bounds[3])//2)
+            if n.get("class","").endswith("EditText"):
+                self.editors.append((label, xy))
             rows.extend((word, *xy) for word in re.findall(r"[\w]+", label))
         self.last_labels = sorted({word for word, _, _ in rows if word in SAFE_UI_WORDS})
         return rows
@@ -236,7 +244,125 @@ class PlaybackUI(Scenario):
 SAFE_UI_WORDS = set("trial days left m3u playlist welcome xtream source add url link file movies films tonight favorites playlists settings live direct mire be fr hd fhd search retry responding error unable network stop access code".split())
 
 
-def launch(ui, setup_wait):
+def manage_local_source(ui, evidence, lock, report, component):
+    config_file = os.environ.get("BENCH_ATLAS_CONFIG")
+    if not config_file and os.environ.get("RUNNER_TEMP"):
+        config_file = str(Path(os.environ["RUNNER_TEMP"]) / "atlas.json")
+    if not config_file or not Path(config_file).is_file():
+        raise RuntimeError("BENCH_ATLAS_CONFIG for the local QA worker is missing")
+    cfg = json.loads(Path(config_file).read_text())
+    base = cfg["url"].rstrip("/")
+    if base not in {"http://127.0.0.1:8788", "http://localhost:8788"}:
+        raise RuntimeError("The benchmark only provisions its own loopback Atlas worker")
+    base = "http://127.0.0.1:8788"
+
+    def api(method, route, payload=None, token=None):
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        request = Request(base + route, method=method, headers=headers,
+                          data=json.dumps(payload).encode() if payload is not None else None)
+        with urlopen(request, timeout=9) as reply:
+            return json.load(reply)
+
+    ui.stage = "atlas"
+    result = report["import_paths"]["managed"] = {"status": "incomplete"}
+    token = api("POST", "/api/v1/auth/login", {"email": "admin", "password": cfg["adminSecret"]})["token"]
+    deadline = time.monotonic() + 40
+    while True:
+        devices = api("GET", "/api/v1/devices", token=token)["items"]
+        if len(devices) == 1:
+            break
+        if devices or time.monotonic() >= deadline:
+            raise RuntimeError("Expected exactly one registered local QA device")
+        time.sleep(1)
+    route = "/api/v1/sources/" + quote(devices[0]["mac"], safe="")
+    publication = api("PUT", route, {"sources": [{"type":"m3u", "label":"QA marked A and B",
+                        "m3u_url": PLAYLIST + "?origin=atlas"}]}, token)
+    rev = publication["rev"]
+    if type(rev) is not int or rev < 1:
+        raise RuntimeError("Local Atlas did not return a valid revision")
+    result["revision"] = rev
+    # Return to the app through its normal startup route. The persistent
+    # worker delivers the published revision and sync state after restart.
+    ui.adb("shell", "am", "force-stop", ui.package)
+    ui.adb("shell", "am", "start", "-W", "-n", component)
+    deadline = time.monotonic() + 110
+    while time.monotonic() < deadline:
+        status = api("GET", route+"/revisions", token=token)
+        result["acknowledged"] = any(row.get("rev") == rev and row.get("state") == "acknowledged" for row in status["revisions"])
+        with lock:
+            result["playlist_gets"] = evidence["playlist_gets"]["atlas"]
+        if result["acknowledged"] and result["playlist_gets"] > 0:
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError(f"Local managed source revision {rev} lacks acknowledgment or app playlist GET")
+    if not ui.find("tonight|favorites|favourites|favoris|movies|films", timeout=15):
+        ui.adb("shell", "am", "force-stop", ui.package)
+        ui.adb("shell", "am", "start", "-W", "-n", component)
+        if not ui.find("tonight|favorites|favourites|favoris|movies|films", timeout=25):
+            raise RuntimeError("Managed source acknowledged and fetched, but normal home was not confirmed")
+    result["home"] = True
+    result["status"] = "passed"
+
+
+def add_url_manually(ui, evidence, lock, report):
+    result = report["import_paths"]["manual"] = {"status": "incomplete", "url_verified": False}
+    ui.stage = "source"
+    source_btn = ui.find("m3u", timeout=22)
+    if source_btn is None:
+        raise RuntimeError("Normal welcome screen did not expose its M3U button")
+    ui.adb("shell", "input", "tap", *map(str, source_btn))
+    ui.stage = "form"
+    field = None
+    deadline = time.monotonic()+15
+    while time.monotonic() < deadline and field is None:
+        ui.nodes()
+        field = next((p for label,p in ui.editors if "optional" not in label and "name" not in label and
+                      re.search(r'url|https?://|link|lien|adresse', label)), None)
+        if field is None:
+            # Touch layout puts the URL above the optional name; on a remote
+            # layout use the visible URL label rather than guessing by index.
+            field = ui.find("url|http", timeout=3)
+    if not field:
+        raise RuntimeError("Could not identify the M3U URL input field")
+    ui.adb("shell", "input", "tap", *map(str, field))
+    time.sleep(.6)
+    ui.adb("shell", "input", "text", PLAYLIST)
+    for _ in range(3):
+        ui.nodes()
+        if any(PLAYLIST.lower() in label for label, _ in ui.editors):
+            result["url_verified"] = True
+            break
+    if not result["url_verified"]:
+        raise RuntimeError("Synthetic URL could not be verified in the edit control")
+    ui.stage = "submit"
+    ime = ui.adb("shell", "dumpsys", "input_method", timeout=6)
+    if re.search(r'mInputShown=true|mIsInputViewShown=true|mImeWindowVis=0x3', ime):
+        ui.key("KEYCODE_BACK", .5)
+    button = None
+    for _ in range(4):
+        button = ui.find("connect|connection|connexion|load|charger|connecter", timeout=4)
+        if button:
+            break
+        ui.adb("shell","input","swipe", str(round(ui.width*.73)), str(round(ui.height*.85)),
+               str(round(ui.width*.73)), str(round(ui.height*.32)), "350")
+        time.sleep(.4)
+    if not button:
+        raise RuntimeError("Verified URL but enabled Connect button could not be reached")
+    ui.adb("shell","input","tap",*map(str,button))
+    if not ui.find("tonight|favorites|favourites|favoris|movies|films", timeout=26):
+        raise RuntimeError("Confirmed URL and tapped Connect, but home did not appear")
+    with lock:
+        result["playlist_gets"] = evidence["playlist_gets"]["manual"]
+    if not result["playlist_gets"]:
+        raise RuntimeError("No GET of the manually entered synthetic playlist")
+    result["home"] = True
+    result["status"] = "passed"
+
+
+def launch(ui, setup_wait, evidence, lock, report):
     package = ui.package
     component = ui.adb("shell", "cmd", "package", "resolve-activity", "--brief", "-a",
                        "android.intent.action.MAIN", "-c", "android.intent.category.LEANBACK_LAUNCHER", package).strip().splitlines()[-1]
@@ -247,28 +373,21 @@ def launch(ui, setup_wait):
     if setup_wait:
         print(f"Load {PLAYLIST} and open {TITLES['A']} on {ui.serial}", flush=True)
         return observe(ui, time.monotonic(), setup_wait, "A") | {"opening_metric": "manual setup, excluded"}
-    ui.stage = "source"
-    source_btn = ui.find("m3u", timeout=22)
-    if source_btn is None:
-        raise RuntimeError("Normal welcome screen did not expose its M3U button")
-    # D-pad CENTER on the initial focused M3U control is the established
-    # TV interaction. If focus was elsewhere, explicitly tap the known button.
-    ui.key("KEYCODE_DPAD_CENTER", 1)
-    ui.stage = "form"
-    if not ui.find("url|http|file|fichier|link|source|adresse", timeout=9):
-        ui.adb("shell", "input", "tap", *map(str, source_btn))
-        if not ui.find("url|http|file|fichier|link|source|adresse", timeout=15):
-            raise RuntimeError("Normal M3U form did not open")
-    ui.adb("shell", "input", "text", PLAYLIST)
-    ui.stage = "submit"
-    ui.key("KEYCODE_ENTER", 2)
-    if not ui.find("tonight|ce soir", timeout=4):
-        ui.key("KEYCODE_DPAD_CENTER", 1)
-    if not ui.find("tonight|favorites|favourites|favoris", timeout=35):
-        raise RuntimeError("Normal M3U import did not reach home")
+    report["import_paths"] = {}
+    try:
+        add_url_manually(ui, evidence, lock, report)
+        report["active_import_mode"] = "manual"
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as err:
+        report["import_paths"]["manual"].update(status="failed", reason=str(err))
+        report["active_import_mode"] = "managed local Atlas"
+        ui.diagnostics(report["import_paths"]["manual"])
+        manage_local_source(ui, evidence, lock, report, component)
     ui.stage = "home"
     live_button = ui.find("live|direct", timeout=18)
-    ui.key("KEYCODE_DPAD_CENTER", 2)
+    if live_button is not None:
+        ui.adb("shell", "input", "tap", *map(str, live_button))
+    else:
+        ui.key("KEYCODE_DPAD_CENTER", 2)
     if not ui.find("mire", (.15, 0, .66, 1), timeout=8) and live_button is not None:
         ui.adb("shell", "input", "tap", *map(str, live_button))
     ui.stage = "grid"
@@ -307,7 +426,7 @@ def summarize(trials):
 
 
 def exercise(args, ui, report, evidence, lock, opening=None):
-    report["opening"] = launch(ui, args.setup_wait) if opening is None else opening
+    report["opening"] = launch(ui, args.setup_wait, evidence, lock, report) if opening is None else opening
     if report["opening"]["motion_upper_s"] is None:
         raise RuntimeError("No independently verified full-screen movement on channel A")
     # Keep B available during A's outage. The independent probe reads only
