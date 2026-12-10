@@ -1,0 +1,259 @@
+{
+  "schema": "fourk-player-static-quality-audit/v1",
+  "date": "2026-12-10",
+  "apk": {
+    "filename": "mnziuuuuu.apk",
+    "label": "4K Player",
+    "package": "com.manthefew",
+    "version_name": "334.2",
+    "version_code": 3342000,
+    "size_bytes": 112979961,
+    "sha256": "3252f904c3cad76c28a0ea0099c53eeba7adb933cf155a55edfb952ab6e33165",
+    "release": "https://github.com/manzilionellm-dotcom/tvking/releases/tag/apk-reference"
+  },
+  "scope": {
+    "type": "Static APK audit only",
+    "sources": [
+      "aapt resource and layout tables",
+      "verified DEX disassembly from Android build-tools dexdump",
+      "native library embedded version strings"
+    ],
+    "app_executed": false,
+    "network_requests_to_app_servers": 0,
+    "remote_configuration_read": false,
+    "remote_configuration_changed": false,
+    "apk_changed": false,
+    "credentials_or_private_stream_urls_in_report": false,
+    "visual_score": null,
+    "visual_score_reason": "No pixels, playback timings, bitrates, frame loss or decoded resolution measured by this static audit."
+  },
+  "public_engine_selection": {
+    "path": [
+      "HOME",
+      "SETTINGS",
+      "Choose LIVE Player"
+    ],
+    "settings_list_id": "com.manthefew:id/settings_lv",
+    "navigation_evidence": "SettingActivity$b.onItemSelected selects fragment n7/l0 for set_choose_live_player. The fragment inflates fragment_live_player_options/TV/mobile.",
+    "choices": [
+      {
+        "label": "Android Player",
+        "view_id": "com.manthefew:id/android_player_checkbox",
+        "handler": "n7/l0$b.onClick",
+        "stored_value": "liveandroidplayer1",
+        "route": "IJK Activity in inspected M3U TV/mobile/normal routes"
+      },
+      {
+        "label": "Exo Player",
+        "view_id": "com.manthefew:id/exo_player_checkbox",
+        "handler": "n7/l0$c.onClick",
+        "stored_value": "liveexoplayer1",
+        "route": "Exo Activity in inspected M3U TV/mobile/normal routes"
+      },
+      {
+        "label": "Vlc Player",
+        "view_id": "com.manthefew:id/vlc_player_checkbox",
+        "handler": "n7/l0$d.onClick",
+        "stored_value": "livevlcplayer1",
+        "route": "VLC Activity in inspected M3U TV/mobile/normal routes"
+      }
+    ],
+    "persistence": "Click commits only a local player preference and changes the checked boxes. No separate Apply button in the examined choice layouts.",
+    "default_without_saved_preference": "Exo Player",
+    "route_evidence": [
+      "HomeActivity.e0",
+      "HomeActivity.f0",
+      "HomeActivity.g0"
+    ],
+    "route_example": "HomeActivity.g0: liveandroidplayer1 => M3uTvBoxIjkNormalTvPlayerActivity; liveexoplayer1 => M3uTvBoxExoNormalTvPlayerActivity; else => M3uTvBoxVlcNormalTvPlayerActivity.",
+    "vod": "Separate HOME / SETTINGS / Choose VOD Player path selects n7/t6 and separate local preference values vodijkplayer/vodexoplayer/vodvlcplayer.",
+    "limit": "UI navigation must still be confirmed in the dynamic run; current saved preference and active decoder are not established by static code."
+  },
+  "engines": [
+    {
+      "name": "ExoPlayer",
+      "version_evidence": "ExoPlayerLib/2.10.2 used by Lf2/s.<init> and Lf2/k0.I (DEX strings).",
+      "version_confidence": "Embedded version marker; no reconstruction of dependency lockfile.",
+      "native_android_video_path": "References to Android MediaCodec, SurfaceView and decoder renderer code are present. Actual codec selected, hardware/software classification and device capabilities require runtime evidence.",
+      "render_evidence": "TvBoxExoNormalTvPlayerActivity.H creates t3/a$c, t3/c, f2/g and f2/e, builds f2/k0, binds PlayerView, then setResizeMode(3). PlayerView constructor defaults surface_type to 1 and creates SurfaceView unless XML selects TextureView/spherical view. Inspected TV normal layouts do not override surface_type. M3U normal layout uses a SurfaceView directly.",
+      "resize": "Mode 3 is RESIZE_MODE_FILL. Specified source aspect ratio is ignored for that initialization path. Risk of stretched non-16:9 content; no actual distortion measured.",
+      "resolution_selection": "The inspected H initializer supplies a track selector/factory without a hardcoded 2160p dimension or force-highest override in that method. No claim that every stream reaches 4K. Obfuscated classes prevent interpreting absent public method names as a complete negative search.",
+      "user_resize_control": "TvBoxExoNormalTvPlayerActivity$n.onItemClick calls setResizeMode with multiple values; the initial mode can be changed through the associated ratio menu. Exact runtime reachability not established."
+    },
+    {
+      "name": "LibVLC",
+      "version_evidence": "lib/armeabi-v7a/libvlc.so and lib/x86/libvlc.so contain VLC 3.0.11.1, 3.0.11.1 Vetinari and LibVLC/3.0.11.1.",
+      "version_confidence": "Consistent native embedded version signatures.",
+      "render_evidence": "TvBoxExoNormalTvPlayerActivity.N and M3uTvBoxVlcNormalTvPlayerActivity use LibVLC/MediaPlayer/IVLCVout with a SurfaceView. N sets aspect ratio to 16:9 and sets the output window size.",
+      "aspect_ratio": "Explicit 16:9 in N; possible deformation of non-16:9 source in that path, not measured here. Other VLC menus invoke setAspectRatio and some VOD views setScale.",
+      "codec_policy": "org.videolan.libvlc.Media.setDefaultMediaPlayerOptions calls setHWDecoderEnabled(true,false) for major version 3 if a codec policy was not already set. This is a hardware attempt subject to device policy, not proof hardware decoded successfully.",
+      "options_seen_in_N": [
+        "--aout=opensles",
+        "--audio-time-stretch",
+        "-vvv"
+      ],
+      "quality_limit": "No color/contrast filter enabled by the examined application-level VLC initialization. Bundled native filters and other unexamined paths remain outside that claim."
+    },
+    {
+      "name": "IJK / Android Player choice",
+      "version_evidence": "lib/armeabi-v7a/libijkplayer.so has internal string ijkplayer 2.0.0; libijkffmpeg.so has Lavf/56.40.101.",
+      "version_confidence": "INCERTAIN correspondence of ijkplayer 2.0.0 to an upstream release; retain only as an embedded build marker.",
+      "factory": "tv.danmaku.ijk.media.widget.IjkVideoView.b(int): parameter 1 creates AndroidMediaPlayer; default/non-1/non-3 path with URI creates IjkMediaPlayer. f9/a.a reads pref.player; absent/unparseable value returns 0. Thus the usual unset nested preference selects IJK. Actual persisted value is unknown.",
+      "ijk_options": {
+        "player_category_4": {
+          "mediacodec": 1,
+          "framedrop": 1,
+          "start-on-prepared": 0,
+          "overlay-format_default_hex": "0x32335652",
+          "mediacodec-auto-rotate": "Boolean local preference, default false",
+          "opensles": "Boolean local preference, default false"
+        },
+        "format_category_1": {
+          "http-detect-range-support": 0
+        },
+        "codec_category_2": {
+          "skip_loop_filter": 48
+        }
+      },
+      "skip_loop_filter_interpretation": "FFmpeg skip_loop_filter=48 maps to AVDISCARD_ALL. If honored by a software codec using loop filtering, it skips that filtering. It can trade decoding work for fidelity; its effect is not established on an active hardware MediaCodec path. No defect of all 4K Player engines is inferred.",
+      "framedrop_interpretation": "Frame dropping is enabled by the numeric player option. Actual frame drops, cadence and playback smoothness are unmeasured.",
+      "surface": "IjkVideoView.setRender(1) instantiates widget/b (subclass of SurfaceView); mode 2 instantiates widget/c (subclass of TextureView). Constructor falls back to mode 1 if none of the local view preferences enabled.",
+      "aspect_selector": "Five array values 0,1,2,4,5 are present at DEX array payload 0x3124ec; constructor initially reads array index 3, giving numeric aspect mode 4. Meanings beyond verified Exo/VLC mappings are not relied upon for a measured-quality conclusion."
+    }
+  ],
+  "abi": {
+    "present": [
+      "armeabi-v7a",
+      "x86"
+    ],
+    "absent": [
+      "arm64-v8a",
+      "x86_64"
+    ],
+    "ijk_native_libraries_abis": [
+      "armeabi-v7a"
+    ],
+    "vlc_native_libraries_abis": [
+      "armeabi-v7a",
+      "x86"
+    ],
+    "native_library_names": [
+      "lib/armeabi-v7a/libavcodec.so",
+      "lib/armeabi-v7a/libavresample.so",
+      "lib/armeabi-v7a/libavutil.so",
+      "lib/armeabi-v7a/libc++_shared.so",
+      "lib/armeabi-v7a/libffmpeg.so",
+      "lib/armeabi-v7a/libgvr.so",
+      "lib/armeabi-v7a/libgvr_audio.so",
+      "lib/armeabi-v7a/libijkffmpeg.so",
+      "lib/armeabi-v7a/libijkplayer.so",
+      "lib/armeabi-v7a/libijksdl.so",
+      "lib/armeabi-v7a/libvlc.so",
+      "lib/armeabi-v7a/libvlcjni.so",
+      "lib/x86/libavcodec.so",
+      "lib/x86/libavresample.so",
+      "lib/x86/libavutil.so",
+      "lib/x86/libc++_shared.so",
+      "lib/x86/libffmpeg.so",
+      "lib/x86/libgvr.so",
+      "lib/x86/libgvr_audio.so",
+      "lib/x86/libvlc.so",
+      "lib/x86/libvlcjni.so"
+    ],
+    "test_implication": "On an x86 emulator without ARM translation, IJK native load may fail. Qualify such failure as compatibility of this APK with the test architecture, not as bad picture quality. 32-bit ABI does not itself imply a video resolution limit."
+  },
+  "color_and_processing": {
+    "dex_string_queries": {
+      "contrast": 0,
+      "saturation": 0,
+      "video-filter": 0,
+      "video-adjust": 0,
+      "deinterlace": 0
+    },
+    "descriptive_call_scan": "No com.kkstore application call to setContrast, setSaturation, setGamma, setBrightness or ColorMatrix in the scanned DEX. Remaining setColorFilter callers are drawable/UI/library paths in the retained scan.",
+    "bounded_conclusion": "No application-level picture-enhancement filter established in inspected ordinary playback initializers. This does not prove perfect BT.709/BT.2020 handling, neutral native processing or absence of all possible native effects.",
+    "not_measured": [
+      "YUV-to-RGB matrix",
+      "limited/full range",
+      "black/white clipping",
+      "HDR passthrough or tone mapping",
+      "chroma subsampling/scaling",
+      "sharpening",
+      "banding",
+      "PSNR/SSIM/VMAF"
+    ]
+  },
+  "ui_navigation_ids": {
+    "m3u_normal": {
+      "layout": "activity_m3u_tv_box_exo_normal_tv_player (res/VD1.xml)",
+      "categories": "cat_list",
+      "channels": "chan_list",
+      "video": "surfaceView"
+    },
+    "tv_normal": {
+      "layout": "activity_tv_box_exo_normal_tv_player (res/oy.xml)",
+      "categories": "live_tv_cat_list_view",
+      "channels": "live_tv_channels_list_view",
+      "exo_video": "playerView",
+      "vlc_video": "surface"
+    },
+    "category_item": [
+      "cat_name",
+      "cat_items"
+    ],
+    "channel_item": [
+      "chan_name",
+      "chan_number",
+      "chan_linLayout"
+    ],
+    "row_layouts": [
+      "res/zb.xml",
+      "res/Gv.xml",
+      "res/Pf.xml",
+      "res/Rq.xml"
+    ],
+    "namespace": "com.manthefew:id/",
+    "m3u_classic_mobile": {
+      "layout": "res/Qy.xml",
+      "video": "surfaceView",
+      "fullscreen_action": "Single tap on the preview invokes OnTouchListener c.onTouch -> Activity.b(), sizing SurfaceView to MATCH_PARENT.",
+      "return_to_preview": "back_arrow_iv"
+    }
+  },
+  "limits": [
+    "The app name 4K Player proves no decoded/output resolution.",
+    "Presence and initialization of an engine do not prove which decoder or resolution a particular channel uses.",
+    "A common controlled source and device are needed to compare engine sharpness, color, cadence and frame loss.",
+    "No app network request, remote provisioning change, license bypass or direct launch of private activity was used in this audit."
+  ],
+  "primary_interpretation_sources": [
+    {
+      "topic": "Exo RESIZE_MODE_FILL=3",
+      "url": "https://github.com/google/ExoPlayer/blob/r2.10.2/library/ui/src/main/java/com/google/android/exoplayer2/ui/AspectRatioFrameLayout.java",
+      "verified_by": "Source officielle vérifiée"
+    },
+    {
+      "topic": "FFmpeg skip_loop_filter",
+      "url": "https://ffmpeg.org/ffmpeg-codecs.html",
+      "verified_by": "Source officielle vérifiée"
+    },
+    {
+      "topic": "FFmpeg AVDISCARD_ALL=48",
+      "url": "https://www.ffmpeg.org/doxygen/3.4/group__lavc__decoding.html",
+      "verified_by": "Source officielle vérifiée"
+    }
+  ],
+  "evidence_files": [
+    "public-evidence.json"
+  ],
+  "overall_static_verdict": "Three real playback families and public local selection are established. Several ratio/decoder defaults affect test design. Quality of the displayed video is INCERTAIN until playback is measured; no numeric quality score is justified by this static audit.",
+  "publication_review": {
+    "approved_files": [
+      "README.md",
+      "fourk_static_audit.json",
+      "public-evidence.json"
+    ],
+    "basis": "Manual selection of known static playback metadata/options/IDs, with explicit removal of non-playback literal strings. No endpoint, stream URL, credential, token or device identifier in these deliverables. Public source/release URLs only in the report.",
+    "other_json_files": "Local intermediate evidence; unnecessary for publication."
+  }
+}

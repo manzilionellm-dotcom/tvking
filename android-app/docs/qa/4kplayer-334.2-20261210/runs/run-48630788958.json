@@ -1,0 +1,2955 @@
+{
+  "status": "unmeasured",
+  "scope": "Original APK; normal public UI; existing list only",
+  "sha256": "3252f904c3cad76c28a0ea0099c53eeba7adb933cf155a55edfb952ab6e33165",
+  "actions": [
+    {
+      "at_s": 4.03,
+      "action": "public_launcher",
+      "component": "com.manthefew/com.kkstore.fourkplayer.HomeActivity",
+      "am_start_status_ok": true
+    },
+    {
+      "at_s": 11.04,
+      "action": "tap_observed_UI",
+      "purpose": "open_existing_playlist_selector",
+      "resource_id": "com.manthefew:id/module_title",
+      "matched_public_label": "CHANGE SERVER",
+      "bounds": [
+        22,
+        672,
+        282,
+        710
+      ]
+    },
+    {
+      "at_s": 19.29,
+      "action": "tap_observed_UI",
+      "purpose": "open_existing_playlist_selector",
+      "resource_id": "com.manthefew:id/module_title",
+      "matched_public_label": "CHANGE SERVER",
+      "bounds": [
+        782,
+        672,
+        1042,
+        710
+      ]
+    },
+    {
+      "at_s": 27.15,
+      "action": "tap_observed_UI",
+      "purpose": "select_existing_online_playlist_no_edits",
+      "resource_id": "com.manthefew:id/existing_portal_layout",
+      "matched_public_label": null,
+      "bounds": [
+        40,
+        161,
+        440,
+        361
+      ]
+    },
+    {
+      "at_s": 49.24,
+      "action": "public_back_key",
+      "purpose": "return_after_existing_playlist_selection"
+    },
+    {
+      "at_s": 57.45,
+      "action": "tap_observed_UI",
+      "purpose": "open_live_tv",
+      "resource_id": "com.manthefew:id/module_title",
+      "matched_public_label": "LIVE TV",
+      "bounds": [
+        1542,
+        672,
+        1802,
+        710
+      ]
+    },
+    {
+      "at_s": 65.4,
+      "action": "tap_observed_UI",
+      "purpose": "open_live_tv",
+      "resource_id": "com.manthefew:id/module_title",
+      "matched_public_label": "LIVE TV",
+      "bounds": [
+        782,
+        672,
+        1042,
+        710
+      ]
+    }
+  ],
+  "screens": [
+    {
+      "at_s": 11.0,
+      "stage": "launcher_wait",
+      "xml_available": true,
+      "activity": "com.manthefew/com.kkstore.fourkplayer.HomeActivity",
+      "screen_px": [
+        1920,
+        1080
+      ],
+      "public_labels": [
+        "change server",
+        "live tv",
+        "movies",
+        "series",
+        "settings"
+      ],
+      "views": [
+        {
+          "id": "action_bar_root",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "top_relative_layout",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "top_upper_layout",
+          "bounds": [
+            800,
+            0,
+            1024,
+            130
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "hor_line_layout",
+          "bounds": [
+            814,
+            30,
+            816,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "hor_line_dt",
+          "bounds": [
+            814,
+            30,
+            816,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "date_time_linear_layout",
+          "bounds": [
+            830,
+            30,
+            954,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "showtime",
+          "bounds": [
+            830,
+            30,
+            941,
+            60
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "showdate",
+          "bounds": [
+            830,
+            60,
+            954,
+            88
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "hor_line_layout1",
+          "bounds": [
+            968,
+            30,
+            970,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "hor_line_dt1",
+          "bounds": [
+            968,
+            30,
+            970,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "connection_icon",
+          "bounds": [
+            984,
+            42,
+            1024,
+            82
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "mac_username_layout",
+          "bounds": [
+            1608,
+            30,
+            1764,
+            130
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "mac_tv",
+          "bounds": [
+            1608,
+            30,
+            1764,
+            63
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_list_view",
+          "bounds": [
+            0,
+            140,
+            1824,
+            940
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            22,
+            370,
+            282,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            22,
+            672,
+            282,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            402,
+            370,
+            662,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            402,
+            672,
+            662,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            782,
+            370,
+            1042,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            782,
+            672,
+            1042,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            1162,
+            370,
+            1422,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            1162,
+            672,
+            1422,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            1542,
+            370,
+            1802,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            1542,
+            672,
+            1802,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "scrollText",
+          "bounds": [
+            362,
+            150,
+            1462,
+            188
+          ],
+          "clickable": false,
+          "has_text": false
+        }
+      ]
+    },
+    {
+      "at_s": 19.25,
+      "stage": "open_existing_playlist_selector_after_tap_1",
+      "xml_available": true,
+      "activity": "com.manthefew/com.kkstore.fourkplayer.HomeActivity",
+      "screen_px": [
+        1920,
+        1080
+      ],
+      "public_labels": [
+        "change server",
+        "live tv",
+        "movies",
+        "series",
+        "settings"
+      ],
+      "views": [
+        {
+          "id": "action_bar_root",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "top_relative_layout",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "top_upper_layout",
+          "bounds": [
+            800,
+            0,
+            1024,
+            130
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "hor_line_layout",
+          "bounds": [
+            814,
+            30,
+            816,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "hor_line_dt",
+          "bounds": [
+            814,
+            30,
+            816,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "date_time_linear_layout",
+          "bounds": [
+            830,
+            30,
+            954,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "showtime",
+          "bounds": [
+            830,
+            30,
+            941,
+            60
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "showdate",
+          "bounds": [
+            830,
+            60,
+            954,
+            88
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "hor_line_layout1",
+          "bounds": [
+            968,
+            30,
+            970,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "hor_line_dt1",
+          "bounds": [
+            968,
+            30,
+            970,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "connection_icon",
+          "bounds": [
+            984,
+            42,
+            1024,
+            82
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "mac_username_layout",
+          "bounds": [
+            1608,
+            30,
+            1764,
+            130
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "mac_tv",
+          "bounds": [
+            1608,
+            30,
+            1764,
+            63
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_list_view",
+          "bounds": [
+            0,
+            140,
+            1824,
+            940
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            22,
+            370,
+            282,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            22,
+            672,
+            282,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            402,
+            370,
+            662,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            402,
+            672,
+            662,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            782,
+            370,
+            1042,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            782,
+            672,
+            1042,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            1162,
+            370,
+            1422,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            1162,
+            672,
+            1422,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            1542,
+            370,
+            1802,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            1542,
+            672,
+            1802,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "scrollText",
+          "bounds": [
+            362,
+            150,
+            1462,
+            188
+          ],
+          "clickable": false,
+          "has_text": false
+        }
+      ]
+    },
+    {
+      "at_s": 27.12,
+      "stage": "open_existing_playlist_selector_after_tap_2",
+      "xml_available": true,
+      "activity": "com.manthefew/com.kkstore.fourkplayer.SettingsActivity",
+      "screen_px": [
+        1920,
+        1080
+      ],
+      "public_labels": [
+        "currently online",
+        "playlists"
+      ],
+      "views": [
+        {
+          "id": "action_bar_root",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "top_relative_layout",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "upper_app_layout",
+          "bounds": [
+            40,
+            0,
+            1784,
+            161
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "settings_text",
+          "bounds": [
+            40,
+            57,
+            161,
+            104
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "text_clock",
+          "bounds": [
+            1666,
+            57,
+            1784,
+            100
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "server_list",
+          "bounds": [
+            40,
+            161,
+            1784,
+            361
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "existing_portal_layout",
+          "bounds": [
+            40,
+            161,
+            440,
+            361
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "server_text",
+          "bounds": [
+            224,
+            219,
+            255,
+            249
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "server_online_status",
+          "bounds": [
+            125,
+            259,
+            355,
+            303
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "device_id",
+          "bounds": [
+            182,
+            934,
+            410,
+            980
+          ],
+          "clickable": false,
+          "has_text": true
+        }
+      ]
+    },
+    {
+      "at_s": 39.38,
+      "stage": "after_existing_playlist_selection",
+      "xml_available": true,
+      "activity": "com.manthefew/com.kkstore.fourkplayer.SettingsActivity",
+      "screen_px": [
+        1920,
+        1080
+      ],
+      "public_labels": [
+        "currently online",
+        "playlists"
+      ],
+      "views": [
+        {
+          "id": "action_bar_root",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "top_relative_layout",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "connecting_indicator_player",
+          "bounds": [
+            30,
+            430,
+            1794,
+            650
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "upper_app_layout",
+          "bounds": [
+            40,
+            0,
+            1784,
+            161
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "settings_text",
+          "bounds": [
+            40,
+            57,
+            161,
+            104
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "text_clock",
+          "bounds": [
+            1666,
+            57,
+            1784,
+            100
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "server_list",
+          "bounds": [
+            40,
+            161,
+            1784,
+            361
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "existing_portal_layout",
+          "bounds": [
+            40,
+            161,
+            440,
+            361
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "server_text",
+          "bounds": [
+            224,
+            219,
+            255,
+            249
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "server_online_status",
+          "bounds": [
+            125,
+            259,
+            355,
+            303
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "device_id",
+          "bounds": [
+            182,
+            934,
+            410,
+            980
+          ],
+          "clickable": false,
+          "has_text": true
+        }
+      ]
+    },
+    {
+      "at_s": 49.12,
+      "stage": "after_existing_playlist_selection",
+      "xml_available": true,
+      "activity": "com.manthefew/com.kkstore.fourkplayer.SettingsActivity",
+      "screen_px": [
+        1920,
+        1080
+      ],
+      "public_labels": [
+        "currently online",
+        "playlists"
+      ],
+      "views": [
+        {
+          "id": "action_bar_root",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "top_relative_layout",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "connecting_indicator_player",
+          "bounds": [
+            30,
+            430,
+            1794,
+            650
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "upper_app_layout",
+          "bounds": [
+            40,
+            0,
+            1784,
+            161
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "settings_text",
+          "bounds": [
+            40,
+            57,
+            161,
+            104
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "text_clock",
+          "bounds": [
+            1666,
+            57,
+            1784,
+            100
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "server_list",
+          "bounds": [
+            40,
+            161,
+            1784,
+            361
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "existing_portal_layout",
+          "bounds": [
+            40,
+            161,
+            440,
+            361
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "server_text",
+          "bounds": [
+            224,
+            219,
+            255,
+            249
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "server_online_status",
+          "bounds": [
+            125,
+            259,
+            355,
+            303
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "device_id",
+          "bounds": [
+            182,
+            934,
+            410,
+            980
+          ],
+          "clickable": false,
+          "has_text": true
+        }
+      ]
+    },
+    {
+      "at_s": 57.43,
+      "stage": "after_existing_playlist_selection",
+      "xml_available": true,
+      "activity": "com.manthefew/com.kkstore.fourkplayer.HomeActivity",
+      "screen_px": [
+        1920,
+        1080
+      ],
+      "public_labels": [
+        "change server",
+        "live tv",
+        "movies",
+        "series",
+        "settings"
+      ],
+      "views": [
+        {
+          "id": "action_bar_root",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "top_relative_layout",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "top_upper_layout",
+          "bounds": [
+            737,
+            0,
+            1086,
+            130
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "weather_layout",
+          "bounds": [
+            737,
+            30,
+            862,
+            130
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "daysleft_tv",
+          "bounds": [
+            737,
+            30,
+            862,
+            58
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "hor_line_layout",
+          "bounds": [
+            876,
+            30,
+            878,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "hor_line_dt",
+          "bounds": [
+            876,
+            30,
+            878,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "date_time_linear_layout",
+          "bounds": [
+            892,
+            30,
+            1016,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "showtime",
+          "bounds": [
+            892,
+            30,
+            1003,
+            60
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "showdate",
+          "bounds": [
+            892,
+            60,
+            1016,
+            88
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "hor_line_layout1",
+          "bounds": [
+            1030,
+            30,
+            1032,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "hor_line_dt1",
+          "bounds": [
+            1030,
+            30,
+            1032,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "connection_icon",
+          "bounds": [
+            1046,
+            42,
+            1086,
+            82
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "mac_username_layout",
+          "bounds": [
+            1608,
+            30,
+            1764,
+            130
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "mac_tv",
+          "bounds": [
+            1608,
+            30,
+            1764,
+            63
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_list_view",
+          "bounds": [
+            0,
+            140,
+            1824,
+            940
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            22,
+            370,
+            282,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            22,
+            672,
+            282,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            402,
+            370,
+            662,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            402,
+            672,
+            662,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            782,
+            370,
+            1042,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            782,
+            672,
+            1042,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            1162,
+            370,
+            1422,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            1162,
+            672,
+            1422,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            1542,
+            370,
+            1802,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            1542,
+            672,
+            1802,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "scrollText",
+          "bounds": [
+            362,
+            150,
+            1462,
+            188
+          ],
+          "clickable": false,
+          "has_text": false
+        }
+      ]
+    },
+    {
+      "at_s": 65.36,
+      "stage": "open_live_tv_after_tap_1",
+      "xml_available": true,
+      "activity": "com.manthefew/com.kkstore.fourkplayer.HomeActivity",
+      "screen_px": [
+        1920,
+        1080
+      ],
+      "public_labels": [
+        "change server",
+        "live tv",
+        "movies",
+        "series",
+        "settings"
+      ],
+      "views": [
+        {
+          "id": "action_bar_root",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "top_relative_layout",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "top_upper_layout",
+          "bounds": [
+            737,
+            0,
+            1086,
+            130
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "weather_layout",
+          "bounds": [
+            737,
+            30,
+            862,
+            130
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "daysleft_tv",
+          "bounds": [
+            737,
+            30,
+            862,
+            58
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "hor_line_layout",
+          "bounds": [
+            876,
+            30,
+            878,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "hor_line_dt",
+          "bounds": [
+            876,
+            30,
+            878,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "date_time_linear_layout",
+          "bounds": [
+            892,
+            30,
+            1016,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "showtime",
+          "bounds": [
+            892,
+            30,
+            1003,
+            60
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "showdate",
+          "bounds": [
+            892,
+            60,
+            1016,
+            88
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "hor_line_layout1",
+          "bounds": [
+            1030,
+            30,
+            1032,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "hor_line_dt1",
+          "bounds": [
+            1030,
+            30,
+            1032,
+            94
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "connection_icon",
+          "bounds": [
+            1046,
+            42,
+            1086,
+            82
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "mac_username_layout",
+          "bounds": [
+            1608,
+            30,
+            1764,
+            130
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "mac_tv",
+          "bounds": [
+            1608,
+            30,
+            1764,
+            63
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_list_view",
+          "bounds": [
+            0,
+            140,
+            1824,
+            940
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            22,
+            370,
+            282,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            22,
+            672,
+            282,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            402,
+            370,
+            662,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            402,
+            672,
+            662,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            782,
+            370,
+            1042,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            782,
+            672,
+            1042,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            1162,
+            370,
+            1422,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            1162,
+            672,
+            1422,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "module_image",
+          "bounds": [
+            1542,
+            370,
+            1802,
+            710
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "module_title",
+          "bounds": [
+            1542,
+            672,
+            1802,
+            710
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "scrollText",
+          "bounds": [
+            362,
+            150,
+            1462,
+            188
+          ],
+          "clickable": false,
+          "has_text": false
+        }
+      ]
+    },
+    {
+      "at_s": 73.18,
+      "stage": "open_live_tv_after_tap_2",
+      "xml_available": true,
+      "activity": "com.manthefew/com.kkstore.fourkplayer.M3uTv.M3uClassicExoMobileActivity",
+      "screen_px": [
+        1920,
+        1080
+      ],
+      "public_labels": [
+        "favorite",
+        "recents"
+      ],
+      "views": [
+        {
+          "id": "top_relative_layout",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "live_channel_text",
+          "bounds": [
+            50,
+            30,
+            259,
+            68
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "live_search_button",
+          "bounds": [
+            269,
+            20,
+            329,
+            80
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "text_clock",
+          "bounds": [
+            860,
+            30,
+            1320,
+            90
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "cat_list",
+          "bounds": [
+            40,
+            90,
+            360,
+            996
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_linLayout",
+          "bounds": [
+            48,
+            90,
+            332,
+            150
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_layout",
+          "bounds": [
+            48,
+            90,
+            332,
+            150
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_name",
+          "bounds": [
+            58,
+            102,
+            175,
+            138
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "cat_linLayout",
+          "bounds": [
+            48,
+            149,
+            332,
+            209
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_layout",
+          "bounds": [
+            48,
+            149,
+            332,
+            209
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_name",
+          "bounds": [
+            58,
+            161,
+            171,
+            197
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "chan_list",
+          "bounds": [
+            370,
+            90,
+            830,
+            996
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "surfaceView",
+          "bounds": [
+            860,
+            100,
+            1320,
+            332
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "viewing_channel_text",
+          "bounds": [
+            860,
+            340,
+            1320,
+            376
+          ],
+          "clickable": false,
+          "has_text": false
+        }
+      ]
+    },
+    {
+      "at_s": 83.48,
+      "stage": "live_tv_after_action",
+      "xml_available": true,
+      "activity": "com.manthefew/com.kkstore.fourkplayer.M3uTv.M3uClassicExoMobileActivity",
+      "screen_px": [
+        1920,
+        1080
+      ],
+      "public_labels": [
+        "favorite",
+        "recents"
+      ],
+      "views": [
+        {
+          "id": "top_relative_layout",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "live_channel_text",
+          "bounds": [
+            50,
+            30,
+            259,
+            68
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "live_search_button",
+          "bounds": [
+            269,
+            20,
+            329,
+            80
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "text_clock",
+          "bounds": [
+            860,
+            30,
+            1320,
+            90
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "cat_list",
+          "bounds": [
+            40,
+            90,
+            360,
+            996
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_linLayout",
+          "bounds": [
+            48,
+            90,
+            332,
+            150
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_layout",
+          "bounds": [
+            48,
+            90,
+            332,
+            150
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_name",
+          "bounds": [
+            58,
+            102,
+            175,
+            138
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "cat_linLayout",
+          "bounds": [
+            48,
+            149,
+            332,
+            209
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_layout",
+          "bounds": [
+            48,
+            149,
+            332,
+            209
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_name",
+          "bounds": [
+            58,
+            161,
+            171,
+            197
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "chan_list",
+          "bounds": [
+            370,
+            90,
+            830,
+            996
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "surfaceView",
+          "bounds": [
+            860,
+            100,
+            1320,
+            332
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "viewing_channel_text",
+          "bounds": [
+            860,
+            340,
+            1320,
+            376
+          ],
+          "clickable": false,
+          "has_text": false
+        }
+      ]
+    },
+    {
+      "at_s": 88.74,
+      "stage": "live_tv_after_action",
+      "xml_available": true,
+      "activity": "com.manthefew/com.kkstore.fourkplayer.M3uTv.M3uClassicExoMobileActivity",
+      "screen_px": [
+        1920,
+        1080
+      ],
+      "public_labels": [
+        "favorite",
+        "recents"
+      ],
+      "views": [
+        {
+          "id": "top_relative_layout",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "live_channel_text",
+          "bounds": [
+            50,
+            30,
+            259,
+            68
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "live_search_button",
+          "bounds": [
+            269,
+            20,
+            329,
+            80
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "text_clock",
+          "bounds": [
+            860,
+            30,
+            1320,
+            90
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "cat_list",
+          "bounds": [
+            40,
+            90,
+            360,
+            996
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_linLayout",
+          "bounds": [
+            48,
+            90,
+            332,
+            150
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_layout",
+          "bounds": [
+            48,
+            90,
+            332,
+            150
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_name",
+          "bounds": [
+            58,
+            102,
+            175,
+            138
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "cat_linLayout",
+          "bounds": [
+            48,
+            149,
+            332,
+            209
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_layout",
+          "bounds": [
+            48,
+            149,
+            332,
+            209
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_name",
+          "bounds": [
+            58,
+            161,
+            171,
+            197
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "chan_list",
+          "bounds": [
+            370,
+            90,
+            830,
+            996
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "surfaceView",
+          "bounds": [
+            860,
+            100,
+            1320,
+            332
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "viewing_channel_text",
+          "bounds": [
+            860,
+            340,
+            1320,
+            376
+          ],
+          "clickable": false,
+          "has_text": false
+        }
+      ]
+    },
+    {
+      "at_s": 94.02,
+      "stage": "live_tv_after_action",
+      "xml_available": true,
+      "activity": "com.manthefew/com.kkstore.fourkplayer.M3uTv.M3uClassicExoMobileActivity",
+      "screen_px": [
+        1920,
+        1080
+      ],
+      "public_labels": [
+        "favorite",
+        "recents"
+      ],
+      "views": [
+        {
+          "id": "top_relative_layout",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "live_channel_text",
+          "bounds": [
+            50,
+            30,
+            259,
+            68
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "live_search_button",
+          "bounds": [
+            269,
+            20,
+            329,
+            80
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "text_clock",
+          "bounds": [
+            860,
+            30,
+            1320,
+            90
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "cat_list",
+          "bounds": [
+            40,
+            90,
+            360,
+            996
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_linLayout",
+          "bounds": [
+            48,
+            90,
+            332,
+            150
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_layout",
+          "bounds": [
+            48,
+            90,
+            332,
+            150
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_name",
+          "bounds": [
+            58,
+            102,
+            175,
+            138
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "cat_linLayout",
+          "bounds": [
+            48,
+            149,
+            332,
+            209
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_layout",
+          "bounds": [
+            48,
+            149,
+            332,
+            209
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_name",
+          "bounds": [
+            58,
+            161,
+            171,
+            197
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "chan_list",
+          "bounds": [
+            370,
+            90,
+            830,
+            996
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "surfaceView",
+          "bounds": [
+            860,
+            100,
+            1320,
+            332
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "viewing_channel_text",
+          "bounds": [
+            860,
+            340,
+            1320,
+            376
+          ],
+          "clickable": false,
+          "has_text": false
+        }
+      ]
+    },
+    {
+      "at_s": 99.3,
+      "stage": "live_tv_after_action",
+      "xml_available": true,
+      "activity": "com.manthefew/com.kkstore.fourkplayer.M3uTv.M3uClassicExoMobileActivity",
+      "screen_px": [
+        1920,
+        1080
+      ],
+      "public_labels": [
+        "favorite",
+        "recents"
+      ],
+      "views": [
+        {
+          "id": "top_relative_layout",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "live_channel_text",
+          "bounds": [
+            50,
+            30,
+            259,
+            68
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "live_search_button",
+          "bounds": [
+            269,
+            20,
+            329,
+            80
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "text_clock",
+          "bounds": [
+            860,
+            30,
+            1320,
+            90
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "cat_list",
+          "bounds": [
+            40,
+            90,
+            360,
+            996
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_linLayout",
+          "bounds": [
+            48,
+            90,
+            332,
+            150
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_layout",
+          "bounds": [
+            48,
+            90,
+            332,
+            150
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_name",
+          "bounds": [
+            58,
+            102,
+            175,
+            138
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "cat_linLayout",
+          "bounds": [
+            48,
+            149,
+            332,
+            209
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_layout",
+          "bounds": [
+            48,
+            149,
+            332,
+            209
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_name",
+          "bounds": [
+            58,
+            161,
+            171,
+            197
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "chan_list",
+          "bounds": [
+            370,
+            90,
+            830,
+            996
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "surfaceView",
+          "bounds": [
+            860,
+            100,
+            1320,
+            332
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "viewing_channel_text",
+          "bounds": [
+            860,
+            340,
+            1320,
+            376
+          ],
+          "clickable": false,
+          "has_text": false
+        }
+      ]
+    },
+    {
+      "at_s": 104.59,
+      "stage": "live_tv_after_action",
+      "xml_available": true,
+      "activity": "com.manthefew/com.kkstore.fourkplayer.M3uTv.M3uClassicExoMobileActivity",
+      "screen_px": [
+        1920,
+        1080
+      ],
+      "public_labels": [
+        "favorite",
+        "recents"
+      ],
+      "views": [
+        {
+          "id": "top_relative_layout",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "live_channel_text",
+          "bounds": [
+            50,
+            30,
+            259,
+            68
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "live_search_button",
+          "bounds": [
+            269,
+            20,
+            329,
+            80
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "text_clock",
+          "bounds": [
+            860,
+            30,
+            1320,
+            90
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "cat_list",
+          "bounds": [
+            40,
+            90,
+            360,
+            996
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_linLayout",
+          "bounds": [
+            48,
+            90,
+            332,
+            150
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_layout",
+          "bounds": [
+            48,
+            90,
+            332,
+            150
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_name",
+          "bounds": [
+            58,
+            102,
+            175,
+            138
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "cat_linLayout",
+          "bounds": [
+            48,
+            149,
+            332,
+            209
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_layout",
+          "bounds": [
+            48,
+            149,
+            332,
+            209
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_name",
+          "bounds": [
+            58,
+            161,
+            171,
+            197
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "chan_list",
+          "bounds": [
+            370,
+            90,
+            830,
+            996
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "surfaceView",
+          "bounds": [
+            860,
+            100,
+            1320,
+            332
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "viewing_channel_text",
+          "bounds": [
+            860,
+            340,
+            1320,
+            376
+          ],
+          "clickable": false,
+          "has_text": false
+        }
+      ]
+    },
+    {
+      "at_s": 109.88,
+      "stage": "live_tv_after_action",
+      "xml_available": true,
+      "activity": "com.manthefew/com.kkstore.fourkplayer.M3uTv.M3uClassicExoMobileActivity",
+      "screen_px": [
+        1920,
+        1080
+      ],
+      "public_labels": [
+        "favorite",
+        "recents"
+      ],
+      "views": [
+        {
+          "id": "top_relative_layout",
+          "bounds": [
+            0,
+            0,
+            1824,
+            1080
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "live_channel_text",
+          "bounds": [
+            50,
+            30,
+            259,
+            68
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "live_search_button",
+          "bounds": [
+            269,
+            20,
+            329,
+            80
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "text_clock",
+          "bounds": [
+            860,
+            30,
+            1320,
+            90
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "cat_list",
+          "bounds": [
+            40,
+            90,
+            360,
+            996
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_linLayout",
+          "bounds": [
+            48,
+            90,
+            332,
+            150
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_layout",
+          "bounds": [
+            48,
+            90,
+            332,
+            150
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_name",
+          "bounds": [
+            58,
+            102,
+            175,
+            138
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "cat_linLayout",
+          "bounds": [
+            48,
+            149,
+            332,
+            209
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_layout",
+          "bounds": [
+            48,
+            149,
+            332,
+            209
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "cat_name",
+          "bounds": [
+            58,
+            161,
+            171,
+            197
+          ],
+          "clickable": false,
+          "has_text": true
+        },
+        {
+          "id": "chan_list",
+          "bounds": [
+            370,
+            90,
+            830,
+            996
+          ],
+          "clickable": false,
+          "has_text": false
+        },
+        {
+          "id": "surfaceView",
+          "bounds": [
+            860,
+            100,
+            1320,
+            332
+          ],
+          "clickable": true,
+          "has_text": false
+        },
+        {
+          "id": "viewing_channel_text",
+          "bounds": [
+            860,
+            340,
+            1320,
+            376
+          ],
+          "clickable": false,
+          "has_text": false
+        }
+      ]
+    }
+  ],
+  "limitations": [
+    "Android 11 emulator, Pixel 2, x86_64, SwiftShader; not a physical TV",
+    "No controlled source reference: no absolute color fidelity or source-quality score",
+    "Display size is not decoded video resolution",
+    "Surface presentation statistics are not source dropped-frame counters"
+  ],
+  "apk": {
+    "package": "com.manthefew",
+    "version_name": "334.2",
+    "version_code": "3342000",
+    "label": "4K Player",
+    "launcher": "com.kkstore.fourkplayer.HomeActivity"
+  },
+  "device": {
+    "android": "11",
+    "api": "30",
+    "abi": "x86_64,x86,arm64-v8a,armeabi-v7a,armeabi"
+  },
+  "installed": {
+    "present": true,
+    "version_name": "334.2"
+  },
+  "existing_playlist_selection": {
+    "visible_tile_count": 1,
+    "visible_online_tile_count": 1,
+    "selected_unambiguous_existing_tile": true
+  },
+  "empty_list_observation": {
+    "existing_playlist_selected": true,
+    "system_categories_only": true,
+    "visible_channel_text_count": 0,
+    "public_refresh_visible": false,
+    "public_refresh_used": false
+  },
+  "result_code": "empty_channel_list_after_existing_playlist_selection",
+  "sessions": [
+    {
+      "status": "unmeasured",
+      "result_code": "empty_channel_list_after_existing_playlist_selection",
+      "selected_player_ui": "initial default"
+    }
+  ],
+  "engine_matrix": [
+    {
+      "status": "not_started",
+      "reason": "first_playback_not_proven"
+    }
+  ],
+  "final_media": {
+    "app_process_alive": true,
+    "log_pid_attributed": true,
+    "observed_engine_tags": [],
+    "observed_codec_names": [],
+    "output_formats": [],
+    "attributed_media_metrics": [],
+    "media_metrics_scope": "UID history; not isolated by playback session",
+    "unsatisfied_link_error": false,
+    "fatal_exception": false,
+    "decoder_error_signal": false
+  }
+}

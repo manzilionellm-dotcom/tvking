@@ -1,0 +1,260 @@
+{
+  "apk_sha256": "3252f904c3cad76c28a0ea0099c53eeba7adb933cf155a55edfb952ab6e33165",
+  "scope": "Curated static media evidence. Only known playback option literals, class/method names, numeric constants, UI resource IDs and version markers retained.",
+  "exo_version": [
+    {
+      "class": "Lf2/k0;",
+      "method": "I",
+      "lines": [
+        "22d93e: 1a03 cb0d                              |0029: const-string v3, \"ExoPlayerLib/2.10.2\" // string@0dcb"
+      ]
+    },
+    {
+      "class": "Lf2/s;",
+      "method": "<init>",
+      "lines": [
+        "22937a: 1a03 cb0d                              |001b: const-string v3, \"ExoPlayerLib/2.10.2\" // string@0dcb"
+      ]
+    }
+  ],
+  "native_version_markers": [
+    {
+      "library": "lib/armeabi-v7a/libijkffmpeg.so",
+      "version_strings": [
+        "Lavf/56.40.101"
+      ]
+    },
+    {
+      "library": "lib/armeabi-v7a/libijkplayer.so",
+      "version_strings": [
+        "ijkplayer 2.0.0"
+      ]
+    },
+    {
+      "library": "lib/armeabi-v7a/libvlc.so",
+      "version_strings": [
+        "VLC 3.0.11.1",
+        "LibVLC/3.0.11.1",
+        "VLC/3.0.11.1 LibVLC/3.0.11.1",
+        "Lavf/58.3.100"
+      ]
+    },
+    {
+      "library": "lib/x86/libvlc.so",
+      "version_strings": [
+        "VLC 3.0.11.1",
+        "LibVLC/3.0.11.1",
+        "VLC/3.0.11.1 LibVLC/3.0.11.1",
+        "Lavf/58.3.100"
+      ]
+    }
+  ],
+  "exo_fill": {
+    "class": "com.kkstore.fourkplayer.LiveTv.TvBoxExoNormalTvPlayerActivity",
+    "method": "H()V",
+    "dex_instructions": [
+      "0x1ba7ee: iget-object v0, v3, TvBoxExoNormalTvPlayerActivity.M0:PlayerView",
+      "0x1ba7f2: const/4 v1, #int 3",
+      "0x1ba7f4: invoke-virtual {v0, v1}, PlayerView.setResizeMode:(I)V"
+    ],
+    "meaning": "RESIZE_MODE_FILL=3 per official Exo r2.10.2. No visual distortion measurement."
+  },
+  "vlc_ratio": {
+    "class": "com.kkstore.fourkplayer.LiveTv.TvBoxExoNormalTvPlayerActivity",
+    "method": "N()V",
+    "dex_instructions": [
+      "0x1bbfe2: iget-object v0, v4, TvBoxExoNormalTvPlayerActivity.N1:MediaPlayer",
+      "0x1bbfe6: const-string v1, \"16:9\" // string@05d1",
+      "0x1bbfea: invoke-virtual {v0, v1}, org.videolan.libvlc.MediaPlayer.setAspectRatio:(Ljava/lang/String;)V"
+    ],
+    "meaning": "Explicit 16:9 setup on this path. No actual output measured."
+  },
+  "ijk_options": {
+    "class": "tv.danmaku.ijk.media.widget.IjkVideoView",
+    "method": "b(I)IMediaPlayer",
+    "dex_instructions": [
+      "0x312362: const/4 v1, #int 4",
+      "0x312364: const-string v3, \"mediacodec\"",
+      "0x312368: const-wide/16 v4, #int 1",
+      "0x31236c: invoke-virtual {v13, v1, v3, v4, v5}, IjkMediaPlayer.setOption:(ILjava/lang/String;J)V",
+      "0x312430: const-string v3, \"framedrop\"",
+      "0x312434: invoke-virtual {v13, v1, v3, v4, v5}, IjkMediaPlayer.setOption:(ILjava/lang/String;J)V",
+      "0x31244e: const/4 v0, #int 2",
+      "0x312450: const-wide/16 v3, #int 48",
+      "0x312454: const-string v1, \"skip_loop_filter\"",
+      "0x312458: invoke-virtual {v13, v0, v1, v3, v4}, IjkMediaPlayer.setOption:(ILjava/lang/String;J)V"
+    ],
+    "resolved_calls": [
+      "setOption(4, \"mediacodec\", 1)",
+      "setOption(4, \"framedrop\", 1)",
+      "setOption(2, \"skip_loop_filter\", 48)"
+    ],
+    "limit": "Real decoder path and software/hardware effect are unmeasured."
+  },
+  "vlc_default_hardware_policy": {
+    "class": "org.videolan.libvlc.Media",
+    "method": "setDefaultMediaPlayerOptions()V",
+    "dex_instructions": [
+      "0x2c54d4: iget-boolean v0, v2, Media.mCodecOptionSet:Z",
+      "0x2c54d8: const/4 v1, #int 1",
+      "0x2c54e0: if-nez v0, 0018",
+      "0x2c54e4: const/4 v0, #int 0",
+      "0x2c54e6: invoke-virtual {v2, v1, v0}, Media.setHWDecoderEnabled:(ZZ)V"
+    ],
+    "condition": "Earlier branch checks LibVLC.majorVersion()==3; only if codec policy was not already set.",
+    "resolved_call": "setHWDecoderEnabled(true,false)",
+    "limit": "Policy permits a device-dependent hardware attempt; no proof of actual hardware decoding."
+  },
+  "public_selection": {
+    "path": [
+      "HOME",
+      "SETTINGS",
+      "Choose LIVE Player"
+    ],
+    "ui_evidence": {
+      "settings_callback": "SettingActivity$b.onItemSelected",
+      "fragment": "n7/l0",
+      "layouts": [
+        "fragment_live_player_options = res/J6.xml",
+        "fragment_live_player_options_tv = res/yk.xml"
+      ]
+    },
+    "choices": [
+      {
+        "label": "Android Player",
+        "view_id": "com.manthefew:id/android_player_checkbox",
+        "handler": "n7/l0$b.onClick",
+        "stored_value": "liveandroidplayer1",
+        "route": "IJK Activity in inspected M3U TV/mobile/normal routes"
+      },
+      {
+        "label": "Exo Player",
+        "view_id": "com.manthefew:id/exo_player_checkbox",
+        "handler": "n7/l0$c.onClick",
+        "stored_value": "liveexoplayer1",
+        "route": "Exo Activity in inspected M3U TV/mobile/normal routes"
+      },
+      {
+        "label": "Vlc Player",
+        "view_id": "com.manthefew:id/vlc_player_checkbox",
+        "handler": "n7/l0$d.onClick",
+        "stored_value": "livevlcplayer1",
+        "route": "VLC Activity in inspected M3U TV/mobile/normal routes"
+      }
+    ],
+    "routing_classes_methods": [
+      "HomeActivity.e0",
+      "HomeActivity.f0",
+      "HomeActivity.g0"
+    ],
+    "g0_branches": [
+      {
+        "condition": "liveandroidplayer1",
+        "activity": "M3uTvBoxIjkNormalTvPlayerActivity",
+        "const_class_dex_offset": "0x18c3e2"
+      },
+      {
+        "condition": "liveexoplayer1",
+        "activity": "M3uTvBoxExoNormalTvPlayerActivity",
+        "const_class_dex_offset": "0x18c404"
+      },
+      {
+        "condition": "remaining branch",
+        "activity": "M3uTvBoxVlcNormalTvPlayerActivity",
+        "const_class_dex_offset": "0x18c414"
+      }
+    ],
+    "state_read_or_changed": false
+  },
+  "abi": {
+    "present": [
+      "armeabi-v7a",
+      "x86"
+    ],
+    "absent": [
+      "arm64-v8a",
+      "x86_64"
+    ],
+    "ijk_native_libraries_abis": [
+      "armeabi-v7a"
+    ],
+    "vlc_native_libraries_abis": [
+      "armeabi-v7a",
+      "x86"
+    ],
+    "test_implication": "On an x86 emulator without ARM translation, IJK native load may fail. Qualify such failure as compatibility of this APK with the test architecture, not as bad picture quality. 32-bit ABI does not itself imply a video resolution limit."
+  },
+  "ui_navigation_ids": {
+    "m3u_normal": {
+      "layout": "activity_m3u_tv_box_exo_normal_tv_player (res/VD1.xml)",
+      "categories": "cat_list",
+      "channels": "chan_list",
+      "video": "surfaceView"
+    },
+    "tv_normal": {
+      "layout": "activity_tv_box_exo_normal_tv_player (res/oy.xml)",
+      "categories": "live_tv_cat_list_view",
+      "channels": "live_tv_channels_list_view",
+      "exo_video": "playerView",
+      "vlc_video": "surface"
+    },
+    "category_item": [
+      "cat_name",
+      "cat_items"
+    ],
+    "channel_item": [
+      "chan_name",
+      "chan_number",
+      "chan_linLayout"
+    ],
+    "row_layouts": [
+      "res/zb.xml",
+      "res/Gv.xml",
+      "res/Pf.xml",
+      "res/Rq.xml"
+    ],
+    "namespace": "com.manthefew:id/"
+  },
+  "privacy_review": {
+    "private_endpoints": false,
+    "stream_urls": false,
+    "credentials": false,
+    "tokens": false,
+    "device_identifiers": false,
+    "contains_only_static_playback_and_public_ui_evidence": true
+  },
+  "mobile_fullscreen": {
+    "activity": "com.kkstore.fourkplayer.M3uTv.M3uClassicExoMobileActivity",
+    "layout": "activity_m3u_classic_exo_mobile = res/Qy.xml",
+    "public_action": "Single normal tap inside the visible preview SurfaceView after selecting a channel.",
+    "view_id": "com.manthefew:id/surfaceView",
+    "listener_registration": "onCreate binds M3uClassicExoMobileActivity$c via setOnTouchListener at DEX 0x1bf9d0.",
+    "callback": "M3uClassicExoMobileActivity$c.onTouch: if fullscreen flag t is false, calls Activity.b() at DEX 0x1bd3c0.",
+    "fullscreen_effect": "Activity.b() sets SurfaceView width and height to -1 (MATCH_PARENT), clears left/top/right margins, applies layout parameters and sets t=true.",
+    "critical_offsets": {
+      "width": "0x1bef1a",
+      "height": "0x1bef1e",
+      "apply_layout": "0x1bef3a",
+      "fullscreen_flag": "0x1bef68"
+    },
+    "return_control": "back_arrow_iv within back_arrow_layout; layout text Press back arrow for small screen.",
+    "alternative": "The channel item callback m.onItemClick may also call b() when the current player is in state 3 (READY). Prefer the direct tap on the preview.",
+    "limit": "Static public UI path established; actual displayed area must be checked during the run. No private activity launch or app modification."
+  },
+  "startup_weather_diagnostic": {
+    "class": "com.kkstore.fourkplayer.j",
+    "role": "Home-screen weather retrieval and display, not M3U loading.",
+    "sole_constructor_caller_found": "HomeActivity.I",
+    "proof": [
+      "Helper b reads JSON sys/name/country.",
+      "Helper c reads main/temp and subtracts 273.15.",
+      "onPostExecute reads weather/icon/main/temp/temp_min/temp_max and updates HomeActivity TextViews q/r/s/t and ImageView p."
+    ],
+    "error_path": "If getInputStream throws before a stream is assigned, the catch path logs the original exception, then attempts close on the null stream; this NullPointerException is separately caught and logged. doInBackground can return null.",
+    "null_result": "onPostExecute skips parsing on null and returns without updating weather UI. No catalogue spinner hide/dismiss call is present.",
+    "retry": "Connect timeout is 5000 ms in this weather task. No setReadTimeout or retry loop is present in the inspected method; no public weather retry control established.",
+    "diagnostic_limit": "An HTTP exception in this task does not establish a playlist-loading failure. A later empty-vector exception in a Live TV Activity requires separate attribution.",
+    "network_calls_during_audit": 0,
+    "no_endpoints_or_private_literals_in_evidence": true
+  }
+}
