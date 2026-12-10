@@ -136,5 +136,29 @@
     "location": "https://github.com/manzilionellm-dotcom/tvking/releases/download/novatube-max-direct/NOVATUBE-MAX.apk",
     "cache_control": "no-store",
     "downloaded_final_bytes_status": "pending publication"
+  },
+  "publication_attempts": [
+    {
+      "run_id": 48619216129,
+      "commit": "9592956bc0424104d4d1932582f9fa74f8082c8c",
+      "conclusion": "failure",
+      "phase": "canonical stable download after rename",
+      "numbered_109_asset_id": 861769918,
+      "rollback_108_asset_id": 861249109,
+      "rollback_observed": true,
+      "cause": "not diagnosed by first publisher: received SHA and response headers were not retained"
+    }
+  ],
+  "publication_controller": {
+    "revision": 2,
+    "simulated_tests_passed": 11,
+    "scope": "canonical bytes, stale previous bytes, Downloader in transaction, rollback, unknown aliases, API deadlines and job preparation budget",
+    "publisher_sha256": "a2bfa8a22e02b2ec8c1832594ecfe10acd87435b4d464a2c24fd49034ec0b899",
+    "tests_sha256": "52170227c58baeb47aac9ac286a6502d9761576969936e186167512133267b97",
+    "job_deadline_origin": "GitHub job started_at",
+    "publication_budget_minutes_from_job_start": 15,
+    "hard_stop_minutes_from_job_start": 22,
+    "workflow_timeout_minutes": 25,
+    "review": "no remaining blocking finding in targeted publication review"
   }
 }

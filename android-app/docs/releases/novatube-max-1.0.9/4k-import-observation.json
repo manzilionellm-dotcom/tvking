@@ -25,5 +25,55 @@
   },
   "conclusion": "The long-click callback associated with the public server list does not offer a playlist import route.",
   "limit": "Public UI exploration has not imported the synthetic test playlist into this reference APK. No shared test stream or visual comparison is validated. This finding concerns the identified long-click callback, not every possible configuration path of the application.",
-  "privacy": "No device identifier, remote playlist, credential, service binding or secret included."
+  "privacy": "No device identifier, remote playlist, credential, service binding or secret included.",
+  "bounded_public_ui_followup": {
+    "scope": "Only local XML/string resources for Playlists, Settings, App Info, Instructions and portal-dialog templates; DEX UI references restricted to HomeActivity, SettingsActivity and InstructionsActivity with their nested handlers. No network requests or activity launches.",
+    "playlists_screen": {
+      "layouts": [
+        "activity_servers",
+        "activity_servers_mobile",
+        "activity_tv_servers"
+      ],
+      "handler_confirmation": "SettingsActivity.onCreate selects these three layouts according to display mode.",
+      "visible_controls_in_layout": [
+        "server_list GridView",
+        "network-status labels",
+        "device-identification label"
+      ],
+      "add_or_import_button_in_these_layouts": false,
+      "editable_url_in_these_layouts": false
+    },
+    "instructions_resources": {
+      "layouts": [
+        "activity_instructions",
+        "activity_instructions_mobile",
+        "activity_instructions_tv"
+      ],
+      "handler_confirmation": "InstructionsActivity.onCreate selects these instruction layouts according to display mode.",
+      "playlist_url_view_class": "TextView",
+      "text_resource": "use_following_info",
+      "instruction_text": "Use Following Information To Upload Your Playlist Or To Extend Expiry Date At",
+      "loginurl_resource_default": "",
+      "other_controls": [
+        "Device ID label",
+        "Device Key label",
+        "OK button"
+      ],
+      "interpretation": "The bundled instruction screen describes external playlist provisioning. Its URL placeholder is empty in the APK resources; no usable public provisioning URL is established by this static read."
+    },
+    "other_templates": {
+      "present": [
+        "pure_server_dialog",
+        "pure_player_server_dialog",
+        "player_server_dialog"
+      ],
+      "fields": "Portal address/name and optional or required account fields; Connect to server button.",
+      "limit": "Presence of a template does not demonstrate a reachable Add M3U action. No safe public route from the observed empty server-selection screen to a new synthetic-playlist import was established."
+    },
+    "result": "No additional normal public M3U import path confirmed. The inspected resources point to external provisioning instructions, with reachability and runtime destination unresolved. Static inspection stopped at this boundary.",
+    "network_calls": 0,
+    "remote_configuration_read": false,
+    "device_identifiers_or_credentials_collected": false,
+    "existing_server_modified": false
+  }
 }

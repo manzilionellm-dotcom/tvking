@@ -51,7 +51,7 @@ Une reproduction locale de la mire avec FFmpeg 7.1.6 révèle un écart de coule
 
 ## Comparaison avec 4K Player
 
-Référence : APK `com.manthefew`, version `334.2`. À ce stade, le même flux de test n'a pas été ouvert par le parcours public des deux applications. L'écran des listes de la référence montre une liste existante ; elle n'a pas été modifiée. La [lecture du callback d'appui long](4k-import-observation.json) confirme qu'il retourne immédiatement `false` sans menu d'import. Cette vérification n'exclut pas tous les autres parcours normaux de configuration.
+Référence : APK `com.manthefew`, version `334.2`. À ce stade, le même flux de test n'a pas été ouvert par le parcours public des deux applications. L'écran des listes de la référence montre une liste existante ; elle n'a pas été modifiée. La [lecture du callback d'appui long](4k-import-observation.json) confirme qu'il retourne immédiatement `false` sans menu d'import. Les trois présentations de cet écran ne comportent pas de bouton Ajouter/Importer ni de champ URL éditable. Les ressources App Instructions décrivent un téléversement externe de playlist ; l'élément playlist_url est un texte informatif et loginurl est vide dans les ressources. Aucun chemin utilisable vers un ajout M3U n'a été établi. La présence de modèles Portal Address / Connect to server ne démontre pas à elle seule une voie publique accessible. Cette vérification n'exclut pas tous les autres parcours normaux de configuration.
 
 **INCERTAIN : l'équivalence visuelle avec 4K Player n'est pas démontrée.** Un écran plein, un codec annoncé ou une résolution sélectionnée ne suffisent pas à certifier une image identique. Il faut une même source, les mêmes réglages et des captures comparables, puis un contrôle sur le matériel cible.
 
@@ -68,3 +68,9 @@ Référence : APK `com.manthefew`, version `334.2`. À ce stade, le même flux d
 Le lien court [novatube.zuno8k.com/max.apk](https://novatube.zuno8k.com/max.apk) a été contrôlé avant promotion : redirection HTTP 302 vers l'alias GitHub `NOVATUBE-MAX.apk`, avec `Cache-Control: no-store`. Le workflow vérifie les octets téléchargés à cette adresse après promotion.
 
 La publication préparée concerne le téléchargement direct de cet APK. Ce dossier ne prétend pas à une nouvelle validation ou publication dans Google Play.
+
+## Contrôle de publication
+
+La [première tentative](https://github.com/manzilionellm-dotcom/tvking/actions/runs/48619216129) a vérifié et mis à disposition le fichier versionné 1.0.9, puis restauré la 1.0.8 après l’échec du contrôle de l’alias générique. Le SHA reçu et les en-têtes n’étaient pas conservés dans cette première tentative ; sa cause exacte ne peut donc pas être attribuée rétrospectivement au cache.
+
+La révision du contrôleur reconstruit les URL attendues, vérifie les octets par des GET ordinaires, borne l’attente de propagation et conserve des diagnostics filtrés. Elle vérifie l’alias GitHub, le lien court Downloader, puis à nouveau l’alias avant de supprimer la sauvegarde temporaire. Les délais API et téléchargements laissent une réserve de restauration calculée depuis le début réel du job GitHub. Les onze scénarios simulés de ce contrôleur passent ; ils ne remplacent pas la vérification publique exécutée lors de la relance.

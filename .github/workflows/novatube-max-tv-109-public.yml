@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/novatube-max-direct/apk-1.0.9.publication.json'
       - '.github/novatube-max-direct/apk-1.0.9.patch.zst'
+      - '.github/novatube-max-direct/promote-109.py'
+      - '.github/novatube-max-direct/test_promote_109.py'
+      - '.github/workflows/novatube-max-tv-109-public.yml'
 permissions:
   actions: read
   contents: write
@@ -16,15 +19,27 @@ jobs:
   publish:
     if: github.repository == 'manzilionellm-dotcom/tvking'
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 25
     env:
       FINAL_CERT: 569c8fd1f14c29e8b8b4f931abaaada994a0613a258c315c3ea486d10fff526f
       DIR: .github/novatube-max-direct
     steps:
+      - name: Réserver le temps de restauration depuis le début réel du job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          started=$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.name == "publish" and .status == "in_progress") | .started_at')
+          test -n "$started"
+          epoch=$(date -u -d "$started" +%s)
+          printf 'NOVATUBE_JOB_STARTED_EPOCH=%s\n' "$epoch" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           sparse-checkout: .github/novatube-max-direct
           persist-credentials: false
+      - name: Vérifier les scénarios de publication et de restauration simulés
+        run: python3 "$DIR/test_promote_109.py"
       - name: Vérifier le résultat du build et des quatre essais d’enregistrement
         id: identify
         env:
@@ -121,12 +136,11 @@ jobs:
         run: |
           gh release edit novatube-max-direct --repo "$GITHUB_REPOSITORY" \
             --notes-file "$DIR/release-notes-1.0.9.md"
-      - name: Vérifier aussi le lien court utilisé dans Downloader
-        env:
-          FINAL_SHA: ${{ steps.apk.outputs.digest }}
-        run: |
-          set -euo pipefail
-          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
-            https://novatube.zuno8k.com/max.apk --output downloader.apk
-          printf '%s  downloader.apk\n' "$FINAL_SHA" | sha256sum --check
-          printf '\nLien court vérifié : https://novatube.zuno8k.com/max.apk\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Conserver les vérifications publiques sans URL de redirection signée
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: novatube-max-109-publication-${{ github.sha }}
+          path: release-check/download-diagnostics.jsonl
+          if-no-files-found: ignore
+          retention-days: 14
