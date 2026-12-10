@@ -1,0 +1,83 @@
+name: NOVATUBE MAX 1.0.8 · publier l’APK signé pour téléchargement direct
+on:
+  push:
+    branches: [distribution/novatube-max-tv-108-public]
+    paths:
+      - '.github/novatube-max-direct/apk-1.0.8.publication.json'
+      - '.github/novatube-max-direct/apk-1.0.8.patch.zst'
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: novatube-max-official-direct-download
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'manzilionellm-dotcom/tvking'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      FINAL_CERT: 569c8fd1f14c29e8b8b4f931abaaada994a0613a258c315c3ea486d10fff526f
+      DIR: .github/novatube-max-direct
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: .github/novatube-max-direct
+          persist-credentials: false
+      - name: Vérifier le résultat du build et des quatre essais d’enregistrement
+        id: identify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          recipe="$DIR/apk-1.0.8.publication.json"
+          jq -e '(.build_run_id | test("^[1-9][0-9]+$")) and
+            (.app_sha | test("^[a-f0-9]{40}$")) and
+            ([.base_sha256, .final_sha256, .patch_sha256] | all(test("^[a-f0-9]{64}$")))' "$recipe" >/dev/null
+          run_id=$(jq -r '.build_run_id' "$recipe")
+          app_sha=$(jq -r '.app_sha' "$recipe")
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > run.json
+          jq -e --arg sha "$app_sha" '(.head_sha == $sha and .conclusion == "success" and
+            .head_branch == "fix/novatube-max-recording-108" and .path == ".github/workflows/novatube-max-phone-gallery-108.yml")' run.json >/dev/null
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?filter=all&per_page=100" > jobs.json
+          jq -e '[.[].jobs[] | select(.conclusion == "success") | .name] as $done |
+            ["hls-ts", "separate-aac", "hls-fmp4", "direct-ts"] |
+            all(.[]; . as $format | any($done[]; . == ("phone-gallery (" + $format + ")")))' jobs.json >/dev/null
+          printf 'run=%s\napp=%s\n' "$run_id" "$app_sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.identify.outputs.run }}
+          name: novatube-max-108-universal-signing-base-${{ steps.identify.outputs.app }}
+          path: base
+      - name: Reconstituer les octets signés hors CI et vérifier le certificat
+        id: apk
+        env:
+          APP_SHA: ${{ steps.identify.outputs.app }}
+        run: |
+          set -euo pipefail
+          recipe="$DIR/apk-1.0.8.publication.json"
+          base_sha=$(jq -r '.base_sha256' "$recipe")
+          patch_sha=$(jq -r '.patch_sha256' "$recipe")
+          final_sha=$(jq -r '.final_sha256' "$recipe")
+          (cd base && sha256sum --check SHA256SUMS.txt)
+          printf '%s  %s\n' "$base_sha" base/universal-base.apk | sha256sum --check
+          printf '%s  %s\n' "$patch_sha" "$DIR/apk-1.0.8.patch.zst" | sha256sum --check
+          jq -e --arg sha "$APP_SHA" '(.APP_SHA == $sha and .NOVATUBE_VERSION_CODE == "1795880003" and
+            .NOVATUBE_VERSION_NAME == "1.0.8" and .ZUNO_APP_ID == "com.sevenmotion.novatube.tv")' base/aab-build-identity.json >/dev/null
+          zstd -d --memory=512MB --patch-from=base/universal-base.apk "$DIR/apk-1.0.8.patch.zst" -o signed.apk
+          printf '%s  signed.apk\n' "$final_sha" | sha256sum --check
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$bt/apksigner" verify --verbose --print-certs signed.apk > signed-certs.txt
+          test "$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' signed-certs.txt | sort -u)" = "$FINAL_CERT"
+          "$bt/aapt2" dump badging signed.apk > signed-badging.txt
+          grep -F "package: name='com.sevenmotion.novatube.tv' versionCode='1795880003' versionName='1.0.8'" signed-badging.txt
+          grep -Eq "^(minSdkVersion|sdkVersion):'24'$" signed-badging.txt
+          grep -Eq "^targetSdkVersion:'36'$" signed-badging.txt
+          printf 'digest=%s\n' "$final_sha" >> "$GITHUB_OUTPUT"
+      - name: Archiver la 1.0.7 et promouvoir la 1.0.8 vers Downloader
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINAL_SHA: ${{ steps.apk.outputs.digest }}
+        run: python3 "$DIR/promote-108.py"
