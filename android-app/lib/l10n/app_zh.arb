@@ -913,6 +913,9 @@
   "@recordingsEmptySubtitle": {
     "description": "Texte UI : recordingsEmptySubtitle"
   },
+  "recordingSourceProtected": "此频道受保护，无法录制。",
+  "recordingNoMedia": "未收到可录制的画面和声音。请等待频道开始播放后重试。",
+  "recordingStartUnavailable": "无法开始录制。请检查播放状态和设备的可用存储空间。",
   "recordingGallerySaving": "正在保存到相册…",
   "recordingGallerySaved": "视频已保存到相册",
   "recordingStopped": "录制已停止 — 可导出到相册",

@@ -913,6 +913,9 @@
   "@recordingsEmptySubtitle": {
     "description": "Texte UI : recordingsEmptySubtitle"
   },
+  "recordingSourceProtected": "Канал защищён. Запись недоступна.",
+  "recordingNoMedia": "Не удалось получить пригодные для записи изображение и звук. Дождитесь воспроизведения канала и повторите попытку.",
+  "recordingStartUnavailable": "Не удалось начать запись. Проверьте воспроизведение и свободное место на устройстве.",
   "recordingGallerySaving": "Сохранение в галерею…",
   "recordingGallerySaved": "Видео сохранено в галерее",
   "recordingStopped": "Запись остановлена — экспортируй её в Галерею",

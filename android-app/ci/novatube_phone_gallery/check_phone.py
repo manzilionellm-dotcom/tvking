@@ -2,15 +2,10 @@
 import argparse
 import csv
 import io
-import contextlib
-import functools
-import http.server
 import json
 import re
 import subprocess
 import sys
-import tempfile
-import threading
 import time
 from pathlib import Path
 from xml.etree import ElementTree
@@ -24,50 +19,25 @@ from record_review import Scenario
 from verify_local_recording import Device, MEDIA, audio_tone, wait_for_new_movie
 from gallery_audio_probe import measure_file
 
-PORT = 18471
-ORIGIN = f"http://127.0.0.1:{PORT}"
+from phone_fixtures import local_channel, KINDS, ORIGIN
 PACKAGE = "com.sevenmotion.novatube.tv"
 PICKER_CLIENT = "test.qa.gallerypick"
 READER = "test.qa.galleryaudio"
 
 
-@contextlib.contextmanager
-def local_channel():
-    """Un seul direct H.264/AAC généré sur le runner, à la vitesse de la chaîne."""
-    with tempfile.TemporaryDirectory() as work:
-        root = Path(work)
-        (root / "channels.m3u").write_text(
-            '#EXTM3U\n#EXTINF:-1 tvg-id="qa.phone" group-title="Test",Mire locale\n'
-            + ORIGIN + "/live.m3u8\n")
-        process = subprocess.Popen([
-            "ffmpeg", "-nostdin", "-v", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25",
-            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-c:v", "libx264", "-threads", "2",
-            "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-b:v", "800k", "-g", "50", "-keyint_min", "50",
-            "-sc_threshold", "0", "-c:a", "aac", "-ac", "2", "-b:a", "128k", "-f", "hls", "-hls_time", "2",
-            "-hls_list_size", "8", "-hls_flags", "delete_segments+temp_file+independent_segments",
-            "-hls_segment_filename", str(root / "live-%08d.ts"), str(root / "live.m3u8")])
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT),
-            functools.partial(http.server.SimpleHTTPRequestHandler, directory=work))
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        try:
-            deadline = time.monotonic() + 40
-            while len(list(root.glob("*.ts"))) < 3:
-                if process.poll() is not None or time.monotonic() >= deadline:
-                    raise RuntimeError("Échec du générateur de chaîne HLS")
-                time.sleep(.2)
-            thread.start()
-            yield
-        finally:
-            if thread.is_alive():
-                server.shutdown()
-                thread.join()
-            server.server_close()
-            process.terminate()
+class PhoneScenario(Scenario):
+    def adb(self, *args, timeout=20, binary=False):
+        if args[:2] != ("exec-out", "screencap"):
+            return super().adb(*args, timeout=timeout, binary=binary)
+        # Le compositeur de l'émulateur a déjà dépassé 20 s sur des premiers
+        # rendus. Réessayer uniquement cette lecture, jamais un geste utilisateur.
+        for attempt in range(3):
             try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+                return super().adb(*args, timeout=max(timeout, 40), binary=binary)
+            except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+                if attempt == 2:
+                    raise
+                time.sleep(1)
 
 
 def touch(ui, point):
@@ -92,6 +62,15 @@ def phone_control(ui, label, name, tap=True, timeout=16):
                                       input=encoded.getvalue(), stderr=subprocess.DEVNULL, timeout=5)
         items = [item for item in csv.DictReader(io.StringIO(ocr.decode()), delimiter="\t") if item.get("text")]
         visible = any(item["text"].lower() in {"guide", "hardware", "favorite", "favori"} for item in items)
+        # Le rejet/chargement peut être transitoire. Conserver la première capture
+        # de chaque libellé effectivement observé, sans fabriquer une transition.
+        labels = {item["text"].lower().strip(".,:…") for item in items}
+        for state, words in (("starting", {"starting", "preparation", "préparation"}),
+                             ("retry", {"retry", "réessayer", "reessayer"})):
+            if labels & words:
+                evidence = ui.out / ("record-state-" + state + ".png")
+                if not evidence.exists():
+                    evidence.write_bytes(shot.read_bytes())
         target = next((item for item in items if item["text"].lower().strip(".,:") == label.lower()), None)
         if target and visible:
             x = left + int(target["left"]) + int(target["width"]) // 2
@@ -229,16 +208,38 @@ def select_from_gallery(ui, device, out, digest):
             "tap": list(point), "selected": selection, "independent_android_decoder": decoded}
 
 
+def measure_tail(movie, out, elapsed):
+    # Le début peut être lisible alors que des fragments suivants sont perdus.
+    # Contrôler aussi les images et le son des quatre dernières secondes publiques.
+    start = str(max(0, elapsed - 4))
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-ss", start, "-i", str(movie)]
+    frames = subprocess.check_output(cmd + ["-map", "0:v:0", "-vf", "fps=2,scale=160:90",
+                                     "-an", "-f", "framemd5", "-"], text=True, timeout=30)
+    distinct = len({line.rsplit(",", 1)[-1].strip() for line in frames.splitlines()
+                    if line and not line.startswith("#")})
+    if distinct < 3:
+        raise RuntimeError("Les dernières images enregistrées sont absentes ou figées")
+    wav = out / "tail.wav"
+    try:
+        subprocess.run(cmd + ["-map", "0:a:0", "-vn", "-ac", "1", "-ar", "8000", str(wav)],
+                       check=True, timeout=30)
+        tone = audio_tone(wav, out / "tail.pcm", "A")
+    finally:
+        wav.unlink(missing_ok=True)
+    return {"start_s": float(start), "distinct_video_frames": distinct, "audio": tone}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--sha256", required=True)
+    parser.add_argument("--fixture", choices=KINDS, required=True)
     opts = parser.parse_args()
     opts.out.mkdir(exist_ok=True, parents=True)
     device = Device(opts.serial)
-    ui = Scenario(opts.out, opts.serial, package=PACKAGE)
-    report = {"status": "incomplete", "package": PACKAGE, "apk_sha256": opts.sha256, "manual_export": False}
+    ui = PhoneScenario(opts.out, opts.serial, package=PACKAGE)
+    report = {"status": "incomplete", "package": PACKAGE, "apk_sha256": opts.sha256, "manual_export": False, "fixture": opts.fixture}
     features = device.shell("pm", "list", "features").splitlines()
     report["device"] = {"android_api": device.shell("getprop", "ro.build.version.sdk"),
         "fingerprint": device.shell("getprop", "ro.build.fingerprint"),
@@ -254,7 +255,8 @@ def main():
                                   "-c", "android.intent.category.LAUNCHER", PACKAGE).splitlines()[-1]
         if not component.startswith(PACKAGE + "/"):
             raise RuntimeError("Lanceur téléphone absent")
-        with local_channel():
+        with local_channel(opts.fixture) as evidence:
+            report["origin"] = evidence
             device.shell("am", "start", "-W", "-n", component)
             play_fixture(ui, device)
             report["live_motion"] = ui.report["local_playback_motion"]
@@ -263,12 +265,16 @@ def main():
             if not report["touch_record"]:
                 raise RuntimeError("Le bouton REC ne figure pas dans la barre du lecteur")
             active = phone_control(ui, "Stop", "10b-recording-active", tap=False, timeout=10)
-            if not active:
+            if not active and (opts.out / "record-state-starting.png").exists():
+                active = phone_control(ui, "Stop", "10b-recording-active", tap=False, timeout=20)
+            if not active and not (opts.out / "record-state-retry.png").exists():
                 # Si le premier tap survient au moment exact de la fermeture du menu, réessayer
                 # uniquement après avoir revu la commande REC (un enregistrement actif affiche Stop).
                 report["second_touch_record"] = phone_control(ui, "REC", "10c-second-tap-record", timeout=5)
                 active = phone_control(ui, "Stop", "10d-recording-active", tap=False, timeout=12)
             if not active:
+                report["new_public_rows_after_rec"] = [row for key, row in device.rows().items()
+                                                       if key not in before and row["owner"] == PACKAGE]
                 raise RuntimeError("Le lecteur n’a pas montré la commande Stop après le tap sur REC")
             report["active_recording"] = active
             time.sleep(18)
@@ -286,6 +292,7 @@ def main():
             duration = float(measured["probe"]["format"].get("duration", 0))
             if measured.get("status") != "passed" or not 11 <= duration <= 45:
                 raise RuntimeError("Flux du MP4 produit invalide ou durée inattendue")
+            report["tail_decode"] = measure_tail(movie, opts.out, duration)
         device.shell("am", "force-stop", PACKAGE)
         report["gallery"] = select_from_gallery(ui, device, opts.out, digest)
         if device.rows().get(row["id"]) != row:
@@ -299,6 +306,8 @@ def main():
             pass
         raise
     finally:
+        report["observed_transient_controls"] = [p.stem.removeprefix("record-state-")
+                                                 for p in sorted(opts.out.glob("record-state-*.png"))]
         (opts.out / "phone-gallery.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
 
 if __name__ == "__main__":

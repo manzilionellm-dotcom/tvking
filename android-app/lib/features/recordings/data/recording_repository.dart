@@ -140,6 +140,7 @@ class RecordingRepository {
   Future<String> createFilePath({
     required String channelName,
     String? programTitle,
+    bool mp4 = false,
   }) async {
     final Directory dir = await getRecordingsDir();
     final DateTime now = DateTime.now();
@@ -153,7 +154,8 @@ class RecordingRepository {
     // Sur LAB deux appuis REC dans la même minute doivent produire deux
     // rushes distincts, même si la première publication travaille encore.
     final suffix = _publishLocalRecordings ? '-${now.microsecondsSinceEpoch}' : '';
-    return p.join(dir.path, '$slug-$stamp$suffix.ts');
+    final extension = mp4 ? 'mp4' : 'ts';
+    return p.join(dir.path, '$slug-$stamp$suffix.$extension');
   }
 
   // ----- CRUD -----

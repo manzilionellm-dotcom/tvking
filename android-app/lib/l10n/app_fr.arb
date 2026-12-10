@@ -915,6 +915,9 @@
   "@recordingsEmptySubtitle": {
     "description": "Texte UI : recordingsEmptySubtitle"
   },
+  "recordingSourceProtected": "Cette chaîne protège son contenu. L’enregistrement est indisponible.",
+  "recordingNoMedia": "L’application n’a pas reçu d’image et de son exploitables. Attends que la chaîne joue, puis réessaie.",
+  "recordingStartUnavailable": "Impossible de démarrer la capture. Vérifie la lecture et l’espace libre sur ton appareil.",
   "recordingGallerySaving": "Enregistrement dans la galerie…",
   "recordingGallerySaved": "Vidéo enregistrée dans la galerie",
   "recordingStopped": "Enregistrement arrêté — exporte-le vers la Galerie",

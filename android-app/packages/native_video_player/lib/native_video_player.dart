@@ -10,6 +10,7 @@
 //      rendue dans une vraie fenêtre, pas dans une texture Flutter) puis
 //      rattache le controller à l'instance native.
 // =========================================================
+import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
@@ -263,6 +264,19 @@ class NativeVideoController extends ChangeNotifier {
   final bool openAsVod;
 
   MethodChannel? _channel;
+  final StreamController<String> _recordingEnded = StreamController<String>.broadcast();
+  Stream<String> get recordingEnded => _recordingEnded.stream;
+
+  /// Starts an MP4 using the selected samples of the current Android playback session.
+  Future<String> startRecording(String filePath) async {
+    final MethodChannel? channel = _channel;
+    if (_disposed || channel == null) return 'failed';
+    return await channel.invokeMethod<String>('startRecording', filePath) ?? 'failed';
+  }
+
+  /// Finalizes the private file and returns its byte count, or zero on failure.
+  Future<int> stopRecording() async =>
+      await _channel?.invokeMethod<int>('stopRecording') ?? 0;
   String? _pendingUrl;
   bool _attached = false;
   bool _disposed = false;
@@ -464,6 +478,10 @@ class NativeVideoController extends ChangeNotifier {
   /// Applique un événement d'état (natif Android OU moteur PC).
   void applyBackendEvent(String method, Object? arguments) {
     if (_disposed) return;
+    if (method == 'recordingEnded') {
+      if (arguments is String) _recordingEnded.add(arguments);
+      return;
+    }
     // Le cycle de vie concerne l'application, pas le flux. Pendant un zap
     // l'ack peut être différé jusqu'au retour au premier plan : filtrer ce
     // message laisserait le verrou d'arrière-plan collé sur l'ancien état.
@@ -923,6 +941,7 @@ class NativeVideoController extends ChangeNotifier {
   void dispose() {
     if (_notifierClosed) return;
     _notifierClosed = true;
+    _recordingEnded.close();
     _disposed = true;
     audible = false;
     if (!_nativeReleased) {
@@ -972,6 +991,9 @@ class NativeVideoView extends StatelessWidget {
           id: params.id,
           viewType: _viewType,
           layoutDirection: TextDirection.ltr,
+          creationParams: const <String, bool>{
+            'recordingTap': bool.fromEnvironment('NOVATUBE_TV') && bool.fromEnvironment('NOVATUBE_LOCAL_RECORDINGS'),
+          },
           creationParamsCodec: const StandardMessageCodec(),
           onFocus: () => params.onFocusChanged(true),
         );

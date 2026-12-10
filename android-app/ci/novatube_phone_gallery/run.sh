@@ -4,6 +4,9 @@ set -euo pipefail
 apk=$(realpath "${1:?APK Atlas local manquant}")
 out=$(mkdir -p "${2:?Dossier de preuves manquant}" && realpath "$2")
 expected=${3:?Empreinte de l’APK absente}
+fixture=${4:?Format du flux de test absent}
+version=${GALLERY_VERSION:?Version du build attendue}
+code=${GALLERY_VERSION_CODE:?Code du build attendu}
 here=$(dirname "$(realpath "$0")")
 sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:?SDK manquant}}
 work=$(mktemp -d)
@@ -26,7 +29,7 @@ echo "$expected  $apk" | sha256sum -c -
 sdkmanager emulator platform-tools 'platforms;android-35' 'build-tools;35.0.0' "$image"
 apksigner verify --print-certs "$apk" > "$out/apk-signature.txt"
 aapt dump badging "$apk" > "$out/apk-badging.txt"
-grep -q "^package: name='com.sevenmotion.novatube.tv' versionCode='1795880002' versionName='1.0.7'" "$out/apk-badging.txt"
+grep -q "^package: name='com.sevenmotion.novatube.tv' versionCode='$code' versionName='$version'" "$out/apk-badging.txt"
 printf 'no\n' | avdmanager create avd --force --name nova-gallery --package "$image" --device pixel_2
 emulator -avd nova-gallery -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics \
   -gpu swiftshader -accel on -memory 3072 -cores 2 -camera-front none -camera-back none > "$out/emulator.log" 2>&1 &
@@ -59,4 +62,4 @@ adb shell pm revoke test.qa.galleryaudio android.permission.READ_MEDIA_VIDEO
 mkdir "$work/selector"
 cp "$here/selector/"{Probe.java,AndroidManifest.xml} "$here/../novatube_tv/gallery_audio_reader/install.sh" "$work/selector/"
 bash "$work/selector/install.sh"
-python3 "$here/check_phone.py" --serial "$serial" --sha256 "$expected" --out "$out"
+python3 "$here/check_phone.py" --serial "$serial" --sha256 "$expected" --out "$out" --fixture "$fixture"

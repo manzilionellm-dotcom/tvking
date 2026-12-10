@@ -913,6 +913,9 @@
   "@recordingsEmptySubtitle": {
     "description": "Texte UI : recordingsEmptySubtitle"
   },
+  "recordingSourceProtected": "Bu kanal korumalıdır. Kayıt yapılamaz.",
+  "recordingNoMedia": "Kaydedilebilir görüntü ve ses alınamadı. Kanal oynatılmaya başladığında tekrar deneyin.",
+  "recordingStartUnavailable": "Kayıt başlatılamadı. Oynatmayı ve cihazdaki boş alanı kontrol edin.",
   "recordingGallerySaving": "Galeriye kaydediliyor…",
   "recordingGallerySaved": "Video galeriye kaydedildi",
   "recordingStopped": "Kayıt durduruldu — Galeri'ye aktar",

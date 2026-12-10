@@ -22,7 +22,7 @@ def main():
     # explicitement par la construction LAB, sans changer l'activité des autres éditions.
     target = KOTLIN / "novatube"
     target.mkdir(parents=True, exist_ok=True)
-    for name in ("GalleryExporter.kt", "GalleryExportPolicy.kt"):
+    for name in ("GalleryExporter.kt", "GalleryExportPolicy.kt", "GalleryStore.kt"):
         shutil.copyfile(TEMPLATE / name, target / name)
 
     activity = ACTIVITY.read_text()

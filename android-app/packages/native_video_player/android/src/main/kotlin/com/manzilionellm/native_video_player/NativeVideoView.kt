@@ -62,6 +62,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -218,6 +219,7 @@ class NativeVideoView(
     context: Context,
     messenger: BinaryMessenger,
     id: Int,
+    recordingEnabled: Boolean = false,
 ) : PlatformView, MethodChannel.MethodCallHandler, AnalyticsListener {
 
     private val appContext: Context = context
@@ -254,6 +256,9 @@ class NativeVideoView(
     private val channel = MethodChannel(messenger, "native_video_player/$id")
     private lateinit var player: ExoPlayer
     private val handler = Handler(Looper.getMainLooper())
+    private val recordingTap = if (recordingEnabled) PlaybackRecordingTap(appContext, handler) {
+        emit("recordingEnded", it)
+    } else null
 
     // Le bail reste pris du premier prepare jusqu'à release : stop() est
     // asynchrone et ne prouve pas que le GPU du décodeur est déjà libre.
@@ -1343,7 +1348,13 @@ class NativeVideoView(
         return ExoPlayer.Builder(appContext, renderersFactory)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(mediaSourceFactory)
+            .setMediaSourceFactory(recordingTap?.let { tap ->
+                object : MediaSource.Factory by mediaSourceFactory {
+                    override fun createMediaSource(mediaItem: MediaItem): MediaSource = RecordingMediaSource(
+                        mediaSourceFactory.createMediaSource(mediaItem), tap, tap.newSource(),
+                    )
+                }
+            } ?: mediaSourceFactory)
             .setLivePlaybackSpeedControl(liveSpeed)
             // Focus audio : Zuno le gère lui-même (false), sauf réglage de repli.
             // Relu à chaque ouverture dans openCurrent.
@@ -1418,6 +1429,13 @@ class NativeVideoView(
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "startRecording" -> {
+                val path = call.arguments as? String
+                val tap = recordingTap
+                if (tap == null || path == null || released || disposeStarted) result.success("failed")
+                else tap.start(player, path) { result.success(it) }
+            }
+            "stopRecording" -> recordingTap?.stop { result.success(it) } ?: result.success(0L)
             "setUrl" -> {
                 // L'accusé part APRÈS le silence (volume 0 + stop), dans
                 // [openCurrent]. Les événements déjà dans le canal (ancienne
@@ -1433,6 +1451,7 @@ class NativeVideoView(
                     return
                 }
                 if (url != currentUrl) {
+                    recordingTap?.end("source-changed")
                     // Tant que le nouveau format n'est pas identifié, aucun
                     // réseau neuronal ne touche les pixels de cette source.
                     aiSourceKnown = false
@@ -1622,6 +1641,7 @@ class NativeVideoView(
                 result.success(null)
             }
             "suspendForCast" -> {
+                recordingTap?.end("source-changed")
                 castSuspended = true
                 cancelRetry()
                 suspendForBackground()
@@ -1888,7 +1908,10 @@ class NativeVideoView(
                     emit("buffering", false)
                 }
             }
-            Player.STATE_ENDED -> emit("ended", null)
+            Player.STATE_ENDED -> {
+                recordingTap?.end("source-changed")
+                emit("ended", null)
+            }
             Player.STATE_IDLE -> { /* après erreur : géré par onPlayerError */ }
         }
     }
@@ -1908,6 +1931,10 @@ class NativeVideoView(
     }
 
     /** Pistes disponibles → Dart, puis choix de la voix (une fois). */
+    override fun onTimelineChanged(eventTime: AnalyticsListener.EventTime, reason: Int) {
+        if (!released && !disposeStarted) recordingTap?.checkManifest(player)
+    }
+
     override fun onTracksChanged(eventTime: AnalyticsListener.EventTime, tracks: Tracks) {
         if (!fresh(eventTime)) return
         // Sur le HDR et le DRM, conserver le chemin natif direct. Le GL
@@ -2167,6 +2194,7 @@ class NativeVideoView(
 
     override fun onPlayerError(eventTime: AnalyticsListener.EventTime, error: PlaybackException) {
         if (!fresh(eventTime)) return
+        recordingTap?.end("error")
         // Surface déjà partie : une erreur ne doit pas repréparer le flux.
         if (refuseReopen()) return
         val token = sessions.generation
@@ -3121,6 +3149,7 @@ class NativeVideoView(
             }
             return
         }
+        recordingTap?.end("disposed")
         if (released) {
             result?.success(null)
             return

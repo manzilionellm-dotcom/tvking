@@ -913,6 +913,9 @@
   "@recordingsEmptySubtitle": {
     "description": "Texte UI : recordingsEmptySubtitle"
   },
+  "recordingSourceProtected": "Kanaalkan waa la ilaaliyey. Lama duubi karo.",
+  "recordingNoMedia": "Sawir iyo cod la duubi karo ma soo gaarin. Sug inta kanaalku ciyaarayo, dabadeed mar kale isku day.",
+  "recordingStartUnavailable": "Duubistu ma bilaaban. Hubi in kanaalku ciyaarayo iyo in qalabkaagu leeyahay meel bannaan.",
   "recordingGallerySaving": "Muuqaalka ayaa lagu kaydinayaa sawirrada…",
   "recordingGallerySaved": "Muuqaalka waxaa lagu kaydiyey sawirrada",
   "recordingStopped": "Duubista waa la joojiyey — u dhoofi Sawirrada",

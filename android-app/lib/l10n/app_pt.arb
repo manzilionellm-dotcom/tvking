@@ -913,6 +913,9 @@
   "@recordingsEmptySubtitle": {
     "description": "Texte UI : recordingsEmptySubtitle"
   },
+  "recordingSourceProtected": "Este canal está protegido. A gravação não está disponível.",
+  "recordingNoMedia": "Não foram recebidos imagem e som utilizáveis. Espera que o canal comece a reproduzir e tenta novamente.",
+  "recordingStartUnavailable": "Não foi possível iniciar a gravação. Verifica a reprodução e o espaço livre no dispositivo.",
   "recordingGallerySaving": "A guardar na galeria…",
   "recordingGallerySaved": "Vídeo guardado na galeria",
   "recordingStopped": "Gravação parada — exporta-a para a Galeria",

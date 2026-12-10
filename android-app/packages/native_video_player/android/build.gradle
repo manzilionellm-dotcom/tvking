@@ -48,6 +48,7 @@ dependencies {
     // de robustesse réseau.
     implementation "androidx.media3:media3-exoplayer:1.5.1"
     implementation "androidx.media3:media3-exoplayer-hls:1.5.1"
+    implementation "androidx.media3:media3-muxer:1.5.1"
     // Traitement de VRAIES trames : Contrast passe par le processeur OpenGL
     // Media3, puis rend dans la même SurfaceView. Version identique au lecteur.
     implementation "androidx.media3:media3-effect:1.5.1"

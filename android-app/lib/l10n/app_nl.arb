@@ -913,6 +913,9 @@
   "@recordingsEmptySubtitle": {
     "description": "Texte UI : recordingsEmptySubtitle"
   },
+  "recordingSourceProtected": "Dit kanaal is beveiligd. Opnemen is niet mogelijk.",
+  "recordingNoMedia": "Er is geen bruikbaar beeld en geluid ontvangen. Wacht tot het kanaal afspeelt en probeer het opnieuw.",
+  "recordingStartUnavailable": "De opname kon niet starten. Controleer de weergave en de vrije opslagruimte op je apparaat.",
   "recordingGallerySaving": "Opslaan in de galerij…",
   "recordingGallerySaved": "Video opgeslagen in de galerij",
   "recordingStopped": "Opname gestopt — exporteer hem naar de Galerij",

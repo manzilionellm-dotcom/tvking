@@ -157,7 +157,7 @@ class HlsSegmentReader {
           .fold(base, (uri, redirect) => uri.resolveUri(redirect.location));
 
   static Future<Uint8List> _bytes(HttpClientResponse response, int limit,
-      {bool manifest = false}) async {
+      {bool manifest = false, Stream<List<int>>? source}) async {
     if (response.contentLength > limit)
       throw const FormatException('Ressource HLS trop grande');
     final data = BytesBuilder(copy: false);
@@ -168,7 +168,8 @@ class HlsSegmentReader {
                 .value(HttpHeaders.contentEncodingHeader)
                 ?.toLowerCase() ==
             'gzip';
-    final body = gzipManifest ? gzip.decoder.bind(response) : response;
+    final input = source ?? response;
+    final body = gzipManifest ? gzip.decoder.bind(input) : input;
     await for (final chunk in body.timeout(const Duration(seconds: 15))) {
       if (data.length + chunk.length > limit)
         throw const FormatException('Ressource HLS trop grande');
@@ -190,7 +191,8 @@ class HlsSegmentReader {
   }
 
   Stream<Uint8List> read(
-      HttpClient client, Uri uri, HttpClientResponse response) async* {
+      HttpClient client, Uri uri, HttpClientResponse response,
+      {Stream<List<int>>? initialBody}) async* {
     var depth = 0;
     _withoutProgress
       ..reset()
@@ -198,7 +200,8 @@ class HlsSegmentReader {
     while (!_closed) {
       uri = effectiveUri(uri, response);
       final body =
-          utf8.decode(await _bytes(response, 1024 * 1024, manifest: true));
+          utf8.decode(await _bytes(response, 1024 * 1024, manifest: true, source: initialBody));
+      initialBody = null;
       final lines = const LineSplitter()
           .convert(body)
           .map((line) => line.trim())

@@ -1,0 +1,328 @@
+name: NOVATUBE MAX 1.0.8 · préparer le bundle Google Play
+
+on:
+  push:
+    branches: [fix/novatube-max-recording-108]
+    paths:
+      - '.github/workflows/novatube-max-phone-gallery-108.yml'
+      - 'android-app/lib/**'
+      - 'android-app/android/**'
+      - 'android-app/packages/native_video_player/**'
+      - 'android-app/ci/novatube_phone_gallery/**'
+      - 'android-app/ci/novatube_tv/local_recording/**'
+      - 'android-app/ci/novatube_tv/prepare_local_recording.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: novatube-max-phone-gallery-108-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  CI: 'true'
+  FLUTTER_SUPPRESS_ANALYTICS: 'true'
+  APP_SHA: ${{ github.sha }}
+  ZUNO_APP_ID: com.sevenmotion.novatube.tv
+  ZUNO_APP_LABEL: NOVATUBE MAX
+  NOVATUBE_VERSION_CODE: '1795880003'
+  NOVATUBE_VERSION_NAME: '1.0.8'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.APP_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+
+      - name: Préparer le manifeste et la marque de cette édition Play
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          git merge-base --is-ancestor 41e9bdd5471054ea1e9e1414a846ba8b967fa6c9 "$APP_SHA"
+          test ! -f android/key.properties
+          python3 ci/tv/patch_manifest.py android/app/src/main/AndroidManifest.xml
+          python3 ci/tv/patch_gradle.py android/app/build.gradle.kts
+          cp ci/proguard-rules.pro android/app/proguard-rules.pro
+          python3 ci/novatube_tv/prepare_local_recording.py
+          python3 ci/novatube_tv/prepare_build.py
+          python3 - <<'PYEOF'
+          from pathlib import Path
+          path = Path('pubspec.yaml')
+          source = path.read_text(encoding='utf-8')
+          anchor = '  shared_preferences: ^2.3.4\n'
+          if source.count(anchor) != 1 or '  shared_preferences_android:' in source:
+              raise SystemExit('Contrainte SharedPreferences inattendue : vérifier le pin TV.')
+          source = source.replace(anchor, anchor + '  shared_preferences_android: 2.5.0\n', 1)
+          path.write_text(source, encoding='utf-8')
+          PYEOF
+          flutter pub get
+          flutter gen-l10n
+          dart run flutter_launcher_icons -f flutter_launcher_icons_novatube_tv.yaml
+          python3 ci/tv/apply_splash.py
+          python3 ci/novatube_tv/prepare_build.py --splash-color
+          python3 ci/novatube_play_review/prepare_play.py
+          # La clé d’importation reste en dehors de la CI. Désactiver aussi le repli
+          # automatique du projet sur la signature de développement de Gradle.
+          python3 - <<'PYCONFIG'
+          from pathlib import Path
+          gradle = Path('android/app/build.gradle.kts')
+          value = 'signingConfig = if (keystorePropertiesFile.exists()) signingConfigs.getByName("release") else signingConfigs.getByName("debug")'
+          text = gradle.read_text()
+          assert text.count(value) == 1, 'Configuration de signature inattendue'
+          gradle.write_text(text.replace(value, 'signingConfig = null'))
+          PYCONFIG
+
+      - name: Compatibilité du plugin de luminosité avec Gradle
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          for path in Path.home().glob('.pub-cache/hosted/pub.dev/screen_brightness_android-*/android/build.gradle'):
+              kept, depth, inside = [], 0, False
+              for line in path.read_text().splitlines(keepends=True):
+                  if not inside and re.match(r'^\s*kotlin\s*\{', line):
+                      inside = True
+                      depth = line.count('{') - line.count('}')
+                      inside = depth > 0
+                      continue
+                  if inside:
+                      depth += line.count('{') - line.count('}')
+                      inside = depth > 0
+                  else:
+                      kept.append(line)
+              path.write_text(''.join(kept))
+          PY
+
+      - name: Tester la copie du code, le clavier et les fonctions de NovaTube
+        run: |
+          set -euo pipefail
+          flutter test --no-pub --dart-define=NOVATUBE_TV=true \
+            --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
+            test/novatube_tv test/features/cast test/features/player/live_fallback_test.dart test/features/player/hls_recording_test.dart
+          flutter test --no-pub --dart-define=NOVATUBE_TV=true --dart-define=PLAY_BUILD=true \
+            --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
+            test/novatube_tv/novatube_handset_keyboard_test.dart test/novatube_tv/novatube_welcome_screen_test.dart
+
+      - name: Compiler la version Play pour les trois architectures
+        run: |
+          set -euo pipefail
+          flutter build appbundle --release --no-pub --no-tree-shake-icons \
+            --android-skip-build-dependency-validation \
+            --target-platform android-arm,android-arm64,android-x64 \
+            --build-name="$NOVATUBE_VERSION_NAME" --build-number="$NOVATUBE_VERSION_CODE" \
+            --obfuscate --split-debug-info=build/symbols \
+            --dart-define=NOVATUBE_TV=true --dart-define=PLAY_BUILD=true \
+            --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
+            --dart-define=APP_BUILD_TS="$NOVATUBE_VERSION_CODE" --dart-define=GIT_SHA="$APP_SHA" \
+            --target=lib/main_tv.dart
+          mkdir -p build/play-candidate
+          cp build/app/outputs/bundle/release/app-release.aab "build/play-candidate/NOVATUBE-MAX-${NOVATUBE_VERSION_NAME}-${NOVATUBE_VERSION_CODE}-unsigned.aab"
+
+      - name: Valider le manifeste et le bundle compilés
+        run: |
+          set -euo pipefail
+          cd build/play-candidate
+          export AAB="NOVATUBE-MAX-${NOVATUBE_VERSION_NAME}-${NOVATUBE_VERSION_CODE}-unsigned.aab"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar \
+            --output "$RUNNER_TEMP/bundletool.jar"
+          echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
+          java -jar "$RUNNER_TEMP/bundletool.jar" validate --bundle="$AAB"
+          java -jar "$RUNNER_TEMP/bundletool.jar" dump manifest --bundle="$AAB" --module=base > AndroidManifest.xml
+          python3 - <<'PYCHECK'
+          import json, os, re, zipfile
+          from pathlib import Path
+          from xml.etree import ElementTree
+          root = ElementTree.parse('AndroidManifest.xml').getroot()
+          android = '{http://schemas.android.com/apk/res/android}'
+          sdk = root.find('uses-sdk')
+          app = root.find('application')
+          env = os.environ
+          assert root.attrib['package'] == env['ZUNO_APP_ID']
+          assert root.attrib[android+'versionCode'] == env['NOVATUBE_VERSION_CODE']
+          assert root.attrib[android+'versionName'] == env['NOVATUBE_VERSION_NAME']
+          assert sdk is not None and sdk.attrib[android+'minSdkVersion'] == '24'
+          assert sdk.attrib[android+'targetSdkVersion'] == '36'
+          assert app is not None and app.attrib[android+'label'] == env['ZUNO_APP_LABEL']
+          assert app.attrib.get(android+'debuggable', 'false') == 'false'
+          categories = {c.attrib[android+'name'] for c in app.findall('.//intent-filter/category')}
+          assert {'android.intent.category.LEANBACK_LAUNCHER','android.intent.category.LAUNCHER'} <= categories
+          permissions = {p.attrib[android+'name'] for p in root if p.tag.startswith('uses-permission')}
+          assert 'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK' in permissions
+          assert not permissions.intersection('android.permission.'+p for p in
+              ['REQUEST_INSTALL_PACKAGES','READ_MEDIA_IMAGES','READ_MEDIA_VIDEO'])
+          with zipfile.ZipFile(env['AAB']) as z:
+              assert not any(re.fullmatch(r'META-INF/[^/]+\.(SF|RSA|DSA|EC)',n,re.I) for n in z.namelist()), 'Le bundle porte déjà une signature'
+              for abi in ('armeabi-v7a','arm64-v8a','x86_64'):
+                  assert z.getinfo(f'base/lib/{abi}/libapp.so').file_size > 0
+          identity = {k:env[k] for k in ('ZUNO_APP_ID','NOVATUBE_VERSION_CODE','NOVATUBE_VERSION_NAME','APP_SHA','GITHUB_RUN_ID')}
+          identity['signing'] = 'unsigned'
+          Path('build-identity.json').write_text(json.dumps(identity, indent=2)+'\n')
+          PYCHECK
+          sha256sum "$AAB" > SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: novatube-max-play-candidate-${{ env.NOVATUBE_VERSION_CODE }}
+          path: android-app/build/play-candidate/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Construire l’APK universel de base à signer hors CI
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          bundle="build/play-candidate/NOVATUBE-MAX-${NOVATUBE_VERSION_NAME}-${NOVATUBE_VERSION_CODE}-unsigned.aab"
+          (cd build/play-candidate && sha256sum --check SHA256SUMS.txt)
+          identity=build/play-candidate/build-identity.json
+          test "$(jq -r '.APP_SHA' "$identity")" = "$APP_SHA"
+          test "$(jq -r '.signing' "$identity")" = unsigned
+          # Bundletool exige une signature intermédiaire. Elle ne sert jamais à une publication.
+          keystore="$RUNNER_TEMP/assembly.p12"
+          password_file="$RUNNER_TEMP/assembly-pass"
+          package_set="$RUNNER_TEMP/universal.apks"
+          trap 'rm -f "$keystore" "$password_file" "$package_set"' EXIT
+          openssl rand -hex 32 > "$password_file"
+          keytool -genkeypair -alias assembly -keyalg RSA -keysize 2048 -validity 2 \
+            -dname 'CN=NOVATUBE temporary packaging' -keystore "$keystore" -storetype PKCS12 \
+            -storepass:file "$password_file" -keypass:file "$password_file" >/dev/null
+          java -jar "$RUNNER_TEMP/bundletool.jar" build-apks --bundle="$bundle" --mode=universal --output="$package_set" \
+            --ks="$keystore" --ks-key-alias=assembly --ks-pass="file:$password_file" --key-pass="file:$password_file"
+          out=build/universal-base
+          mkdir -p "$out"
+          unzip -p "$package_set" universal.apk > "$out/universal-base.apk"
+          test -s "$out/universal-base.apk"
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$bt/aapt2" dump badging "$out/universal-base.apk" > "$out/badging.txt"
+          grep -F "package: name='$ZUNO_APP_ID' versionCode='$NOVATUBE_VERSION_CODE' versionName='$NOVATUBE_VERSION_NAME'" "$out/badging.txt"
+          grep -Eq "^(minSdkVersion|sdkVersion):'24'$" "$out/badging.txt"
+          grep -Eq "^targetSdkVersion:'36'$" "$out/badging.txt"
+          "$bt/apksigner" verify --verbose --print-certs "$out/universal-base.apk" > "$out/temporary-signature.txt"
+          unzip -Z1 "$out/universal-base.apk" > "$RUNNER_TEMP/entries"
+          for abi in armeabi-v7a arm64-v8a x86_64; do grep -Fx "lib/$abi/libapp.so" "$RUNNER_TEMP/entries"; done
+          cp "$identity" "$out/aab-build-identity.json"
+          cp build/play-candidate/SHA256SUMS.txt "$out/aab-sha256.txt"
+          (cd "$out" && sha256sum universal-base.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: novatube-max-108-universal-signing-base-${{ github.sha }}
+          path: android-app/build/universal-base/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Compiler l’APK téléphone pour le serveur de test local
+        run: |
+          set -euo pipefail
+          python3 - <<'PYCONFIG'
+          from pathlib import Path
+          gradle = Path('android/app/build.gradle.kts')
+          text = gradle.read_text()
+          assert text.count('signingConfig = null') == 1
+          gradle.write_text(text.replace('signingConfig = null', 'signingConfig = signingConfigs.getByName("debug")'))
+          PYCONFIG
+          flutter build apk --release --no-pub --no-tree-shake-icons \
+            --android-skip-build-dependency-validation --target-platform android-x64 \
+            --build-name="$NOVATUBE_VERSION_NAME" --build-number="$NOVATUBE_VERSION_CODE" \
+            --obfuscate --split-debug-info=build/symbols-phone \
+            --dart-define=NOVATUBE_TV=true --dart-define=PLAY_BUILD=true \
+            --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
+            --dart-define=APP_BUILD_TS="$NOVATUBE_VERSION_CODE" --dart-define=GIT_SHA="$APP_SHA" \
+            --dart-define=BACKEND_URL=http://127.0.0.1:8788 --target=lib/main_tv.dart
+          mkdir -p build/phone-gallery
+          cp build/app/outputs/flutter-apk/app-release.apk build/phone-gallery/lecteur-emulateur.apk
+          cd build/phone-gallery
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$bt/aapt2" dump badging lecteur-emulateur.apk > apk-badging.txt
+          grep -F "package: name='$ZUNO_APP_ID' versionCode='$NOVATUBE_VERSION_CODE' versionName='$NOVATUBE_VERSION_NAME'" apk-badging.txt
+          "$bt/apksigner" verify --verbose --print-certs lecteur-emulateur.apk > test-signature.txt
+          printf '%s\n' "$APP_SHA" > source-commit.txt
+          sha256sum lecteur-emulateur.apk > SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: novatube-max-phone-gallery-atlas-${{ github.sha }}
+          path: android-app/build/phone-gallery/
+          if-no-files-found: error
+          retention-days: 7
+
+  phone-gallery:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [hls-ts, separate-aac, hls-fmp4, direct-ts]
+    env:
+      GALLERY_VERSION: '1.0.8'
+      GALLERY_VERSION_CODE: '1795880003'
+      GALLERY_FORMAT: ${{ matrix.fixture }}
+      OMP_THREAD_LIMIT: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: novatube-max-phone-gallery-atlas-${{ github.sha }}
+          path: phone-apk
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 77ce78f49b65f674e8493e8573a6dcc7b62eae6d
+          path: atlas
+          sparse-checkout: android-app/cloudflare
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Tester sur téléphone, sélectionner la vidéo récente et décoder son audio
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo chmod a+rw /dev/kvm
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y ffmpeg tesseract-ocr python3-pil
+          cd phone-apk
+          sha256sum -c SHA256SUMS.txt
+          sha=$(sha256sum lecteur-emulateur.apk | cut -d ' ' -f1)
+          cd ..
+          (cd atlas/android-app/cloudflare && npm ci --no-audit --no-fund)
+          ATLAS_PORT=8788 node android-app/ci/novatube_tv/atlas_local_server.mjs atlas/android-app/cloudflare "$RUNNER_TEMP/atlas.json" > "$RUNNER_TEMP/atlas.log" 2>&1 &
+          atlas_pid=$!
+          trap 'kill "$atlas_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log" && break; sleep 1; done
+          grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log"
+          bash android-app/ci/novatube_phone_gallery/run.sh phone-apk/lecteur-emulateur.apk "$RUNNER_TEMP/phone-gallery" "$sha" "$GALLERY_FORMAT"
+      - name: Conserver le rapport, la grille Android et la vidéo enregistrée
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: phone-gallery-zuno-1.0.8-${{ matrix.fixture }}-${{ github.sha }}
+          path: ${{ runner.temp }}/phone-gallery/
+          if-no-files-found: warn
+          retention-days: 7

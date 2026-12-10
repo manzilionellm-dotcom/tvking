@@ -913,6 +913,9 @@
   "@recordingsEmptySubtitle": {
     "description": "Texte UI : recordingsEmptySubtitle"
   },
+  "recordingSourceProtected": "Dieser Sender ist geschützt. Eine Aufnahme ist nicht möglich.",
+  "recordingNoMedia": "Es sind keine nutzbaren Bild- und Tondaten angekommen. Warte, bis der Sender läuft, und versuche es erneut.",
+  "recordingStartUnavailable": "Die Aufnahme konnte nicht starten. Prüfe die Wiedergabe und den freien Gerätespeicher.",
   "recordingGallerySaving": "Wird in der Galerie gespeichert…",
   "recordingGallerySaved": "Video in der Galerie gespeichert",
   "recordingStopped": "Aufnahme beendet — exportiere sie in die Galerie",

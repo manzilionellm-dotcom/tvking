@@ -243,7 +243,12 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
   // fichier capture EXACTEMENT ce qui est à l'écran. Hors enregistrement, la
   // lecture reste DIRECTE (le relais n'est pas dans le chemin).
   Recording? _activeRecording;
+  bool _openingNativeRecording = false;
+  Future<int>? _nativeStop;
+  StreamSubscription<String>? _nativeRecordingEvents;
   bool _startingRecording = false;
+  String? _recordingError;
+  String? _recordingErrorUrl;
   bool get _isRecording => _activeRecording != null;
   String?
   _relayPlayUrl; // URL locale 127.0.0.1 utilisée pendant l'enregistrement
@@ -525,13 +530,21 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     _favSub?.cancel();
     // Si on quitte le lecteur en plein enregistrement : on finalise proprement
     // (arrêt du relais + clôture en base), sans toucher au controller détruit.
-    if (_activeRecording != null) {
-      final Recording rec = _activeRecording!;
-      _activeRecording = null;
-      unawaited(LocalStreamRelay.instance.stopRecording(rec.streamUrl ?? _playingUrl)
-          .then<void>((bytes) async {
+    Future<int>? closingNative;
+    final rec = _activeRecording;
+    _activeRecording = null;
+    if (rec != null) {
+      final close = _stopCapture(rec);
+      if (rec.filePath.endsWith('.mp4')) closingNative = close;
+      unawaited(close.then<void>((bytes) async {
         await RecordingRepository.instance.finishRecording(rec, expectedBytes: bytes);
+      }).catchError((Object error) {
+        BlackBox.instance.warn('REC', 'clôture interrompue (${error.runtimeType})');
       }));
+    } else if (_openingNativeRecording) {
+      closingNative = _stopNativeCapture();
+    } else {
+      closingNative = _nativeStop;
     }
     if (_compactZapEnabled) {
       ParentalControls.instance.kidsMode.removeListener(_onPreviewPermissionChanged);
@@ -546,7 +559,12 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     NowPlaying.instance.clear();
     PlaybackHealth.instance.stop();
     SubscriptionState.instance.syncWithBackend(); // on ne regarde plus rien
-    _controller.dispose();
+    if (closingNative == null) {
+      _controller.dispose();
+    } else {
+      unawaited(closingNative.then<void>((_) => _controller.dispose(),
+          onError: (Object _, StackTrace __) => _controller.dispose()));
+    }
     ForegroundPlayback.unlock();
     unawaited(CinemaDownloads.resumeAfterLive());
     _focus.dispose();
@@ -965,6 +983,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
   // ----- Enregistrement (bouton REC / touche média) -----
 
   Future<void> _toggleRecording() async {
+    if (_startingRecording) return;
     if (_isRecording) {
       await _finalizeRecording(resumeDirect: true);
     } else {
@@ -973,9 +992,87 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     if (mounted) _showOverlayTemporarily();
   }
 
+  Future<int> _stopNativeCapture() {
+    final events = _nativeRecordingEvents;
+    _nativeRecordingEvents = null;
+    unawaited(events?.cancel());
+    return _nativeStop ??= _controller.stopRecording().catchError((Object _) => 0);
+  }
+
+  Future<int> _stopCapture(Recording rec) => rec.filePath.endsWith('.mp4')
+      ? _stopNativeCapture()
+      : LocalStreamRelay.instance.stopRecording(rec.streamUrl ?? _playingUrl);
+
+  /// Utilise les échantillons de la chaîne déjà ouverte. Une source protégée
+  /// ou un échec d'écriture ne doit jamais rouvrir le flux avec un autre moteur.
+  Future<String> _startNativeCapture(Channel channel, String realUrl,
+      bool Function() current) async {
+    final repo = RecordingRepository.instance;
+    await _nativeStop;
+    if (!current()) return 'failed';
+    _nativeStop = null;
+    final path = await repo.createFilePath(channelName: channel.cleanName, mp4: true);
+    if (!current()) return 'failed';
+    final ended = Completer<String>();
+    final events = _controller.recordingEnded.listen((reason) {
+      if (!ended.isCompleted) ended.complete(reason);
+    });
+    _nativeRecordingEvents = events;
+    _openingNativeRecording = true;
+    bool retained = false;
+    bool started = false;
+    try {
+      final result = await _controller.startRecording(path);
+      if (result != 'started') return result;
+      started = true;
+      final rec = await repo.startRecording(channelId: channel.id,
+          channelName: channel.cleanName, filePath: path,
+          channelLogoUrl: channel.logoUrl, streamUrl: realUrl);
+      if (!current()) {
+        final bytes = await _stopNativeCapture();
+        await repo.finishRecording(rec, expectedBytes: bytes);
+        return 'started';
+      }
+      retained = true;
+      setState(() => _activeRecording = rec);
+      _flash(context.l10n.tvRecordingStarted);
+      unawaited(ended.future.then((reason) async {
+        if (mounted && identical(_activeRecording, rec)) {
+          await _finalizeRecording(resumeDirect: false,
+              publish: reason != 'protected' && reason != 'error');
+        }
+      }));
+      return result;
+    } catch (_) {
+      if (started) await _stopNativeCapture();
+      rethrow;
+    } finally {
+      _openingNativeRecording = false;
+      if (!retained && identical(_nativeRecordingEvents, events)) {
+        _nativeRecordingEvents = null;
+        await events.cancel();
+      }
+    }
+  }
+
+  void _reportRecordingError(String message) {
+    if (!mounted) return;
+    setState(() {
+      _recordingError = message;
+      _recordingErrorUrl = _playingUrl;
+      _overlay = true;
+    });
+  }
+
   Future<void> _startRecording() async {
     if (_isRecording || _startingRecording) return;
-    _startingRecording = true;
+    _hideTimer?.cancel();
+    setState(() {
+      _startingRecording = true;
+      _recordingError = null;
+      _recordingErrorUrl = null;
+      _overlay = true;
+    });
     final channel = _current;
     final realUrl = _playingUrl;
     final relay = LocalStreamRelay.instance;
@@ -984,6 +1081,18 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     bool attached = false;
     bool current() => mounted && channel.id == _current.id && _playingUrl == realUrl;
     try {
+      if (RecordingRepository.publishesToGallery) {
+        final result = await _startNativeCapture(channel, realUrl, current);
+        if (result == 'started' || !current()) return;
+        if (result != 'unsupported') {
+          _reportRecordingError(switch (result) {
+            'protected' => context.l10n.recordingSourceProtected,
+            'no_data' => context.l10n.recordingNoMedia,
+            _ => context.l10n.recordingStartUnavailable,
+          });
+          return;
+        }
+      }
       final path = await repo.createFilePath(channelName: channel.cleanName);
       localUrl = await relay.playUrlFor(realUrl);
       if (!current()) return;
@@ -994,11 +1103,26 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
         if (mounted && current() && _relayPlayUrl == localUrl) {
           _relayPlayUrl = null;
           _controller.setUrl(realUrl);
-          _flash(context.l10n.tvRecordingError);
+          _reportRecordingError(context.l10n.recordingStartUnavailable);
         }
         return;
       }
-      final closed = relay.recordingFinished(realUrl);
+      final closed = relay.recordingResult(realUrl);
+      if (RecordingRepository.publishesToGallery) {
+        final ready = await relay.firstRecordedData(realUrl).timeout(
+            const Duration(seconds: 20), onTimeout: () => relay.recordedBytes(realUrl) > 0);
+        if (!ready || !current()) {
+          await relay.stopRecording(realUrl);
+          if (current() && _relayPlayUrl == localUrl) {
+            _relayPlayUrl = null;
+            _controller.setUrl(realUrl);
+            _reportRecordingError(context.l10n.recordingNoMedia);
+          }
+          final discarded = File(path);
+          if (await discarded.exists() && await discarded.length() == 0) await discarded.delete();
+          return;
+        }
+      }
       final rec = await repo.startRecording(
         channelId: channel.id,
         channelName: channel.cleanName,
@@ -1015,7 +1139,8 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
       _flash(context.l10n.tvRecordingStarted);
       // Un arrêt automatique de la source ou du disque clôt aussi la fiche.
       // Un stop manuel a déjà détaché la fiche avant de fermer le fichier.
-      unawaited(closed.then((completed) async {
+      unawaited(closed.then((result) async {
+        final completed = result == RelayRecordingResult.completed;
         if (!mounted || !identical(_activeRecording, rec)) return;
         setState(() => _activeRecording = null);
         if (_relayPlayUrl == localUrl) {
@@ -1035,7 +1160,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
             final size = await File(rec.filePath).length();
             if (current() && !_isRecording) _showRecordingResult(rec, size, saved);
           } else {
-            _flash(context.l10n.tvRecordingError);
+            _reportRecordingError(context.l10n.recordingNoMedia);
           }
         }
       }).catchError((Object error) {
@@ -1047,16 +1172,16 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
         _relayPlayUrl = null;
         _controller.setUrl(realUrl);
       }
-      if (mounted) _flash(context.l10n.tvRecordingError);
+      if (current()) _reportRecordingError(context.l10n.recordingStartUnavailable);
     } finally {
-      _startingRecording = false;
+      if (mounted) setState(() => _startingRecording = false);
     }
   }
 
   /// Clôt l'enregistrement en cours. [resumeDirect] = on rebascule la lecture
   /// en direct (bouton stop) ; à false quand l'appelant va lui-même rouvrir
   /// une autre source (zap).
-  Future<void> _finalizeRecording({required bool resumeDirect}) async {
+  Future<void> _finalizeRecording({required bool resumeDirect, bool publish = true}) async {
     final Recording? rec = _activeRecording;
     if (rec == null) return;
     // UI immédiate : on n'est plus « en train d'enregistrer ».
@@ -1072,15 +1197,16 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     bool sameChannel() => mounted && _current.id == rec.channelId && _playingUrl == realUrl && !_isRecording;
     try {
       try {
-        bytes = await LocalStreamRelay.instance.stopRecording(realUrl);
+        bytes = await _stopCapture(rec);
       } finally {
-        if (resumeDirect && sameChannel()) _controller.setUrl(realUrl);
+        if (resumeDirect && !rec.filePath.endsWith('.mp4') && sameChannel()) _controller.setUrl(realUrl);
       }
-      if (bytes > 0 && sameChannel() && RecordingRepository.publishesToGallery) {
+      if (publish && bytes > 0 && sameChannel() && RecordingRepository.publishesToGallery) {
         _flash(context.l10n.recordingGallerySaving);
       }
       saved = await RecordingRepository.instance.finishRecording(rec,
-          expectedBytes: bytes, waitForGallery: true);
+          expectedBytes: bytes, publish: publish, waitForGallery: publish);
+      if (!publish) saved = false;
     } catch (_) {
       saved = false;
     }
@@ -1117,7 +1243,9 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
   void _showOverlayTemporarily() {
     setState(() => _overlay = true);
     _hideTimer?.cancel();
-    _hideTimer = Timer(const Duration(seconds: 6), () {
+    if (_startingRecording) return;
+    final seconds = _recordingErrorUrl == _playingUrl ? 12 : 6;
+    _hideTimer = Timer(Duration(seconds: seconds), () {
       if (mounted)
         setState(() {
           _overlay = false;
@@ -1942,6 +2070,8 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
                               index: _index,
                               total: widget.channels.length,
                               isRecording: _isRecording,
+                              startingRecording: _startingRecording,
+                              recordingError: _recordingErrorUrl == _playingUrl ? _recordingError : null,
                               isFavorite: _isFavorite,
                               focusedIndex: _btnFocus,
                               onGuide: _openGuide,
@@ -2351,6 +2481,8 @@ class _ControlsBar extends StatelessWidget {
     required this.index,
     required this.total,
     required this.isRecording,
+    required this.startingRecording,
+    required this.recordingError,
     required this.isFavorite,
     required this.focusedIndex,
     required this.onGuide,
@@ -2384,6 +2516,8 @@ class _ControlsBar extends StatelessWidget {
   final int index;
   final int total;
   final bool isRecording;
+  final bool startingRecording;
+  final String? recordingError;
   final bool isFavorite;
 
   /// Index du bouton surligné au D-pad (-1 = aucun). 0=Guide 1=REC 2=Favori.
@@ -2484,7 +2618,7 @@ class _ControlsBar extends StatelessWidget {
           // Pause n'est là que si le fournisseur a un timeshift : sinon
           // une pause ne fait que figer le tampon, puis le direct reprend
           // au bord. Pas d'avance/retour image (tampon arrière à 0).
-          Row(
+          _touchControls(Row(
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
@@ -2504,15 +2638,12 @@ class _ControlsBar extends StatelessWidget {
                 focused: focusedIndex == 0,
               ),
               const SizedBox(width: 34),
-              _CtrlButton(
-                icon: isRecording
-                    ? Icons.stop_rounded
-                    : Icons.fiber_manual_record_rounded,
-                label: isRecording ? context.l10n.tvStop : context.l10n.tvRec,
-                onTap: onRecord,
-                accent: TvAppTokens.playbackOf(context).live,
+              TvRecordingButton(
                 active: isRecording,
+                starting: startingRecording,
+                failed: recordingError != null,
                 focused: focusedIndex == 1,
+                onPressed: onRecord,
               ),
               const SizedBox(width: 34),
               _CtrlButton(
@@ -2595,10 +2726,31 @@ class _ControlsBar extends StatelessWidget {
                 ),
               ],
             ],
-          ),
+          )),
+          if (recordingError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(recordingError!,
+                    textAlign: TextAlign.center,
+                    style: TvAppTokens.playbackOf(context).ui(TvDimens.label)),
+              ),
+            ),
         ],
       ),
     );
+  }
+
+  // Sur téléphone, même une barre riche en commandes reste atteignable
+  // au doigt sans comprimer le bouton REC ni déborder de l'écran.
+  Widget _touchControls(Widget controls) {
+    if (!CastPlatform.isAndroidHandset) return controls;
+    return LayoutBuilder(builder: (context, constraints) =>
+        SingleChildScrollView(scrollDirection: Axis.horizontal,
+            child: ConstrainedBox(
+                constraints: BoxConstraints(minWidth: constraints.maxWidth),
+                child: controls)));
   }
 
   Widget _logo(BuildContext context) => SizedBox(
@@ -2726,11 +2878,46 @@ class _ControlsBar extends StatelessWidget {
 
 /// Bouton de commande « verre » avec animation d'appui (scale), façon lecteur
 /// moderne. Non focusable : répond au doigt ; le D-pad zappe directement.
+/// La commande garde sa cible tactile pendant toute l'acquisition des premières pistes.
+class TvRecordingButton extends StatelessWidget {
+  const TvRecordingButton({super.key, required this.active, required this.starting,
+      required this.failed, required this.focused, required this.onPressed});
+
+  final bool active;
+  final bool starting;
+  final bool failed;
+  final bool focused;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final busy = starting && !active;
+    final label = active ? context.l10n.tvStop : busy ? context.l10n.tvRemoteStarting
+        : failed ? context.l10n.buttonRetry : context.l10n.tvRec;
+    final icon = active ? Icons.stop_rounded : busy ? Icons.hourglass_top_rounded
+        : failed ? Icons.refresh_rounded : Icons.fiber_manual_record_rounded;
+    return Semantics(
+      button: true, enabled: !busy, liveRegion: busy, label: label, excludeSemantics: true,
+      onTap: busy ? null : onPressed,
+      child: SizedBox(
+        width: 62,
+        child: _CtrlButton(
+          icon: icon, label: label, singleLineLabel: true,
+          // Absorber les doubles appuis évite aussi de masquer les commandes via le fond.
+          onTap: busy ? () {} : onPressed,
+          accent: TvAppTokens.playbackOf(context).live, active: active || busy, focused: focused,
+        ),
+      ),
+    );
+  }
+}
+
 class _CtrlButton extends StatefulWidget {
   const _CtrlButton({
     required this.icon,
     required this.onTap,
     this.label,
+    this.singleLineLabel = false,
     this.primary = false,
     this.accent,
     this.active = false,
@@ -2739,6 +2926,7 @@ class _CtrlButton extends StatefulWidget {
   final IconData icon;
   final VoidCallback onTap;
   final String? label; // libellé sous le bouton (Guide / REC / Favori)
+  final bool singleLineLabel;
   final bool primary;
   final Color? accent; // teinte quand actif (rouge REC / or favori)
   final bool active;
@@ -2817,6 +3005,14 @@ class _CtrlButtonState extends State<_CtrlButton> {
             ),
             if (widget.label != null) ...<Widget>[
               const SizedBox(height: 7),
+              if (widget.singleLineLabel)
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(widget.label!, maxLines: 1,
+                      style: TvAppTokens.playbackOf(context).ui(TvDimens.caption,
+                          weight: FontWeight.w500, color: labelColor)),
+                )
+              else
               Text(
                 widget.label!,
                 style: TvAppTokens.playbackOf(context).ui(

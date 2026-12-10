@@ -28,10 +28,8 @@ package com.example.tv_king.novatube
 
 import android.Manifest
 import android.app.Activity
-import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -39,14 +37,10 @@ import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
-import android.media.MediaScannerConnection
-import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.provider.MediaStore
 import android.util.Log
 import android.view.Surface
 import io.flutter.plugin.common.BinaryMessenger
@@ -59,8 +53,6 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.Executors
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 class GalleryExporter(
     messenger: BinaryMessenger,
@@ -90,6 +82,7 @@ class GalleryExporter(
 
     // Le transcodage est lourd → thread dédié. Les callbacks Flutter
     // doivent revenir sur le thread principal (mainHandler).
+    private val store = GalleryStore(context)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var attached = true
     private var pendingPermission: Pair<Map<String, Any?>, MethodChannel.Result>? = null
@@ -206,10 +199,7 @@ class GalleryExporter(
         val suffix = key?.let { UUID.nameUUIDFromBytes((context.packageName + "/" + it).toByteArray()) }
             ?: UUID.randomUUID()
         val publicName = "${stem}_${suffix}.mp4"
-        if (key != null && (restorePendingPublication(publicName) || alreadyPublished(publicName) ||
-                (relativeDirectory != tvDirectory && alreadyPublished(publicName, tvDirectory)))) {
-            return ExportOutcome.success()
-        }
+        if (key != null && store.isPublished(publicName)) return ExportOutcome.success()
 
         val srcFile = File(srcPath)
         if (!srcFile.isFile) {
@@ -231,7 +221,7 @@ class GalleryExporter(
             validatePortableMp4(dataFile, source)
             val takenAt = (args["recordedAtMillis"] as? Number)?.toLong()?.takeIf { it > 0L }
                 ?: srcFile.lastModified()
-            insertIntoGallery(dataFile, publicName, key != null, takenAt)
+            store.publish(dataFile, publicName, takenAt, remember = key != null)
             ExportOutcome.success()
         } catch (e: ExportFailure) {
             ExportOutcome.error(e.code, e.message)
@@ -319,127 +309,6 @@ class GalleryExporter(
             } finally {
                 extractor.release()
             }
-        }
-    }
-
-    private val tvDirectory = Environment.DIRECTORY_MOVIES + "/NOVATUBE/"
-    private val relativeDirectory: String by lazy {
-        val mode = context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
-        val pm = context.packageManager
-        if (mode != Configuration.UI_MODE_TYPE_TELEVISION &&
-            !pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) &&
-            pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) {
-            Environment.DIRECTORY_DCIM + "/Camera/"
-        } else tvDirectory
-    }
-    private val collection: android.net.Uri
-        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        } else {
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        }
-
-    @Suppress("DEPRECATION")
-    private fun legacyTarget(name: String, directory: String = relativeDirectory): File {
-        val base = Environment.getExternalStoragePublicDirectory(directory.substringBefore('/'))
-        return File(File(base, directory.substringAfter('/').trimEnd('/')), name)
-    }
-
-    /** Le répertoire et l'auteur font partie de l'identité, une autre vidéo homonyme est ignorée. */
-    @Suppress("DEPRECATION")
-    private fun alreadyPublished(name: String, directory: String = relativeDirectory): Boolean {
-        val modern = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-        val where = if (modern) {
-            "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ? " +
-                "AND ${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
-        } else {
-            "${MediaStore.MediaColumns.DATA} = ?"
-        }
-        val args = if (modern) arrayOf(name, directory, context.packageName)
-            else arrayOf(legacyTarget(name, directory).absolutePath)
-        val cursor = context.contentResolver.query(collection, arrayOf(MediaStore.MediaColumns.SIZE), where, args, null)
-            ?: throw IOException("Catalogue vidéo Android indisponible")
-        return cursor.use { it.moveToFirst() && it.getLong(0) > 0L }
-    }
-
-    private val journal = context.getSharedPreferences("novatube_publications", Context.MODE_PRIVATE)
-
-    /** Après un arrêt avant le retour à Flutter, retrouver la véritable URI, même si Android
-     * a ajusté son nom pour résoudre une collision. Seule notre propre ligne cachée peut
-     * être retirée. Un fichier déjà visible reste dans la galerie de l'utilisateur. */
-    private fun restorePendingPublication(name: String): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
-        val saved = journal.getString(name, null) ?: return false
-        val uri = Uri.parse(saved)
-        val fields = arrayOf(MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
-            MediaStore.MediaColumns.IS_PENDING, MediaStore.MediaColumns.SIZE)
-        val state = context.contentResolver.query(uri, fields, null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst() && cursor.getString(0) == context.packageName)
-                Pair(cursor.getInt(1), cursor.getLong(2)) else null
-        }
-        if (state?.first == 0 && state.second > 0L) return true
-        if (state?.first == 1) context.contentResolver.delete(uri, null, null)
-        journal.edit().remove(name).commit()
-        return false
-    }
-
-    private fun insertIntoGallery(dataFile: File, name: String, remember: Boolean, takenAt: Long) {
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, name)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.DATE_TAKEN, takenAt)
-        }
-        val resolver = context.contentResolver
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            // Sous Android 5–9, pas d'IS_PENDING. Préparer le fichier dans le même
-            // dossier avec un nom caché, puis publier en une seule opération locale.
-            val target = legacyTarget(name)
-            val dir = target.parentFile ?: throw IOException("Dossier Movies indisponible")
-            if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Dossier Movies indisponible")
-            if (!target.exists()) {
-                val stage = File.createTempFile(".novatube-", ".part", dir)
-                try {
-                    stage.outputStream().use { to ->
-                        val bytes = dataFile.inputStream().use { it.copyTo(to) }
-                        if (bytes == 0L || bytes != dataFile.length()) throw IOException("Copie incomplète")
-                        to.fd.sync()
-                    }
-                    if (!stage.renameTo(target)) throw IOException("Création du MP4 impossible")
-                } finally {
-                    stage.delete()
-                }
-            }
-            // Un arrêt entre le renommage et l'indexation se reprend sur le fichier complet.
-            // Le scanner publie aussi la durée, la date et les dimensions utilisées par les galeries.
-            target.setLastModified(takenAt)
-            val scanned = CountDownLatch(1)
-            var indexed: Uri? = null
-            MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), arrayOf("video/mp4")) { _, uri ->
-                indexed = uri
-                scanned.countDown()
-            }
-            if (!scanned.await(30, TimeUnit.SECONDS) || indexed == null || !alreadyPublished(name)) {
-                throw IOException("Le MP4 attend son indexation par la galerie Android")
-            }
-            return
-        }
-        values.put(MediaStore.Video.Media.RELATIVE_PATH, relativeDirectory)
-        values.put(MediaStore.Video.Media.IS_PENDING, 1)
-        val uri = resolver.insert(collection, values) ?: throw IOException("Insertion MediaStore refusée")
-        try {
-            if (remember && !journal.edit().putString(name, uri.toString()).commit()) {
-                throw IOException("Échec de mémorisation de la publication en cours")
-            }
-            val copied = resolver.openOutputStream(uri, "w")?.use { out ->
-                dataFile.inputStream().use { input -> input.copyTo(out, 64 * 1024) }.also { out.flush() }
-            } ?: throw IOException("Écriture MediaStore indisponible")
-            if (copied != dataFile.length() || copied == 0L) throw IOException("Copie MediaStore incomplète")
-            val finalize = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-            if (resolver.update(uri, finalize, null, null) != 1) throw IOException("Finalisation MediaStore refusée")
-        } catch (error: Exception) {
-            try { resolver.delete(uri, null, null) } catch (_: Exception) {}
-            if (remember) journal.edit().remove(name).commit()
-            throw error
         }
     }
 
