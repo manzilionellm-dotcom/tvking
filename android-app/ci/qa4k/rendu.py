@@ -123,7 +123,9 @@ def launch(ui,component):
     time.sleep(2)
 
 def open_nova(ui, first):
-    launch(ui,ui.package+"/.MainActivity")
+    component=ui.adb("shell","cmd","package","resolve-activity","--brief","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER",ui.package).strip().splitlines()[-1]
+    if "/" not in component: raise RuntimeError("Installed APK has no public launcher")
+    launch(ui,component)
     if first:
         # The imported benchmark chart is stationary, so use the geometry-specific pixel gate below.
         ui.local_pattern_motion=lambda: None
