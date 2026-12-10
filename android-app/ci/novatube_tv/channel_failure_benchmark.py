@@ -26,7 +26,7 @@ import time
 from urllib.request import Request, urlopen
 from urllib.parse import quote
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from read_display_capture import decode
 from regional_live_source import encode
@@ -158,6 +158,8 @@ class PlaybackUI(Scenario):
 
     def nodes(self):
         self.editors = []
+        self.control_labels = []
+        self.safe_errors = []
         path = "/data/local/tmp/nova-playback-hierarchy.xml"
         try:
             self.adb("shell", "rm", "-f", path)
@@ -172,16 +174,22 @@ class PlaybackUI(Scenario):
             bounds = [int(x) for x in re.findall(r"\d+", n.get("bounds", ""))]
             if len(bounds) != 4 or bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
                 continue
-            label = (n.get("text", "") + " " + n.get("content-desc", "")).lower()
-            # Flutter leaf semantics may carry an action or delegate to its
-            # parent. Ignore unlabeled and giant outer containers.
-            if not label.strip() or len(list(n.iter("node"))) > 8:
-                continue
-            if re.search(r"trial.{0,12}day|essai.{0,12}jour", label, re.S):
-                self.trial_screen_seen = True
+            text_value = n.get("text","")
+            desc = n.get("content-desc", "")
+            hint = n.get("hint", "") or n.get("hint-text","")
+            label = " ".join((text_value,desc,hint)).strip().lower()
             xy = ((bounds[0]+bounds[2])//2, (bounds[1]+bounds[3])//2)
             if n.get("class","").endswith("EditText"):
-                self.editors.append((label, xy))
+                self.editors.append({"text": text_value, "description": label, "point": xy,
+                                     "bounds": bounds, "focused": n.get("focused")=="true", "index": len(self.editors)})
+            if not label or len(list(n.iter("node"))) > 8:
+                continue
+            self.control_labels.append((label, xy))
+            if re.search(r"trial.{0,12}day|essai.{0,12}jour", label, re.S):
+                self.trial_screen_seen = True
+            for hint_text in APP_ERROR_TEXT:
+                if hint_text.lower() in label and hint_text not in self.safe_errors:
+                    self.safe_errors.append(hint_text)
             rows.extend((word, *xy) for word in re.findall(r"[\w]+", label))
         self.last_labels = sorted({word for word, _, _ in rows if word in SAFE_UI_WORDS})
         return rows
@@ -221,6 +229,27 @@ class PlaybackUI(Scenario):
             if time.monotonic() >= until:
                 return None
 
+    def manual_form_capture(self, report):
+        self.nodes()
+        report["app_error_hints"] = list(self.safe_errors)
+        report["visible_editors"] = [{"ordinal": e["index"], "bounds": e["bounds"], "focused": e["focused"],
+                                     "value_length": len(e["text"])} for e in self.editors]
+        # Capture the full form only when the rendered page identity is known.
+        # Cover editors whose value isn't part of this test and the status bar.
+        labels = " ".join(label for label, _ in self.control_labels)
+        if not self.editors or not re.search("source|m3u", labels) or not re.search("xtream|optional|name", labels):
+            return
+        data = self.adb("exec-out", "screencap","-p",binary=True,timeout=6)
+        with Image.open(io.BytesIO(data)) as original:
+            image = original.convert("RGB")
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((0,0,image.width,round(image.height*.05)), fill="black")
+            for e in self.editors:
+                if e["text"] not in ("", "http://", "https://", "M3U URL", PLAYLIST):
+                    draw.rectangle(tuple(e["bounds"]), fill="black")
+            image.thumbnail((832,468))
+            image.save(self.out/"manual-form-redacted.jpg", quality=82)
+
     def diagnostics(self, report):
         report["last_stage"] = self.stage
         try:
@@ -239,6 +268,18 @@ class PlaybackUI(Scenario):
                 image.save(self.out/"failure-screen.jpg", quality=72)
         except (OSError, ValueError, subprocess.SubprocessError) as err:
             report["diagnostic_error"] = type(err).__name__
+
+
+APP_ERROR_TEXT = []
+for locale in ("en", "fr"):
+    catalog = Path(__file__).resolve().parents[2] / "lib" / "l10n" / f"app_{locale}.arb"
+    if catalog.is_file():
+        translations = json.loads(catalog.read_text())
+        for key in ("tvSourceNeedUrl","tvSourceNeedXtream","tvSourceNeedCredentials","tvSourceBadScheme",
+                    "tvAddM3uFailed","novaSourceNetwork","novaSourceTimeout","novaSourceDenied","novaSourceWeb",
+                    "novaSourceEmpty","novaSourceExpired","tvConnectError"):
+            if key in translations:
+                APP_ERROR_TEXT.append(translations[key])
 
 
 SAFE_UI_WORDS = set("trial days left m3u playlist welcome xtream source add url link file movies films tonight favorites playlists settings live direct mire be fr hd fhd search retry responding error unable network stop access code".split())
@@ -307,6 +348,84 @@ def manage_local_source(ui, evidence, lock, report, component):
     result["status"] = "passed"
 
 
+def select_url_editor(ui):
+    ui.nodes()
+    candidates = [e for e in ui.editors if not re.search(r"name|nom|optional|facultatif|epg", e["description"], re.I)]
+    explicit = [e for e in candidates if re.search(r"m3u.{0,8}url|url.{0,8}m3u|^https?://$|playlist link|lien m3u", e["description"], re.I)]
+    if len(explicit) == 1:
+        return explicit[0]
+    # The touch form exposes an unlabeled EditText on some Flutter engine
+    # versions. Correlate with the URL field's own visible label. Ignore the
+    # row of provider shortcuts containing bare http:// and https://.
+    anchors = [xy for label, xy in ui.control_labels if re.search(r"\bm3u\s+url\b|\burl\s+m3u\b", label, re.I)]
+    for x, y in anchors:
+        related = [e for e in candidates if e["bounds"][0] <= x <= e["bounds"][2]
+                   and e["bounds"][1]-30 <= y <= e["bounds"][3]]
+        if len(related) == 1:
+            return related[0]
+    # On a touch layout the optional name follows the URL. Only select a
+    # blank unlabeled editor if the other editable node explicitly says Name.
+    if len(candidates) == 1 and len(ui.editors) >= 2:
+        return candidates[0]
+    return None
+
+
+def focused_url_editor(ui, prior):
+    ui.nodes()
+    focused = [e for e in ui.editors if e["focused"] and not re.search(r"name|nom|optional|epg", e["description"], re.I)]
+    if len(focused) != 1:
+        return None
+    target = focused[0]
+    # When IME appears the field bounds may move vertically. Require same
+    # horizontal range, and explicit URL identity or same editable ordinal.
+    if target["index"] != prior["index"] and not re.search(r"m3u\s+url|url\s+m3u", target["description"], re.I):
+        return None
+    if abs(target["point"][0]-prior["point"][0]) > ui.width * .15:
+        return None
+    return target
+
+
+def verified_text(ui, result):
+    field = None
+    end = time.monotonic() + 22
+    while time.monotonic() < end and not field:
+        field = select_url_editor(ui)
+        if not field:
+            time.sleep(.25)
+    if not field:
+        raise RuntimeError("No editable M3U URL field could be identified; shortcut buttons are excluded")
+    ui.adb("shell","input","tap", *map(str,field["point"]))
+    focused = None
+    for _ in range(3):
+        focused = focused_url_editor(ui, field)
+        if focused:
+            break
+        time.sleep(.25)
+    if not focused:
+        raise RuntimeError("The correct URL editor did not have Android input focus")
+    before = focused["text"]
+    result["editor"] = {"x": focused["point"][0], "y": focused["point"][1],
+                        "ordinal": focused["index"], "focused": True, "before_length": len(before),
+                        "before": before if before in ("","http://","https://","M3U URL",PLAYLIST) else "redacted"}
+    if len(before) > 160:
+        raise RuntimeError("Unexpected content length in synthetic source field")
+    ui.adb("shell","input","keyevent","KEYCODE_MOVE_END",*(["KEYCODE_DEL"] * max(16, len(before) + 2)))
+    ui.adb("shell","input","text",PLAYLIST)
+    for _ in range(3):
+        entered = focused_url_editor(ui, field)
+        if entered:
+            value = entered["text"]
+            result["entered_length"] = len(value)
+            # Never log a private source. Record only our known test value or
+            # one of the known duplicate-scheme errors, otherwise redact.
+            result["entered_value"] = value if value in ("",PLAYLIST,"http://"+PLAYLIST,"https://"+PLAYLIST) else "redacted"
+            if value == PLAYLIST:
+                result["url_verified"] = True
+                return
+        time.sleep(.25)
+    raise RuntimeError("The raw text of the focused URL editor was not the exact synthetic URL")
+
+
 def add_url_manually(ui, evidence, lock, report):
     result = report["import_paths"]["manual"] = {"status": "incomplete", "url_verified": False}
     ui.stage = "source"
@@ -315,28 +434,8 @@ def add_url_manually(ui, evidence, lock, report):
         raise RuntimeError("Normal welcome screen did not expose its M3U button")
     ui.adb("shell", "input", "tap", *map(str, source_btn))
     ui.stage = "form"
-    field = None
-    deadline = time.monotonic()+15
-    while time.monotonic() < deadline and field is None:
-        ui.nodes()
-        field = next((p for label,p in ui.editors if "optional" not in label and "name" not in label and
-                      re.search(r'url|https?://|link|lien|adresse', label)), None)
-        if field is None:
-            # Touch layout puts the URL above the optional name; on a remote
-            # layout use the visible URL label rather than guessing by index.
-            field = ui.find("url|http", timeout=3)
-    if not field:
-        raise RuntimeError("Could not identify the M3U URL input field")
-    ui.adb("shell", "input", "tap", *map(str, field))
-    time.sleep(.6)
-    ui.adb("shell", "input", "text", PLAYLIST)
-    for _ in range(3):
-        ui.nodes()
-        if any(PLAYLIST.lower() in label for label, _ in ui.editors):
-            result["url_verified"] = True
-            break
-    if not result["url_verified"]:
-        raise RuntimeError("Synthetic URL could not be verified in the edit control")
+    verified_text(ui, result)
+    result["url_confirmed_at_s"] = round(time.monotonic()-ui.started,3)
     ui.stage = "submit"
     ime = ui.adb("shell", "dumpsys", "input_method", timeout=6)
     if re.search(r'mInputShown=true|mIsInputViewShown=true|mImeWindowVis=0x3', ime):
@@ -351,7 +450,9 @@ def add_url_manually(ui, evidence, lock, report):
         time.sleep(.4)
     if not button:
         raise RuntimeError("Verified URL but enabled Connect button could not be reached")
+    result["button"] = {"x":button[0], "y":button[1]}
     ui.adb("shell","input","tap",*map(str,button))
+    result["submitted_at_s"] = round(time.monotonic()-ui.started,3)
     if not ui.find("tonight|favorites|favourites|favoris|movies|films", timeout=26):
         raise RuntimeError("Confirmed URL and tapped Connect, but home did not appear")
     with lock:
@@ -359,10 +460,11 @@ def add_url_manually(ui, evidence, lock, report):
     if not result["playlist_gets"]:
         raise RuntimeError("No GET of the manually entered synthetic playlist")
     result["home"] = True
+    result["home_at_s"] = round(time.monotonic()-ui.started,3)
     result["status"] = "passed"
 
 
-def launch(ui, setup_wait, evidence, lock, report):
+def launch(ui, setup_wait, evidence, lock, report, manual_only=False):
     package = ui.package
     component = ui.adb("shell", "cmd", "package", "resolve-activity", "--brief", "-a",
                        "android.intent.action.MAIN", "-c", "android.intent.category.LEANBACK_LAUNCHER", package).strip().splitlines()[-1]
@@ -379,9 +481,21 @@ def launch(ui, setup_wait, evidence, lock, report):
         report["active_import_mode"] = "manual"
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as err:
         report["import_paths"]["manual"].update(status="failed", reason=str(err))
+        manual = report["import_paths"]["manual"]
+        with lock:
+            manual["playlist_gets"] = evidence["playlist_gets"]["manual"]
+        ui.diagnostics(manual)
+        try:
+            ui.manual_form_capture(manual)
+        except (ValueError,OSError,subprocess.SubprocessError) as capture_error:
+            manual["snapshot_error"] = type(capture_error).__name__
+        if manual_only:
+            report["active_import_mode"] = "manual"
+            raise
         report["active_import_mode"] = "managed local Atlas"
-        ui.diagnostics(report["import_paths"]["manual"])
         manage_local_source(ui, evidence, lock, report, component)
+    if manual_only:
+        return
     ui.stage = "home"
     live_button = ui.find("live|direct", timeout=18)
     if live_button is not None:
@@ -497,12 +611,15 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL", "emulator-5554"))
     parser.add_argument("--package", default="com.sevenmotion.novatube.tv.qa")
+    parser.add_argument("--manual-only", action="store_true", default=os.environ.get("BENCH_MANUAL_ONLY")=="1")
     parser.add_argument("--setup-wait", type=int, default=0, help="Seconds allowed for manual playlist setup in another player")
     parser.add_argument("--cut", type=int, default=45)
     parser.add_argument("--zaps", type=int, default=20)
     parser.add_argument("--next-key", default="KEYCODE_CHANNEL_DOWN")
     parser.add_argument("--prev-key", default="KEYCODE_CHANNEL_UP")
     args = parser.parse_args()
+    if args.manual_only and args.setup_wait:
+        parser.error("--manual-only requires the normal NovaTube manual import")
     if args.cut < 1 or args.zaps < 1 or args.setup_wait < 0:
         parser.error("Supply positive cut/zap counts and a nonnegative setup wait")
     args.output = args.output / ("channel-failure-" + args.package)
@@ -519,7 +636,11 @@ def main():
             report["apk_sha256"] = ui.adb("shell", "sha256sum", pkg[0][len("package:"):]).split()[0]
         ui.adb("reverse", f"tcp:{PORT}", f"tcp:{PORT}")
         with fixture() as (evidence, lock):
-            exercise(args, ui, report, evidence, lock)
+            if args.manual_only:
+                report.update(case="manual source import only", requested_zaps=0, requested_outage_s=0)
+                launch(ui, 0, evidence, lock, report, manual_only=True)
+            else:
+                exercise(args, ui, report, evidence, lock)
         report["status"] = "passed"
     except Exception as exc:
         report["error"] = str(exc)
@@ -528,7 +649,7 @@ def main():
     finally:
         (args.output / "observations.json").write_text(json.dumps(report, indent=2) + "\n")
         subprocess.run(["adb", "-s", args.serial, "reverse", "--remove", f"tcp:{PORT}"], check=False)
-    print(json.dumps(report["zap_summary"]))
+    print(json.dumps(report["import_paths"] if args.manual_only else report["zap_summary"]))
 
 
 if __name__ == "__main__":

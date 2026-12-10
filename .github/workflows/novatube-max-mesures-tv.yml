@@ -63,6 +63,7 @@ jobs:
         if: matrix.scenario == 'lecture'
         env:
           BENCH_CHANNEL_ONLY: '1'
+          BENCH_MANUAL_ONLY: ${{ contains(github.event.head_commit.message, '[saisie-manuelle]') && '1' || '0' }}
           NOVATUBE_LAUNCH_IMAGE: 'system-images;android-30;google_apis;x86_64'
           BENCH_LOCAL_APK: ${{ github.workspace }}/essai-local/lecteur-emulateur.apk
         run: |
