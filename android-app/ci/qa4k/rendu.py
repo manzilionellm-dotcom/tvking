@@ -7,6 +7,7 @@ import http.server
 import io
 import json
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -28,8 +29,9 @@ os.environ["OMP_THREAD_LIMIT"]="1"
 
 class ChartScenario(PhoneScenario):
     def lab_import_button(self):
-        point=self.accessibility_point(r"add an? m3u playlist|ajouter une liste m3u",package=self.package)
-        return point if point else super().lab_import_button()
+        # Reprendre le geste OCR du test galerie validé. Un ancêtre Flutter
+        # peut agréger « Add M3U » et avoir un rectangle couvrant tout l'écran.
+        return super().lab_import_button()
 
     def words(self,name="current"):
         path=self.screenshot(name)
@@ -126,6 +128,13 @@ def analyze(im):
     return None
 
 def measure(ui, dest, mode, state):
+    # Android affiche une aide la première fois qu'une app cache les barres.
+    # Sa surcouche assombrit les couleurs : la fermer par le bouton public avant
+    # de capturer la mire, sans modifier les préférences système par ADB.
+    point=ui.accessibility_point(r"^\s*(?:Got it|OK|Compris)\s*$",package="com.android.systemui")
+    if point:
+        ui.adb("shell","input","tap",*map(str,point))
+        time.sleep(.8)
     deadline=time.monotonic()+(48 if mode=="adaptive" else 37)
     last=None
     while time.monotonic()<deadline:
@@ -149,7 +158,9 @@ def launch(ui,component):
 def fields(ui):
     """Lit les vrais champs éditables de l'écran, sans toucher aux données privées."""
     ui.adb("shell","uiautomator","dump","/sdcard/qa4k-fields.xml",timeout=12)
-    root=ET.fromstring(ui.adb("exec-out","cat","/sdcard/qa4k-fields.xml"))
+    xml=ui.adb("exec-out","cat","/sdcard/qa4k-fields.xml")
+    (ui.out/"last-fields.xml").write_text(xml)
+    root=ET.fromstring(xml)
     result=[]
     for node in root.iter("node"):
         if node.get("package") != ui.package or not node.get("class","").endswith("EditText"):
@@ -167,10 +178,12 @@ def open_nova(ui, first, details):
     if first:
         ui.allow_notifications()
         point=ui.lab_import_button()
+        ui.screenshot("nova-before-import")
         ui.adb("shell","input","tap",*map(str,point))
         deadline=time.monotonic()+25
         point=None
         while time.monotonic()<deadline:
+            ui.screenshot("nova-import-form")
             editors=fields(ui)
             # L'ancien banc touchait le mot URL avec OCR : le titre pouvait
             # recevoir le tap sans donner le focus au champ. On touche le centre
@@ -182,15 +195,17 @@ def open_nova(ui, first, details):
         if point is None: raise RuntimeError("Le véritable champ URL M3U n'est pas accessible")
         ui.adb("shell","input","tap",*map(str,point))
         ui.adb("shell","input","text",ORIGIN+"/channels.m3u")
+        ui.screenshot("nova-url-entered")
         details.setdefault("onboarding_actions",[]).append("entered synthetic URL in M3U EditText")
         # Enter peut être consommé par l'IME : fermer le clavier puis toucher
         # le bouton affiché donne la même action utilisateur sur tous les skins.
         ui.key("KEYCODE_BACK",.7)
-        button=ui.accessibility_point(r"connect.*load|connexion|connecter|charger|add the list",package=ui.package)
+        button=ui.accessibility_point(r"sign in and load|connect.*load|connexion|connecter|charger|add the list",package=ui.package)
         if button is None:
             button=ui.find("connect|connexion|load|charger",timeout=7)
         if button is None: raise RuntimeError("Bouton de validation M3U introuvable")
         ui.adb("shell","input","tap",*map(str,button))
+        ui.screenshot("nova-submitted")
         details["onboarding_actions"].append("tapped visible playlist submit")
         if not ui.lab_home(35): raise RuntimeError("La liste M3U n'est pas arrivée sur l'accueil après validation")
     else:
@@ -202,20 +217,21 @@ def open_nova(ui, first, details):
         if pt: ui.adb("shell","input","tap",*map(str,pt))
 
 def fill_legacy(ui):
-    ui.adb("shell","uiautomator","dump","/sdcard/qa4k-ui.xml",timeout=10)
-    root=ET.fromstring(ui.adb("exec-out","cat","/sdcard/qa4k-ui.xml"))
-    count=0
-    for el in root.iter("node"):
-        if el.get("package")!=LEGACY or not el.get("class","").endswith("EditText"): continue
-        desc=" ".join(el.get(k,"") for k in ("resource-id","hint","text","content-desc")).lower()
-        if re.search(r"user|password|device|code|pin",desc): continue
-        val=ORIGIN+"/channels.m3u" if re.search(r"url|http|link|lien|address|adresse|m3u",desc) else ("Mire" if re.search(r"name|nom|title",desc) else None)
-        if not val: continue
-        x1,y1,x2,y2=map(int,re.findall(r"\d+",el.get("bounds","")))
-        ui.adb("shell","input","tap",str((x1+x2)//2),str((y1+y2)//2))
-        ui.adb("shell","input","text",val); count+=1
-    if count: ui.key("KEYCODE_BACK",.6)
-    return count
+    # N'envoyer le formulaire que si l'écran contient réellement une URL.
+    # Un champ « nom » seul n'est pas une importation de playlist réussie.
+    editors=fields(ui)
+    writable=[(label,point) for label,point in editors
+              if not re.search(r"user|password|device|code|pin",label)]
+    urls=[(label,point) for label,point in writable
+          if re.search(r"url|http|link|lien|address|adresse|m3u",label)]
+    if not urls: return 0
+    for label,point in writable:
+        val=ORIGIN+"/channels.m3u" if (label,point) in urls else ("Mire" if re.search(r"name|nom|title",label) else None)
+        if val is None: continue
+        ui.adb("shell","input","tap",*map(str,point))
+        ui.adb("shell","input","text",val)
+    ui.key("KEYCODE_BACK",.6)
+    return len(urls)
 
 def save_legacy_screen(ui, dest):
     # Keep only individually verified UI words. All QR codes and unknown/device-specific text stay masked.
@@ -236,11 +252,17 @@ def save_legacy_screen(ui, dest):
 
 def open_legacy(ui,first,details):
     launch(ui,"com.manthefew/com.kkstore.fourkplayer.HomeActivity")
-    typed=False; seen=collections.Counter()
+    typed=not first; seen=collections.Counter()
     for step in range(35):
         if analyze(Image.open(io.BytesIO(ui.adb("exec-out","screencap","-p",binary=True)))): return
         controls,editor=visible(ui); page=" ".join(controls)
-        menu_words=set("live tv channels settings movies series account change choose player language general playlist playlists manage m3u add remove activate activation expiration device id code address mac key select server servers portal portals list lists content refresh reload trial online login local url http stream streaming xtream source sources parental audio guide favorites favourites all other options ok back support help profile media interface choose edit setting apk update display network links connect database provider information version delete app pin external loading categories groups".split())
+        # L'appareil est synthétique. Garder la preuve originale de ce parcours
+        # pour le diagnostic privé ; ne publier que les captures masquées.
+        ui.screenshot("legacy-step-"+str(step))
+        try:
+            (ui.out/("legacy-step-"+str(step)+".xml")).write_text(ui.adb("exec-out","cat","/sdcard/qa-playback-ui.xml"))
+        except subprocess.SubprocessError: pass
+        menu_words=set("live tv channels settings movies series account change choose player language general playlist playlists manage m3u add remove activate activation expiration device id code address mac key select server servers portal portals list lists content refresh reload trial online login local url http stream streaming xtream source sources parental audio guide favorites favourites all other options ok back support help profile media interface choose edit setting apk update display network links connect database provider information version delete app pin external loading categories groups upload extend expiry date browser website following information no available".split())
         safe=[" ".join(w for w in label.split() if w in menu_words) for label in controls]
         screen_words=sorted(set(w for w in safe if w))
         if screen_words not in details.setdefault("public_menu_words",[]): details["public_menu_words"].append(screen_words)
@@ -248,7 +270,7 @@ def open_legacy(ui,first,details):
         labels=("no internet connection","please check your internet connection","network error","server error","connection failed",
           "trial expired","trial period has expired","trial has expired","expired","activation required","no playlist","scan qr","terms of use","internal server error",
           "trial","activation","device key","device id","mac address","pin","adding playlist","add playlist","add m3u","add list",
-          "playlist","m3u","settings","live tv","live","mire locale","manage playlists","retry","refresh","reload")
+          "playlist","m3u","settings","live tv","live","mire locale","manage playlists","retry","refresh","reload","upload your playlist","extend expiry date","no server","no playlist found","change server")
         matched=[l for l in labels if l in page]
         if matched not in details["observed_screens"]: details["observed_screens"].append(matched)
         stop=next((k for k in labels[:14] if k in page and k!="no playlist"),None)
@@ -258,9 +280,10 @@ def open_legacy(ui,first,details):
             except (ET.ParseError,subprocess.SubprocessError): pass
             if typed: continue
         candidates=(["save","add","ok","done","next"] if typed and editor else [])+[
-          "allow","while using the app","mire locale","mire","add m3u xtream","add playlist","add m3u","m3u playlist","m3u url","playlist url","manage playlists",
+          "allow","while using the app","mire locale","mire"]+ (["all channels","all","live tv","live"] if typed else [])+[
+          "add m3u xtream","add playlist","add m3u","m3u playlist","m3u url","playlist url","manage playlists",
           "change playlist","manage playlist","change server","add server","add portal","manage portals","playlists","playlist","select playlist","server settings","servers","portals",
-          "settings","setting","network","refresh","retry"]+ (["all channels","all","live tv","live"] if typed else [])
+          "settings","setting","network","refresh","retry"]
         chosen=next((k for k in candidates if k in controls and seen[(tuple(matched),k)]<2),None)
         if chosen:
             details.setdefault("onboarding_actions",[]).append(chosen)
@@ -286,6 +309,10 @@ def main():
         ui=ChartScenario(traces,"emulator-5554",package=package)
         for mode in ("fixed","adaptive"):
             record=results[title+"-"+mode]={"package":package,"status":"unmeasured","observed_screens":[]}
+            # Un lecteur en arrière-plan ne doit pas contaminer le journal de
+            # variantes de l'autre. On arrête seulement ces deux apps du labo.
+            for other in (LEGACY,PACKAGE):
+                ui.adb("shell","am","force-stop",other)
             state.mode=mode; state.requests=[]; state.http_requests=[]; state.origin=time.monotonic()
             try:
                 if title=="4kplayer": open_legacy(ui,mode=="fixed",record)
@@ -294,6 +321,14 @@ def main():
             except Exception as exc:
                 record["reason"]=str(exc)
                 record["requested_ts"]=list(state.requests)
+                try:
+                    ui.screenshot(mode+"-original-blocker")
+                    (ui.out/"foreground-activity.txt").write_text(ui.adb("shell","dumpsys","activity","activities"))
+                    (ui.out/"foreground-windows.txt").write_text(ui.adb("shell","dumpsys","window","windows"))
+                    (ui.out/"errors.log").write_text(ui.adb("logcat","-d","-v","threadtime","AndroidRuntime:E","ActivityManager:E","flutter:E","*:S"))
+                    shutil.copytree(ui.out,dest/(mode+"-private-diagnostics"),dirs_exist_ok=True)
+                except Exception as diagnostic_error:
+                    record["diagnostic_error_type"]=type(diagnostic_error).__name__
                 if title=="novatube": record["visible_public_words"]=save_legacy_screen(ui,dest/(mode+"-blocker-redacted.png"))
                 if title=="4kplayer": record["visible_public_words"]=save_legacy_screen(ui,dest/(mode+"-blocker-redacted.png"))
                 if title=="4kplayer" and mode=="fixed" and not state.requests:
