@@ -59,7 +59,8 @@ def activate(ui, label, trace):
         matches=controls.get(label,[])
         if len(matches)!=1: raise RuntimeError(f'No unique accessible control for {label}')
         target=matches[0]
-        if focus is target or (focus is not None and focus in list(target.iter())):
+        if focus is target or (focus is not None and (focus in list(target.iter()) or
+                (target in list(focus.iter()) and len(list(focus.iter()))<=5))):
             dispatched=time.monotonic()
             ui.adb('shell','input','keyevent','KEYCODE_DPAD_CENTER')
             trace.append({'label':label,'input':'DPAD_CENTER','focus_confirmed':True})
@@ -128,49 +129,102 @@ def accept_terms(ui, component, report):
     raise RuntimeError('TV focus and OK verified on Accept, but the terms screen persisted')
 
 
-def navigate_tivimate(ui, component, report):
-    trace=report.setdefault('remote_actions',[])
-    typed=False; last=None; unchanged=0
-    ui.adb('shell','am','start','-n',component)
-    for _ in range(40):
-        ctrls,focus,editors=native_controls(ui)
-        labels=set(ctrls)
-        public_labels,_=visible(ui)
-        layout=' '.join(public_labels)
-        report['last_screen_controls']=[v for v in public_labels if len(v)<120][:70]
-        if 'terms of use' in public_labels and 'accept' in public_labels:
+def navigate_tivimate(ui, component, report, evidence, lock):
+    trace = report.setdefault('remote_actions', [])
+    shots = report.setdefault('wizard_screens', [])
+    typed = False
+    last, unchanged, type_attempts = None, 0, 0
+    url_field_expected = False
+    ui.adb('shell', 'am', 'start', '-n', component)
+    for _ in range(48):
+        ctrls,focus,editors = native_controls(ui)
+        public,_ = visible(ui)
+        layout = ' '.join(public)
+        labels = list(public) + list(ctrls)
+        report['last_screen_controls'] = [v for v in labels if len(v)<120][:70]
+        with lock:
+            gets = sum(evidence.get('playlist_gets', {}).values())
+            delivered = dict(evidence['delivered'])
+        shots.append({'native':list(ctrls)[:35], 'visible':list(public)[:32], 'focus_xy':box(focus),
+                      'editors':len(editors), 'local_playlist_requests':gets, 'segments':delivered})
+        if len(shots) <= 35:
+            (Path(report['diagnostic_folder'])/f'wizard-{len(shots):02d}.png').write_bytes(
+                ui.adb('exec-out','screencap','-p',binary=True))
+        if 'terms of use' in public and 'accept' in public:
             raise RuntimeError('Unexpected return to terms after authorized acceptance')
-        channel=normalize(TITLES['A']); target_label=next((v for v in ctrls if v==channel),None)
-        if target_label:
-            start=activate(ui,target_label,trace)
-            first=observe(ui,start,6,'A')
+        if any(s in layout for s in ('subscribe to premium', 'sign in to your account', 'payment method')):
+            raise RuntimeError('Account or purchase screen reached; no further action')
+        type_picker = 'playlist type' in public and ('xtream codes' in public or 'stalker portal' in public)
+        if type_picker:
+            if 'm3u playlist' in ctrls:
+                activate(ui,'m3u playlist',trace)
+            elif type_attempts < 4:
+                # Cette feuille choisit uniquement le format. Vérifier le formulaire suivant avant de saisir l'URL.
+                if type_attempts:
+                    ui.adb('shell','input','keyevent','KEYCODE_DPAD_UP' if type_attempts<3 else 'KEYCODE_DPAD_DOWN')
+                ui.adb('shell','input','keyevent','KEYCODE_DPAD_CENTER')
+                trace.append({'action':'inspect focused playlist-type option', 'n':type_attempts+1})
+            else:
+                raise RuntimeError('Playlist-type selector did not lead to an M3U form')
+            type_attempts += 1
+            time.sleep(.6)
+            continue
+        if not typed and any(marker in layout for marker in ('username','password','mac address','portal address')):
+            ui.adb('shell','input','keyevent','KEYCODE_BACK')
+            url_field_expected=False
+            time.sleep(.5)
+            continue
+        # Les noms du guide peuvent avoir un numéro ou des données EPG après le titre.
+        is_A = lambda v: re.search(r'\bbe\b.*\bmire\b.*\bhd\b', v) is not None
+        row = next((v for v in ctrls if is_A(v)), None)
+        visual_row = next((v for v in public if is_A(v)), None)
+        if row or visual_row:
+            if row:
+                t=activate(ui,row,trace)
+            else:
+                t=time.monotonic();ui.adb('shell','input','tap',*map(str,public[visual_row]))
+            first=observe(ui,t,6,'A')
             if first['motion_upper_s'] is not None:
-                return first|{'opening_metric':'focused selection dispatch to full-screen motion'}
-            # Un appui supplémentaire sur la même chaîne ouvre le plein écran depuis certains guides.
-            controls,focus,_=native_controls(ui)
-            if channel in controls:
-                t=activate(ui,channel,trace);again=observe(ui,t,16,'A')
+                return first|{'opening_metric':'channel selection dispatch to full-screen motion'}
+            # Le premier choix peut ouvrir une prévisualisation. Ne valider que si le guide ou un segment A le confirme.
+            with lock: a_segments = evidence['delivered']['A']
+            after,_,_ = native_controls(ui)
+            if a_segments or any(is_A(v) for v in after):
+                t=time.monotonic();ui.adb('shell','input','keyevent','KEYCODE_DPAD_CENTER')
+                again=observe(ui,t,16,'A')
                 if again['motion_upper_s'] is not None:
-                    return again|{'opening_metric':'focused guide confirmation to full-screen motion'}
-            raise RuntimeError('Channel A selected but full-screen video movement unverified')
-        if editors and not typed and any(x in layout for x in ('playlist','url','address')):
-            if not any(n.get('focused')=='true' for n in editors):
-                e=box(editors[0]);ui.adb('shell','input','tap',str(int(e[0])),str(int(e[1])))
+                    return again|{'opening_metric':'full-screen confirmation dispatch to verified motion'}
+            raise RuntimeError('Guide selected A but full-screen video movement was not confirmed')
+        if not typed and (editors or url_field_expected) and (url_field_expected or 'url' in layout or 'address' in layout):
+            if editors and not any(n.get('focused')=='true' for n in editors):
+                pos=box(editors[0]);ui.adb('shell','input','tap',str(int(pos[0])),str(int(pos[1])))
             ui.adb('shell','input','text',PLAYLIST)
             ui.adb('shell','input','keyevent','KEYCODE_ENTER');time.sleep(.6)
-            typed=True;trace.append({'action':'enter local fixture URL'});continue
-        options=(('next','done','finish','save playlist','ok','all channels','tv guide','channels','live tv','got it') if typed else
-                 ('add playlist','add your playlist','m3u playlist','enter url','playlist url','m3u url'))
-        choice=next((v for v in options if v in labels),None)
-        event=(choice, tuple(sorted(labels)))
-        unchanged=unchanged+1 if event==last else 0;last=event
-        if unchanged>2: raise RuntimeError('Wizard made no further progress: '+str(choice))
-        if choice:
-            activate(ui,choice,trace)
-        elif typed:
-            t=time.monotonic();post=observe(ui,t,3,'A')
+            typed = True; url_field_expected=False
+            trace.append({'action':'enter local fixture URL'})
+            continue
+        options = (('done','finish','save playlist','next','ok','all channels','tv guide','channels','live tv','got it')
+                   if typed else ('add playlist','add your playlist','m3u playlist','enter url','playlist url','m3u url'))
+        choice = next((v for v in options if v in ctrls or v in public),None)
+        event = (choice, tuple(sorted(ctrls)), gets, bool(delivered['A']))
+        unchanged = unchanged+1 if last==event else 0; last=event
+        if gets and delivered['A'] and not (row or visual_row):
+            post=observe(ui,time.monotonic(),3,'A')
             if post['motion_upper_s'] is not None:
-                return post|{'opening_metric':'post-wizard playback observation; excludes selection latency'}
+                return post|{'opening_metric':'post-wizard verified playback; excluded from selection timing'}
+        if unchanged>4: raise RuntimeError('Wizard made no further progress: '+str(choice))
+        if choice:
+            if choice in ctrls and unchanged<2:
+                try: activate(ui,choice,trace)
+                except RuntimeError:
+                    if choice not in public: raise
+                    ui.adb('shell','input','tap',*map(str,public[choice]))
+                    trace.append({'input':'visible playlist-control fallback','label':choice})
+            elif choice in public:
+                ui.adb('shell','input','tap',*map(str,public[choice]))
+                trace.append({'input':'visible standard playlist control','label':choice})
+            if choice in ('enter url','playlist url','m3u url'):
+                url_field_expected=True
         time.sleep(.5)
     raise RuntimeError('Playlist wizard did not reach playable test channel')
 
@@ -267,7 +321,7 @@ def main():
     folder = args.output/(args.player.lower()+'-fixture')
     folder.mkdir(exist_ok=True)
     report = {'package': pkg, 'sha256': player['sha256'], 'version': player['version_name'], 'device': launch['device'],
-              'fixture_channels': TITLES, 'requested_zaps': 20, 'cut_duration_s': 45, 'status': 'unmeasured'}
+              'fixture_channels': TITLES, 'diagnostic_folder':str(folder), 'requested_zaps': 20, 'cut_duration_s': 45, 'status': 'unmeasured'}
     ui = (Scenario if tivi else PlaybackUI)(folder, serial, package=pkg)
     try:
         if tivi:
@@ -276,7 +330,7 @@ def main():
         ui.adb('reverse', f'tcp:{PORT}', f'tcp:{PORT}')
         with fixture() as (evidence, lock):
             def begin():
-                return navigate_tivimate(ui, player['component'], report) if tivi else nova_launch(ui,0,evidence,lock,report)
+                return navigate_tivimate(ui, player['component'], report, evidence, lock) if tivi else nova_launch(ui,0,evidence,lock,report)
             opened = report['opening'] = begin()
             if opened.get('motion_upper_s') is None:
                 raise RuntimeError('Channel A did not display verified full-screen movement')
