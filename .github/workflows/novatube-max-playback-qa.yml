@@ -1,0 +1,153 @@
+name: NOVATUBE MAX · APK et tests de lecture TV
+
+on:
+  push:
+    branches: [feature/novatube-max-tv-playback-qa]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: novatube-max-playback-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  CI: 'true'
+  FLUTTER_SUPPRESS_ANALYTICS: 'true'
+  APP_SHA: ${{ github.sha }}
+  ZUNO_APP_ID: com.sevenmotion.novatube.tv
+  ZUNO_APP_LABEL: NOVATUBE MAX
+  NOVATUBE_VERSION_CODE: '1795880000'
+  NOVATUBE_VERSION_NAME: '1.0.5-qa'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+
+      - name: Préparer le manifeste et la marque de cette édition Play
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          test ! -f android/key.properties
+          python3 ci/tv/patch_manifest.py android/app/src/main/AndroidManifest.xml
+          python3 ci/tv/patch_gradle.py android/app/build.gradle.kts
+          cp ci/proguard-rules.pro android/app/proguard-rules.pro
+          python3 ci/novatube_tv/prepare_local_recording.py
+          python3 ci/novatube_tv/prepare_build.py
+          python3 - <<'PYEOF'
+          from pathlib import Path
+          path = Path('pubspec.yaml')
+          source = path.read_text(encoding='utf-8')
+          anchor = '  shared_preferences: ^2.3.4\n'
+          if source.count(anchor) != 1 or '  shared_preferences_android:' in source:
+              raise SystemExit('Contrainte SharedPreferences inattendue : vérifier le pin TV.')
+          source = source.replace(anchor, anchor + '  shared_preferences_android: 2.5.0\n', 1)
+          path.write_text(source, encoding='utf-8')
+          PYEOF
+          flutter pub get
+          flutter gen-l10n
+          dart run flutter_launcher_icons -f flutter_launcher_icons_novatube_tv.yaml
+          python3 ci/tv/apply_splash.py
+          python3 ci/novatube_tv/prepare_build.py --splash-color
+          python3 ci/novatube_play_review/prepare_play.py
+          # Identité de test distincte pour installer les deux éditions côte à côte.
+          python3 - <<'PYCONFIG'
+          from pathlib import Path
+          gradle = Path('android/app/build.gradle.kts')
+          source = gradle.read_text()
+          identity = 'applicationId = "com.sevenmotion.novatube.tv"'
+          assert source.count(identity) == 1
+          gradle.write_text(source.replace(identity, 'applicationId = "com.sevenmotion.novatube.tv.qa"'))
+          manifest = Path('android/app/src/main/AndroidManifest.xml')
+          source = manifest.read_text()
+          label = 'android:label="NOVATUBE MAX"'
+          assert source.count(label) == 1
+          manifest.write_text(source.replace(label, 'android:label="NOVATUBE MAX QA"'))
+          PYCONFIG
+
+      - name: Compatibilité du plugin de luminosité avec Gradle
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          for path in Path.home().glob('.pub-cache/hosted/pub.dev/screen_brightness_android-*/android/build.gradle'):
+              kept, depth, inside = [], 0, False
+              for line in path.read_text().splitlines(keepends=True):
+                  if not inside and re.match(r'^\s*kotlin\s*\{', line):
+                      inside = True
+                      depth = line.count('{') - line.count('}')
+                      inside = depth > 0
+                      continue
+                  if inside:
+                      depth += line.count('{') - line.count('}')
+                      inside = depth > 0
+                  else:
+                      kept.append(line)
+              path.write_text(''.join(kept))
+          PY
+
+      - name: Tester la copie du code, le clavier et les fonctions de NovaTube
+        run: |
+          set -euo pipefail
+          flutter test --no-pub --dart-define=NOVATUBE_TV=true \
+            --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
+            test/novatube_tv test/features/cast
+          flutter test --no-pub --dart-define=NOVATUBE_TV=true --dart-define=PLAY_BUILD=true \
+            --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
+            test/novatube_tv/novatube_handset_keyboard_test.dart test/novatube_tv/novatube_welcome_screen_test.dart
+
+      - name: Compiler l’APK de test pour les trois architectures
+        run: |
+          set -euo pipefail
+          flutter build apk --release --no-pub --no-tree-shake-icons \
+            --android-skip-build-dependency-validation \
+            --target-platform android-arm,android-arm64,android-x64 \
+            --build-name="$NOVATUBE_VERSION_NAME" --build-number="$NOVATUBE_VERSION_CODE" \
+            --obfuscate --split-debug-info=build/symbols \
+            --dart-define=NOVATUBE_TV=true --dart-define=PLAY_BUILD=true \
+            --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
+            --dart-define=APP_BUILD_TS="$NOVATUBE_VERSION_CODE" --dart-define=GIT_SHA="$APP_SHA" \
+            --target=lib/main_tv.dart
+
+
+      - name: Vérifier l’APK installable
+        run: |
+          set -euo pipefail
+          mkdir -p build/lecture-qa
+          apk="build/lecture-qa/NOVATUBE-MAX-TV-1.0.5-QA.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$apk"
+          bt=$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$bt/aapt2" dump badging "$apk" > build/lecture-qa/badging.txt
+          "$bt/apksigner" verify --verbose --print-certs "$apk" > build/lecture-qa/signature.txt
+          grep -F "package: name='com.sevenmotion.novatube.tv.qa' versionCode='$NOVATUBE_VERSION_CODE' versionName='$NOVATUBE_VERSION_NAME'" build/lecture-qa/badging.txt
+          grep -F "sdkVersion:'24'" build/lecture-qa/badging.txt
+          grep -F 'leanback-launchable-activity' build/lecture-qa/badging.txt
+          for abi in armeabi-v7a arm64-v8a x86_64; do unzip -Z1 "$apk" > "$RUNNER_TEMP/entries"; grep -Fx "lib/$abi/libapp.so" "$RUNNER_TEMP/entries"; done
+          cd build/lecture-qa
+          echo "$APP_SHA" > source-commit.txt
+          sha256sum *.apk > SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: novatube-max-tv-qa-${{ github.sha }}
+          path: android-app/build/lecture-qa/
+          if-no-files-found: error
+          retention-days: 30
