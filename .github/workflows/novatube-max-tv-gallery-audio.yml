@@ -1,0 +1,322 @@
+name: NOVATUBE MAX TV · son des enregistrements Galerie
+
+on:
+  push:
+    branches: [fix/novatube-max-tv-gallery-audio]
+    paths:
+      - '.github/workflows/novatube-max-tv-gallery-audio.yml'
+      - 'android-app/**'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: novatube-max-gallery-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  CI: 'true'
+  FLUTTER_SUPPRESS_ANALYTICS: 'true'
+  APP_SHA: ${{ github.sha }}
+  ZUNO_APP_ID: com.sevenmotion.novatube.tv
+  ZUNO_APP_LABEL: NOVATUBE MAX
+  NOVATUBE_VERSION_CODE: '1795880001'
+  NOVATUBE_VERSION_NAME: '1.0.6-qa'
+  PREVIOUS_CERT_SHA256: 1fff2b87d804552f5af70729ba3b78a32d625cd0e73dc23be5b98d81b5b77cfb
+  PREVIOUS_CODE_SHA: a4c38bdb1a0be6589e049872fdeff46a0880ca3e
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: true
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+
+      - name: Préparer le manifeste et la marque de cette édition Play
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          git merge-base --is-ancestor "$PREVIOUS_CODE_SHA" "$APP_SHA"
+          test ! -f android/key.properties
+          python3 ci/tv/patch_manifest.py android/app/src/main/AndroidManifest.xml
+          python3 ci/tv/patch_gradle.py android/app/build.gradle.kts
+          cp ci/proguard-rules.pro android/app/proguard-rules.pro
+          python3 ci/novatube_tv/prepare_local_recording.py
+          python3 ci/novatube_tv/prepare_build.py
+          python3 - <<'PYEOF'
+          from pathlib import Path
+          path = Path('pubspec.yaml')
+          source = path.read_text(encoding='utf-8')
+          anchor = '  shared_preferences: ^2.3.4\n'
+          if source.count(anchor) != 1 or '  shared_preferences_android:' in source:
+              raise SystemExit('Contrainte SharedPreferences inattendue : vérifier le pin TV.')
+          source = source.replace(anchor, anchor + '  shared_preferences_android: 2.5.0\n', 1)
+          path.write_text(source, encoding='utf-8')
+          PYEOF
+          flutter pub get
+          flutter gen-l10n
+          dart run flutter_launcher_icons -f flutter_launcher_icons_novatube_tv.yaml
+          python3 ci/tv/apply_splash.py
+          python3 ci/novatube_tv/prepare_build.py --splash-color
+          python3 ci/novatube_play_review/prepare_play.py
+
+      - name: Choisir le certificat de test et préserver la copie déjà installée
+        env:
+          NOVA_KS: ${{ secrets.NOVATUBE_TV_KEYSTORE_BASE64 }}
+          NOVA_STORE_PASS: ${{ secrets.NOVATUBE_TV_KEYSTORE_PASSWORD }}
+          NOVA_ALIAS: ${{ secrets.NOVATUBE_TV_KEY_ALIAS }}
+          NOVA_KEY_PASS: ${{ secrets.NOVATUBE_TV_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          # L’édition précédente utilisait le keystore debug de Gradle. Si son certificat
+          # est encore présent dans l’image du runner, conserver ce signataire en priorité.
+          debug_store="${ANDROID_USER_HOME:-$HOME/.android}/debug.keystore"
+          mkdir -p "$(dirname "$debug_store")"
+          if [[ ! -f "$debug_store" ]]; then
+            keytool -genkeypair -keystore "$debug_store" -alias androiddebugkey -keyalg RSA \
+              -keysize 2048 -validity 10000 -storepass android -keypass android \
+              -dname 'CN=Android Debug,O=Android,C=US' >/dev/null
+          fi
+          debug_cert=$(keytool -exportcert -alias androiddebugkey -keystore "$debug_store" -storepass android | sha256sum | cut -d' ' -f1)
+          cert=$debug_cert
+          signing=debug-gradle
+          export QA_STORE="$debug_store" QA_ALIAS=androiddebugkey QA_STORE_PASS=android QA_KEY_PASS=android
+          if [[ "$debug_cert" != "$PREVIOUS_CERT_SHA256" && -n "$NOVA_KS" && -n "$NOVA_STORE_PASS" ]]; then
+            # Clé NovaTube TV de test déjà utilisée par novatube-tv-test.yml. Le build Play reste indépendant.
+            printf '%s' "$NOVA_KS" | base64 --decode > android/app/gallery-qa.jks
+            export QA_STORE=gallery-qa.jks QA_ALIAS="${NOVA_ALIAS:-novatube-tv}"
+            export QA_STORE_PASS="$NOVA_STORE_PASS" QA_KEY_PASS="${NOVA_KEY_PASS:-$NOVA_STORE_PASS}"
+            cert=$(keytool -exportcert -keystore android/app/gallery-qa.jks -alias "$QA_ALIAS" -storepass:env QA_STORE_PASS | sha256sum | cut -d' ' -f1)
+            signing=novatube-tv-repository
+          fi
+          python3 - <<'PYPROPS'
+          import os
+          from pathlib import Path
+          # Unicode échappé comme le prévoit java.util.Properties, y compris les espaces et barres obliques inverses.
+          def encode_property(value):
+              data = value.encode('utf-16-be')
+              return ''.join('\\u' + data[i:i+2].hex() for i in range(0, len(data), 2))
+          fields = {'storeFile':'QA_STORE', 'keyAlias':'QA_ALIAS', 'storePassword':'QA_STORE_PASS', 'keyPassword':'QA_KEY_PASS'}
+          text = ''.join(f'{key}={encode_property(os.environ[var])}\n' for key, var in fields.items())
+          Path('android/key.properties').write_text(text, encoding='ascii')
+          PYPROPS
+          package=com.sevenmotion.novatube.tv.qa
+          label='NOVATUBE MAX QA'
+          if [[ "$cert" != "$PREVIOUS_CERT_SHA256" ]]; then
+            package=com.sevenmotion.novatube.tv.qa.audio
+            label='NOVATUBE MAX QA Audio'
+          fi
+          export QA_PACKAGE="$package" QA_LABEL="$label"
+          python3 - <<'PYCONFIG'
+          from pathlib import Path
+          import os
+          for file, before, after in (
+              ('android/app/build.gradle.kts', 'applicationId = "com.sevenmotion.novatube.tv"', f'applicationId = "{os.environ["QA_PACKAGE"]}"'),
+              ('android/app/src/main/AndroidManifest.xml', 'android:label="NOVATUBE MAX"', f'android:label="{os.environ["QA_LABEL"]}"'),
+          ):
+              path = Path(file)
+              text = path.read_text()
+              if text.count(before) != 1:
+                  raise SystemExit(f'Identité Android inattendue dans {file}')
+              path.write_text(text.replace(before, after))
+          PYCONFIG
+          printf 'QA_PACKAGE=%s\nQA_CERT_SHA256=%s\nQA_SIGNING=%s\n' "$package" "$cert" "$signing" >> "$GITHUB_ENV"
+
+      - name: Compatibilité du plugin de luminosité avec Gradle
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          for path in Path.home().glob('.pub-cache/hosted/pub.dev/screen_brightness_android-*/android/build.gradle'):
+              kept, depth, inside = [], 0, False
+              for line in path.read_text().splitlines(keepends=True):
+                  if not inside and re.match(r'^\s*kotlin\s*\{', line):
+                      inside = True
+                      depth = line.count('{') - line.count('}')
+                      inside = depth > 0
+                      continue
+                  if inside:
+                      depth += line.count('{') - line.count('}')
+                      inside = depth > 0
+                  else:
+                      kept.append(line)
+              path.write_text(''.join(kept))
+          PY
+
+      - name: Tester la capture HLS, le relais et le secours de chaîne
+        run: |
+          set -euo pipefail
+          flutter test --no-pub --dart-define=NOVATUBE_TV=true --dart-define=PLAY_BUILD=true \
+            --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
+            test/features/player/hls_recording_test.dart test/features/player/local_stream_relay_test.dart \
+            test/features/player/live_fallback_test.dart test/features/recordings \
+            test/novatube_tv/hls_recording_audio_variant_test.dart
+
+      - name: Compiler l’APK de test pour les trois architectures
+        run: |
+          set -euo pipefail
+          flutter build apk --release --no-pub --no-tree-shake-icons \
+            --android-skip-build-dependency-validation \
+            --target-platform android-arm,android-arm64,android-x64 \
+            --build-name="$NOVATUBE_VERSION_NAME" --build-number="$NOVATUBE_VERSION_CODE" \
+            --obfuscate --split-debug-info=build/symbols \
+            --dart-define=NOVATUBE_TV=true --dart-define=PLAY_BUILD=true \
+            --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
+            --dart-define=APP_BUILD_TS="$NOVATUBE_VERSION_CODE" --dart-define=GIT_SHA="$APP_SHA" \
+            --target=lib/main_tv.dart
+
+
+      - name: Vérifier l’APK installable
+        run: |
+          set -euo pipefail
+          mkdir -p build/lecture-qa
+          apk="build/lecture-qa/NOVATUBE-MAX-TV-1.0.6-QA.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$apk"
+          bt=$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$bt/aapt2" dump badging "$apk" > build/lecture-qa/badging.txt
+          "$bt/apksigner" verify --verbose --print-certs "$apk" > build/lecture-qa/signature.txt
+          grep -F "package: name='$QA_PACKAGE' versionCode='$NOVATUBE_VERSION_CODE' versionName='$NOVATUBE_VERSION_NAME'" build/lecture-qa/badging.txt
+          grep -F "sdkVersion:'24'" build/lecture-qa/badging.txt
+          grep -F 'leanback-launchable-activity' build/lecture-qa/badging.txt
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/entries"
+          for abi in armeabi-v7a arm64-v8a x86_64; do
+            grep -Fx "lib/$abi/libapp.so" "$RUNNER_TEMP/entries"
+          done
+          python3 - <<'PYCERT'
+          import os, re
+          from pathlib import Path
+          report = Path('build/lecture-qa/signature.txt').read_text()
+          signers = set(re.findall(r'certificate SHA-256 digest: ([0-9a-f]{64})', report))
+          if signers != {os.environ['QA_CERT_SHA256']}:
+              raise SystemExit(f'Le signataire APK diffère du certificat attendu: {signers}')
+          PYCERT
+          printf 'package=%s\ncert_sha256=%s\nsigning=%s\n' "$QA_PACKAGE" "$QA_CERT_SHA256" "$QA_SIGNING" > build/lecture-qa/package-info.txt
+          cd build/lecture-qa
+          echo "$APP_SHA" > source-commit.txt
+          sha256sum *.apk > SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: novatube-max-tv-gallery-qa-${{ github.sha }}
+          path: android-app/build/lecture-qa/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Compiler le même lecteur pour le serveur local du banc
+        run: |
+          set -euo pipefail
+          flutter build apk --release --no-pub --no-tree-shake-icons \
+            --android-skip-build-dependency-validation --target-platform android-x64 \
+            --build-name="$NOVATUBE_VERSION_NAME" --build-number="$NOVATUBE_VERSION_CODE" \
+            --obfuscate --split-debug-info=build/symbols-emulateur \
+            --dart-define=NOVATUBE_TV=true --dart-define=PLAY_BUILD=true \
+            --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
+            --dart-define=APP_BUILD_TS="$NOVATUBE_VERSION_CODE" --dart-define=GIT_SHA="$APP_SHA" \
+            --dart-define=BACKEND_URL=http://127.0.0.1:8788 --target=lib/main_tv.dart
+          mkdir -p build/serveur-local
+          cp build/app/outputs/flutter-apk/app-release.apk build/serveur-local/lecteur-emulateur.apk
+          cp build/lecture-qa/package-info.txt build/serveur-local/package-info.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: novatube-max-tv-gallery-atlas-${{ github.sha }}
+          path: android-app/build/serveur-local/
+          if-no-files-found: error
+          retention-days: 7
+
+  galerie:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [video-high-av-low, ac3, separate-aac]
+    env:
+      FIXTURE_KIND: ${{ matrix.kind }}
+      OMP_THREAD_LIMIT: '1'
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: novatube-max-tv-gallery-atlas-${{ github.sha }}
+          path: essai-local
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: novatube-max-tv-gallery-qa-${{ github.sha }}
+          path: app-publique
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          run-id: 48516997564
+          github-token: ${{ github.token }}
+          name: novatube-max-tv-qa-a4c38bdb1a0be6589e049872fdeff46a0880ca3e
+          path: previous
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 77b9118b0e5c70260ed3cd19eea08bd554a3802f
+          path: pilot
+          sparse-checkout: |
+            android-app/ci/novatube_tv
+            android-app/ci/novatube_play_review
+            android-app/lib/l10n
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 77ce78f49b65f674e8493e8573a6dcc7b62eae6d
+          path: atlas
+          persist-credentials: false
+          sparse-checkout: android-app/cloudflare
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Enregistrer les deux mires, puis décoder les fichiers de galerie
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo chmod a+rw /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0 ffmpeg tesseract-ocr python3-pil
+          (cd atlas/android-app/cloudflare && npm ci --no-audit --no-fund)
+          ATLAS_PORT=8788 node pilot/android-app/ci/novatube_tv/atlas_local_server.mjs atlas/android-app/cloudflare "$RUNNER_TEMP/atlas.json" > "$RUNNER_TEMP/atlas.log" 2>&1 &
+          atlas_pid=$!
+          trap 'kill "$atlas_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log" && break; sleep 1; done
+          grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log"
+          export PREVIOUS_APK="$GITHUB_WORKSPACE/previous/NOVATUBE-MAX-TV-1.0.5-QA.apk"
+          export GALLERY_PUBLIC_APK="$GITHUB_WORKSPACE/app-publique/NOVATUBE-MAX-TV-1.0.6-QA.apk"
+          digest=$(sha256sum essai-local/lecteur-emulateur.apk | cut -d ' ' -f1)
+          bash android-app/ci/novatube_tv/record_gallery_tv36.sh essai-local/lecteur-emulateur.apk "$RUNNER_TEMP/mesures" pilot/android-app/ci/novatube_tv "$FIXTURE_KIND" "$digest"
+      - name: Archiver les mesures et les essais non confirmés
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: galerie-1.0.6-${{ matrix.kind }}-${{ github.sha }}
+          path: ${{ runner.temp }}/mesures/
+          if-no-files-found: warn
+          retention-days: 7

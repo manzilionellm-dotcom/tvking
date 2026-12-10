@@ -1,5 +1,7 @@
 package com.example.tv_king.novatube
 
+import java.nio.ByteBuffer
+
 import kotlin.math.max
 import kotlin.math.min
 
@@ -13,6 +15,41 @@ internal object GalleryExportPolicy {
 
     fun canRemux(videoMime: String?, audioMime: String?, sourceHasAudio: Boolean): Boolean =
         videoMime == AVC && (if (sourceHasAudio) audioMime == AAC else audioMime == null)
+
+    data class AdtsFrame(val offset: Int, val size: Int, val timeOffsetUs: Long)
+
+    private val adtsRates = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000,
+        24000, 22050, 16000, 12000, 11025, 8000, 7350)
+
+    fun adtsSync(data: ByteBuffer, offset: Int, end: Int): Boolean =
+        end - offset >= 2 && data.get(offset).toInt() and 255 == 255 &&
+            data.get(offset + 1).toInt() and 0xf6 == 0xf0
+
+    /** Android peut livrer plusieurs trames ADTS dans un seul échantillon TS.
+     * Le MP4 exige une unité AAC brute par échantillon, avec son propre PTS.
+     * Une structure complexe ou tronquée est confiée au transcodeur. */
+    fun adtsFrames(data: ByteBuffer, size: Int): List<AdtsFrame>? {
+        if (size <= 0 || size > data.limit()) return null
+        val frames = mutableListOf<AdtsFrame>()
+        var pos = 0
+        var firstConfig = -1
+        while (pos < size) {
+            if (size - pos < 7 || !adtsSync(data, pos, size)) return null
+            fun byte(i: Int) = data.get(pos + i).toInt() and 255
+            val header = if (byte(1) and 1 != 0) 7 else 9
+            val rateIndex = (byte(2) ushr 2) and 15
+            val frameLength = ((byte(3) and 3) shl 11) or (byte(4) shl 3) or (byte(5) ushr 5)
+            if (rateIndex >= adtsRates.size || byte(6) and 3 != 0 ||
+                frameLength <= header || frameLength > size - pos) return null
+            // Profil, fréquence et disposition des canaux restent identiques.
+            val config = ((byte(2) and 0xfd) shl 2) or (byte(3) ushr 6)
+            if (firstConfig < 0) firstConfig = config else if (config != firstConfig) return null
+            val timeUs = frames.size * 1024L * 1_000_000L / adtsRates[rateIndex]
+            frames.add(AdtsFrame(pos + header, frameLength - header, timeUs))
+            pos += frameLength
+        }
+        return frames
+    }
 
     fun legacyPermissionRequired(api: Int): Boolean = api in 23..28
 

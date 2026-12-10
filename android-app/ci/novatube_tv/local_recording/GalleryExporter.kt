@@ -434,11 +434,20 @@ class GalleryExporter(
             muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             setOrientation(muxer, source.videoFormat)
             val indexMap = HashMap<Int, Int>()
+            val markedAdts = source.audioFormat?.let {
+                it.containsKey(MediaFormat.KEY_IS_ADTS) && it.getInteger(MediaFormat.KEY_IS_ADTS) != 0
+            } == true
+            val probe = ByteArray(minOf(srcFile.length(), 4L * 188).toInt())
+            DataInputStream(FileInputStream(srcFile)).use { it.readFully(probe) }
+            val isTransportStream = GalleryExportPolicy.transportStreamOffset(probe) != null
             var maxInputSize = MIN_BUFFER_BYTES
             // Une piste vidéo + la première piste audio : compatible dès API24.
             // Ne jamais accepter une piste refusée en la supprimant silencieusement.
             for (i in listOf(source.videoTrack, source.audioTrack).filter { it >= 0 }) {
                 val format = extractor.getTrackFormat(i)
+                // La configuration AAC (csd-0) est conservée. Le conteneur de
+                // sortie transporte les unités élémentaires sans en-tête ADTS.
+                if (i == source.audioTrack && markedAdts) format.setInteger(MediaFormat.KEY_IS_ADTS, 0)
                 indexMap[i] = muxer.addTrack(format)
                 if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                     maxInputSize = maxOf(maxInputSize, format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
@@ -474,13 +483,22 @@ class GalleryExporter(
                     // Modifier leurs timestamps détruirait la cadence : sur API24,
                     // demander une conversion au lieu d'inventer des PTS.
                     if (Build.VERSION.SDK_INT < 25 && prev != null && pts < prev) return null
-                    lastPts[dstTrack] = pts
-                    bufferInfo.offset = 0
-                    bufferInfo.size = sampleSize
-                    bufferInfo.presentationTimeUs = pts
                     bufferInfo.flags = sampleFlagsToBufferFlags(extractor.sampleFlags)
-                    muxer.writeSampleData(dstTrack, buffer, bufferInfo)
-                    sampleCounts[dstTrack] = (sampleCounts[dstTrack] ?: 0) + 1
+                    if (extractor.sampleTrackIndex == source.audioTrack &&
+                        (markedAdts || isTransportStream && GalleryExportPolicy.adtsSync(buffer, 0, sampleSize))) {
+                        val frames = GalleryExportPolicy.adtsFrames(buffer, sampleSize) ?: return null
+                        for (frame in frames) {
+                            bufferInfo.set(frame.offset, frame.size, pts + frame.timeOffsetUs, bufferInfo.flags)
+                            muxer.writeSampleData(dstTrack, buffer, bufferInfo)
+                        }
+                        lastPts[dstTrack] = pts + frames.last().timeOffsetUs
+                        sampleCounts[dstTrack] = (sampleCounts[dstTrack] ?: 0) + frames.size
+                    } else {
+                        bufferInfo.set(0, sampleSize, pts, bufferInfo.flags)
+                        muxer.writeSampleData(dstTrack, buffer, bufferInfo)
+                        lastPts[dstTrack] = pts
+                        sampleCounts[dstTrack] = (sampleCounts[dstTrack] ?: 0) + 1
+                    }
                 }
                 extractor.advance()
             }
