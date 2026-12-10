@@ -12,7 +12,7 @@
 //        …/live/user/pass/123.ts    (MPEG-TS, le plus courant)
 //        …/live/user/pass/123.m3u8  (HLS)
 //        …/user/pass/123            (ancien chemin Xtream, sans « live »)
-//   3. la MÊME CHAÎNE dans une AUTRE SOURCE du client (Zuno fusionne les
+//   3. Zuno peut rechercher la même chaîne dans une autre source (il fusionne les
 //      sources actives) ou dans une autre qualité (« TF1 HD » ↔ « TF1 FHD »).
 //
 //  Ce n'est PAS un contournement : on n'utilise que des adresses auxquelles
@@ -22,6 +22,7 @@
 //
 //  Modèle PUR (aucun widget) → testé dans test/features/player/.
 // =========================================================
+import '../../../core/app/novatube_tv_edition.dart';
 import '../../channels/domain/channel.dart';
 
 abstract final class LiveFallback {
@@ -74,6 +75,9 @@ abstract final class LiveFallback {
     for (final String v in formatVariants(original)) {
       add(v);
     }
+    // Les noms et les identifiants de guide peuvent désigner plusieurs flux.
+    // Sur NovaTube TV, garder le flux choisi, y compris si un homonyme joue.
+    if (kNovatubeTv) return out;
     for (final String b in backups(current, all)) {
       add(b);
     }

@@ -4,6 +4,7 @@
 //  Adresses factices (example.invalid) : aucune URL de flux réelle.
 // =========================================================
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tv_king/core/app/novatube_tv_edition.dart';
 import 'package:tv_king/features/channels/domain/channel.dart';
 import 'package:tv_king/features/player/domain/live_fallback.dart';
 
@@ -58,12 +59,27 @@ void main() {
     final List<String> c = LiveFallback.candidates(cur, all);
     expect(c.first, ts);
     expect(c.sublist(1, 3), LiveFallback.formatVariants(ts));
-    expect(c.sublist(3), <String>[
+    expect(c.sublist(3), kNovatubeTv ? <String>[] : <String>[
       'http://b.example.invalid/live/x/y/55.ts',
       'http://a.example.invalid:8080/live/u/p/777.ts',
     ]);
     expect(c.toSet().length, c.length, reason: 'aucun doublon');
   });
+
+  test('NovaTube TV garde le flux sélectionné pendant une panne', () {
+    final current = _ch('fr-7', 'FR: CANAL+ HD', ts);
+    final others = [
+      _ch('fr-8', 'FR: CANAL HD', 'https://other.invalid/canal'),
+      _ch('ca-7', 'CA: CANAL+ HD', 'https://other.invalid/canada'),
+      _ch('homonym', current.name, 'https://other.invalid/another-feed'),
+    ];
+    expect(
+      LiveFallback.candidates(current, others),
+      [ts, ...LiveFallback.formatVariants(ts)],
+    );
+    final selected = _ch('selected', current.name, 'https://cdn.invalid/live.m3u8');
+    expect(LiveFallback.candidates(selected, others), [selected.streamUrl]);
+  }, skip: !kNovatubeTv);
 
   test('un secours distant tardif garde sa priorité sur un grand lot local', () {
     final current = _ch('source', 'Mire HD', 'http://localhost/source.ts');

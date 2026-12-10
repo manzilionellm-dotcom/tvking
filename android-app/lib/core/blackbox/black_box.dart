@@ -133,7 +133,10 @@ class BlackBox {
 
   /// À appeler UNE fois, tôt au boot (après `ensureInitialized`). Ne throw
   /// jamais : sans disque, la boîte noire se tait et l'app démarre quand même.
-  Future<void> initialize({required String flavor}) async {
+  Future<void> initialize({
+    required String flavor,
+    Future<void>? firstFrameRasterized,
+  }) async {
     if (_ready) return;
     try {
       _dir = await getApplicationSupportDirectory();
@@ -147,30 +150,29 @@ class BlackBox {
     }
 
     // 1) Analyse de la session PRÉCÉDENTE (avant d'écrire quoi que ce soit).
-    _lastExit = await _analysePreviousSession();
+    _lastExit = await _readPreviousSession();
 
     // 2) Nouvelle session : marqueur « pas encore sortie proprement ».
     _writeSession(clean: false);
     _breadcrumb = '';
-    try {
-      final PackageInfo p = await PackageInfo.fromPlatform();
-      _appVersion = '${p.version}+${p.buildNumber}';
-    } catch (_) {}
-
-    _line(BbLevel.info, 'BOOT',
-        '===== démarrage $flavor v$_appVersion =====');
-    if (_lastExit != null) {
-      final BlackBoxLastExit x = _lastExit!;
-      _line(x.brutal ? BbLevel.fatal : BbLevel.info, 'EXIT',
-          'session précédente : ${x.headline}'
-          '${x.lastAction.isEmpty ? '' : ' · dernière action : ${x.lastAction}'}'
-          '${x.nativeDescription.isEmpty ? '' : ' · ${x.nativeDescription}'}');
+    // Le marqueur de session survit déjà à un arrêt sur le splash. Sur
+    // NovaTube, les sondes de la boîte noire attendent la première image.
+    if (firstFrameRasterized == null) {
+      await _recordBootDiagnostics(flavor);
+    } else {
+      // Si le processus meurt avant cette image, la raison native ne sera
+      // pas relue. Garder au moins le fil d'Ariane de la session précédente.
+      final previous = _lastExit;
+      if (previous != null && previous.brutal) {
+        _line(BbLevel.warn, 'EXIT',
+            'session précédente interrompue · dernière action : ${previous.lastAction}');
+      }
+      unawaited(
+        firstFrameRasterized.then((_) => _recordBootDiagnostics(flavor)),
+      );
     }
-    await _logDevice();
-    await logMemory('boot');
 
     // 3) Sondes continues.
-    _memTimer = Timer.periodic(_kMemoryEvery, (_) => logMemory('périodique'));
     _lastTick = DateTime.now();
     _watchdog = Timer.periodic(_kWatchdogTick, _onWatchdogTick);
 
@@ -194,7 +196,7 @@ class BlackBox {
     );
   }
 
-  Future<BlackBoxLastExit?> _analysePreviousSession() async {
+  Future<BlackBoxLastExit?> _readPreviousSession() async {
     bool hadSession = false;
     bool clean = true;
     DateTime? at;
@@ -217,6 +219,19 @@ class BlackBox {
       if (c != null && await c.exists()) lastAction = (await c.readAsString()).trim();
     } catch (_) {}
 
+    return BlackBoxLastExit(
+      brutal: !clean,
+      at: at,
+      lastAction: lastAction,
+      nativeReason: '',
+      nativeDescription: '',
+      pssMb: 0,
+      rssMb: 0,
+    );
+  }
+
+  Future<BlackBoxLastExit> _readNativeExit(BlackBoxLastExit previous) async {
+    DateTime? at = previous.at;
     String reason = '';
     String desc = '';
     int pss = 0;
@@ -247,15 +262,35 @@ class BlackBox {
     } catch (_) {}
 
     return BlackBoxLastExit(
-      brutal: !clean,
+      brutal: previous.brutal,
       at: at,
-      lastAction: lastAction,
+      lastAction: previous.lastAction,
       nativeReason: reason,
       nativeDescription: desc,
       pssMb: pss,
       rssMb: rss,
       deviceLabel: deviceLabel,
     );
+  }
+
+  Future<void> _recordBootDiagnostics(String flavor) async {
+    final previous = _lastExit;
+    if (previous != null) _lastExit = await _readNativeExit(previous);
+    try {
+      final PackageInfo p = await PackageInfo.fromPlatform();
+      _appVersion = '${p.version}+${p.buildNumber}';
+    } catch (_) {}
+    _line(BbLevel.info, 'BOOT', '===== démarrage $flavor v$_appVersion =====');
+    if (_lastExit != null) {
+      final BlackBoxLastExit x = _lastExit!;
+      _line(x.brutal ? BbLevel.fatal : BbLevel.info, 'EXIT',
+          'session précédente : ${x.headline}'
+          '${x.lastAction.isEmpty ? '' : ' · dernière action : ${x.lastAction}'}'
+          '${x.nativeDescription.isEmpty ? '' : ' · ${x.nativeDescription}'}');
+    }
+    await _logDevice();
+    await logMemory('boot');
+    _memTimer = Timer.periodic(_kMemoryEvery, (_) => logMemory('périodique'));
   }
 
   Future<void> _logDevice() async {

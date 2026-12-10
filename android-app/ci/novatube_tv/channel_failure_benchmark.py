@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Measure rendered A/B frames, manual zaps and a selective HTTP outage.
+
+Run on the already booted ADB test device. Default import uses public NovaTube
+screens. For other players, load the printed playlist during --setup-wait and
+open its first stream. OS activity launch times are measured separately.
+"""
+import argparse
+import contextlib
+import functools
+import http.server
+import io
+import json
+import math
+import os
+from pathlib import Path
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from urllib.request import Request, urlopen
+
+from PIL import Image
+
+from read_display_capture import decode
+from regional_live_source import encode
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "novatube_play_review"))
+from record_review import Scenario
+
+PORT = 18471
+PLAYLIST = f"http://127.0.0.1:{PORT}/channels.m3u"
+# These different EPG IDs collapse to "mire" in the historical name-only matcher.
+TITLES = {"A": "BE: Mire HD", "B": "FR: Mire FHD"}
+
+
+@contextlib.contextmanager
+def fixture():
+    lock = threading.Lock()
+    evidence = {"blocked": None, "refused": 0, "delivered": {"A": 0, "B": 0}, "first_A_after_restore": None, "restored_at": None, "B_request_count": 0}
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self):
+            path = self.path.split("?", 1)[0].split("/")
+            channel = path[1] if len(path) > 2 and path[1] in ("A", "B") else None
+            with lock:
+                if channel == "B" and self.headers.get("X-QA-Origin-Witness") != "1":
+                    evidence["B_request_count"] += 1
+                blocked = channel is not None and channel == evidence["blocked"]
+                if blocked:
+                    evidence["refused"] += 1
+            if blocked:
+                self.send_error(503, "Fixture channel temporarily unavailable")
+                return
+            super().do_GET()
+
+        def log_request(self, code="-", size="-"):
+            parts = self.path.split("/")
+            if code == 200 and len(parts) == 3 and parts[1] in ("A", "B") and parts[2].endswith(".ts"):
+                with lock:
+                    evidence["delivered"][parts[1]] += 1
+                    if parts[1] == "A" and evidence["restored_at"] is not None and evidence["first_A_after_restore"] is None:
+                        evidence["first_A_after_restore"] = time.monotonic() - evidence["restored_at"]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        generators = []
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), functools.partial(Handler, directory=tmp))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        try:
+            lines = ["#EXTM3U"]
+            for ch in ("A", "B"):
+                (folder / ch).mkdir()
+                generators.append(encode(ch, folder / ch))
+                lines += [f'#EXTINF:-1 tvg-id="qa.{ch}",{TITLES[ch]}', f"http://127.0.0.1:{PORT}/{ch}/index.m3u8"]
+            deadline = time.monotonic() + 90
+            while any(len(list((folder / ch).glob("*.ts"))) < 3 for ch in ("A", "B")):
+                if time.monotonic() >= deadline or any(proc.poll() is not None for proc in generators):
+                    raise RuntimeError("HLS test channels failed to start")
+                time.sleep(.2)
+            (folder / "channels.m3u").write_text("\n".join(lines) + "\n")
+            thread.start()
+            yield evidence, lock
+        finally:
+            if thread.is_alive():
+                server.shutdown()
+                thread.join()
+            server.server_close()
+            for proc in generators:
+                proc.terminate()
+            for proc in generators:
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+
+
+def read_marker(screen):
+    image = screen.convert("L")
+    width, height = image.size
+    for top, bottom in ((0, 0), (0, 24), (0, 48), (24, 0), (24, 24), (48, 0), (48, 48)):
+        vh = min(height - top - bottom, width * 9 / 16)
+        vw = vh * 16 / 9
+        x, y = (width - vw) / 2, top + (height - top - bottom - vh) / 2
+        row = [image.getpixel((round(x + vw * (496 + 32*i) / 1920), round(y + vh * 650 / 1080))) for i in range(30)]
+        ch, frame = decode(row)
+        if ch:
+            return ch, frame
+    return None, None
+
+
+def observe(ui, start, duration, target, stop_on_motion=True):
+    history, first, moving, prior = [], None, None, None
+    while time.monotonic() < start + duration:
+        try:
+            data = ui.adb("exec-out", "screencap", "-p", binary=True, timeout=6)
+            with Image.open(io.BytesIO(data)) as im:
+                ch, number = read_marker(im)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            ch, number = None, None
+        elapsed = round(time.monotonic() - start, 3)
+        history.append([elapsed, ch, number])
+        if ch == target:
+            if first is None:
+                first = elapsed
+            if prior is not None and 0 < (number - prior) % (1 << 20) < (1 << 19):
+                if moving is None:
+                    moving = elapsed
+                if stop_on_motion:
+                    break
+            prior = number
+        else:
+            prior = None
+    return {"first_visible_upper_s": first, "motion_upper_s": moving, "samples": history}
+
+
+def launch(ui, setup_wait):
+    package = ui.package
+    component = ui.adb("shell", "cmd", "package", "resolve-activity", "--brief", "-a",
+                       "android.intent.action.MAIN", "-c", "android.intent.category.LEANBACK_LAUNCHER", package).strip().splitlines()[-1]
+    if not component.startswith(package + "/"):
+        raise RuntimeError(f"No TV launcher for {package}: {component}")
+    ui.adb("shell", "am", "force-stop", package)
+    ui.adb("shell", "am", "start", "-W", "-n", component)
+    if setup_wait:
+        print(f"Load {PLAYLIST} and open {TITLES['A']} on {ui.serial}", flush=True)
+        return observe(ui, time.monotonic(), setup_wait, "A") | {"opening_metric": "manual setup, excluded"}
+    ui.tap_word("m3u", timeout=45)
+    ui.adb("shell", "input", "text", PLAYLIST)
+    ui.key("KEYCODE_ENTER", 2)
+    if not ui.find("tonight|ce soir", timeout=4):
+        ui.key("KEYCODE_DPAD_CENTER", 1)
+    if not ui.find("tonight|favorites|favourites|favoris", timeout=35):
+        raise RuntimeError("Normal M3U import did not reach home")
+    ui.tap_word("live|direct", timeout=25)
+    # Select BE by its regional label. If OCR drops the two-letter prefix,
+    # use the upper Mire row (BE precedes FR in both playlist and sort order).
+    point = ui.find("be", (.20, 0, .60, 1), timeout=4)
+    if point is None:
+        deadline = time.monotonic() + 26
+        while time.monotonic() < deadline:
+            rows = sorted((y, x) for word, x, y in ui.words()
+                          if word == "mire" and .20 < x / ui.width < .60)
+            if len(rows) >= 2:
+                point = (rows[0][1], rows[0][0])
+                break
+            time.sleep(.5)
+    if point is None:
+        raise RuntimeError("Could not identify BE: Mire HD in the two-row catalog")
+    start = time.monotonic()
+    ui.adb("shell", "input", "tap", *map(str, point))
+    # A row tap can open the player directly or select the preview. Only a
+    # full-screen marker can pass the probe; never include this probe in TTID.
+    opened = observe(ui, start, 5, "A")
+    if opened["motion_upper_s"] is not None:
+        return opened | {"opening_metric": "row-tap-to-fullscreen"}
+    start = time.monotonic()
+    ui.adb("shell", "input", "keyevent", "KEYCODE_DPAD_CENTER")
+    return observe(ui, start, 25, "A") | {"opening_metric": "select-to-fullscreen"}
+
+
+def summarize(trials):
+    values = sorted(t["motion_upper_s"] for t in trials if t["motion_upper_s"] is not None)
+    return {"attempted": len(trials), "confirmed": len(values),
+            "median_success_s": statistics.median(values) if values else None,
+            "p95_s": values[math.ceil(.95 * len(values)) - 1] if values and len(values) == len(trials) else None}
+
+
+def exercise(args, ui, report, evidence, lock):
+    report["opening"] = launch(ui, args.setup_wait)
+    if report["opening"]["motion_upper_s"] is None:
+        raise RuntimeError("No independently verified full-screen movement on channel A")
+    # Keep B available during A's outage. The independent probe reads only
+    # the manifest, not a segment, so it cannot mimic an on-device player.
+    with lock:
+        evidence["blocked"] = "A"
+        previous_B_requests = evidence["B_request_count"]
+    try:
+        witness_request = Request(f"http://127.0.0.1:{PORT}/B/index.m3u8", headers={"X-QA-Origin-Witness": "1"})
+        with urlopen(witness_request, timeout=4) as witness:
+            report["witness_B_online"] = witness.status == 200 and b"#EXTINF" in witness.read()
+        cut = observe(ui, time.monotonic(), args.cut, "A", False)
+        report["cut"] = cut
+    finally:
+        with lock:
+            evidence["blocked"] = None
+            refused = evidence["refused"]
+            initial_segments = evidence["delivered"]["A"]
+            stamp = evidence["restored_at"] = time.monotonic()
+    restored = observe(ui, stamp, 32, "A", False)
+    report["restored"] = restored
+    unexpected = [sample for sample in cut["samples"] + restored["samples"] if sample[1] == "B"]
+    with lock:
+        report["fault"] = {"refused_player_requests": refused, "new_A_segments_after_restore": evidence["delivered"]["A"] - initial_segments,
+                           "wrong_channel_frames": len(unexpected), "identified_while_cut": sum(bool(r[1]) for r in cut["samples"])}
+        B_requests = evidence["B_request_count"] - previous_B_requests
+        report["fault"]["device_B_requests_without_navigation"] = B_requests
+        fresh = evidence["first_A_after_restore"]
+    after_fresh = [row for row in restored["samples"] if fresh is not None and row[0] >= fresh]
+    resumed = next((b[0] for a, b in zip(after_fresh, after_fresh[1:])
+                    if a[1] == b[1] == "A" and 0 < (b[2] - a[2]) % (1 << 20) < (1 << 19)), None)
+    report["fault"]["automatic_same_channel_motion_upper_s"] = resumed
+    issues = []
+    if not refused or unexpected or B_requests or not report["witness_B_online"]:
+        issues.append("Fault unverified or another channel was requested/displayed")
+    if resumed is None:
+        issues.append("Automatic same-channel recovery not demonstrated")
+        # A retry is a separate, user-initiated observation; it cannot pass
+        # the automatic recovery test. It can restore a baseline for zapping.
+        retry_start = time.monotonic()
+        ui.adb("shell", "input", "keyevent", "KEYCODE_DPAD_CENTER")
+        report["manual_retry"] = observe(ui, retry_start, 20, "A")
+    baseline = observe(ui, time.monotonic(), 6, "A")
+    if baseline["motion_upper_s"] is None:
+        raise RuntimeError("; ".join(issues + ["No A motion as a baseline for zaps"]))
+    # Stay on this exact device and playlist. Alternate both directions. A
+    # missing sample is a failed attempt and stops the sequence to avoid
+    # sending an ambiguous navigation action to an unknown screen.
+    current, trials = "A", []
+    report["zaps"] = trials
+    for i in range(args.zaps):
+        target = "B" if current == "A" else "A"
+        key = args.next_key if current == "A" else args.prev_key
+        start = time.monotonic()
+        ui.adb("shell", "input", "keyevent", key)
+        observed = observe(ui, start, 15, target)
+        trials.append({"n": i + 1, "target": target, "key": key, **observed})
+        report["zap_summary"] = summarize(trials)
+        if observed["motion_upper_s"] is None:
+            raise RuntimeError(f"Zap {i+1} to {target} was not confirmed")
+        current = target
+    if issues:
+        raise RuntimeError("; ".join(issues))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL", "emulator-5554"))
+    parser.add_argument("--package", default="com.sevenmotion.novatube.tv.qa")
+    parser.add_argument("--setup-wait", type=int, default=0, help="Seconds allowed for manual playlist setup in another player")
+    parser.add_argument("--cut", type=int, default=45)
+    parser.add_argument("--zaps", type=int, default=20)
+    parser.add_argument("--next-key", default="KEYCODE_CHANNEL_DOWN")
+    parser.add_argument("--prev-key", default="KEYCODE_CHANNEL_UP")
+    args = parser.parse_args()
+    if args.cut < 1 or args.zaps < 1 or args.setup_wait < 0:
+        parser.error("Supply positive cut/zap counts and a nonnegative setup wait")
+    args.output = args.output / ("channel-failure-" + args.package)
+    args.output.mkdir(parents=True, exist_ok=True)
+    ui = Scenario(args.output, args.serial, package=args.package)
+    report = {"package": args.package, "status": "incomplete", "requested_zaps": args.zaps,
+              "requested_outage_s": args.cut, "fixture_channels": TITLES, "timing": "Host dispatch to sampled composited frame, upper bound"}
+    try:
+        report["api"] = ui.adb("shell", "getprop", "ro.build.version.sdk").strip()
+        report["ram_kib"] = int(ui.adb("shell", "cat", "/proc/meminfo").splitlines()[0].split()[1])
+        report["model"] = ui.adb("shell", "getprop", "ro.product.model").strip()
+        pkg = ui.adb("shell", "pm", "path", args.package).strip().splitlines()
+        if len(pkg) == 1 and pkg[0].startswith("package:"):
+            report["apk_sha256"] = ui.adb("shell", "sha256sum", pkg[0][len("package:"):]).split()[0]
+        ui.adb("reverse", f"tcp:{PORT}", f"tcp:{PORT}")
+        with fixture() as (evidence, lock):
+            exercise(args, ui, report, evidence, lock)
+        report["status"] = "passed"
+    except Exception as exc:
+        report["error"] = str(exc)
+        raise
+    finally:
+        (args.output / "observations.json").write_text(json.dumps(report, indent=2) + "\n")
+        subprocess.run(["adb", "-s", args.serial, "reverse", "--remove", f"tcp:{PORT}"], check=False)
+    print(json.dumps(report["zap_summary"]))
+
+
+if __name__ == "__main__":
+    main()
