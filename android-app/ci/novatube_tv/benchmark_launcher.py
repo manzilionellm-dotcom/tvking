@@ -157,10 +157,24 @@ def main():
         try:
             binary = Path(nova) if not url else Path(scratch) / (package + '.apk')
             if url:
-                with urllib.request.urlopen(url, timeout=45) as source, binary.open('wb') as dest:
-                    app['official_url'] = url
-                    app['resolved_url'] = source.geturl()
-                    shutil.copyfileobj(source, dest)
+                app['official_url'] = url
+                if name == 'TiviMate':
+                    # Ce CDN est la destination HTTPS publiée par tivimate.com/apk.
+                    for endpoint in (url, 'https://files.tivimate.com/tivimate.apk'):
+                        try:
+                            app['resolved_url'] = run(
+                                'curl', '--fail', '--location', '--silent', '--show-error',
+                                '--proto', '=https', '--proto-redir', '=https', '--retry', '1',
+                                '--max-time', '35', '--output', str(binary), '--write-out',
+                                '%{url_effective}', endpoint, timeout=80)
+                            break
+                        except (RuntimeError, subprocess.SubprocessError):
+                            if endpoint != url:
+                                raise
+                else:
+                    with urllib.request.urlopen(url, timeout=45) as source, binary.open('wb') as dest:
+                        app['resolved_url'] = source.geturl()
+                        shutil.copyfileobj(source, dest)
             app.update(install(package, binary, expected))
             active.append(name)
         except (RuntimeError, OSError, subprocess.SubprocessError) as err:
