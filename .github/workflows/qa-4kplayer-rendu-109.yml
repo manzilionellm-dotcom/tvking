@@ -1,4 +1,4 @@
-name: Essai écran 4K Player et NOVATUBE MAX 1.0.9
+name: Mesure écran NOVATUBE MAX 1.0.9
 on:
   push:
     branches: ['qa/4kplayer-rendu-109c-20261210']
@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '22'
-      - name: Lancer les deux APK depuis leur écran d'accueil sur le même Android 11
+      - name: Mesurer la mire fixe puis adaptative dans NOVATUBE sur Android 11
         shell: bash
         run: |
           set -euo pipefail
@@ -79,12 +79,12 @@ jobs:
           adb reverse tcp:8788 tcp:8788
           adb install --no-streaming "$RUNNER_TEMP/4k.apk"
           adb install --no-streaming phone-apk/lecteur-emulateur.apk
-          python3 android-app/ci/qa4k/rendu.py "$RUNNER_TEMP/encoded" "$out"
+          python3 android-app/ci/qa4k/rendu.py "$RUNNER_TEMP/encoded" "$out" --players novatube
       - name: Conserver captures, mesures et diagnostics publics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: banc-ecran-4kplayer-109-${{ github.sha }}
+          name: banc-ecran-novatube-109-${{ github.sha }}
           path: ${{ runner.temp }}/rendu/
           if-no-files-found: warn
           retention-days: 7

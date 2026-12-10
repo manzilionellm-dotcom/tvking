@@ -190,6 +190,17 @@ def open_nova(ui, first, details):
             # du véritable EditText qui porte l'étiquette M3U/URL.
             point=next((point for label,point in editors if re.search(r"m3u|http|url",label)
                         and not re.search(r"epg|name|nom|optional",label)),None)
+            if point is None and editors:
+                # Sur Android 11 les EditText Flutter observés ont tous leurs
+                # libellés accessibles vides. Le mot URL se trouve à l'intérieur
+                # du premier champ dans la capture réelle : associer cette
+                # position OCR au centre du champ voisin, sans choisir le nom.
+                label_point=ui.find("url",bounds=(0,.13,1,.62),timeout=2)
+                if label_point:
+                    candidates=[pos for _,pos in editors if abs(pos[1]-label_point[1])<ui.height*.05]
+                    if len(candidates)==1:
+                        point=candidates[0]
+                        details["m3u_field_match"]="visible URL label associated with unique adjacent EditText"
             if point: break
             time.sleep(.6)
         if point is None: raise RuntimeError("Le véritable champ URL M3U n'est pas accessible")
@@ -298,13 +309,16 @@ def open_legacy(ui,first,details):
     raise RuntimeError("4K Player did not open the fixture using its public launcher and controls.")
 
 def main():
-    parser=argparse.ArgumentParser(); parser.add_argument("media",type=Path); parser.add_argument("output",type=Path); args=parser.parse_args()
+    parser=argparse.ArgumentParser(); parser.add_argument("media",type=Path); parser.add_argument("output",type=Path)
+    parser.add_argument("--players",choices=("both","novatube"),default="both")
+    args=parser.parse_args()
     make_media(args.media)
     state=http.server.ThreadingHTTPServer(("127.0.0.1",PORT),Handler); state.media=args.media; state.mode="fixed"; state.origin=time.monotonic(); state.requests=[]; state.http_requests=[]
     threading.Thread(target=state.serve_forever,daemon=True).start()
     args.output.mkdir(parents=True,exist_ok=True)
     results={}
-    for title,package in (("4kplayer",LEGACY),("novatube",PACKAGE)):
+    players=(("4kplayer",LEGACY),("novatube",PACKAGE)) if args.players=="both" else (("novatube",PACKAGE),)
+    for title,package in players:
         dest=args.output/title; dest.mkdir(exist_ok=True); traces=args.media/(title+"-internal"); traces.mkdir(exist_ok=True)
         ui=ChartScenario(traces,"emulator-5554",package=package)
         for mode in ("fixed","adaptive"):
@@ -340,7 +354,7 @@ def main():
     print(json.dumps({k:[v["status"],v.get("reason"),v.get("video_rect_px")] for k,v in results.items()},indent=2))
     # Un job vert ne doit jamais être interprété comme un comparatif validé
     # quand aucune image n'a été vue. Les preuves restent téléversées « always ».
-    if len(results)!=4 or any(value["status"]!="measured" for value in results.values()):
+    if len(results)!=len(players)*2 or any(value["status"]!="measured" for value in results.values()):
         raise SystemExit(2)
 
 if __name__=="__main__": main()
