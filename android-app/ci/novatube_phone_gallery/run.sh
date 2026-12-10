@@ -18,7 +18,7 @@ mkdir -p "$ANDROID_AVD_HOME"
 pid=''
 cleanup() {
   if [[ -n "$pid" ]]; then
-    adb logcat -d -v brief AndroidRuntime:E MediaProvider:W '*:S' > "$out/diag-android.txt" || true
+    adb logcat -d -v brief AndroidRuntime:E MediaProvider:W GalleryExporter:V PlaybackRecordingTap:V CCodec:W Codec2Client:W ExoPlayerImplInternal:W '*:S' > "$out/diag-android.txt" || true
     adb emu kill >/dev/null 2>&1 || true
     kill "$pid" 2>/dev/null || true
   fi
@@ -32,7 +32,7 @@ aapt dump badging "$apk" > "$out/apk-badging.txt"
 grep -q "^package: name='com.sevenmotion.novatube.tv' versionCode='$code' versionName='$version'" "$out/apk-badging.txt"
 printf 'no\n' | avdmanager create avd --force --name nova-gallery --package "$image" --device pixel_2
 emulator -avd nova-gallery -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics \
-  -gpu swiftshader -accel on -memory 3072 -cores 2 -camera-front none -camera-back none > "$out/emulator.log" 2>&1 &
+  -gpu swiftshader -accel on -memory 3072 -cores 4 -camera-front none -camera-back none > "$out/emulator.log" 2>&1 &
 pid=$!
 for ((i=0;i<180;i++)); do
   kill -0 "$pid"

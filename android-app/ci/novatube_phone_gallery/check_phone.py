@@ -277,11 +277,31 @@ def main():
                                                        if key not in before and row["owner"] == PACKAGE]
                 raise RuntimeError("Le lecteur n’a pas montré la commande Stop après le tap sur REC")
             report["active_recording"] = active
+            activated_at = time.monotonic()
             time.sleep(18)
             report["touch_stop"] = phone_control(ui, "Stop", "11-tap-stop")
             if not report["touch_stop"]:
                 raise RuntimeError("La commande Stop du lecteur actif n’a pas pu être touchée")
-            row = wait_for_new_movie(device, before, PACKAGE, "DCIM/Camera", 90)
+            # Décoder de l'UHD peut ralentir la capture ADB suffisamment pour que
+            # la barre disparaisse entre la capture de Stop et le tap du pilote.
+            # Un deuxième tap ne part que si l'application montre encore Stop.
+            row = None
+            try:
+                row = wait_for_new_movie(device, before, PACKAGE, "DCIM/Camera", 12)
+            except RuntimeError as err:
+                if "Aucune vidéo publiée" not in str(err):
+                    raise
+            if row is None:
+                still_active = phone_control(ui, "Stop", "12-recording-still-active", tap=False, timeout=16)
+                if still_active:
+                    # Fermer le menu automatiquement avant de le rouvrir ; les deux
+                    # taps suivants sont chronométrés sur l'appareil, sans screencap entre eux.
+                    time.sleep(8)
+                    x, y = still_active["x"], still_active["y"]
+                    ui.adb("shell", f"input tap {ui.width // 2} {ui.height // 2} && sleep 0.6 && input tap {x} {y}")
+                    report["confirmed_active_then_touched_stop_again"] = {"x": x, "y": y}
+                row = wait_for_new_movie(device, before, PACKAGE, "DCIM/Camera", 125)
+            report["active_to_public_s"] = round(time.monotonic() - activated_at, 2)
             if row["mime_type"] != "video/mp4" or not row["name"].startswith("NOVATUBE_"):
                 raise RuntimeError("Nom ou format de vidéo publié inattendu : " + str(row))
             report["media_store"] = row
@@ -290,7 +310,7 @@ def main():
             report["sha256"] = digest
             measured = report["file_decode"] = measure_file(movie, opts.out, "A", audio_tone)
             duration = float(measured["probe"]["format"].get("duration", 0))
-            if measured.get("status") != "passed" or not 11 <= duration <= 45:
+            if measured.get("status") != "passed" or not 11 <= duration <= max(45, report["active_to_public_s"] + 15):
                 raise RuntimeError("Flux du MP4 produit invalide ou durée inattendue")
             report["tail_decode"] = measure_tail(movie, opts.out, duration)
         device.shell("am", "force-stop", PACKAGE)
