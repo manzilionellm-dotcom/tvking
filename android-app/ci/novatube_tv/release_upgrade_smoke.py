@@ -1,0 +1,152 @@
+"""Vérifie une vraie mise à jour Android, sans modifier la configuration de l'APK."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+from xml.etree import ElementTree as ET
+
+PKG = 'com.sevenmotion.novatube.tv'
+OUT = Path(os.environ['SMOKE_OUT'])
+OUT.mkdir(parents=True, exist_ok=True)
+result = {'package': PKG, 'backend': 'configuration de production de l’APK signé',
+          'final_sha256': os.environ['FINAL_SHA'], 'passed': False}
+
+
+def command(*args, check=True, timeout=60):
+    value = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, timeout=timeout)
+    if check and value.returncode:
+        raise RuntimeError(f'{args[0]} a échoué ({value.returncode}): {value.stdout[-1200:]}')
+    return value.stdout
+
+
+def adb(*args, **kw):
+    return command('adb', *args, **kw)
+
+
+def package_state(label):
+    raw = adb('shell', 'dumpsys', 'package', PKG)
+    (OUT / f'{label}-package.txt').write_text(raw)
+    values = {}
+    for name in ('userId', 'firstInstallTime', 'lastUpdateTime', 'versionCode', 'versionName'):
+        match = re.search(r'(?m)^\s*' + name + r'=([^\r\n]+)', raw)
+        if not match:
+            raise RuntimeError(f'État Android incomplet : {name}')
+        values[name] = match.group(1).strip().split(' ')[0] if name == 'versionCode' else match.group(1).strip()
+    return values
+
+
+def snapshot(label):
+    adb('shell', 'uiautomator', 'dump', '/sdcard/release-smoke.xml', timeout=35)
+    text = adb('shell', 'cat', '/sdcard/release-smoke.xml')
+    (OUT / f'{label}-ui.xml').write_text(text)
+    with (OUT / f'{label}.png').open('wb') as screenshot:
+        subprocess.run(['adb', 'exec-out', 'screencap', '-p'], stdout=screenshot, check=True, timeout=20)
+    return ET.fromstring(text)
+
+
+def labels(tree):
+    return '\n'.join(' '.join([node.attrib.get('text', ''), node.attrib.get('content-desc', '')])
+                     for node in tree.iter('node'))
+
+
+def device_code_digest(text):
+    # La preuve garde l'empreinte du code d'appareil synthétique, pas sa valeur.
+    code = re.search(r'MK\s*:?\s*(?:[0-9A-Fa-f]{2}\s*:\s*){4,5}[0-9A-Fa-f]{2}', text)
+    return hashlib.sha256(re.sub(r'\s', '', code.group(0)).upper().encode()).hexdigest() if code else None
+
+
+def launch(label):
+    adb('shell', 'am', 'force-stop', PKG)
+    component_lines = adb('shell', 'cmd', 'package', 'resolve-activity', '--brief', PKG).splitlines()
+    components = [line.strip() for line in component_lines if line.strip().startswith(PKG + '/')]
+    if len(components) != 1:
+        raise RuntimeError('Activité de lancement non résolue')
+    log = adb('shell', 'am', 'start', '-W', '-n', components[0])
+    (OUT / f'{label}-launch.txt').write_text(log)
+    if 'Status: ok' not in log:
+        raise RuntimeError('Android ne confirme pas le lancement')
+    # Attendre une interface de l'app, et non le seul écran de démarrage.
+    tree = None
+    for attempt in range(8):
+        time.sleep(3)
+        tree = snapshot(f'{label}-{attempt}')
+        content = labels(tree)
+        if re.search(r'M3U|Xtream|Vérifier mon accès|Check my access', content, re.I):
+            break
+    else:
+        raise RuntimeError('Aucun contrôle utilisable du lecteur visible après lancement')
+    pid = adb('shell', 'pidof', PKG).strip()
+    if not pid:
+        raise RuntimeError('Le processus de l’application est absent')
+    return tree, content, components[0]
+
+
+def check_form(tree):
+    candidates = [n for n in tree.iter('node') if 'm3u' in (n.attrib.get('text', '') + ' ' + n.attrib.get('content-desc', '')).lower()
+                  and n.attrib.get('clickable') == 'true']
+    if not candidates:
+        return {'opened': False, 'reason': 'Bouton M3U non exposé comme cliquable'}
+    node = min(candidates, key=lambda n: len(n.attrib.get('content-desc', '') + n.attrib.get('text', '')))
+    coordinates = re.findall(r'\d+', node.attrib.get('bounds', ''))
+    if len(coordinates) != 4:
+        return {'opened': False, 'reason': 'Coordonnées du bouton absentes'}
+    x1, y1, x2, y2 = map(int, coordinates)
+    adb('shell', 'input', 'tap', str((x1+x2)//2), str((y1+y2)//2))
+    time.sleep(2)
+    form = snapshot('109-m3u-form')
+    fields = [n for n in form.iter('node') if n.attrib.get('class') == 'android.widget.EditText']
+    opened = bool(fields) or bool(re.search(r'https?://|URL|address|adresse', labels(form), re.I))
+    adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+    time.sleep(1)
+    snapshot('109-back-from-form')
+    return {'opened': opened, 'editable_fields': len(fields)}
+
+
+try:
+    adb('logcat', '-c')
+    install = adb('install', '--no-streaming', os.environ['PREVIOUS_APK'], timeout=180)
+    (OUT / '108-install.txt').write_text(install)
+    if 'Success' not in install:
+        raise RuntimeError('Installation 1.0.8 non confirmée')
+    before_tree, before_text, _ = launch('108')
+    before = package_state('108')
+    if before['versionName'] != '1.0.8' or before['versionCode'] != '1795880003':
+        raise RuntimeError('Version de départ incorrecte')
+    before_code = device_code_digest(before_text)
+    adb('shell', 'am', 'force-stop', PKG)
+    updated = adb('install', '-r', '--no-streaming', os.environ['FINAL_APK'], timeout=180)
+    (OUT / '109-install-update.txt').write_text(updated)
+    if 'Success' not in updated:
+        raise RuntimeError('La mise à jour Android a été refusée')
+    after = package_state('109')
+    if after['versionName'] != '1.0.9' or after['versionCode'] != '1795880004':
+        raise RuntimeError('Version finale incorrecte')
+    if before['userId'] != after['userId'] or before['firstInstallTime'] != after['firstInstallTime']:
+        raise RuntimeError('L’identité de l’installation Android a changé')
+    after_tree, after_text, component = launch('109')
+    after_code = device_code_digest(after_text)
+    if before_code and after_code and before_code != after_code:
+        raise RuntimeError('Le code de l’appareil a changé pendant la mise à jour')
+    form = check_form(after_tree)
+    time.sleep(8)
+    if not adb('shell', 'pidof', PKG).strip():
+        raise RuntimeError('Processus disparu après utilisation')
+    crash = adb('logcat', '-d', '-b', 'crash', '-v', 'brief')
+    (OUT / 'crash-buffer.txt').write_text(crash)
+    if re.search(r'Process: ' + re.escape(PKG) + r'[,\s]', crash):
+        raise RuntimeError('Crash du package détecté')
+    result.update(passed=True, before=before, after=after, component=component,
+                  same_installation=True, device_code_retained=(before_code == after_code) if before_code and after_code else None,
+                  device_code_digest=after_code, m3u_form=form,
+                  boundaries='Aucune playlist, aucun enregistrement et aucune session IPTV réelle dans ce contrôle de mise à jour.')
+except Exception as error:
+    result['error'] = str(error)
+    raise
+finally:
+    (OUT / 'upgrade-smoke.json').write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\n')
+    (OUT / 'android-runtime.txt').write_text(adb('logcat', '-d', '-v', 'brief', 'AndroidRuntime:E', '*:S', check=False))
+    print(json.dumps(result, indent=2, ensure_ascii=False))

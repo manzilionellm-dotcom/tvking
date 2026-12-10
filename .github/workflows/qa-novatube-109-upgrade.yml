@@ -1,0 +1,73 @@
+name: NOVATUBE 1.0.9 · mise à jour de l’APK officiel signé
+on:
+  push:
+    branches: [qa/novatube-max-109-upgrade-20261210]
+    paths:
+      - '.github/workflows/qa-novatube-109-upgrade.yml'
+      - '.github/novatube-max-direct/apk-1.0.9.*'
+      - 'android-app/ci/novatube_tv/*release_upgrade_smoke*'
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: novatube-109-official-upgrade-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  official-upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      FINAL_CERT: 569c8fd1f14c29e8b8b4f931abaaada994a0613a258c315c3ea486d10fff526f
+      PREVIOUS_SHA: 8eb151e39b203f0c3f39121d14387eb311d443647ae8f51fafb3015364c830b5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48593920913
+          name: novatube-max-109-universal-signing-base-a3131cc368bbe3df7a6127486e624fc82d7e7da7
+          path: base
+      - name: Vérifier les octets et le certificat des deux versions publiques
+        run: |
+          set -euo pipefail
+          recipe=.github/novatube-max-direct/apk-1.0.9.publication.json
+          jq -e '.app_sha == "a3131cc368bbe3df7a6127486e624fc82d7e7da7" and .build_run_id == "48593920913"' "$recipe" >/dev/null
+          base_sha=$(jq -r '.base_sha256' "$recipe")
+          patch_sha=$(jq -r '.patch_sha256' "$recipe")
+          final_sha=$(jq -r '.final_sha256' "$recipe")
+          printf '%s  base/universal-base.apk\n' "$base_sha" | sha256sum --check
+          printf '%s  .github/novatube-max-direct/apk-1.0.9.patch.zst\n' "$patch_sha" | sha256sum --check
+          zstd -d --memory=512MB --patch-from=base/universal-base.apk .github/novatube-max-direct/apk-1.0.9.patch.zst -o signed.apk
+          printf '%s  signed.apk\n' "$final_sha" | sha256sum --check
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            https://github.com/manzilionellm-dotcom/tvking/releases/download/novatube-max-direct/NOVATUBE-MAX-1.0.8.apk -o previous.apk
+          printf '%s  previous.apk\n' "$PREVIOUS_SHA" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/upgrade-smoke"
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          for pair in previous signed; do
+            "$bt/apksigner" verify --verbose --print-certs "$pair.apk" > "$RUNNER_TEMP/upgrade-smoke/$pair-signature.txt"
+            cert=$(sed -nE 's/^.*[[:space:]]certificate SHA-256 digest: ([0-9a-f]{64})$/\1/p' "$RUNNER_TEMP/upgrade-smoke/$pair-signature.txt" | sort -u)
+            test "$cert" = "$FINAL_CERT"
+            "$bt/aapt2" dump badging "$pair.apk" > "$RUNNER_TEMP/upgrade-smoke/$pair-badging.txt"
+          done
+          printf 'FINAL_SHA=%s\nFINAL_APK=%s/signed.apk\nPREVIOUS_APK=%s/previous.apk\n' "$final_sha" "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+      - name: Mettre à jour et ouvrir la version réellement livrée au client
+        run: |
+          set -euo pipefail
+          sudo chmod a+rw /dev/kvm
+          bash android-app/ci/novatube_tv/run_release_upgrade_smoke.sh
+      - name: Conserver le résultat, les écrans et le journal Android
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: novatube-109-official-upgrade-${{ github.sha }}
+          path: ${{ runner.temp }}/upgrade-smoke/
+          if-no-files-found: warn
+          retention-days: 7
