@@ -1,0 +1,28 @@
+{
+  "package": "com.sevenmotion.novatube.tv",
+  "backend": "configuration de production de l’APK signé",
+  "final_sha256": "846698f00ca56dc4238403e52abdf32847aa22a0ca29ff13eb3a8d008a74cf8a",
+  "passed": true,
+  "before": {
+    "userId": "10192",
+    "firstInstallTime": "2026-12-10 18:21:24",
+    "lastUpdateTime": "2026-12-10 18:21:24",
+    "versionCode": "1795880003",
+    "versionName": "1.0.8"
+  },
+  "after": {
+    "userId": "10192",
+    "firstInstallTime": "2026-12-10 18:21:24",
+    "lastUpdateTime": "2026-12-10 18:22:06",
+    "versionCode": "1795880004",
+    "versionName": "1.0.9"
+  },
+  "component": "com.sevenmotion.novatube.tv/com.example.tv_king.MainActivity",
+  "same_installation": true,
+  "device_code_retained": true,
+  "m3u_form": {
+    "opened": false,
+    "editable_fields": 0
+  },
+  "boundaries": "Aucune playlist, aucun enregistrement et aucune session IPTV réelle dans ce contrôle de mise à jour."
+}

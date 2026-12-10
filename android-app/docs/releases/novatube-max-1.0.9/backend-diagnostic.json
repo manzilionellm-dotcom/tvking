@@ -1,0 +1,43 @@
+{
+  "source_commit": "a3131cc368bbe3df7a6127486e624fc82d7e7da7",
+  "source_read_method": "git show pinned commit in release-smoke clone",
+  "final_apk_sha256": "846698f00ca56dc4238403e52abdf32847aa22a0ca29ff13eb3a8d008a74cf8a",
+  "smoke_run": "https://github.com/manzilionellm-dotcom/tvking/actions/runs/48614804077",
+  "backend_origin": "https://api.zuno8k.com",
+  "license_routes": ["POST /api/novatube4k/register", "POST /api/novatube4k/state"],
+  "license_request_timeout_seconds": 10,
+  "offline_label_meaning": "Exception ou délai de requête, réponse HTTP/JSON non reconnue, ou état inconnu. Ne démontre pas à lui seul une panne réseau ou une indisponibilité générale du serveur.",
+  "public_readonly_probe": {
+    "method": "GET",
+    "url": "https://api.zuno8k.com/api/theme?platform=tv",
+    "http_status": 200,
+    "response_date": "Thu, 10 Dec 2026 18:29:57 GMT",
+    "content_type": "application/json; charset=utf-8",
+    "response": {"appName": "", "accent": "#2E7DD6", "bg": "dark"},
+    "curl_total_seconds": 5.589179,
+    "independent_tinyfish_fetch": "JSON identique reçu, sans erreur",
+    "limitations": "Lecture externe à l’émulateur, quelques minutes après le smoke. Ne teste pas les routes de licence, leur authentification ni leur disponibilité au moment du smoke. Aucun identifiant transmis."
+  },
+  "initial_trial_evidence": "Une installation neuve 1.0.8 montre Trial — 10 day(s) left. Le code NovaTube ne crée pas cet essai localement sans échéance serveur : au moins un échange de statut a donc abouti pendant cette installation, sous réserve de la fidélité des preuves du banc. Après la mise à jour, cette échéance peut provenir du cache conservé.",
+  "m3u_ui": {
+    "open_entry_performs_network_request": false,
+    "tap_coordinates": [645, 472],
+    "xml_rotation_before_and_after": 1,
+    "png_size_before_and_after": [1920, 1080],
+    "xml_screen_before_and_after": "Accueil NovaTube, pas de formulaire",
+    "edittext_count_after": 0,
+    "initial_screen_image": "Normale",
+    "image_after_tap": "Contenu de l’accueil étiré et tronqué, large région noire",
+    "emulator_log": "ERROR | bad color buffer handle 132",
+    "rotation_code": "TvAddSourceScreen autorise portraitUp et les deux paysages sur téléphone ; dispose rétablit les deux paysages.",
+    "limitations": "Pas de dumpsys display/window/activity ni log HTTP complet enregistré. XML puis PNG capturés séquentiellement, donc pas au même instant. L’erreur de buffer est sans horodatage corrélable au geste. Impossible de certifier un défaut limité à la capture ou une page réelle normale après le tap."
+  },
+  "assessment": {
+    "update_and_first_launch": "VALIDÉ",
+    "server_general_outage": "NON ÉTABLI ; GET public répond",
+    "exact_offline_cause": "INCERTAIN",
+    "m3u_form_on_final_apk": "NON VALIDÉ",
+    "new_109_regression": "NON ÉTABLIE",
+    "next_test_needed_for_causal_proof": "Contrôle ciblé du binaire final avec captures synchronisées, dumpsys de fenêtre/affichage et journal réseau expurgé, ou vérification tactile sur appareil physique. Aucun nouveau contrôle de ce type exécuté dans ce diagnostic."
+  }
+}

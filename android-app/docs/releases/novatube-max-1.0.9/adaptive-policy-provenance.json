@@ -1,0 +1,17 @@
+{
+  "source_sha": "a3131cc368bbe3df7a6127486e624fc82d7e7da7",
+  "source_files": {
+    "android-app/packages/native_video_player/android/src/main/kotlin/com/manzilionellm/native_video_player/AdaptiveVideoPolicy.kt": "5f87c9a63ed04ba42c8b4b969bcfa91d6ad3557296efac91bac4a31e2caf7344",
+    "android-app/packages/native_video_player/android/src/androidTest/kotlin/com/manzilionellm/native_video_player/AdaptiveVideoPolicyTest.kt": "c5b847ca952fd896ee832521abbd7ea2cdfe83a7242891d52f4419462eb1739e"
+  },
+  "media3_version": "1.5.1",
+  "mode": "targeted Kotlin/JVM with real Media3 classes and Android host shims (Build, SystemClock, Log)",
+  "scope": "track-selection logic only; no device rendering, app assembly, playback network or codec measured",
+  "shim_class_sha256": {
+    "shim/android/os/SystemClock.class": "434cc328d9aa95cd291eb8b1972e5289ad77ba8a8b9e1c49b3148144611fa6fd",
+    "shim/android/os/Build$VERSION.class": "df1900d1371664d4b19f7181107d44d3c6232a3eff272a4f885bc939421d4474",
+    "shim/android/os/Build.class": "da52411f89bf45c0ef63a84192e11bd048c37b76e50612e764b9428a92df1f1f",
+    "shim/android/util/Log.class": "e6a1cb390daeb1005c29f8b209d4c8d5b9abd181ad6a21b386399cbed2701cdf"
+  },
+  "shim_review": "All shim bytecode inspected with javap; no Media3 API replaced; host API level 24, monotonic clock, no-op debug/warn logging."
+}

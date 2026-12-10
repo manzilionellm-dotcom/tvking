@@ -1,0 +1,29 @@
+{
+  "apk_sha256": "3252f904c3cad76c28a0ea0099c53eeba7adb933cf155a55edfb952ab6e33165",
+  "package": "com.manthefew",
+  "version_name": "334.2",
+  "version_code": 3342000,
+  "inspection": "Static read of local reference APK: aapt resource/badging output and DEX class/method/code tables. No application or data modified.",
+  "resource": {
+    "name": "com.manthefew:id/server_list",
+    "id_hex": "0x7f0a039b",
+    "used_by": "com.kkstore.fourkplayer.SettingsActivity.onCreate"
+  },
+  "callback": {
+    "class": "com.kkstore.fourkplayer.SettingsActivity$f",
+    "interface": "android.widget.AdapterView$OnItemLongClickListener",
+    "method": "onItemLongClick",
+    "registered_from": "com.kkstore.fourkplayer.SettingsActivity.onCreate",
+    "registration_api": "android.widget.AdapterView.setOnItemLongClickListener",
+    "dex_method_index": 13402,
+    "code_bytes_hex": "12 01 0f 01",
+    "instructions": [
+      "const/4 v1, #0",
+      "return v1"
+    ],
+    "interpretation": "Returns false immediately. The callback has no invocation, string, branch, menu creation, add, edit, delete or playlist import action."
+  },
+  "conclusion": "The long-click callback associated with the public server list does not offer a playlist import route.",
+  "limit": "Public UI exploration has not imported the synthetic test playlist into this reference APK. No shared test stream or visual comparison is validated. This finding concerns the identified long-click callback, not every possible configuration path of the application.",
+  "privacy": "No device identifier, remote playlist, credential, service binding or secret included."
+}

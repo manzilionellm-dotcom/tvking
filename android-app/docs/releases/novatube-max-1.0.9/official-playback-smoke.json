@@ -1,0 +1,323 @@
+{
+  "passed": true,
+  "source_commit": "a3131cc368bbe3df7a6127486e624fc82d7e7da7",
+  "harness_commit": "d6c3c39799102df8c1f502946b2cd4e58604bd9c",
+  "package": "com.sevenmotion.novatube.tv",
+  "backend": "Production inchangée de l’APK signé",
+  "fixture": "Mire HLS synthétique locale 1920x1080, fixe",
+  "expected_apk_sha256": "846698f00ca56dc4238403e52abdf32847aa22a0ca29ff13eb3a8d008a74cf8a",
+  "activation_method": "Utilisation normale de l’application uniquement",
+  "installed_apk_sha256": "846698f00ca56dc4238403e52abdf32847aa22a0ca29ff13eb3a8d008a74cf8a",
+  "android_api": 30,
+  "version_code": 1795880004,
+  "version_name": "1.0.9",
+  "scenario": {
+    "package": "com.sevenmotion.novatube.tv",
+    "status": "measured",
+    "observed_screens": [],
+    "m3u_field_match": "visible URL label associated with unique adjacent EditText",
+    "onboarding_actions": [
+      "entered synthetic URL in M3U EditText",
+      "tapped visible playlist submit"
+    ],
+    "screen_px": [
+      1920,
+      1080
+    ],
+    "video_rect_px": [
+      0,
+      0,
+      1920,
+      1080
+    ],
+    "source_swatch_rgb": [
+      [
+        190,
+        32,
+        30
+      ],
+      [
+        36,
+        184,
+        30
+      ],
+      [
+        28,
+        54,
+        191
+      ],
+      [
+        181,
+        155,
+        33
+      ],
+      [
+        28,
+        166,
+        165
+      ],
+      [
+        167,
+        34,
+        170
+      ],
+      [
+        170,
+        170,
+        170
+      ],
+      [
+        49,
+        49,
+        49
+      ]
+    ],
+    "measured_swatch_rgb": [
+      [
+        176,
+        15,
+        32
+      ],
+      [
+        48,
+        209,
+        35
+      ],
+      [
+        32,
+        47,
+        186
+      ],
+      [
+        178,
+        160,
+        37
+      ],
+      [
+        40,
+        180,
+        164
+      ],
+      [
+        158,
+        11,
+        166
+      ],
+      [
+        171,
+        169,
+        171
+      ],
+      [
+        50,
+        48,
+        50
+      ]
+    ],
+    "selected_segment_requests": [
+      [
+        52.3,
+        "1080-030.ts"
+      ],
+      [
+        52.9,
+        "1080-031.ts"
+      ],
+      [
+        53.1,
+        "1080-032.ts"
+      ],
+      [
+        54.5,
+        "1080-033.ts"
+      ],
+      [
+        56.6,
+        "1080-034.ts"
+      ],
+      [
+        58.6,
+        "1080-035.ts"
+      ],
+      [
+        60.5,
+        "1080-036.ts"
+      ],
+      [
+        62.5,
+        "1080-037.ts"
+      ],
+      [
+        65.1,
+        "1080-036.ts"
+      ],
+      [
+        65.6,
+        "1080-037.ts"
+      ],
+      [
+        65.8,
+        "1080-038.ts"
+      ],
+      [
+        66.3,
+        "1080-039.ts"
+      ],
+      [
+        68.2,
+        "1080-040.ts"
+      ],
+      [
+        70.3,
+        "1080-041.ts"
+      ],
+      [
+        72.3,
+        "1080-042.ts"
+      ],
+      [
+        74.2,
+        "1080-043.ts"
+      ]
+    ],
+    "fixture_http_requests": [
+      [
+        43.2,
+        "channels.m3u"
+      ],
+      [
+        52.3,
+        "mire.m3u8"
+      ],
+      [
+        52.3,
+        "1080-030.ts"
+      ],
+      [
+        52.3,
+        "mire.m3u8"
+      ],
+      [
+        52.9,
+        "1080-031.ts"
+      ],
+      [
+        53.1,
+        "1080-032.ts"
+      ],
+      [
+        53.5,
+        "mire.m3u8"
+      ],
+      [
+        54.4,
+        "mire.m3u8"
+      ],
+      [
+        54.5,
+        "1080-033.ts"
+      ],
+      [
+        56.5,
+        "mire.m3u8"
+      ],
+      [
+        56.6,
+        "1080-034.ts"
+      ],
+      [
+        58.5,
+        "mire.m3u8"
+      ],
+      [
+        58.6,
+        "1080-035.ts"
+      ],
+      [
+        60.4,
+        "mire.m3u8"
+      ],
+      [
+        60.5,
+        "1080-036.ts"
+      ],
+      [
+        62.4,
+        "mire.m3u8"
+      ],
+      [
+        62.5,
+        "1080-037.ts"
+      ],
+      [
+        65.1,
+        "mire.m3u8"
+      ],
+      [
+        65.1,
+        "1080-036.ts"
+      ],
+      [
+        65.1,
+        "mire.m3u8"
+      ],
+      [
+        65.6,
+        "1080-037.ts"
+      ],
+      [
+        65.8,
+        "1080-038.ts"
+      ],
+      [
+        66.2,
+        "mire.m3u8"
+      ],
+      [
+        66.3,
+        "1080-039.ts"
+      ],
+      [
+        68.2,
+        "mire.m3u8"
+      ],
+      [
+        68.2,
+        "1080-040.ts"
+      ],
+      [
+        70.2,
+        "mire.m3u8"
+      ],
+      [
+        70.3,
+        "1080-041.ts"
+      ],
+      [
+        72.2,
+        "mire.m3u8"
+      ],
+      [
+        72.3,
+        "1080-042.ts"
+      ],
+      [
+        74.2,
+        "mire.m3u8"
+      ],
+      [
+        74.2,
+        "1080-043.ts"
+      ]
+    ]
+  },
+  "m3u_field_match": "visible URL label associated with unique adjacent EditText",
+  "m3u_submitted": true,
+  "m3u_downloaded": true,
+  "final_rotation": "1",
+  "final_visible_labels": [
+    "Cast to a TV"
+  ],
+  "full_display_covered": true,
+  "app_crash_detected": false
+}

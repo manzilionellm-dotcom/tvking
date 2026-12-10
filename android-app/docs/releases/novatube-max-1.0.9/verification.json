@@ -1,0 +1,140 @@
+{
+  "app": "NOVATUBE MAX",
+  "package": "com.sevenmotion.novatube.tv",
+  "version_name": "1.0.9",
+  "version_code": 1795880004,
+  "source_commit": "a3131cc368bbe3df7a6127486e624fc82d7e7da7",
+  "build_run_id": 48593920913,
+  "build_attempt": 2,
+  "apk_sha256": "846698f00ca56dc4238403e52abdf32847aa22a0ca29ff13eb3a8d008a74cf8a",
+  "apk_bytes": 123780300,
+  "aab_sha256": "7828dc4e14bfda434f83d06fdfc5ebe52d80ae217dc9f73610b20fc7b042413d",
+  "aab_bytes": 97056998,
+  "certificate_sha256": "569c8fd1f14c29e8b8b4f931abaaada994a0613a258c315c3ea486d10fff526f",
+  "apk_payload_entries_verified_against_bundle": 1241,
+  "aab_payload_entries_verified": 1259,
+  "signature_schemes": [
+    "v2",
+    "v3"
+  ],
+  "min_android_api": 24,
+  "target_android_api": 36,
+  "abis": [
+    "armeabi-v7a",
+    "arm64-v8a",
+    "x86_64"
+  ],
+  "functional_gallery": {
+    "run_id": 48593920913,
+    "cases": [
+      "direct-ts",
+      "hls-ts",
+      "hls-fmp4",
+      "separate-aac"
+    ],
+    "status": "passed",
+    "binary_scope": "same source commit, x86_64 release test binary signed with test certificate and local test backend"
+  },
+  "adaptive_policy": {
+    "passed": 4,
+    "mode": "Kotlin/JVM, Media3 1.5.1, Android host shims",
+    "scope": "track-selection logic; no hardware decoding"
+  },
+  "final_apk_upgrade": {
+    "status": "passed",
+    "run_id": 48614804077,
+    "commit": "a04d761b590b168884f2e2503b33351c92878ae5",
+    "final_apk_bytes_used": true,
+    "same_installation": true,
+    "device_identity_retained": true,
+    "package_crash_detected": false,
+    "scope": "upgrade from public 1.0.8, preserved identity, startup; no playback, REC or M3U import assertion"
+  },
+  "comparison_4kplayer": {
+    "status": "not_measured",
+    "reference_package": "com.manthefew",
+    "reference_version": "334.2",
+    "limitation": "same test playlist not yet imported through the reference application public UI",
+    "reference_apk_sha256": "3252f904c3cad76c28a0ea0099c53eeba7adb933cf155a55edfb952ab6e33165",
+    "long_press_import": "not available: inspected server_list callback immediately returns false",
+    "scope": "does not exclude other normal public configuration paths"
+  },
+  "render_novatube": {
+    "status": "passed",
+    "run_id": 48615562544,
+    "qa_commit": "d6c3c39799102df8c1f502946b2cd4e58604bd9c",
+    "artifact_id": 16438366760,
+    "artifact_zip_sha256": "ef9e717ff6a8344c34e655408d49807f3f066326a3ad9a2b3b0b354700ca2c87",
+    "binary_sha256": "8367d785d3324b59dcd03e38a4b92d2526be889fb9bdff718046b1ee4800fdb7",
+    "binary_scope": "same source a3131cc, release test APK with local backend and test signing",
+    "android_api": 30,
+    "renderer_environment": "Android emulator, SwiftShader",
+    "screen_px": [
+      1920,
+      1080
+    ],
+    "video_rect_fixed_px": [
+      0,
+      0,
+      1920,
+      1080
+    ],
+    "video_rect_adaptive_px": [
+      0,
+      0,
+      1920,
+      1080
+    ],
+    "requested_segments_from_to": [
+      "720",
+      "2160"
+    ],
+    "seconds_from_first_720_to_first_2160_segment": 21.9,
+    "same_eight_measured_rgb_patches_between_novatube_modes": true,
+    "comparison_with_4kplayer_measured": false,
+    "color_fidelity": {
+      "status": "uncertain",
+      "local_reference_reproduction_ffmpeg": "7.1.6",
+      "source_declared_matrix": "BT.709",
+      "android_vs_ffmpeg_bt709_max_channel_difference": 27,
+      "android_vs_ffmpeg_forced_bt601_max_channel_difference": 3,
+      "interpretation": "suggests a reading/composition matrix near BT.601 for a BT.709 source; app vs emulator decoder/compositor attribution not established",
+      "limits": "local reproduction, not exact original encoded runner bytes; no physical device or 4KPlayer comparison",
+      "app_pipeline_review": "default contrast preference false, setContrast precedes setUrl, direct SurfaceView, no GL effects installed; HDR transformations out of scope for H264 SDR API30"
+    }
+  },
+  "final_apk_playback": {
+    "status": "passed",
+    "run_id": 48617727820,
+    "commit": "0ce9b18704e8a989be01043b964ff591963b57d7",
+    "final_apk_sha256": "846698f00ca56dc4238403e52abdf32847aa22a0ca29ff13eb3a8d008a74cf8a",
+    "scope": "one fixed synthetic 1080p source, public M3U import, official signed bytes, production backend unchanged",
+    "artifact_id": 16438039386,
+    "artifact_zip_sha256": "82c7451c77a798b689f17b9f1b7c108133b7d442786cb5629451062066caeeb6",
+    "installed_apk_sha256": "846698f00ca56dc4238403e52abdf32847aa22a0ca29ff13eb3a8d008a74cf8a",
+    "m3u_submitted": true,
+    "m3u_downloaded": true,
+    "full_display_covered": true,
+    "app_crash_detected": false,
+    "screen_px": [
+      1920,
+      1080
+    ],
+    "video_rect_px": [
+      0,
+      0,
+      1920,
+      1080
+    ],
+    "android_api": 30
+  },
+  "downloader_redirect": {
+    "url": "https://novatube.zuno8k.com/max.apk",
+    "method": "HEAD",
+    "checked_at_utc": "2026-12-10T18:37:20Z",
+    "status": 302,
+    "location": "https://github.com/manzilionellm-dotcom/tvking/releases/download/novatube-max-direct/NOVATUBE-MAX.apk",
+    "cache_control": "no-store",
+    "downloaded_final_bytes_status": "pending publication"
+  }
+}

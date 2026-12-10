@@ -1,0 +1,66 @@
+Compiled from "Log.java"
+public class android.util.Log {
+  public android.util.Log();
+    Code:
+       0: aload_0
+       1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+       4: return
+
+  public static int w(java.lang.String, java.lang.String);
+    Code:
+       0: iconst_0
+       1: ireturn
+
+  public static int d(java.lang.String, java.lang.String);
+    Code:
+       0: iconst_0
+       1: ireturn
+}
+Compiled from "SystemClock.java"
+public class android.os.SystemClock {
+  public android.os.SystemClock();
+    Code:
+       0: aload_0
+       1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+       4: return
+
+  public static long elapsedRealtime();
+    Code:
+       0: invokestatic  #7                  // Method java/lang/System.nanoTime:()J
+       3: ldc2_w        #13                 // long 1000000l
+       6: ldiv
+       7: lreturn
+
+  public static long uptimeMillis();
+    Code:
+       0: invokestatic  #15                 // Method elapsedRealtime:()J
+       3: lreturn
+}
+Compiled from "Build.java"
+public final class android.os.Build {
+  public static final java.lang.String DEVICE = "local";
+
+  public static final java.lang.String MANUFACTURER = "local";
+
+  public static final java.lang.String MODEL = "local";
+
+  public android.os.Build();
+    Code:
+       0: aload_0
+       1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+       4: return
+}
+Compiled from "Build.java"
+public final class android.os.Build$VERSION {
+  public static final int SDK_INT = 24;
+
+  public static final java.lang.String CODENAME = "REL";
+
+  public static final java.lang.String RELEASE = "7.0";
+
+  public android.os.Build$VERSION();
+    Code:
+       0: aload_0
+       1: invokespecial #1                  // Method java/lang/Object."<init>":()V
+       4: return
+}

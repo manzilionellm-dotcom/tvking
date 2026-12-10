@@ -45,6 +45,38 @@ jobs:
             ["hls-ts", "separate-aac", "hls-fmp4", "direct-ts"] |
             all(.[]; . as $format | any($done[]; . == ("phone-gallery (" + $format + ")")))' jobs.json >/dev/null
           printf 'run=%s\napp=%s\n' "$run_id" "$app_sha" >> "$GITHUB_OUTPUT"
+      - name: Exiger le contrôle de mise à jour du même APK signé
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Le test porte sur les octets livrés, avec le backend de production.
+          # Une variante destinée aux tests de galerie ne peut pas valider ce contrôle.
+          proof="$DIR/apk-1.0.9.upgrade-proof.json"
+          run_id=$(jq -er '.run_id | tostring | select(test("^[1-9][0-9]+$"))' "$proof")
+          commit=$(jq -er '.commit | select(test("^[a-f0-9]{40}$"))' "$proof")
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > upgrade-run.json
+          jq -e --arg sha "$commit" '(.head_sha == $sha and .conclusion == "success" and
+            .path == ".github/workflows/qa-novatube-109-upgrade.yml")' upgrade-run.json >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/contents/$DIR/apk-1.0.9.publication.json?ref=$commit" \
+            --jq .content | base64 --decode > upgrade-recipe.json
+          expected=$(jq -r '.final_sha256' "$DIR/apk-1.0.9.publication.json")
+          jq -e --arg expected "$expected" '.final_sha256 == $expected' upgrade-recipe.json >/dev/null
+      - name: Exiger l’import M3U et la lecture du même APK signé
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          proof="$DIR/apk-1.0.9.playback-proof.json"
+          run_id=$(jq -er '.run_id | tostring | select(test("^[1-9][0-9]+$"))' "$proof")
+          commit=$(jq -er '.commit | select(test("^[a-f0-9]{40}$"))' "$proof")
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > playback-run.json
+          jq -e --arg sha "$commit" '(.head_sha == $sha and .conclusion == "success" and
+            .path == ".github/workflows/qa-novatube-109-playback.yml")' playback-run.json >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/contents/$DIR/apk-1.0.9.publication.json?ref=$commit" \
+            --jq .content | base64 --decode > playback-recipe.json
+          expected=$(jq -r '.final_sha256' "$DIR/apk-1.0.9.publication.json")
+          jq -e --arg expected "$expected" '.final_sha256 == $expected' playback-recipe.json >/dev/null
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
@@ -83,3 +115,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FINAL_SHA: ${{ steps.apk.outputs.digest }}
         run: python3 "$DIR/promote-109.py"
+      - name: Actualiser les informations de la version téléchargeable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release edit novatube-max-direct --repo "$GITHUB_REPOSITORY" \
+            --notes-file "$DIR/release-notes-1.0.9.md"
+      - name: Vérifier aussi le lien court utilisé dans Downloader
+        env:
+          FINAL_SHA: ${{ steps.apk.outputs.digest }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            https://novatube.zuno8k.com/max.apk --output downloader.apk
+          printf '%s  downloader.apk\n' "$FINAL_SHA" | sha256sum --check
+          printf '\nLien court vérifié : https://novatube.zuno8k.com/max.apk\n' >> "$GITHUB_STEP_SUMMARY"
