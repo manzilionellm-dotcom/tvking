@@ -1,0 +1,127 @@
+// =========================================================
+//  Parcours navigateur des 13 entrées Atlas sur DONNÉES FICTIVES
+// =========================================================
+//  Le panel construit et le vrai Worker tournent en local
+//  (cloudflare/preview_fictive_server.mjs). Les sessions sont des jetons
+//  fictifs signés avec une clé inventée : aucun mot de passe, aucun compte,
+//  aucune donnée de production. Les captures sont recopiées dans le journal
+//  (même format que la revue Emotion) pour les relecteurs sans artefacts.
+//
+//  node admin-panel/e2e/atlas-fictive-tour.mjs http://127.0.0.1:4173 <dossier>
+// =========================================================
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { chromium } from 'playwright';
+import { FICTIVE_MAC, fictiveToken } from '../../cloudflare/fictive_d1.mjs';
+
+const [base, out] = process.argv.slice(2);
+mkdirSync(out, { recursive: true });
+const results = [];
+const shots = [];
+
+async function session(browser, role) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await context.addInitScript(([token]) => {
+    localStorage.setItem('auth_token', token);
+    localStorage.setItem('panel_lang', 'fr');
+  }, [fictiveToken(role)]);
+  const page = await context.newPage();
+  page.on('dialog', dialog => dialog.accept());
+  return { context, page };
+}
+
+async function open(page, route) {
+  await page.goto(base + route, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(400);
+}
+
+async function shot(page, name) {
+  const file = join(out, name + '.png');
+  await page.screenshot({ path: file, fullPage: false });
+  shots.push(file);
+}
+
+function check(name, ok, detail = '') {
+  results.push({ name, ok: Boolean(ok), detail });
+  console.log(`${ok ? 'OK ' : 'ÉCHEC'} ${name}${detail ? ' — ' + detail : ''}`);
+}
+
+const browser = await chromium.launch();
+try {
+  // ---- Propriétaire (super-admin) : les 13 entrées ---------------------
+  const owner = await session(browser, 'super_admin');
+  const pages = [
+    ['01-dns-serveurs', '/servers'], ['02-utilisateurs-mac', '/devices'],
+    ['03-code-activation', '/activate'], ['04-expiration', '/activations'],
+    ['05-demo-tarifs', '/tarifs'], ['06-notifications', '/notifications'],
+    ['08-themes', '/theme'], ['10-publicite', '/ad'], ['11-tmdb', '/tmdb'],
+    ['12-mises-a-jour', '/force-update'], ['12b-applications', '/apps'],
+    ['13-configuration', '/atlas-settings'],
+  ];
+  for (const [name, route] of pages) {
+    await open(owner.page, route);
+    const alert = await owner.page.locator('[role=alert]').allInnerTexts();
+    check(`propriétaire ${route}`, owner.page.url().endsWith(route),
+      alert.length ? 'message : ' + alert.join(' | ').slice(0, 160) : 'page chargée');
+    await shot(owner.page, 'atlas-' + name);
+  }
+
+  // ---- Longueur MAC (7) + écran de connexion (9) : sauvegarde et relecture
+  await open(owner.page, '/atlas-settings');
+  await owner.page.selectOption('#mac-visible', '6');
+  await owner.page.getByLabel('Activer la personnalisation').check();
+  await owner.page.getByLabel('Titre personnalisé').fill('Activation fictive');
+  await owner.page.getByLabel('Texte d’accueil').fill('Texte de test local');
+  await owner.page.selectOption('#atlas-style', 'amber');
+  await owner.page.getByRole('button', { name: 'Enregistrer la configuration' }).click();
+  await owner.page.getByText('Réglages enregistrés.').waitFor({ timeout: 10000 });
+  await owner.page.reload({ waitUntil: 'networkidle' });
+  await owner.page.waitForTimeout(400);
+  check('configuration relue après rechargement',
+    (await owner.page.inputValue('#mac-visible')) === '6' &&
+    (await owner.page.getByLabel('Titre personnalisé').inputValue()) === 'Activation fictive');
+  await shot(owner.page, 'atlas-07-09-configuration-relue');
+  const appearance = await (await owner.page.request.get(base + '/api/activation-appearance')).json();
+  check('effet côté app : écran d’activation', appearance.enabled === true && appearance.title === 'Activation fictive',
+    JSON.stringify(appearance));
+  await open(owner.page, '/devices');
+  const devicesText = await owner.page.locator('body').innerText();
+  check('MAC affichée sur 6 caractères, fiche inchangée',
+    devicesText.includes('••:00:00:A1') && !devicesText.includes(FICTIVE_MAC));
+  await shot(owner.page, 'atlas-07-mac-courte-dans-appareils');
+  await owner.context.close();
+
+  // ---- Revendeur : entrées réservées masquées et refusées -------------------
+  const reseller = await session(browser, 'reseller');
+  await open(reseller.page, '/');
+  const menu = await reseller.page.locator('nav').innerText().catch(() => '');
+  check('revendeur : Configuration, TMDB et DNS absents du menu',
+    !/Configuration Atlas|TMDB API|DNS \/ Serveurs/.test(menu));
+  await shot(reseller.page, 'atlas-revendeur-menu');
+  for (const route of ['/atlas-settings', '/tmdb']) {
+    await open(reseller.page, route);
+    check(`revendeur : ${route} redirigé`, !reseller.page.url().endsWith(route), reseller.page.url());
+  }
+  const forbidden = await reseller.page.request.get(base + '/api/v1/servers', {
+    headers: { Authorization: 'Bearer ' + fictiveToken('reseller') },
+  });
+  check('revendeur : API DNS refusée', forbidden.status() === 403, 'HTTP ' + forbidden.status());
+  await reseller.context.close();
+} finally {
+  await browser.close();
+}
+
+// Copie bornée des captures dans le journal (même format que la revue Emotion).
+for (const file of shots) {
+  const data = readFileSync(file);
+  const name = file.split('/').pop();
+  console.log(`EMOTION_EVIDENCE_BEGIN atlas/${name} ${data.length} ${createHash('sha256').update(data).digest('hex')}`);
+  const encoded = data.toString('base64');
+  for (let i = 0; i < encoded.length; i += 3000) console.log('EVB ' + encoded.slice(i, i + 3000));
+  console.log(`EMOTION_EVIDENCE_END atlas/${name}`);
+}
+writeFileSync(join(out, 'atlas-tour.json'), JSON.stringify(results, null, 2) + '\n');
+const failed = results.filter(r => !r.ok);
+console.log(`Parcours Atlas : ${results.length - failed.length}/${results.length} contrôles réussis`);
+process.exit(failed.length ? 1 : 0);

@@ -1,0 +1,47 @@
+# Contrôles de revue Atlas sur DONNÉES FICTIVES — aucune production.
+# Worker et panel tournent en local dans le job ; aucun secret, aucune base
+# distante, aucun déploiement. Les captures sont recopiées dans le journal.
+name: Atlas — contrôles de revue (données fictives)
+on:
+  pull_request:
+    paths:
+      - 'android-app/admin-panel/**'
+      - 'android-app/cloudflare/**'
+      - '.github/workflows/atlas-review-checks.yml'
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Worker — 13 entrées et contrôles existants
+        working-directory: android-app
+        run: node --test cloudflare/atlas_preview_check.test.mjs cloudflare/atlas_settings.test.mjs cloudflare/home_cinema.test.mjs
+      - name: Panel — build et tests
+        working-directory: android-app/admin-panel
+        run: |
+          npm ci
+          npm run build
+          npm test
+      - name: Panel — parcours navigateur des 13 entrées
+        working-directory: android-app
+        run: |
+          set -euo pipefail
+          (cd admin-panel && npm install --no-save playwright@1.49.1 && npx playwright install --with-deps chromium)
+          node cloudflare/preview_fictive_server.mjs admin-panel/dist "$RUNNER_TEMP/atlas-fictif.sqlite" 4173 > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 1 30); do grep -q 'PRÊT' "$RUNNER_TEMP/server.log" && break; sleep 1; done
+          node admin-panel/e2e/atlas-fictive-tour.mjs http://127.0.0.1:4173 "$RUNNER_TEMP/atlas-evidence"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: atlas-fictive-evidence
+          path: ${{ runner.temp }}/atlas-evidence/
+          retention-days: 7
+          if-no-files-found: warn
