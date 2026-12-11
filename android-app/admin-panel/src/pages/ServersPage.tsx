@@ -55,8 +55,8 @@ export function ServersPage({ onLogout }: { onLogout: () => void }) {
 
   return (
     <AppLayout
-      title="Serveurs"
-      subtitle="Serveurs proposés dans l'app (« Serveur 1, 2, 3… »). Le client choisit et saisit juste son code — l'URL reste cachée."
+      title="DNS / Serveurs"
+      subtitle="Adresses de serveurs proposées dans les applications compatibles. Ce réglage ne modifie pas le DNS de vos domaines."
       onLogout={onLogout}
       actions={
         <button

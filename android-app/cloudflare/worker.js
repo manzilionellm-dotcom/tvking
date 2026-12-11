@@ -55,6 +55,7 @@
 // API v1 — App Licensing Platform (cf. cloudflare/api_v1.js)
 // Routee depuis le bas du fetch() en haut de la chaine de match.
 import { apiV1 } from './api_v1.js';
+import { readCinema } from './home_cinema.js';
 // Migration KV → D1 (cf. cloudflare/migrate_kv_to_d1.js) — exposee
 // via POST /admin/migrate-to-d1 et protegee par X-Admin-Secret.
 import { runMigration } from './migrate_kv_to_d1.js';
@@ -3581,6 +3582,12 @@ async function handleRequest(request, env, ctx) {
         return await handleClearAnnouncements(env);
       }
       return badRequest('only GET/POST/DELETE supported on /api/announcement');
+    }
+
+    if (segments[0] === 'api' && segments[1] === 'home-cinema' && segments.length === 2) {
+      if (request.method !== 'GET') return badRequest('only GET supported on /api/home-cinema');
+      const config = await readCinema(env.DB);
+      return json(config.enabled ? config : { ...config, slides: [] });
     }
 
     // /api/home-layout — accueil dynamique (Centre de controle, Module 1/8).

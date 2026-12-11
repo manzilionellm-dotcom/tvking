@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { HomeCinemaSettings } from './HomeCinemaSettings';
 import { AppLayout } from '@/components/AppLayout';
 import {
   homeLayoutApi, type HomeSection, type HomeLayoutSnapshot,
@@ -110,6 +111,7 @@ export function HomeManagerPage({ onLogout }: { onLogout: () => void }) {
       subtitle="Réorganise les sections de l'app en temps réel — ordre, visibilité, rubans, vedette (sans mise à jour du store)"
       onLogout={onLogout}
     >
+      <HomeCinemaSettings onLogout={onLogout} />
       {err && (
         <div className="mb-4 rounded-md border border-accent/30 bg-accent/10 px-3 py-2 text-xs text-accent-bright">
           {err}

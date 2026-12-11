@@ -72,6 +72,8 @@ const JSON_HEADERS = {
   'Cache-Control': 'no-store',
 };
 
+import { lookupCinema, parseCinema, readCinema, saveCinema } from './home_cinema.js';
+
 function jsonResp(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -692,6 +694,28 @@ async function apiV1Inner(request, env) {
           return handleAnnouncementsUpdate(request, env, parts[1], actor);
         }
       }
+    }
+  }
+
+  // Carrousel commun : seul le propriétaire peut administrer les visuels.
+  if (parts[0] === 'home-cinema') {
+    if (a.user.role !== 'super_admin') return errResp('forbidden', 'Owner only', 403);
+    if (parts.length === 2 && parts[1] === 'tmdb' && request.method === 'GET') {
+      const result = await lookupCinema(env, url.searchParams.get('id'), url.searchParams.get('kind'));
+      return result.slide ? jsonResp(result.slide)
+        : errResp('tmdb_unavailable', result.status === 503
+          ? 'Import TMDB désactivé : licence et configuration serveur requises.'
+          : 'Aucun visuel importable pour ce titre.', result.status);
+    }
+    if (parts.length === 1 && request.method === 'GET') return jsonResp(await readCinema(env.DB));
+    if (parts.length === 1 && request.method === 'PUT') {
+      const raw = await request.text();
+      if (raw.length > 20000) return errResp('too_large', 'Configuration trop volumineuse.', 413);
+      let config;
+      try { config = parseCinema(JSON.parse(raw)); } catch { /* JSON invalide */ }
+      if (!config) return errResp('invalid_cinema', 'Vérifie les champs et les liens HTTPS des images.');
+      await saveCinema(env.DB, config);
+      return jsonResp(config);
     }
   }
 

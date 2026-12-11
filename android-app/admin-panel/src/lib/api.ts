@@ -968,3 +968,16 @@ export const planCostsApi = {
       body: { costs },
     }),
 };
+
+export type CinemaSlide = {
+  title: string; details: string; image: string; rating: number | null;
+};
+export type CinemaSettings = { enabled: boolean; seconds: number; slides: CinemaSlide[] };
+export const homeCinemaApi = {
+  get: () => request<CinemaSettings>('/api/v1/home-cinema'),
+  save: (body: CinemaSettings) =>
+    request<CinemaSettings>('/api/v1/home-cinema', { method: 'PUT', body }),
+  tmdb: (id: string, kind: 'movie' | 'tv') => request<CinemaSlide>(
+    '/api/v1/home-cinema/tmdb?' + new URLSearchParams({ id, kind }),
+  ),
+};
