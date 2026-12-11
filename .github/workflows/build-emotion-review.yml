@@ -64,7 +64,9 @@ jobs:
           sed -i 's|<application|<application android:usesCleartextTraffic="true" android:allowBackup="false"|' "$manifest"
           bash android_overlay/google_cast/apply_cast_patch.sh
           sed -i 's|android:name=".MainActivity"|android:name=".MainActivity" android:supportsPictureInPicture="true" android:resizeableActivity="true"|' "$manifest"
-          python3 "$recipe/prepare_notifications.py"
+          python3 -m venv "$RUNNER_TEMP/emotion-audio"
+          "$RUNNER_TEMP/emotion-audio/bin/python" -m pip install --only-binary=:all: numpy==2.4.0
+          "$RUNNER_TEMP/emotion-audio/bin/python" "$recipe/prepare_notifications.py"
           python3 "$recipe/prepare_play.py"
           python3 "$recipe/emotion/prepare-native-review.py" "$PWD"
           sed -i 's/applicationId = "com.manzilionellm.tvking"/applicationId = "com.manzilionellm.tvking.emotionreview"/' "$gradle_file"
