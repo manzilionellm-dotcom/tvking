@@ -1,15 +1,16 @@
 diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod/presentation/cinema_screen.dart
 --- a/lib/features/vod/presentation/cinema_screen.dart
 +++ b/lib/features/vod/presentation/cinema_screen.dart
-@@ -25,6 +25,7 @@
+@@ -25,6 +25,8 @@
  import '../../../core/curation/title_curator.dart';
  import '../../../core/i18n/l10n_extension.dart';
  import '../../../core/theme/app_colors.dart';
++import '../../../core/branding/emotion_brand.dart';
 +import '../../emotion/presentation/emotion_content_press.dart';
  import '../../channels/domain/channel.dart';
  import '../../player/presentation/play_channel.dart';
  import '../data/playback_position_repository.dart';
-@@ -429,7 +430,7 @@
+@@ -429,7 +431,7 @@
      // plafonnée) — voir _posterWidth.
      final double posterW = _posterWidth(context);
      final double posterH = _posterHeight(posterW);
@@ -18,7 +19,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
        onTap: () => Navigator.of(context).push(
          MaterialPageRoute<void>(
              builder: (_) => MovieDetailScreen(movie: movie)),
-@@ -624,7 +625,7 @@
+@@ -624,7 +626,7 @@
                    itemCount: byCat[c]!.length,
                    itemBuilder: (BuildContext context, int i) {
                      final VodSeries s = byCat[c]![i];
@@ -27,6 +28,58 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
                        onTap: () => Navigator.of(context).push(
                          MaterialPageRoute<void>(
                              builder: (_) =>
+@@ -927,6 +929,9 @@
+   @override
+   Widget build(BuildContext context) {
+     return ListView(
++      key: kEmotionBrand
++          ? const ValueKey<String>('emotion-cinema-loading')
++          : null,
+       padding: const EdgeInsets.all(16),
+       children: <Widget>[
+         for (int r = 0; r < 3; r++) ...<Widget>[
+@@ -939,18 +944,31 @@
+                   borderRadius: BorderRadius.circular(6))),
+           SizedBox(
+             height: 150,
+-            child: Row(children: <Widget>[
+-              for (int i = 0; i < 4; i++)
+-                Container(
+-                    width: 96,
+-                    margin: const EdgeInsets.only(right: 10),
+-                    decoration: BoxDecoration(
+-                        color: AppColors.surface,
+-                        borderRadius: BorderRadius.circular(10))),
+-            ]),
++            child: _posterRail(),
+           ),
+         ],
+       ],
+     );
+   }
+-}
++
++  Widget _posterRail() {
++    final Widget row = Row(children: <Widget>[
++      for (int i = 0; i < 4; i++)
++        Container(
++            width: 96,
++            margin: const EdgeInsets.only(right: 10),
++            decoration: BoxDecoration(
++                color: AppColors.surface,
++                borderRadius: BorderRadius.circular(10))),
++    ]);
++    // Les affiches de chargement restent à leur taille naturelle ; sur mobile
++    // Emotion, le rail défile comme le catalogue au lieu de déborder de l'écran.
++    return kEmotionBrand
++        ? SingleChildScrollView(
++            scrollDirection: Axis.horizontal,
++            primary: false,
++            child: row,
++          )
++        : row;
++  }
++}
 diff --git a/lib/features/vod/presentation/movie_detail_screen.dart b/lib/features/vod/presentation/movie_detail_screen.dart
 --- a/lib/features/vod/presentation/movie_detail_screen.dart
 +++ b/lib/features/vod/presentation/movie_detail_screen.dart
@@ -85,7 +138,7 @@ diff --git a/test/emotion/cinema_remote_navigation_test.dart b/test/emotion/cine
 new file mode 100644
 --- /dev/null
 +++ b/test/emotion/cinema_remote_navigation_test.dart
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,267 @@
 +import 'dart:convert';
 +import 'dart:io';
 +
@@ -172,7 +225,14 @@ new file mode 100644
 +      },
 +    };
 +  }
-+  return http.Response(jsonEncode(body), 200);
++  return http.Response(
++    jsonEncode(body),
++    200,
++    headers: <String, String>{
++      'content-type': 'application/json; charset=utf-8',
++    },
++    encoding: utf8,
++  );
 +});
 +
 +Widget _host(int tab) => MaterialApp(
@@ -192,6 +252,38 @@ new file mode 100644
 +    await tester.pump(const Duration(milliseconds: 100));
 +  }
 +  await tester.pumpAndSettle(const Duration(milliseconds: 100));
++}
++
++// La fin d'une animation n'implique pas que SQLite ait terminé. On attend
++// le catalogue réel, avec une borne de cinq secondes d'E/S, et on laisse
++// toute erreur de rendu (notamment le squelette mobile) faire échouer le test.
++Future<void> _waitForCatalogue(WidgetTester tester, String title) async {
++  final Finder loading = find.byKey(
++    const ValueKey<String>('emotion-cinema-loading'),
++  );
++  final Finder catalogue = find.text(title);
++  for (var attempt = 0; attempt < 100; attempt++) {
++    await tester.runAsync(() async {
++      await GoogleFonts.pendingFonts().timeout(const Duration(seconds: 5));
++      await Future<void>.delayed(const Duration(milliseconds: 50));
++    });
++    await tester.pump(const Duration(milliseconds: 100));
++    expect(tester.takeException(), isNull);
++    if (loading.evaluate().isEmpty && catalogue.evaluate().isNotEmpty) {
++      await tester.pumpAndSettle(
++        const Duration(milliseconds: 100),
++        EnginePhase.sendSemanticsUpdate,
++        const Duration(seconds: 5),
++      );
++      return;
++    }
++  }
++  expect(loading, findsNothing, reason: 'Le catalogue reste en chargement.');
++  expect(
++    catalogue,
++    findsWidgets,
++    reason: 'Le catalogue factice ne se charge pas.',
++  );
 +}
 +
 +void main() {
@@ -248,7 +340,10 @@ new file mode 100644
 +        await http.runWithClient(
 +          () async {
 +            await tester.pumpWidget(_host(tab));
-+            await _render(tester);
++            await _waitForCatalogue(
++              tester,
++              tab == 0 ? 'Mire film 1' : 'Série de démonstration',
++            );
 +            // Point de départ réel : l'onglet. Le test ne demande jamais
 +            // directement le focus à l'affiche à vérifier.
 +            Focus.of(tester.element(find.byType(Tab).at(tab))).requestFocus();
@@ -294,7 +389,7 @@ new file mode 100644
 +    addTearDown(() => tester.binding.setSurfaceSize(null));
 +    await http.runWithClient(() async {
 +      await tester.pumpWidget(_host(0));
-+      await _render(tester);
++      await _waitForCatalogue(tester, 'Mire film 1');
 +      await tester.tap(find.text('Mire film 1').last);
 +      await _render(tester);
 +      expect(find.byType(MovieDetailScreen), findsOneWidget);
