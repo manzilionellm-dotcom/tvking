@@ -13,7 +13,7 @@ diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib
  import '../../vod/presentation/cinema_screen.dart';
  import '../../playlists/presentation/playlists_screen.dart';
  import '../../../core/flavor/flavor.dart';
-@@ -75,12 +80,93 @@
+@@ -75,12 +80,99 @@
  }
  
  class _SimpleHomeScreenState extends State<SimpleHomeScreen> {
@@ -45,6 +45,12 @@ diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib
 +  // la catégorie, la ligne, les défilements et les nœuds de focus du Direct.
 +  Widget _emotionShell(List<Channel> channels) {
 +    final isTv = DeviceClassRepository.instance.isTvFor(context);
++    // Téléphone en paysage : comme sur TV, la barre supérieure de Chaînes
++    // et les raccourcis de l'Accueil remplacent le dock du bas. Sans cela,
++    // le dock prendrait un sixième de la hauteur et écraserait les trois
++    // panneaux. En portrait, le dock reste à sa place habituelle.
++    final size = MediaQuery.sizeOf(context);
++    final showDock = !isTv && size.width <= size.height;
 +    return PopScope<Object?>(
 +      canPop: !_emotionHomeSelected,
 +      onPopInvokedWithResult: (didPop, _) {
@@ -53,11 +59,11 @@ diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib
 +      child: Scaffold(
 +        backgroundColor: AppColors.background,
 +        extendBody: false,
-+        bottomNavigationBar: isTv
-+            ? null
-+            : SafeArea(top: false, child: _buildBottomBar()),
++        bottomNavigationBar: showDock
++            ? SafeArea(top: false, child: _buildBottomBar())
++            : null,
 +        body: SafeArea(
-+          bottom: isTv,
++          bottom: !showDock,
 +          child: Column(
 +            children: <Widget>[
 +              Expanded(
@@ -108,7 +114,7 @@ diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib
  
    Future<void> _openEmotionPage(Widget child) => _openFromBottomBar(
      () =>
-@@ -223,8 +309,8 @@
+@@ -223,8 +315,8 @@
        if (PlaylistRepository.instance.currentChannels.isEmpty) return;
        unawaited(
          VodRepository.instance.fetchMovies().catchError(
@@ -119,7 +125,7 @@ diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib
        );
      });
      // TEMPS RÉEL : dès que le revendeur pousse une source depuis le panel,
-@@ -281,6 +367,7 @@
+@@ -281,6 +373,7 @@
    /// paraissait ne « rien faire ».
    Future<void> _pollActivation() async {
      if (_polling || _importing || !mounted) return;
@@ -127,7 +133,7 @@ diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib
      // Ne pas empiler un import du panel au-dessus d'une saisie personnelle.
      if (kIsPlayBuild && ModalRoute.of(context)?.isCurrent == false) return;
      // Déjà des chaînes ? on arrête le sondage (cas course / retour écran).
-@@ -319,8 +406,10 @@
+@@ -319,8 +412,10 @@
        await runImportWithProgress<RemoteSyncResult>(
          context,
          title: context.l10n.activationLoadingTitle,
@@ -140,7 +146,7 @@ diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib
        );
      } catch (_) {
        // Best-effort : un échec ne doit jamais bloquer l'accueil.
-@@ -346,6 +435,7 @@
+@@ -346,6 +441,7 @@
        initialData: PlaylistRepository.instance.currentChannels,
        builder: (BuildContext context, AsyncSnapshot<List<Channel>> snap) {
          final List<Channel> channels = snap.data ?? const <Channel>[];
@@ -148,7 +154,7 @@ diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib
          return Scaffold(
            backgroundColor: colors.canvas,
            // Le catalogue passe réellement sous le dock : le flou prélève
-@@ -443,7 +533,13 @@
+@@ -443,7 +539,13 @@
                  ),
                  const SizedBox(height: 3),
                  Text(
@@ -163,7 +169,7 @@ diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib
                    style: AppTextStyles.brandTagline,
                  ),
                ],
-@@ -460,14 +556,19 @@
+@@ -460,14 +562,19 @@
                  child: Row(
                    mainAxisSize: MainAxisSize.min,
                    children: <Widget>[
@@ -190,7 +196,7 @@ diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib
                    ],
                  ),
                );
-@@ -564,6 +665,8 @@
+@@ -564,6 +671,8 @@
    // ----- Barre du bas -----
    Widget _buildBottomBar() {
      return HomeNavigationBar(
@@ -199,7 +205,7 @@ diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib
        onFavorites: () => _openFromBottomBar(
          () => Navigator.of(context).push<void>(
            MaterialPageRoute<void>(builder: (_) => const FavoritesScreen()),
-@@ -579,9 +682,11 @@
+@@ -579,9 +688,11 @@
            MaterialPageRoute<void>(builder: (_) => const SearchScreen()),
          ),
        ),
@@ -214,7 +220,7 @@ diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib
      );
    }
  }
-@@ -616,8 +721,11 @@
+@@ -616,8 +727,11 @@
                  color: AppColors.accent.withValues(alpha: 0.18),
                  shape: BoxShape.circle,
                ),
@@ -228,7 +234,7 @@ diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib
              ),
              const SizedBox(width: 14),
              Expanded(
-@@ -641,8 +749,11 @@
+@@ -641,8 +755,11 @@
                  ],
                ),
              ),
@@ -242,7 +248,7 @@ diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib
            ],
          ),
        ),
-@@ -673,8 +784,11 @@
+@@ -673,8 +790,11 @@
                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                child: Row(
                  children: <Widget>[
@@ -256,7 +262,7 @@ diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib
                    const SizedBox(width: 10),
                    Expanded(
                      child: Text(
-@@ -686,8 +800,11 @@
+@@ -686,8 +806,11 @@
                        ),
                      ),
                    ),
@@ -391,7 +397,7 @@ diff --git a/lib/features/emotion/presentation/emotion_cinema_home.dart b/lib/fe
 new file mode 100644
 --- /dev/null
 +++ b/lib/features/emotion/presentation/emotion_cinema_home.dart
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,219 @@
 +import 'package:flutter/material.dart';
 +
 +import '../../../core/branding/emotion_brand.dart';
@@ -401,8 +407,10 @@ new file mode 100644
 +import 'emotion_navigation.dart';
 +import 'emotion_backdrop.dart';
 +
-+/// Accueil éditorial séparé du navigateur de chaînes. Le décor est embarqué :
-+/// ni réseau, ni catalogue, ni lecteur ne conditionnent son premier affichage.
++/// Accueil éditorial séparé du navigateur de chaînes : fond bord à bord,
++/// titre lisible, raccourcis en bas. Ni réseau, ni catalogue, ni lecteur ne
++/// conditionnent son premier affichage : sans fond TMDB réel, un fond NEUTRE
++/// (dégradé de la palette) s'affiche — jamais une illustration inventée.
 +class EmotionCinemaHome extends StatefulWidget {
 +  const EmotionCinemaHome({
 +    super.key,
@@ -429,11 +437,7 @@ new file mode 100644
 +  Widget _scenery() => Stack(
 +    fit: StackFit.expand,
 +    children: <Widget>[
-+      EmotionBackdrop(
-+        fallbackAsset: 'assets/emotion/emotion-lighthouse.webp',
-+        carousel: true,
-+        onItem: _featuredChanged,
-+      ),
++      EmotionBackdrop(carousel: true, onItem: _featuredChanged),
 +      DecoratedBox(
 +        decoration: BoxDecoration(
 +          gradient: LinearGradient(
@@ -451,8 +455,8 @@ new file mode 100644
 +    ],
 +  );
 +
-+  Widget _brand(BuildContext context) => Padding(
-+    padding: const EdgeInsets.all(CinematicSpacing.m),
++  Widget _brand(BuildContext context, {bool short = false}) => Padding(
++    padding: EdgeInsets.all(short ? CinematicSpacing.xs : CinematicSpacing.m),
 +    child: Row(
 +      children: <Widget>[
 +        Image.asset(
@@ -480,54 +484,84 @@ new file mode 100644
 +    ),
 +  );
 +
-+  Widget _title(BuildContext context, {required bool wide}) => Padding(
-+    padding: EdgeInsets.all(wide ? CinematicSpacing.xl : CinematicSpacing.m),
-+    child: Column(
-+      mainAxisSize: MainAxisSize.min,
-+      crossAxisAlignment: CrossAxisAlignment.start,
-+      children: <Widget>[
-+        Text(
-+          _featured == null
-+              ? emotionText(context, 'Vos contenus', 'Your collection')
-+              : 'TMDB',
-+          style: AppTextStyles.bodyLarge.copyWith(color: AppColors.textPrimary),
-+        ),
-+        const SizedBox(height: CinematicSpacing.xs),
-+        Text(
-+          _featured?.title ??
-+              emotionText(context, 'Votre cinéma', 'Your cinema'),
-+          key: const ValueKey<String>('emotion-cinema-title'),
-+          style:
-+              (wide ? AppTextStyles.displayLarge : AppTextStyles.headlineLarge)
-+                  .copyWith(
-+                    color: AppColors.textPrimary,
-+                    fontWeight: FontWeight.w700,
-+                  ),
-+        ),
-+        const SizedBox(height: CinematicSpacing.xs),
-+        Text(
-+          _featured?.overview.isNotEmpty == true
-+              ? _featured!.overview
-+              : emotionText(
-+                  context,
-+                  'Retrouvez vos films et séries.',
-+                  'Find your movies and series.',
-+                ),
-+          maxLines: 2,
-+          overflow: TextOverflow.ellipsis,
-+          style: AppTextStyles.bodyMedium.copyWith(
-+            color: AppColors.textSecondary,
++  /// Titre lisible sur n'importe quel fond : ombre portée douce, couleur
++  /// crème de la palette et, en hauteur réduite (téléphone en paysage),
++  /// une taille plus sobre pour laisser la place aux raccourcis.
++  Widget _title(
++    BuildContext context, {
++    required bool wide,
++    bool short = false,
++  }) {
++    final palette = AppColors.lumiere(context);
++    final shadow = <Shadow>[
++      Shadow(
++        color: palette.canvas.withValues(alpha: .85),
++        blurRadius: CinematicSpacing.s,
++      ),
++    ];
++    final big = wide && !short;
++    return Padding(
++      padding: EdgeInsets.all(big ? CinematicSpacing.xl : CinematicSpacing.m),
++      child: Column(
++        mainAxisSize: MainAxisSize.min,
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: <Widget>[
++          Text(
++            _featured == null
++                ? emotionText(context, 'Vos contenus', 'Your collection')
++                : 'TMDB',
++            style: AppTextStyles.bodyLarge.copyWith(
++              color: palette.textPrimary,
++              shadows: shadow,
++            ),
 +          ),
-+        ),
-+      ],
-+    ),
-+  );
++          const SizedBox(height: CinematicSpacing.xs),
++          Text(
++            _featured?.title ??
++                emotionText(context, 'Votre cinéma', 'Your cinema'),
++            key: const ValueKey<String>('emotion-cinema-title'),
++            maxLines: 2,
++            overflow: TextOverflow.ellipsis,
++            style:
++                (big ? AppTextStyles.displayLarge : AppTextStyles.headlineLarge)
++                    .copyWith(
++                      color: palette.textPrimary,
++                      fontWeight: FontWeight.w700,
++                      shadows: shadow,
++                    ),
++          ),
++          const SizedBox(height: CinematicSpacing.xs),
++          Text(
++            _featured?.overview.isNotEmpty == true
++                ? _featured!.overview
++                : emotionText(
++                    context,
++                    'Retrouvez vos films et séries.',
++                    'Find your movies and series.',
++                  ),
++            maxLines: short ? 1 : 2,
++            overflow: TextOverflow.ellipsis,
++            style: AppTextStyles.bodyMedium.copyWith(
++              color: palette.textSecondary,
++              shadows: shadow,
++            ),
++          ),
++        ],
++      ),
++    );
++  }
 +
 +  @override
 +  Widget build(BuildContext context) => LayoutBuilder(
 +    builder: (context, bounds) {
-+      final wide = bounds.maxWidth >= 700 && bounds.maxWidth > bounds.maxHeight;
++      // Même règle que Chaînes : tout écran plus large que haut (dès 560 dp)
++      // reçoit l'accueil cinéma bord à bord avec les raccourcis en bas.
++      final wide = bounds.maxWidth >= 560 && bounds.maxWidth > bounds.maxHeight;
 +      if (wide) {
++        // Téléphone en paysage : environ 360 dp de haut. Le titre se fait
++        // plus sobre et sa zone peut céder de la hauteur (rognée, jamais en
++        // débordement) : les raccourcis restent toujours entiers en bas.
++        final short = bounds.maxHeight < 560;
 +        return Stack(
 +          fit: StackFit.expand,
 +          children: <Widget>[
@@ -535,11 +569,21 @@ new file mode 100644
 +            Column(
 +              crossAxisAlignment: CrossAxisAlignment.stretch,
 +              children: <Widget>[
-+                _brand(context),
-+                const Spacer(),
-+                _title(context, wide: true),
++                _brand(context, short: short),
++                Expanded(
++                  child: Align(
++                    alignment: Alignment.bottomLeft,
++                    child: SingleChildScrollView(
++                      reverse: true,
++                      physics: const NeverScrollableScrollPhysics(),
++                      child: _title(context, wide: true, short: short),
++                    ),
++                  ),
++                ),
 +                EmotionNavigation(shortcuts: widget.shortcuts),
-+                const SizedBox(height: CinematicSpacing.l),
++                SizedBox(
++                  height: short ? CinematicSpacing.micro : CinematicSpacing.l,
++                ),
 +              ],
 +            ),
 +          ],
@@ -577,7 +621,7 @@ diff --git a/test/emotion/cinema_home_layout_test.dart b/test/emotion/cinema_hom
 new file mode 100644
 --- /dev/null
 +++ b/test/emotion/cinema_home_layout_test.dart
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,73 @@
 +import 'package:flutter/material.dart';
 +import 'package:flutter_test/flutter_test.dart';
 +import 'package:google_fonts/google_fonts.dart';
@@ -590,6 +634,9 @@ new file mode 100644
 +    const Size(320, 740),
 +    const Size(390, 844),
 +    const Size(1280, 720),
++    // Téléphone en paysage : pas de dock, raccourcis entiers en bas.
++    const Size(844, 390),
++    const Size(640, 360),
 +  ]) {
 +    testWidgets(
 +      'Accueil local ${size.width} : raccourcis sans groupes ni faux titre',
@@ -620,7 +667,9 @@ new file mode 100644
 +                  ],
 +                ),
 +              ),
-+              bottomNavigationBar: SizedBox(height: size.width < 700 ? 82 : 0),
++              bottomNavigationBar: SizedBox(
++                height: size.width < size.height ? 82 : 0,
++              ),
 +            ),
 +          ),
 +        );
@@ -639,7 +688,7 @@ new file mode 100644
 +        final y3 = tester
 +            .getTopLeft(find.byKey(const ValueKey('emotion-menu:3')))
 +            .dy;
-+        expect(y3, size.width < 700 ? greaterThan(y0) : y0);
++        expect(y3, size.width < 652 ? greaterThan(y0) : y0);
 +        expect(tester.takeException(), isNull);
 +        await tester.pumpWidget(const SizedBox());
 +      },

@@ -31,7 +31,7 @@ jobs:
           assert.equal(r.package, 'com.manzilionellm.tvking.emotionreview3');
           assert.equal(r.versionCode, 7);
           assert.deepEqual(r.profiles, ['phone', 'tv']);
-          assert.equal(r.artifactName, 'Emotion-TV-Test-3-universal');
+          assert.equal(r.artifactName, 'Emotion-TV-Test-4-universal');
           assert.match(String(r.apkRunId), /^[0-9]+$/);
           assert.match(r.sha256, /^[a-f0-9]{64}$/);
           assert.match(r.sourceCommit, /^[a-f0-9]{40}$/);
@@ -44,7 +44,7 @@ jobs:
           APP_PLAY_AAB: 'false'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: Emotion-TV-Test-3-universal
+          name: Emotion-TV-Test-4-universal
           run-id: ${{ steps.request.outputs.apk_run_id }}
           github-token: ${{ github.token }}
           path: candidate
@@ -62,7 +62,7 @@ jobs:
           import assert from 'node:assert/strict';
           const r = JSON.parse(fs.readFileSync('android-app/docs/emotion-qa-request.json', 'utf8'));
           const b = JSON.parse(fs.readFileSync('candidate/build.json', 'utf8'));
-          const data = fs.readFileSync('candidate/Emotion-TV-Test-3.apk');
+          const data = fs.readFileSync('candidate/Emotion-TV-Test-4.apk');
           assert.equal(crypto.createHash('sha256').update(data).digest('hex'), r.sha256);
           for (const key of ['package', 'versionCode', 'sourceCommit', 'sha256']) assert.equal(b[key], r[key]);
           assert.equal(String(b.runId), String(r.apkRunId));
@@ -85,12 +85,12 @@ jobs:
         env:
           EMOTION_QA_TOUCH_TRACE: '0'
           EMOTION_BASELINE_APK: baseline/Emotion-TV-Test-2.apk
-        run: bash android-app/ci/emotion_review/run_emulator.sh candidate/Emotion-TV-Test-3.apk evidence ${{ matrix.profile }}
+        run: bash android-app/ci/emotion_review/run_emulator.sh candidate/Emotion-TV-Test-4.apk evidence ${{ matrix.profile }}
       - name: Conserver les preuves, y compris les erreurs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Emotion-TV-Test-3-emulator-${{ matrix.profile }}-recheck
+          name: Emotion-TV-Test-4-emulator-${{ matrix.profile }}-recheck
           path: evidence/
           retention-days: 7
           if-no-files-found: warn

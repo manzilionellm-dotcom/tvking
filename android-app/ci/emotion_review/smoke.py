@@ -30,6 +30,12 @@ IMPORT_READY = ("Playlist ready", "Liste prête")
 IMPORT_DOWNLOADING = ("Downloading playlist…", "Téléchargement de la liste…")
 PREVIEW_ERROR = ("Aperçu indisponible",)
 CHOOSE_ANOTHER = ("Choisir une autre chaîne",)
+ALL_GROUPS = ("Tous les groupes",)
+# Étiquettes d'accessibilité des trois panneaux larges (TV et téléphone en
+# paysage). Elles sont lues dans UN SEUL arbre UIAutomator : même cadre.
+PANEL_LABELS = (("Panneau des groupes",), ("Panneau des chaînes",),
+                ("Panneau de l’aperçu", "Panneau de l'aperçu"))
+PANEL_SHARES = (0.22, 0.27, 0.51)
 PREVIEW_ERROR_URL = PLAYLIST_URL.rsplit("/", 1)[0] + "/emotion-preview-error.m3u"
 MENU = (
     ("Live", "Direct"),
@@ -578,6 +584,9 @@ class Smoke:
         root = self.wait_labels(MENU[4], timeout=35)
         if any(not self.matching(root, labels) for labels in MENU):
             raise RuntimeError("L'accueil cinéma n'expose pas ses cinq destinations")
+        shot = self.out / f"accueil-cinema-{self.profile}.png"
+        if not shot.exists():
+            shot.write_bytes(self.adb("exec-out", "screencap", "-p", binary=True))
         return root
 
     def resolve_activity(self):
@@ -963,13 +972,14 @@ class Smoke:
         self.select((label,), activate=False)
         preview_label = ("Aperçu vidéo de Emotion QA Direct",)
         root = self.wait_labels(preview_label, timeout=30)
-        if self.profile == "tv":
-            row = self.matching(root, (label,))[0]
-            # Le focus peut recentrer la liste ; c'est cette position avant
-            # le plein écran qui doit être restaurée, pas le haut initial.
-            previous_bounds = self.bounds(row)
-            if row.get("selected") != "true" or row.get("focused") != "true":
-                raise RuntimeError("L'aperçu TV n'a pas sa ligne sélectionnée et focalisée")
+        row = self.matching(root, (label,))[0]
+        # L'aperçu peut décaler ou recentrer la liste : c'est la position
+        # AVEC l'aperçu, juste avant le plein écran, qui doit être restaurée.
+        previous_bounds = self.bounds(row)
+        if row.get("selected") != "true":
+            raise RuntimeError("Aperçu affiché sans sa ligne sélectionnée")
+        if self.profile == "tv" and row.get("focused") != "true":
+            raise RuntimeError("L'aperçu TV n'a pas sa ligne sélectionnée et focalisée")
         area = self.bounds(self.matching(root, preview_label)[0])
         preview = self.prove_media("direct.ts", before, "preview-direct", bounds=area, fullscreen=False)
         pid = self.require_alive()
@@ -980,13 +990,11 @@ class Smoke:
             self.select(FULLSCREEN)
         fullscreen = self.prove_media("direct.ts", fullscreen_before, "fullscreen-direct")
         self.key("KEYCODE_BACK")
-        if self.profile == "phone":
-            # Le téléphone revient d'abord à son volet Aperçu, puis Retour
-            # restitue la liste. La TV garde simultanément les trois volets.
-            self.wait_labels(preview_label)
-            self.capture("fullscreen-back-phone-preview")
-            self.key("KEYCODE_BACK")
+        # Un seul Retour : la liste, sa ligne choisie et l'aperçu sont sur le
+        # même écran, en portrait comme sur TV (plus d'étapes internes).
         root = self.wait_labels((label,), timeout=35)
+        if self.profile == "phone" and not self.matching(root, preview_label):
+            raise RuntimeError("Retour plein écran : aperçu portrait non restitué")
         row = self.matching(root, (label,))[0]
         if self.require_alive() != pid:
             raise RuntimeError("Le processus a changé au retour du plein écran")
@@ -1024,9 +1032,109 @@ class Smoke:
             row = self.bounds(self.matching(root, (label,))[0])
             if not (self.center(group)[0] < self.center(row)[0] < self.center(preview)[0]):
                 raise RuntimeError("TV : groupes, chaînes et aperçu ne sont pas disposés en trois colonnes")
-            return {"groups": group, "channel": row, "preview": preview, "layout": "three-columns"}
+            return {"groups": group, "channel": row, "preview": preview,
+                    "layout": "three-columns", "panels": self.panel_shares(root)}
+        # Portrait : sélecteur compact, aperçu et liste dans le MÊME arbre.
+        groups = self.group_nodes(root)
+        rows = self.matching(root, (label,))
+        if not groups or not rows:
+            raise RuntimeError("Portrait : sélecteur de groupe ou liste absent à côté de l'aperçu")
+        group, row = self.bounds(groups[0][0]), self.bounds(rows[0])
+        if not (group[3] <= preview[1] + 4 and preview[3] <= row[1] + 4):
+            raise RuntimeError("Portrait : ordre attendu sélecteur → aperçu → liste non respecté")
+        if not self.matching(root, ALL_GROUPS):
+            raise RuntimeError("Portrait : accès « Tous les groupes » absent")
         return {"widthDp": width_dp, "group": group, "channel": row,
-                "preview": preview, "layout": "sequential-groups-list-preview"}
+                "preview": preview, "layout": "portrait-single-screen"}
+
+    def panel_shares(self, root):
+        """Bornes des trois panneaux dans un même arbre et parts de largeur."""
+        boxes = []
+        for labels in PANEL_LABELS:
+            nodes = self.matching(root, labels)
+            if not nodes:
+                raise RuntimeError("Panneau absent du cadre : " + labels[0])
+            boxes.append(self.bounds(nodes[0]))
+        widths = [b[2] - b[0] for b in boxes]
+        total = sum(widths)
+        shares = [round(w / total, 3) for w in widths]
+        for (share, expected) in zip(shares, PANEL_SHARES):
+            if abs(share - expected) > 0.03:
+                raise RuntimeError(f"Parts de largeur {shares} au lieu de {PANEL_SHARES}")
+        if not (boxes[0][2] <= boxes[1][0] + 2 and boxes[1][2] <= boxes[2][0] + 2):
+            raise RuntimeError(f"Panneaux non juxtaposés de gauche à droite : {boxes}")
+        size = self.adb("shell", "wm", "size")
+        sizes = re.findall(r"(\d+)x(\d+)", size)
+        return {"bounds": boxes, "shares": shares, "display": sizes[-1] if sizes else None}
+
+    def channels_phone_landscape(self):
+        """Téléphone en paysage : les trois panneaux dans un même cadre."""
+        if self.profile != "phone":
+            raise NotExecuted("Cas réservé au téléphone")
+        self.adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
+        self.adb("shell", "settings", "put", "system", "user_rotation", "1")
+        try:
+            time.sleep(1.5)
+            self.launch()
+            root = self.ready()
+            label = self.channels_list()
+            self.select((label,), activate=True)
+            preview_label = ("Aperçu vidéo de Emotion QA Direct",)
+            root = self.wait_labels(preview_label, timeout=30)
+            # Une seule lecture UIAutomator = un seul état affiché : les trois
+            # panneaux, la ligne choisie et la vidéo y sont simultanément.
+            panels = self.panel_shares(root)
+            rows = self.matching(root, (label,))
+            groups = self.group_nodes(root)
+            if not rows or not groups:
+                raise RuntimeError("Paysage : ligne ou groupe absent du même cadre")
+            preview = self.bounds(self.matching(root, preview_label)[0])
+            group, row = self.bounds(groups[0][0]), self.bounds(rows[0])
+            if not (self.center(group)[0] < self.center(row)[0] < self.center(preview)[0]):
+                raise RuntimeError("Paysage : ordre groupes → chaînes → aperçu non respecté")
+            width, height = map(int, (panels["display"] or ("0", "0")))
+            self.capture("channels-phone-landscape")
+            if self.matching(root, ("Home", "Favorites", "Favoris", "Sport", "Add", "Ajouter")):
+                raise RuntimeError("Paysage : le dock du bas reste affiché")
+            return {"layout": "phone-landscape-three-panels", "panels": panels,
+                    "group": group, "channel": row, "preview": preview,
+                    "displayPortraitPx": [width, height]}
+        finally:
+            self.adb("shell", "settings", "put", "system", "user_rotation", "0", check=False)
+            time.sleep(1.5)
+
+    def launch_video(self, name, animated=True, clear=False):
+        """Lancement filmé : ouverture animée (ou logo fixe) puis Chaînes."""
+        # Flutter lit « transition_animation_scale » : 0 = mouvement réduit.
+        scale = "1" if animated else "0"
+        self.adb("shell", "settings", "put", "global", "transition_animation_scale", scale)
+        remote = f"/sdcard/emotion-{name}.mp4"
+        try:
+            self.adb("shell", "am", "force-stop", self.package)
+            if clear:
+                self.adb("shell", "pm", "clear", self.package)
+            self.adb("shell", "rm", "-f", remote)
+            recorder = subprocess.Popen(
+                ["adb", "-s", self.serial, "shell", "screenrecord", "--time-limit", "7",
+                 "--bit-rate", "4000000", remote],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            time.sleep(1.0)
+            started = time.monotonic()
+            self.adb("shell", "am", "start", "-W", "-n", self.component)
+            output, _ = recorder.communicate(timeout=25)
+            (self.out / f"{name}-screenrecord.txt").write_bytes(output)
+            self.adb("pull", remote, str(self.out / f"{name}.mp4"), timeout=60)
+            self.adb("shell", "rm", "-f", remote, check=False)
+            self.require_alive()
+            root = self.ready()
+            usable = round(time.monotonic() - started, 2)
+            if self.matching(root, ("Skip intro", "Passer l’introduction", "Passer l'introduction")):
+                raise RuntimeError("Le voile d'ouverture est encore présent après le lancement")
+            return {"video": f"{name}.mp4", "animated": animated, "clearedData": clear,
+                    "chainesAfterSeconds": usable,
+                    "note": "Durée incluant ADB et UIAutomator ; la vidéo est la preuve visuelle."}
+        finally:
+            self.adb("shell", "settings", "put", "global", "transition_animation_scale", "0", check=False)
 
     def playback(self, kind):
         names = {"direct": (0, "direct.ts"), "film": (1, "film.mp4"),
@@ -1152,6 +1260,11 @@ class Smoke:
         if via_lists:
             self.select(MENU[0])
         root = self.ready()
+        if self.profile == "phone":
+            # Portrait : la bande de groupes défile ; la liste complète est
+            # derrière « Tous les groupes », comme pour un utilisateur.
+            self.select(ALL_GROUPS)
+            root = self.wait_labels(("Emotion QA Preview · 2",), timeout=20)
         groups = self.group_nodes(root, "Emotion QA Preview")
         if not groups or groups[0][2] != 2:
             raise RuntimeError("La source dédiée n'expose pas son groupe exact de deux chaînes")
@@ -1251,6 +1364,9 @@ class Smoke:
             self.case("01b-offline-add-form", self.open_add_form)
         self.case("02-cold-online-channels", lambda: self.cold(True))
         self.case("02b-online-add-form", self.open_add_form)
+        # Premier lancement filmé (données effacées), ouverture animée.
+        self.case("02c-launch-video-first", lambda: self.launch_video(
+            "launch-first-animated", animated=True, clear=True))
         self.case("03-background-resume", self.resume)
         imported = self.case("04-import-authorized-list", self.import_list)
         if imported:
@@ -1263,6 +1379,14 @@ class Smoke:
                     self.adb("shell", "wm", "density", "320")
             else:
                 self.case("04b-channels-tv-three-columns", self.channels_layout)
+            # Liste chargée : lancement filmé jusqu'à Chaînes rempli, puis la
+            # même chose en mouvement réduit (logo fixe bref).
+            self.case("04d-launch-video-loaded", lambda: self.launch_video(
+                "launch-loaded-animated", animated=True))
+            self.case("04e-launch-video-reduced", lambda: self.launch_video(
+                "launch-loaded-reduced", animated=False))
+            if self.profile == "phone":
+                self.case("04f-channels-phone-landscape", self.channels_phone_landscape)
             for index, name in enumerate(("direct", "films", "series", "sports", "playlists")):
                 self.case(f"05-{index}-{name}", lambda i=index: self.destination(i))
             self.case("06-fixed-menu", self.pinned_menu)

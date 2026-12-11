@@ -7,8 +7,10 @@ Aucun merge, AAB, Play Store, panel ou domaine de production n'est publié par c
 
 ## Identité du nouvel essai
 
-- Nom : **Emotion TV (test 3)** ; version `0.4.0-emotion-test.3`, code 7.
-- Package : `com.manzilionellm.tvking.emotionreview3`, distinct de 7 MOTION et des essais 1/2.
+- Nom : **Emotion TV (test 4)** ; version `0.4.0-emotion-test.4`, code 8.
+- Package : `com.manzilionellm.tvking.emotionreview3` (même scope Atlas que l'essai 3),
+  distinct de 7 MOTION et des essais 1/2. La signature de test change à chaque build CI :
+  désinstaller l'essai 3 avant d'installer l'essai 4.
 - APK universel ARMv7, ARM64 et x86_64, Android 7+, lanceurs téléphone et Leanback.
 - Signature de test créée dans le job CI ; aucune clé de production.
 - La signature, l'identité, les trois architectures, le SHA-256 et la taille sont vérifiés dans le workflow.
@@ -22,10 +24,20 @@ Après préparation production-video, `prepare_novatube_video.py` et `free/prepa
 2. `emotion-startup/startup.patch`, puis `hardening.patch` : démarrage borné, réessai, reprise et verrou.
 3. `tv-navigation.patch`, `cinema-remote.patch`, `catalogue-semantics.patch`, `source-form-remote.patch` : navigation, lecteur existant, saisie TV sans réouverture intempestive du clavier.
 4. `import-performance.patch` : comptage EPG constant plutôt qu'un parcours complet par entrée.
-5. `channels-screen.patch`, `cinema-home.patch` : Chaînes au lancement ; 22/27/51 % sur TV ; parcours groupes → chaînes → aperçu sur mobile ; Accueil cinéma secondaire sans groupes.
+5. `channels-screen.patch`, `cinema-home.patch` : Chaînes au lancement. La disposition large est séparée de la détection TV
+   (`emotionChannelsWide`) : TV **et téléphone en paysage** affichent groupes / chaînes / aperçu à 22/27/51 % ;
+   en portrait, sélecteur de groupe compact (bande + « Tous les groupes »), aperçu repliable et liste sur le même écran.
+   Accueil cinéma secondaire sans groupes ; le dock du bas disparaît en paysage.
 6. `tmdb-backdrops.patch` : client du service Atlas commun, ID/type explicites, repli local et crédits.
 7. `import-background.patch` : import indépendant de la feuille de saisie et bandeau de progression ; le menu reste disponible.
-8. `prepare-native-review.py` : correctif de préflight GPU à la demande pour le seul package review3 ; préparation du lanceur TV. Puis `prepare-release-rules.py` protège les JNI et modèles nécessaires au lecteur.
+   Le bandeau et Chaînes lisent la même session : pendant un import, aucun bouton n'invite à ajouter une liste,
+   et le rafraîchissement d'une liste remplace ses chaînes en une seule transaction SQLite.
+8. `opening-mascot.patch` : ouverture animée (≈ 2 s : apparition, clin d'œil, antennes ambre, transition vers Chaînes),
+   logo fixe bref hors ligne ou en mouvement réduit, jamais rejouée au retour du plein écran. Les calques du clin d'œil
+   sont dérivés de `mark.png` par `make_mascot_layers.py` (voir `assets/PROVENANCE.md`).
+9. `prepare-native-review.py` : correctif de préflight GPU à la demande pour le seul package review3 ; préparation du lanceur TV ;
+   fond de lancement natif sombre (couleur du canevas, sans icône système sur Android 12+) pour éviter tout flash blanc.
+   Puis `prepare-release-rules.py` protège les JNI et modèles nécessaires au lecteur.
 
 Les recettes s'appliquent uniquement à la copie assemblée, après contrôle des fichiers attendus.
 Ne pas appliquer ces patches directement à main ou à une autre édition.
@@ -52,6 +64,9 @@ cookie de contournement Vercel, titre de recherche approximatif ou secret ne va 
 Une Preview protégée qui redirige vers une connexion est traitée comme indisponible.
 Le test réel avec TMDB actif nécessite donc un endpoint Preview de lecture utilisable,
 une configuration par application et la configuration serveur autorisée.
+
+Sans endpoint ou sans réponse, le fond est **neutre** (dégradé de la palette), jamais une illustration générée :
+les anciennes illustrations embarquées ont été retirées de l'APK.
 
 Les images viennent du `backdrop_path` de l'ID exact, avec URL et taille provenant de
 `/configuration`. Les appels se font après le premier rendu, hors du démarrage,

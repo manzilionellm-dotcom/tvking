@@ -95,6 +95,52 @@ shutil.copyfile(assets / "wordmark.png", res / "drawable-nodpi/emotion_tv_wordma
 )
 app.set(f"{{{ns}}}banner", "@drawable/emotion_tv_banner")
 tree.write(manifest, encoding="unicode")
+
+# Lancement SANS FLASH : le modèle `flutter create` démarre sur un fond
+# blanc (thème clair) avant la première image Flutter. On le remplace par la
+# couleur du canevas Emotion, identique au fond de l'ouverture animée : on
+# passe du lanceur à la mascotte sans aucun éclair lumineux. Sur Android 12+,
+# l'écran système de démarrage prend la même couleur, sans icône, pour que
+# la mascotte n'apparaisse qu'une fois (dans l'animation).
+(res / "values").mkdir(parents=True, exist_ok=True)
+(res / "values/emotion_launch.xml").write_text(
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    '<resources><color name="emotion_launch">#17111C</color></resources>\n',
+    encoding="utf-8",
+)
+launch_drawable = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    '<layer-list xmlns:android="http://schemas.android.com/apk/res/android">\n'
+    '  <item android:drawable="@color/emotion_launch" />\n'
+    '</layer-list>\n'
+)
+for folder in ("drawable", "drawable-v21"):
+    (res / folder).mkdir(parents=True, exist_ok=True)
+    (res / folder / "launch_background.xml").write_text(launch_drawable, encoding="utf-8")
+
+
+def launch_styles(splash: bool) -> str:
+    extra = (
+        '        <item name="android:windowSplashScreenBackground">@color/emotion_launch</item>\n'
+        '        <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>\n'
+        if splash else ""
+    )
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n'
+        '    <style name="LaunchTheme" parent="@android:style/Theme.Black.NoTitleBar">\n'
+        '        <item name="android:windowBackground">@drawable/launch_background</item>\n'
+        + extra +
+        '    </style>\n'
+        '    <style name="NormalTheme" parent="@android:style/Theme.Black.NoTitleBar">\n'
+        '        <item name="android:windowBackground">@color/emotion_launch</item>\n'
+        '    </style>\n</resources>\n'
+    )
+
+
+for folder, splash in (("values", False), ("values-night", False),
+                       ("values-v31", True), ("values-night-v31", True)):
+    (res / folder).mkdir(parents=True, exist_ok=True)
+    (res / folder / "styles.xml").write_text(launch_styles(splash), encoding="utf-8")
 (root / "emotion_launcher_review.yaml").write_text(
     'flutter_launcher_icons:\n'
     '  android: true\n'

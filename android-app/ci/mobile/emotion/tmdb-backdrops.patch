@@ -160,7 +160,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
  
    List<VodMovie> _movies = const <VodMovie>[];
    List<VodSeries> _series = const <VodSeries>[];
-@@ -84,9 +89,23 @@
+@@ -84,11 +89,25 @@
      if (!widget.adultOnly || !mounted) return;
      if (ParentalControls.instance.kidsMode.value ||
          ProfilesRepository.instance.active.id != _openedProfile) {
@@ -172,8 +172,8 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
 +      });
        Navigator.of(context).maybePop();
      }
-+  }
-+
+   }
+ 
 +  int? _emotionTab;
 +  void _clearEmotionSelection() {
 +    if (_emotionTab == _tabs.index) return;
@@ -182,9 +182,11 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
 +      _tabs.index == 1 ? 'tv' : 'movie',
 +      null,
 +    );
-   }
- 
++  }
++
    /// Squelette PROPRE à l'onglet Séries : les films s'affichent sans
+   /// l'attendre (cf. [_load]), donc les deux états sont désormais distincts.
+   bool _seriesLoading = true;
 @@ -100,6 +119,13 @@
    @override
    void initState() {
@@ -300,7 +302,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
          bottom: TabBar(
            controller: _tabs,
            indicatorColor: AppColors.accent,
-@@ -219,16 +274,39 @@
+@@ -219,16 +274,38 @@
            ],
          ),
        ),
@@ -320,7 +322,6 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
 +            ListenableBuilder(
 +              listenable: EmotionCinemaSelection.instance,
 +              builder: (_, __) => EmotionBackdrop(
-+                fallbackAsset: 'assets/emotion/emotion-night-background.webp',
 +                allowCatalogue: false,
 +                mediaType: EmotionCinemaSelection.instance.type,
 +                tmdbId: EmotionCinemaSelection.instance.id,
@@ -349,7 +350,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
          ],
        ),
      );
-@@ -240,10 +318,11 @@
+@@ -240,10 +317,11 @@
  // ---------------------------------------------------------------------------
  
  class _FilmsTab extends StatelessWidget {
@@ -365,7 +366,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
    final List<VodMovie> movies;
    final bool loading;
  
-@@ -274,8 +353,7 @@
+@@ -274,8 +352,7 @@
      // les épisodes vivent dans l'onglet Téléchargés et la fiche série).
      final List<VodMovie> downloaded = <VodMovie>[
        for (final VodDownload d in VodDownloadService.instance.all)
@@ -375,7 +376,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
      ];
  
      // Rangées par catégorie (ordre d'apparition du catalogue).
-@@ -288,8 +366,7 @@
+@@ -288,8 +365,7 @@
        (byCat[c] ??= (() {
          cats.add(c);
          return <VodMovie>[];
@@ -385,7 +386,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
      }
  
      // NOUVEAUTÉS (parité TV).
-@@ -302,8 +379,10 @@
+@@ -302,8 +378,10 @@
  
      // AFFINITÉ (goût) depuis l'historique de reprise → score « % pour vous »
      // et rangée « Parce que vous avez regardé ».
@@ -398,7 +399,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
      final double maxAffinity = affinity.isEmpty
          ? 0
          : affinity.values.reduce((double a, double b) => a > b ? a : b);
-@@ -333,26 +412,29 @@
+@@ -333,26 +411,29 @@
            ),
          if (newMovies.isNotEmpty)
            _PosterRail(
@@ -442,7 +443,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
        ],
      );
    }
-@@ -385,14 +467,17 @@
+@@ -385,14 +466,17 @@
        children: <Widget>[
          Padding(
            padding: const EdgeInsets.fromLTRB(16, 18, 16, 10),
@@ -468,7 +469,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
          ),
          SizedBox(
            height: posterH + 32,
-@@ -404,8 +489,11 @@
+@@ -404,8 +488,11 @@
                movie: movies[i],
                progress: progressFor?.call(movies[i]),
                isNew: newIds.contains(movies[i].id),
@@ -482,7 +483,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
              ),
            ),
          ),
-@@ -415,11 +503,12 @@
+@@ -415,11 +502,12 @@
  }
  
  class _PosterCard extends StatelessWidget {
@@ -500,7 +501,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
    final VodMovie movie;
    final double? progress;
    final bool isNew;
-@@ -432,9 +521,12 @@
+@@ -432,9 +520,12 @@
      final double posterW = _posterWidth(context);
      final double posterH = _posterHeight(posterW);
      return EmotionContentPress(
@@ -514,7 +515,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
        ),
        child: Padding(
          padding: const EdgeInsets.symmetric(horizontal: 4),
-@@ -449,22 +541,26 @@
+@@ -449,22 +540,26 @@
                  child: Stack(
                    fit: StackFit.expand,
                    children: <Widget>[
@@ -551,7 +552,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
                          ),
                        ),
                      // Pastille NOUVEAU (parité TV).
-@@ -474,16 +570,21 @@
+@@ -474,16 +569,21 @@
                          left: 5,
                          child: Container(
                            padding: const EdgeInsets.symmetric(
@@ -579,7 +580,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
                          ),
                        ),
                    ],
-@@ -494,21 +595,28 @@
+@@ -494,21 +594,28 @@
              if (matchPercent != null)
                SizedBox(
                  width: posterW,
@@ -620,7 +621,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
              ),
            ],
          ),
-@@ -526,32 +634,42 @@
+@@ -526,32 +633,42 @@
  /// — corrige les rangées « Nouveautés » qui semblaient vides).
  Widget _poster(String? url, {String? title, int memCacheWidth = 192}) {
    Widget fallback() => ColoredBox(
@@ -688,7 +689,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
    if (url == null || url.isEmpty) return fallback();
    return CachedNetworkImage(
      imageUrl: url,
-@@ -568,10 +686,11 @@
+@@ -568,10 +685,11 @@
  // ---------------------------------------------------------------------------
  
  class _SeriesTab extends StatelessWidget {
@@ -704,7 +705,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
    final List<VodSeries> series;
    final bool loading;
  
-@@ -593,8 +712,7 @@
+@@ -593,8 +711,7 @@
        (byCat[c] ??= (() {
          cats.add(c);
          return <VodSeries>[];
@@ -714,7 +715,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
      }
      // Taille d'affiche adaptative (96 dp téléphone / 124 dp tablette,
      // plafonnée) — même règle que l'onglet Films, voir _posterWidth.
-@@ -609,14 +727,17 @@
+@@ -609,14 +726,17 @@
              children: <Widget>[
                Padding(
                  padding: const EdgeInsets.fromLTRB(16, 18, 16, 10),
@@ -740,7 +741,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
                ),
                SizedBox(
                  height: posterH + 32,
-@@ -627,14 +748,17 @@
+@@ -627,14 +747,17 @@
                    itemBuilder: (BuildContext context, int i) {
                      final VodSeries s = byCat[c]![i];
                      return EmotionContentPress(
@@ -762,7 +763,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
                          child: Column(
                            crossAxisAlignment: CrossAxisAlignment.start,
                            children: <Widget>[
-@@ -646,26 +770,37 @@
+@@ -646,26 +769,37 @@
                                  child: Stack(
                                    fit: StackFit.expand,
                                    children: <Widget>[
@@ -794,12 +795,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
 +                                            borderRadius: BorderRadius.circular(
 +                                              4,
 +                                            ),
-                                           ),
--                                          child: Text(context.l10n.tvBadgeNew,
--                                              style: TextStyle(
--                                                  fontSize: 8,
--                                                  fontWeight: FontWeight.w900,
--                                                  color: AppColors.onAccent)),
++                                          ),
 +                                          child: Text(
 +                                            context.l10n.tvBadgeNew,
 +                                            style: TextStyle(
@@ -807,11 +803,16 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
 +                                              fontWeight: FontWeight.w900,
 +                                              color: AppColors.onAccent,
 +                                            ),
-+                                          ),
+                                           ),
+-                                          child: Text(context.l10n.tvBadgeNew,
+-                                              style: TextStyle(
+-                                                  fontSize: 8,
+-                                                  fontWeight: FontWeight.w900,
+-                                                  color: AppColors.onAccent)),
                                          ),
                                        ),
                                    ],
-@@ -675,12 +810,15 @@
+@@ -675,12 +809,15 @@
                              const SizedBox(height: 6),
                              SizedBox(
                                width: posterW,
@@ -833,7 +834,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
                              ),
                            ],
                          ),
-@@ -726,17 +864,19 @@
+@@ -726,17 +863,19 @@
  
    void _playOffline(VodDownload d) {
      if (widget.adultOnly && ParentalControls.instance.kidsMode.value) return;
@@ -863,7 +864,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
    }
  
    void _onTap(VodDownload d) {
-@@ -760,9 +900,15 @@
+@@ -760,9 +899,15 @@
        listenable: VodDownloadService.instance,
        builder: (BuildContext context, _) {
          final VodDownloadService dl = VodDownloadService.instance;
@@ -882,7 +883,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
          return ListView(
            padding: const EdgeInsets.all(16),
            children: <Widget>[
-@@ -772,17 +918,24 @@
+@@ -772,17 +917,24 @@
                onChanged: (bool v) => dl.setSmartEnabled(v),
                activeTrackColor: AppColors.accent,
                contentPadding: EdgeInsets.zero,
@@ -917,7 +918,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
              ),
              // « Télécharger pendant que je regarde » (façon YouTube) : OFF par
              // défaut car cela ouvre une 2ᵉ connexion réseau.
-@@ -791,16 +944,22 @@
+@@ -791,16 +943,22 @@
                onChanged: (bool v) => dl.setWatchAndSaveEnabled(v),
                activeTrackColor: AppColors.accent,
                contentPadding: EdgeInsets.zero,
@@ -949,7 +950,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
              ),
              const Divider(color: AppColors.ash, height: 24),
              if (items.isEmpty)
-@@ -825,8 +984,11 @@
+@@ -825,8 +983,11 @@
  }
  
  class _DownloadTile extends StatelessWidget {
@@ -963,7 +964,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
    final VodDownload d;
    final VoidCallback onTap;
    final VoidCallback onDelete;
-@@ -835,8 +997,9 @@
+@@ -835,8 +996,9 @@
    Widget build(BuildContext context) {
      final int pct = (d.progress * 100).round();
      final String sub = switch (d.status) {
@@ -975,7 +976,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
        VodDownloadStatus.downloading => context.l10n.tvDownloadInProgress(pct),
        VodDownloadStatus.paused => context.l10n.tvDownloadPausedAt(pct),
        VodDownloadStatus.error => context.l10n.tvDownloadFailed,
-@@ -851,19 +1014,23 @@
+@@ -851,19 +1013,23 @@
          child: SizedBox(width: 46, height: 64, child: _poster(d.posterUrl)),
        ),
        title: Text(
@@ -1009,7 +1010,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
            if (d.status == VodDownloadStatus.downloading ||
                d.status == VodDownloadStatus.paused) ...<Widget>[
              const SizedBox(height: 6),
-@@ -871,21 +1038,25 @@
+@@ -871,21 +1037,25 @@
                borderRadius: BorderRadius.circular(3),
                child: SizedBox(
                  height: 4,
@@ -1044,7 +1045,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
          onPressed: onDelete,
        ),
      );
-@@ -908,13 +1079,20 @@
+@@ -908,13 +1078,20 @@
          child: Column(
            mainAxisSize: MainAxisSize.min,
            children: <Widget>[
@@ -1071,7 +1072,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
            ],
          ),
        ),
-@@ -936,31 +1114,34 @@
+@@ -936,31 +1113,34 @@
        children: <Widget>[
          for (int r = 0; r < 3; r++) ...<Widget>[
            Container(
@@ -1084,7 +1085,6 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
 -          SizedBox(
 -            height: 150,
 -            child: _posterRail(),
--          ),
 +            width: 120,
 +            height: 12,
 +            margin: const EdgeInsets.only(top: 18, bottom: 12),
@@ -1092,7 +1092,7 @@ diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod
 +              color: AppColors.surface,
 +              borderRadius: BorderRadius.circular(6),
 +            ),
-+          ),
+           ),
 +          SizedBox(height: 150, child: _posterRail()),
          ],
        ],
@@ -1500,7 +1500,7 @@ diff --git a/lib/features/vod/presentation/movie_detail_screen.dart b/lib/featur
  
      return Scaffold(
        backgroundColor: AppColors.background,
-@@ -158,8 +182,16 @@
+@@ -158,8 +182,14 @@
              children: <Widget>[
                AspectRatio(
                  aspectRatio: 16 / 9,
@@ -1508,8 +1508,6 @@ diff --git a/lib/features/vod/presentation/movie_detail_screen.dart b/lib/featur
 -                        _info!.backdropUrl!.isNotEmpty)
 +                child: kEmotionBrand
 +                    ? EmotionBackdrop(
-+                        fallbackAsset:
-+                            'assets/emotion/emotion-night-background.webp',
 +                        allowCatalogue: false,
 +                        mediaType: 'movie',
 +                        tmdbId: m.tmdbId ?? int.tryParse(_info?.tmdbId ?? ''),
@@ -1519,7 +1517,7 @@ diff --git a/lib/features/vod/presentation/movie_detail_screen.dart b/lib/featur
                      ? CachedNetworkImage(
                          imageUrl: _info!.backdropUrl!,
                          fit: BoxFit.cover,
-@@ -173,18 +205,17 @@
+@@ -173,18 +203,17 @@
                              const ColoredBox(color: AppColors.surface),
                        )
                      : (m.posterUrl == null || m.posterUrl!.isEmpty)
@@ -1549,7 +1547,7 @@ diff --git a/lib/features/vod/presentation/movie_detail_screen.dart b/lib/featur
                ),
                // Voile bas → le titre reste lisible sur toute image.
                Positioned.fill(
-@@ -208,8 +239,10 @@
+@@ -208,8 +237,10 @@
                  top: MediaQuery.paddingOf(context).top + 4,
                  left: 4,
                  child: IconButton(
@@ -1562,7 +1560,7 @@ diff --git a/lib/features/vod/presentation/movie_detail_screen.dart b/lib/featur
                    onPressed: () => Navigator.of(context).maybePop(),
                  ),
                ),
-@@ -220,16 +253,23 @@
+@@ -220,16 +251,23 @@
              child: Column(
                crossAxisAlignment: CrossAxisAlignment.start,
                children: <Widget>[
@@ -1594,7 +1592,7 @@ diff --git a/lib/features/vod/presentation/movie_detail_screen.dart b/lib/featur
                  ],
                  const SizedBox(height: 16),
                  // ----- REGARDER / REPRENDRE + TÉLÉCHARGER -----
-@@ -240,8 +280,7 @@
+@@ -240,8 +278,7 @@
                          style: FilledButton.styleFrom(
                            backgroundColor: AppColors.accent,
                            foregroundColor: AppColors.onAccent,
@@ -1604,7 +1602,7 @@ diff --git a/lib/features/vod/presentation/movie_detail_screen.dart b/lib/featur
                          ),
                          onPressed: _play,
                          icon: const Icon(Icons.play_arrow_rounded),
-@@ -249,8 +288,7 @@
+@@ -249,8 +286,7 @@
                            resume != null
                                ? context.l10n.tvResume
                                : context.l10n.tvWatch,
@@ -1614,7 +1612,7 @@ diff --git a/lib/features/vod/presentation/movie_detail_screen.dart b/lib/featur
                          ),
                        ),
                      ),
-@@ -260,19 +298,26 @@
+@@ -260,19 +296,26 @@
                  ),
                  if (plot != null && plot.isNotEmpty) ...<Widget>[
                    const SizedBox(height: 18),
@@ -1651,7 +1649,7 @@ diff --git a/lib/features/vod/presentation/movie_detail_screen.dart b/lib/featur
                  ],
                  // MENTION TMDb — exigée par leurs conditions dès qu'on
                  // affiche leurs données (usage COMMERCIAL). Texte officiel,
-@@ -280,19 +325,26 @@
+@@ -280,19 +323,26 @@
                  // si TMDb a réellement complété la fiche.
                  if (_usedTmdb) ...<Widget>[
                    const SizedBox(height: 10),
@@ -1687,7 +1685,7 @@ diff --git a/lib/features/vod/presentation/movie_detail_screen.dart b/lib/featur
                    const SizedBox(height: 10),
                    SizedBox(
                      height: 168,
-@@ -304,21 +356,20 @@
+@@ -304,21 +354,20 @@
                          return EmotionContentPress(
                            onTap: () => Navigator.of(context).pushReplacement(
                              MaterialPageRoute<void>(
@@ -1715,7 +1713,7 @@ diff --git a/lib/features/vod/presentation/movie_detail_screen.dart b/lib/featur
                                      : CachedNetworkImage(
                                          imageUrl: s.posterUrl!,
                                          fit: BoxFit.cover,
-@@ -326,13 +377,16 @@
+@@ -326,13 +375,16 @@
                                          // Même fade que les tuiles du
                                          // cinéma (150 ms) — uniformité V1.
                                          fadeInDuration: const Duration(
@@ -1735,7 +1733,7 @@ diff --git a/lib/features/vod/presentation/movie_detail_screen.dart b/lib/featur
                                        ),
                                ),
                              ),
-@@ -366,8 +420,8 @@
+@@ -366,8 +418,8 @@
          final VodDownload? d = VodDownloadService.instance.byId(movie.id);
          IconData icon = Icons.download_rounded;
          String label = context.l10n.tvDownload;
@@ -1746,7 +1744,7 @@ diff --git a/lib/features/vod/presentation/movie_detail_screen.dart b/lib/featur
          if (d != null) {
            switch (d.status) {
              case VodDownloadStatus.done:
-@@ -391,8 +445,7 @@
+@@ -391,8 +443,7 @@
            style: OutlinedButton.styleFrom(
              foregroundColor: AppColors.textPrimary,
              side: const BorderSide(color: AppColors.ash),
@@ -1859,7 +1857,7 @@ diff --git a/lib/features/vod/presentation/series_detail_screen.dart b/lib/featu
      final List<VodEpisode> seasonEps = _episodes
          .where((VodEpisode e) => e.season == currentSeason)
          .toList(growable: false);
-@@ -163,162 +170,205 @@
+@@ -163,162 +170,204 @@
        backgroundColor: AppColors.background,
        appBar: AppBar(
          backgroundColor: AppColors.background,
@@ -1890,7 +1888,6 @@ diff --git a/lib/features/vod/presentation/series_detail_screen.dart b/lib/featu
 +          if (kEmotionBrand)
 +            Positioned.fill(
 +              child: EmotionBackdrop(
-+                fallbackAsset: 'assets/emotion/emotion-night-background.webp',
 +                mediaType: 'tv',
 +                tmdbId: widget.series.tmdbId,
 +                allowCatalogue: false,
@@ -1940,6 +1937,7 @@ diff --git a/lib/features/vod/presentation/series_detail_screen.dart b/lib/featu
                                  : Icons.video_library_outlined,
                              size: 46,
 -                            color: AppColors.textMuted),
+-                        const SizedBox(height: 14),
 +                            color: AppColors.textMuted,
 +                          ),
 +                          const SizedBox(height: 14),
@@ -1973,25 +1971,21 @@ diff --git a/lib/features/vod/presentation/series_detail_screen.dart b/lib/featu
 +                    children: <Widget>[
 +                      if (widget.series.plot != null &&
 +                          widget.series.plot!.isNotEmpty) ...<Widget>[
-+                        Text(
-+                          widget.series.plot!,
-+                          maxLines: 4,
-+                          overflow: TextOverflow.ellipsis,
-+                          style: const TextStyle(
-+                            fontSize: 13,
-+                            height: 1.5,
-+                            color: AppColors.textSecondary,
-+                          ),
-+                        ),
-                         const SizedBox(height: 14),
--                        Text(
+                         Text(
 -                          _failed
 -                              ? context.l10n.tvSeriesLoadFailed
 -                              : context.l10n.tvNoSeries,
 -                          textAlign: TextAlign.center,
--                          style: const TextStyle(
++                          widget.series.plot!,
++                          maxLines: 4,
++                          overflow: TextOverflow.ellipsis,
+                           style: const TextStyle(
 -                              fontSize: 15, color: AppColors.textSecondary),
--                        ),
++                            fontSize: 13,
++                            height: 1.5,
++                            color: AppColors.textSecondary,
++                          ),
+                         ),
 -                        if (_failed) ...<Widget>[
 -                          const SizedBox(height: 18),
 -                          FilledButton.icon(
@@ -2000,6 +1994,7 @@ diff --git a/lib/features/vod/presentation/series_detail_screen.dart b/lib/featu
 -                            label: Text(context.l10n.tvRetry),
 -                            style: FilledButton.styleFrom(
 -                                backgroundColor: AppColors.accent),
++                        const SizedBox(height: 14),
 +                      ],
 +                      if (seasons.length > 1) ...<Widget>[
 +                        SizedBox(
@@ -2167,7 +2162,6 @@ diff --git a/lib/features/vod/presentation/series_detail_screen.dart b/lib/featu
 -                          onTap: () => _playEpisode(seasonEps, i),
 -                          onLongPress: () =>
 -                              _toggleEpisodeDownload(seasonEps[i]),
--                        ),
 +                      const SizedBox(height: 8),
 +                      Text(
 +                        context.l10n.tvDlEpisodeHint,
@@ -2196,7 +2190,7 @@ diff --git a/lib/features/vod/presentation/series_detail_screen.dart b/lib/featu
 +                                    _toggleEpisodeDownload(seasonEps[i]),
 +                              ),
 +                          ],
-+                        ),
+                         ),
 +                      ),
                      ],
                    ),
@@ -2209,7 +2203,7 @@ diff --git a/lib/features/vod/presentation/series_detail_screen.dart b/lib/featu
      );
    }
  }
-@@ -359,8 +409,12 @@
+@@ -359,8 +408,12 @@
                  child: (poster == null || poster.isEmpty)
                      ? const ColoredBox(
                          color: AppColors.surface,
@@ -2224,7 +2218,7 @@ diff --git a/lib/features/vod/presentation/series_detail_screen.dart b/lib/featu
                      : CachedNetworkImage(
                          imageUrl: poster,
                          fit: BoxFit.cover,
-@@ -371,9 +425,13 @@
+@@ -371,9 +424,13 @@
                          placeholder: (_, __) =>
                              const ColoredBox(color: AppColors.surface),
                          errorWidget: (_, __, ___) => const ColoredBox(
@@ -2241,7 +2235,7 @@ diff --git a/lib/features/vod/presentation/series_detail_screen.dart b/lib/featu
                        ),
                ),
              ),
-@@ -382,26 +440,31 @@
+@@ -382,26 +439,31 @@
                child: Column(
                  crossAxisAlignment: CrossAxisAlignment.start,
                  children: <Widget>[
@@ -2287,7 +2281,7 @@ diff --git a/lib/features/vod/presentation/series_detail_screen.dart b/lib/featu
                        ),
                      ),
                    ],
-@@ -411,8 +474,11 @@
+@@ -411,8 +473,11 @@
              const SizedBox(width: 10),
              if (download != null) _badge(),
              const SizedBox(width: 6),
@@ -2301,7 +2295,7 @@ diff --git a/lib/features/vod/presentation/series_detail_screen.dart b/lib/featu
            ],
          ),
        ),
-@@ -422,24 +488,39 @@
+@@ -422,24 +487,39 @@
    Widget _badge() {
      switch (download!.status) {
        case VodDownloadStatus.done:
@@ -2354,7 +2348,7 @@ diff --git a/lib/features/vod/presentation/series_detail_screen.dart b/lib/featu
      }
    }
  }
-@@ -458,8 +539,9 @@
+@@ -458,8 +538,9 @@
              height: 54,
              margin: const EdgeInsets.only(bottom: 10),
              decoration: BoxDecoration(
@@ -2632,7 +2626,7 @@ diff --git a/lib/features/emotion/presentation/emotion_backdrop.dart b/lib/featu
 new file mode 100644
 --- /dev/null
 +++ b/lib/features/emotion/presentation/emotion_backdrop.dart
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,293 @@
 +import 'dart:async';
 +
 +import 'package:flutter/material.dart';
@@ -2643,13 +2637,45 @@ new file mode 100644
 +import '../data/emotion_tmdb_service.dart';
 +export '../data/emotion_tmdb_service.dart' show EmotionBackdropItem;
 +
++/// Fond NEUTRE de la marque : le dégradé de la palette Emotion, sans aucune
++/// image. C'est le repli tant qu'aucun vrai fond TMDB (type + ID, servi par
++/// Atlas) n'est prêt : on n'affiche jamais une illustration générée ni une
++/// image reprise d'une autre application à la place d'un vrai fond de film.
++class EmotionNeutralBackdrop extends StatelessWidget {
++  const EmotionNeutralBackdrop({super.key});
++
++  @override
++  Widget build(BuildContext context) {
++    final palette = AppColors.lumiere(context);
++    return DecoratedBox(
++      key: const ValueKey<String>('emotion-neutral-backdrop'),
++      decoration: BoxDecoration(gradient: palette.canvasGradient),
++      child: DecoratedBox(
++        // Halo ambre très léger, en haut à droite : chaleur « Ambre cinéma »
++        // sans motif ni image, donc sans risque de confusion avec un film.
++        decoration: BoxDecoration(
++          gradient: RadialGradient(
++            center: const Alignment(.85, -.9),
++            radius: 1.1,
++            colors: <Color>[
++              palette.emberDeep.withValues(alpha: .14),
++              palette.emberDeep.withValues(alpha: 0),
++            ],
++          ),
++        ),
++      ),
++    );
++  }
++}
++
 +/// Couche de décor seulement : elle ne reçoit ni focus ni commandes vidéo.
-+/// L'image locale est peinte dès le premier frame et reste sous les images
-+/// distantes préchargées. Un refus réseau laisse ce repli, sans spinner.
++/// Le repli (neutre par défaut) est peint dès le premier frame et reste sous
++/// les images distantes préchargées. Un refus réseau laisse ce repli, sans
++/// spinner.
 +class EmotionBackdrop extends StatefulWidget {
 +  const EmotionBackdrop({
 +    super.key,
-+    required this.fallbackAsset,
++    this.fallbackAsset,
 +    this.carousel = false,
 +    this.mediaType,
 +    this.tmdbId,
@@ -2657,7 +2683,8 @@ new file mode 100644
 +    this.allowCatalogue = true,
 +    this.service,
 +  });
-+  final String fallbackAsset;
++  /// Image embarquée facultative. Absente : fond neutre de la palette.
++  final String? fallbackAsset;
 +  final bool carousel;
 +  final bool allowCatalogue;
 +  final String? mediaType;
@@ -2851,19 +2878,24 @@ new file mode 100644
 +    super.dispose();
 +  }
 +
++  Widget _fallback() {
++    final asset = widget.fallbackAsset;
++    if (asset == null) return const EmotionNeutralBackdrop();
++    return Image.asset(
++      asset,
++      fit: BoxFit.cover,
++      filterQuality: FilterQuality.low,
++      errorBuilder: (_, __, ___) => const EmotionNeutralBackdrop(),
++    );
++  }
++
 +  @override
 +  Widget build(BuildContext context) => ExcludeSemantics(
 +    child: IgnorePointer(
 +      child: Stack(
 +        fit: StackFit.expand,
 +        children: <Widget>[
-+          Image.asset(
-+            widget.fallbackAsset,
-+            fit: BoxFit.cover,
-+            filterQuality: FilterQuality.low,
-+            errorBuilder: (_, __, ___) =>
-+                const ColoredBox(color: AppColors.background),
-+          ),
++          _fallback(),
 +          AnimatedSwitcher(
 +            duration:
 +                MediaQuery.disableAnimationsOf(context) ||
@@ -2879,8 +2911,7 @@ new file mode 100644
 +                      image: _readyImage!,
 +                      fit: BoxFit.cover,
 +                      filterQuality: FilterQuality.low,
-+                      errorBuilder: (_, __, ___) =>
-+                          Image.asset(widget.fallbackAsset, fit: BoxFit.cover),
++                      errorBuilder: (_, __, ___) => _fallback(),
 +                    ),
 +                  ),
 +          ),
@@ -2893,13 +2924,17 @@ diff --git a/test/emotion/tmdb_contract_test.dart b/test/emotion/tmdb_contract_t
 new file mode 100644
 --- /dev/null
 +++ b/test/emotion/tmdb_contract_test.dart
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,189 @@
 +import 'dart:convert';
 +
++import 'package:flutter/material.dart';
 +import 'package:flutter_test/flutter_test.dart';
++import 'package:google_fonts/google_fonts.dart';
 +import 'package:http/http.dart' as http;
 +import 'package:http/testing.dart';
++import 'package:tv_king/core/theme/app_theme.dart';
 +import 'package:tv_king/features/emotion/data/emotion_tmdb_service.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_backdrop.dart';
 +
 +Map<String, Object> fixture({int id = 12, String kind = 'movie'}) => {
 +  'title': 'Fixture officielle simulée',
@@ -2914,6 +2949,30 @@ new file mode 100644
 +  },
 +};
 +void main() {
++  testWidgets(
++    'sans accès TMDB réel : fond neutre, aucune image inventée ni embarquée',
++    (tester) async {
++      GoogleFonts.config.allowRuntimeFetching = false;
++      await tester.pumpWidget(
++        MaterialApp(
++          theme: AppTheme.emotion,
++          home: EmotionBackdrop(
++            carousel: true,
++            // Endpoint vide = configuration par défaut de l'APK de revue.
++            service: EmotionTmdbService(endpoint: ''),
++          ),
++        ),
++      );
++      await tester.pump();
++      await tester.pump(const Duration(milliseconds: 300));
++      expect(
++        find.byKey(const ValueKey<String>('emotion-neutral-backdrop')),
++        findsOneWidget,
++      );
++      expect(find.byType(Image), findsNothing);
++      expect(tester.takeException(), isNull);
++    },
++  );
 +  test(
 +    'contrat Atlas : identités conservées, aucune recherche de titre',
 +    () async {

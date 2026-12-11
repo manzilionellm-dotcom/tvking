@@ -2,9 +2,10 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
 new file mode 100644
 --- /dev/null
 +++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
-@@ -0,0 +1,1320 @@
+@@ -0,0 +1,1617 @@
 +import 'dart:async';
 +import 'dart:convert';
++import 'dart:math' as math;
 +
 +import 'package:flutter/foundation.dart';
 +import 'package:flutter/material.dart';
@@ -36,11 +37,31 @@ new file mode 100644
 +  List<Channel> channels,
 +);
 +
++/// Gabarit à trois panneaux (groupes 22 % · chaînes 27 % · aperçu 51 %).
++///
++/// La décision dépend UNIQUEMENT de la place disponible : un écran plus
++/// large que haut, d'au moins 560 dp (720 dp sur TV), reçoit les trois
++/// panneaux. Un téléphone tenu en paysage a donc exactement la même
++/// disposition qu'un téléviseur. La détection TV, elle, ne sert plus qu'à
++/// la télécommande (focus, flèches, OK = plein écran immédiat).
++///
++/// Fonction publique et pure : les tests et la revue peuvent vérifier la
++/// règle sans monter l'écran.
++bool emotionChannelsWide(Size size, {required bool tv}) =>
++    size.width > size.height && size.width >= (tv ? 720 : 560);
++
 +/// Corps de l'accueil Chaînes. Le parent garde son Scaffold, ses sources,
 +/// son panneau et son dock ; cet écran ne crée ni playlist ni lecteur neuf.
-+/// Sur TV, les trois colonnes occupent 22 / 27 / 51 % de la largeur utile.
-+/// Le focus laisse 800 ms de répit à l'aperçu muet existant ; OK ouvre tout
-+/// de suite le lecteur habituel, qui conserve le cast et ses garde-fous.
++///
++/// - Paysage (TV ou téléphone) : groupes, chaînes et vrai aperçu vidéo sont
++///   visibles en même temps, à 22 / 27 / 51 % de la largeur utile.
++/// - Portrait : un sélecteur de groupe compact (bande horizontale), l'aperçu
++///   de la chaîne choisie et la liste des chaînes restent sur le MÊME écran.
++///
++/// Sur TV, le focus laisse 800 ms de répit à l'aperçu muet existant ; OK
++/// ouvre tout de suite le lecteur habituel, qui conserve le cast et ses
++/// garde-fous. Au toucher, un premier appui choisit la chaîne et lance
++/// l'aperçu ; un second appui sur la même ligne ouvre le plein écran.
 +class EmotionChannelsScreen extends StatefulWidget {
 +  const EmotionChannelsScreen({
 +    super.key,
@@ -81,8 +102,6 @@ new file mode 100644
 +  State<EmotionChannelsScreen> createState() => _EmotionChannelsScreenState();
 +}
 +
-+enum _PhoneStep { groups, channels, preview }
-+
 +typedef _Group = ({String id, String label, List<Channel> channels});
 +
 +class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
@@ -90,18 +109,32 @@ new file mode 100644
 +  static const _all = 'all';
 +  static const _favorites = 'favorites';
 +  static const _adult = 'adult';
++
++  /// Style des lignes : lisible à 3 m sur TV, plus serré au toucher.
++  TextStyle get _rowStyle =>
++      _tv ? AppTextStyles.bodyLarge : AppTextStyles.bodyMedium;
++
++  /// Hauteur FIXE d'une ligne (itemExtent) : elle permet de sauter
++  /// directement à la ligne N sans mesurer les précédentes, même avec des
++  /// dizaines de milliers de chaînes. « Lignes serrées » : 52 dp sur TV,
++  /// 40 dp au toucher, et davantage seulement si la police système grandit.
 +  double get _rowExtent {
++    final style = _rowStyle;
 +    final text =
-+        MediaQuery.textScalerOf(context)
-+                .scale(AppTextStyles.bodyLarge.fontSize!) *
-+            (AppTextStyles.bodyLarge.height ?? 1) +
-+        CinematicSpacing.l;
-+    final minimum = CinematicSpacing.xxl + CinematicSpacing.micro;
-+    return text > minimum ? text : minimum;
++        MediaQuery.textScalerOf(context).scale(style.fontSize!) *
++            (style.height ?? 1) +
++        (_tv ? CinematicSpacing.l : CinematicSpacing.m);
++    final minimum = _tv
++        ? CinematicSpacing.xxl + CinematicSpacing.micro
++        : CinematicSpacing.xl + CinematicSpacing.xs;
++    return math.max(text, minimum);
 +  }
 +
 +  static const _preferenceTimeout = Duration(milliseconds: 750);
 +  final _groupScroll = ScrollController();
++  // Bande horizontale des groupes en portrait : un contrôleur distinct de
++  // la colonne verticale, car un contrôleur ne suit qu'une seule liste.
++  final _groupStripScroll = ScrollController();
 +  final _channelScroll = ScrollController();
 +  final _groupNodes = <String, FocusNode>{};
 +  final _channelNodes = <String, FocusNode>{};
@@ -119,8 +152,13 @@ new file mode 100644
 +  Map<String, int> _shownIndices = const <String, int>{};
 +  String _group = _all;
 +  String? _channelId;
-+  _PhoneStep _phoneStep = _PhoneStep.groups;
++  // Portrait uniquement : l'utilisateur peut replier l'aperçu pour voir
++  // plus de chaînes. Choisir une chaîne le rouvre.
++  bool _previewHidden = false;
++  // _tv : télécommande (focus, flèches, OK). _wide : trois panneaux.
++  // Les deux sont indépendants : un téléphone en paysage est _wide sans _tv.
 +  bool _tv = false;
++  bool _wide = false;
 +  bool _ready = false;
 +  bool _accessError = false;
 +  bool _adultUnlocked = false;
@@ -288,7 +326,7 @@ new file mode 100644
 +    _touched = false;
 +    _group = _all;
 +    _channelId = null;
-+    _phoneStep = _PhoneStep.groups;
++    _previewHidden = false;
 +    if (!mounted) return;
 +    setState(() {
 +      _ready = false;
@@ -395,7 +433,6 @@ new file mode 100644
 +      if (group.id != _adult) _adultUnlocked = false;
 +      _group = group.id;
 +      _channelId = _groupSelections[group.id];
-+      _phoneStep = _PhoneStep.channels;
 +      _rebuildGroups();
 +    });
 +    _remember();
@@ -415,14 +452,21 @@ new file mode 100644
 +
 +  void _chooseChannel(Channel channel, {required bool open}) {
 +    if (!_allowed(channel)) return;
-+    if (!open && _channelId == channel.sourceScopedId) return;
++    final already = _channelId == channel.sourceScopedId;
++    if (!open && already) return;
 +    _touched = true;
++    // Télécommande : OK ouvre le plein écran tout de suite (comportement
++    // historique de la TV). Toucher : le premier appui choisit la chaîne
++    // et lance l'aperçu ; un second appui sur la ligne DÉJÀ choisie, avec
++    // son aperçu visible, ouvre le plein écran.
++    final previewShown = _wide || !_previewHidden;
++    final openNow = open && (_tv || (already && previewShown));
 +    setState(() {
 +      _channelId = channel.sourceScopedId;
-+      if (!_tv && open) _phoneStep = _PhoneStep.preview;
++      _previewHidden = false;
 +    });
 +    _remember();
-+    if (_tv && open) unawaited(_openPlayer(channel));
++    if (openNow) unawaited(_openPlayer(channel));
 +  }
 +
 +  void _remember() {
@@ -586,6 +630,7 @@ new file mode 100644
 +    ProfilesRepository.instance.removeListener(_revokeAccess);
 +    HiddenCategoriesStore.instance.removeListener(_sourcesChanged);
 +    _groupScroll.dispose();
++    _groupStripScroll.dispose();
 +    _channelScroll.dispose();
 +    _previewFocus.dispose();
 +    _chainsFocus.dispose();
@@ -595,49 +640,52 @@ new file mode 100644
 +  @override
 +  Widget build(BuildContext context) => LayoutBuilder(
 +    builder: (context, bounds) {
-+      _tv =
-+          DeviceClassRepository.instance.isTvFor(context) &&
-+          bounds.maxWidth >= 720;
++      // Deux questions distinctes (correctif de cette revue) :
++      //  - _tv  : l'appareil se pilote-t-il à la télécommande ?
++      //  - _wide : y a-t-il la place pour trois panneaux côte à côte ?
++      // Avant, « TV » décidait aussi du gabarit : un téléphone en paysage
++      // retombait sur le parcours en trois étapes du portrait.
++      _tv = DeviceClassRepository.instance.isTvFor(context);
++      _wide = emotionChannelsWide(bounds.biggest, tv: _tv);
 +      final palette = AppColors.lumiere(context);
 +      return ExcludeFocus(
 +        excluding: !widget.active,
-+        child: PopScope<Object?>(
-+          canPop: !widget.active || _tv || _phoneStep == _PhoneStep.groups,
-+          onPopInvokedWithResult: (didPop, _) {
-+            if (!didPop && !_tv && widget.active) _phoneBack();
-+          },
-+          child: Material(
-+            color: palette.canvas,
-+            child: Stack(
-+              fit: StackFit.expand,
-+              children: <Widget>[
-+                ExcludeSemantics(
-+                  child: const EmotionBackdrop(
-+                    fallbackAsset:
-+                        'assets/emotion/emotion-night-background.webp',
-+                  ),
++        child: Material(
++          color: palette.canvas,
++          child: Stack(
++            fit: StackFit.expand,
++            children: <Widget>[
++              // Le fond reste DERRIÈRE l'interface : il ne reçoit ni focus
++              // ni toucher, et la vidéo de l'aperçu est peinte au-dessus.
++              const ExcludeSemantics(child: EmotionBackdrop()),
++              // Voile commun : la transparence des panneaux laisse deviner
++              // le fond sans nuire à la lecture des lignes.
++              ColoredBox(color: palette.canvas.withValues(alpha: 0.42)),
++              Padding(
++                padding: EdgeInsets.all(
++                  _tv
++                      ? CinematicSpacing.l
++                      : _wide
++                      ? CinematicSpacing.xs
++                      : CinematicSpacing.s,
 +                ),
-+                ColoredBox(color: palette.canvas.withValues(alpha: 0.42)),
-+                Padding(
-+                  padding: EdgeInsets.all(
-+                    _tv ? CinematicSpacing.l : CinematicSpacing.s,
-+                  ),
-+                  child: Column(
-+                    children: <Widget>[
-+                      _menu(),
-+                      const SizedBox(height: CinematicSpacing.s),
-+                      Expanded(
-+                        child: !_ready
-+                            ? _accessStatus()
-+                            : _tv
-+                            ? _tvBody()
-+                            : _phoneBody(),
-+                      ),
-+                    ],
-+                  ),
++                child: Column(
++                  children: <Widget>[
++                    _menu(),
++                    SizedBox(
++                      height: _tv ? CinematicSpacing.s : CinematicSpacing.xs,
++                    ),
++                    Expanded(
++                      child: !_ready
++                          ? _accessStatus()
++                          : _wide
++                          ? _panels()
++                          : _portraitBody(),
++                    ),
++                  ],
 +                ),
-+              ],
-+            ),
++              ),
++            ],
 +          ),
 +        ),
 +      );
@@ -650,10 +698,18 @@ new file mode 100644
 +      (
 +        label: 'Chaînes',
 +        action: () {
-+          if (_tv)
++          if (_tv) {
 +            _restoreChannelFocus();
-+          else
-+            setState(() => _phoneStep = _PhoneStep.groups);
++          } else if (_channelScroll.hasClients) {
++            // Déjà sur Chaînes : un appui ramène en haut de la liste.
++            unawaited(
++              _channelScroll.animateTo(
++                0,
++                duration: const Duration(milliseconds: 250),
++                curve: Curves.easeOut,
++              ),
++            );
++          }
 +        },
 +      ),
 +      (label: 'Films', action: () => _openDestination(widget.onMovies)),
@@ -671,6 +727,7 @@ new file mode 100644
 +                key: ValueKey<String>('emotion-channels-menu:$i'),
 +                label: destinations[i].label,
 +                selected: i == 1,
++                dense: !_tv,
 +                focusNode: i == 1 ? _chainsFocus : null,
 +                onPressed: destinations[i].action,
 +                child: Text(
@@ -705,9 +762,11 @@ new file mode 100644
 +          Semantics(label: 'Emotion TV', image: true, child: _mascot()),
 +      ],
 +    );
++    // Barre supérieure compacte : une seule rangée dès que l'écran est
++    // large (onglets à gauche, recherche et mascotte à droite).
 +    return FocusTraversalGroup(
 +      policy: ReadingOrderTraversalPolicy(),
-+      child: _tv
++      child: _wide
 +          ? Row(
 +              children: <Widget>[
 +                Expanded(child: tabs()),
@@ -722,6 +781,8 @@ new file mode 100644
 +                    Expanded(
 +                      child: Text(
 +                        'Emotion TV',
++                        maxLines: 1,
++                        overflow: TextOverflow.ellipsis,
 +                        style: AppTextStyles.headlineMedium,
 +                      ),
 +                    ),
@@ -761,31 +822,37 @@ new file mode 100644
 +        : const CircularProgressIndicator(),
 +  );
 +
-+  Widget _tvBody() => Row(
++  /// Trois panneaux simultanés, TV comme téléphone en paysage. Chaque
++  /// panneau porte une étiquette d'accessibilité : la revue Android mesure
++  /// leurs bornes dans UN SEUL arbre (donc dans un même cadre affiché).
++  Widget _panels() => Row(
 +    crossAxisAlignment: CrossAxisAlignment.stretch,
 +    children: <Widget>[
 +      Expanded(
 +        flex: 22,
 +        child: _panel(
 +          key: const ValueKey<String>('emotion-channels-groups'),
++          semanticsLabel: 'Panneau des groupes',
 +          title: 'Groupes',
 +          child: _groupList(),
 +        ),
 +      ),
-+      const SizedBox(width: CinematicSpacing.xs),
++      SizedBox(width: _tv ? CinematicSpacing.xs : CinematicSpacing.micro),
 +      Expanded(
 +        flex: 27,
 +        child: _panel(
 +          key: const ValueKey<String>('emotion-channels-channels'),
++          semanticsLabel: 'Panneau des chaînes',
 +          title: 'Chaînes · ${_shown.length}',
 +          child: _channelList(),
 +        ),
 +      ),
-+      const SizedBox(width: CinematicSpacing.xs),
++      SizedBox(width: _tv ? CinematicSpacing.xs : CinematicSpacing.micro),
 +      Expanded(
 +        flex: 51,
 +        child: _panel(
 +          key: const ValueKey<String>('emotion-channels-preview'),
++          semanticsLabel: 'Panneau de l’aperçu',
 +          title: 'En direct',
 +          action: _selected != null && _allowed(_selected!)
 +              ? IconButton(
@@ -807,56 +874,181 @@ new file mode 100644
 +    ],
 +  );
 +
-+  Widget _phoneBody() {
-+    final title = switch (_phoneStep) {
-+      _PhoneStep.groups => 'Groupes',
-+      _PhoneStep.channels => _groups.firstWhere((g) => g.id == _group).label,
-+      _PhoneStep.preview => 'En direct',
-+    };
-+    return Column(
-+      crossAxisAlignment: CrossAxisAlignment.stretch,
-+      children: <Widget>[
-+        if (_phoneStep != _PhoneStep.groups)
-+          Align(
-+            alignment: Alignment.centerLeft,
-+            child: TextButton.icon(
-+              key: const ValueKey<String>('emotion-channels-back'),
-+              onPressed: _phoneBack,
-+              icon: const Icon(Icons.arrow_back_rounded),
-+              label: Text(
-+                _phoneStep == _PhoneStep.preview ? 'Chaînes' : 'Groupes',
-+              ),
++  /// Portrait : tout sur le même écran, de haut en bas.
++  ///  1. le sélecteur de groupe compact (bande horizontale) ;
++  ///  2. l'aperçu de la chaîne choisie (repliable, borné à ~1/3 de hauteur) ;
++  ///  3. la liste des chaînes du groupe.
++  /// Plus de « Retour » interne : Retour quitte Chaînes comme ailleurs.
++  Widget _portraitBody() {
++    if (widget.channels.isEmpty) {
++      return _panel(title: 'Votre liste', child: _empty());
++    }
++    final channel = _selected;
++    final groupLabel = _groups
++        .firstWhere(
++          (g) => g.id == _group,
++          orElse: () => (id: _all, label: 'Chaînes', channels: _shown),
++        )
++        .label;
++    return LayoutBuilder(
++      builder: (context, bounds) => Column(
++        crossAxisAlignment: CrossAxisAlignment.stretch,
++        children: <Widget>[
++          _groupStrip(),
++          const SizedBox(height: CinematicSpacing.xs),
++          // Condition écrite ici (et non dans une variable) pour que Dart
++          // sache que `channel` n'est pas nul dans ce bloc.
++          if (channel != null && _allowed(channel) && !_previewHidden) ...<Widget>[
++            _previewCard(channel, maxVideoHeight: bounds.maxHeight * 0.34),
++            const SizedBox(height: CinematicSpacing.xs),
++          ],
++          Expanded(
++            child: _panel(
++              key: const ValueKey<String>('emotion-channels-channels'),
++              title: '$groupLabel · ${_shown.length}',
++              child: _channelList(),
 +            ),
 +          ),
-+        Expanded(
-+          child: _panel(
-+            title: title,
-+            child: switch (_phoneStep) {
-+              _PhoneStep.groups =>
-+                widget.channels.isEmpty ? _empty() : _groupList(),
-+              _PhoneStep.channels => _channelList(),
-+              _PhoneStep.preview => _preview(),
-+            },
-+          ),
-+        ),
-+      ],
++        ],
++      ),
 +    );
 +  }
 +
-+  void _phoneBack() => setState(() {
-+    _phoneStep = _phoneStep == _PhoneStep.preview
-+        ? _PhoneStep.channels
-+        : _PhoneStep.groups;
-+  });
++  /// Sélecteur de groupe compact du portrait : un bouton fixe « Tous les
++  /// groupes » (liste verticale complète, utile avec des centaines de
++  /// groupes), puis une bande de raccourcis. Mêmes boutons, mêmes clés et
++  /// mêmes étiquettes que la colonne des groupes : « Toutes les chaînes · N ».
++  Widget _groupStrip() => SizedBox(
++    height: _rowExtent,
++    child: Row(
++      children: <Widget>[
++        IconButton(
++          key: const ValueKey<String>('emotion-channels-all-groups'),
++          tooltip: 'Tous les groupes',
++          onPressed: () => unawaited(_showAllGroups()),
++          icon: const Icon(Icons.view_list_rounded),
++        ),
++        Expanded(child: _groupChips()),
++      ],
++    ),
++  );
++
++  /// Liste verticale de tous les groupes, dans une feuille du bas. Choisir
++  /// un groupe ferme la feuille et affiche ses chaînes sous le sélecteur.
++  Future<void> _showAllGroups() async {
++    final chosen = await showModalBottomSheet<_Group>(
++      context: context,
++      isScrollControlled: true,
++      useSafeArea: true,
++      backgroundColor: AppColors.lumiere(context).elevated,
++      builder: (sheet) => FractionallySizedBox(
++        heightFactor: .75,
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.stretch,
++          children: <Widget>[
++            Padding(
++              padding: const EdgeInsets.all(CinematicSpacing.m),
++              child: Text(
++                'Tous les groupes · ${_groups.length}',
++                style: AppTextStyles.headlineMedium,
++              ),
++            ),
++            Expanded(
++              child: ListView.builder(
++                itemCount: _groups.length,
++                itemExtent: _rowExtent,
++                padding: const EdgeInsets.symmetric(
++                  horizontal: CinematicSpacing.s,
++                ),
++                itemBuilder: (context, index) {
++                  final group = _groups[index];
++                  return Padding(
++                    padding: const EdgeInsets.only(
++                      bottom: CinematicSpacing.micro,
++                    ),
++                    child: _EmotionChoiceButton(
++                      label: '${group.label} · ${group.channels.length}',
++                      selected: group.id == _group,
++                      dense: true,
++                      onPressed: () => Navigator.of(sheet).pop(group),
++                      child: Row(
++                        children: <Widget>[
++                          Expanded(
++                            child: Text(
++                              group.label,
++                              maxLines: 1,
++                              overflow: TextOverflow.ellipsis,
++                              style: _rowStyle,
++                            ),
++                          ),
++                          Text(
++                            '${group.channels.length}',
++                            style: AppTextStyles.bodySmall,
++                          ),
++                        ],
++                      ),
++                    ),
++                  );
++                },
++              ),
++            ),
++          ],
++        ),
++      ),
++    );
++    if (chosen == null || !mounted) return;
++    await _chooseGroup(chosen);
++  }
++
++  Widget _groupChips() => ListView.builder(
++      key: const ValueKey<String>('emotion-channels-group-strip'),
++      controller: _groupStripScroll,
++      scrollDirection: Axis.horizontal,
++      itemCount: _groups.length,
++      itemBuilder: (context, index) {
++        final group = _groups[index];
++        return Padding(
++          padding: const EdgeInsets.only(right: CinematicSpacing.xs),
++          child: _EmotionChoiceButton(
++            key: ValueKey<String>('emotion-group:${group.id}'),
++            label: '${group.label} · ${group.channels.length}',
++            selected: group.id == _group,
++            dense: true,
++            onPressed: () => unawaited(_chooseGroup(group)),
++            child: Row(
++              mainAxisSize: MainAxisSize.min,
++              children: <Widget>[
++                if (group.id == _favorites || group.id == _adult)
++                  Padding(
++                    padding: const EdgeInsets.only(right: CinematicSpacing.micro),
++                    child: Icon(
++                      group.id == _favorites
++                          ? Icons.star_outline_rounded
++                          : Icons.lock_outline,
++                    ),
++                  ),
++                Text(group.label, maxLines: 1, style: _rowStyle),
++                const SizedBox(width: CinematicSpacing.xs),
++                Text(
++                  '${group.channels.length}',
++                  style: AppTextStyles.bodySmall,
++                ),
++              ],
++            ),
++          ),
++        );
++      },
++    );
 +
 +  Widget _panel({
 +    Key? key,
 +    required String title,
 +    required Widget child,
 +    Widget? action,
++    String? semanticsLabel,
 +  }) {
 +    final palette = AppColors.lumiere(context);
-+    return Container(
++    final panel = Container(
 +      key: key,
 +      decoration: BoxDecoration(
 +        color: palette.elevated.withValues(alpha: 0.60),
@@ -867,10 +1059,13 @@ new file mode 100644
 +      child: Column(
 +        crossAxisAlignment: CrossAxisAlignment.stretch,
 +        children: <Widget>[
++          // En-tête compact au toucher : la place va aux lignes.
 +          Padding(
 +            padding: EdgeInsets.symmetric(
-+              horizontal: CinematicSpacing.m,
-+              vertical: action == null
++              horizontal: _tv ? CinematicSpacing.m : CinematicSpacing.s,
++              vertical: !_tv
++                  ? CinematicSpacing.micro
++                  : action == null
 +                  ? CinematicSpacing.m
 +                  : CinematicSpacing.s,
 +            ),
@@ -881,7 +1076,11 @@ new file mode 100644
 +                    title,
 +                    maxLines: 1,
 +                    overflow: TextOverflow.ellipsis,
-+                    style: AppTextStyles.headlineMedium,
++                    style: _tv
++                        ? AppTextStyles.headlineMedium
++                        : AppTextStyles.bodyMedium.copyWith(
++                            fontWeight: FontWeight.w700,
++                          ),
 +                  ),
 +                ),
 +                if (action != null) action,
@@ -891,6 +1090,13 @@ new file mode 100644
 +          Expanded(child: child),
 +        ],
 +      ),
++    );
++    if (semanticsLabel == null) return panel;
++    return Semantics(
++      container: true,
++      explicitChildNodes: true,
++      label: semanticsLabel,
++      child: panel,
 +    );
 +  }
 +
@@ -907,6 +1113,7 @@ new file mode 100644
 +          key: ValueKey<String>('emotion-group:${group.id}'),
 +          label: '${group.label} · ${group.channels.length}',
 +          selected: group.id == _group,
++          dense: !_tv,
 +          onNode: (node) {
 +            if (node == null)
 +              _groupNodes.remove(group.id);
@@ -938,11 +1145,14 @@ new file mode 100644
 +                  group.label,
 +                  maxLines: 1,
 +                  overflow: TextOverflow.ellipsis,
-+                  style: AppTextStyles.bodyLarge,
++                  style: _rowStyle,
 +                ),
 +              ),
 +              const SizedBox(width: CinematicSpacing.xs),
-+              Text('${group.channels.length}', style: AppTextStyles.bodyMedium),
++              Text(
++                '${group.channels.length}',
++                style: _tv ? AppTextStyles.bodyMedium : AppTextStyles.bodySmall,
++              ),
 +            ],
 +          ),
 +        ),
@@ -979,6 +1189,7 @@ new file mode 100644
 +            key: ValueKey<String>('emotion-channel:${channel.sourceScopedId}'),
 +            label: 'Chaîne ${index + 1} · ${channel.cleanName}',
 +            selected: channel.sourceScopedId == _channelId,
++            dense: !_tv,
 +            onNode: (node) {
 +              if (node == null)
 +                _channelNodes.remove(channel.sourceScopedId);
@@ -993,12 +1204,17 @@ new file mode 100644
 +            child: Row(
 +              children: <Widget>[
 +                SizedBox(
-+                  width: CinematicSpacing.xl,
-+                  child: Text('${index + 1}', style: AppTextStyles.bodyMedium),
++                  width: _tv ? CinematicSpacing.xl : CinematicSpacing.l,
++                  child: Text(
++                    '${index + 1}',
++                    style: _tv
++                        ? AppTextStyles.bodyMedium
++                        : AppTextStyles.bodySmall,
++                  ),
 +                ),
 +                SizedBox(
-+                  width: CinematicSpacing.xl,
-+                  height: CinematicSpacing.xl,
++                  width: _tv ? CinematicSpacing.xl : CinematicSpacing.l,
++                  height: _tv ? CinematicSpacing.xl : CinematicSpacing.l,
 +                  child: FittedBox(
 +                    child: ChannelLogo(
 +                      channel: channel,
@@ -1006,13 +1222,13 @@ new file mode 100644
 +                    ),
 +                  ),
 +                ),
-+                const SizedBox(width: CinematicSpacing.s),
++                SizedBox(width: _tv ? CinematicSpacing.s : CinematicSpacing.xs),
 +                Expanded(
 +                  child: Text(
 +                    channel.cleanName,
 +                    maxLines: 1,
 +                    overflow: TextOverflow.ellipsis,
-+                    style: AppTextStyles.bodyLarge,
++                    style: _rowStyle,
 +                  ),
 +                ),
 +              ],
@@ -1023,137 +1239,210 @@ new file mode 100644
 +    );
 +  }
 +
++  /// Vidéo d'aperçu 16:9 (lecteur muet existant). Une seule source de
++  /// vérité pour les trois gabarits : panneau TV, panneau téléphone en
++  /// paysage et carte du portrait.
++  Widget _previewVideo(Channel channel) => Semantics(
++    label: 'Aperçu vidéo de ${channel.cleanName}',
++    container: true,
++    explicitChildNodes: true,
++    child: ClipRRect(
++      borderRadius: BorderRadius.circular(CinematicSpacing.radiusM),
++      child: AspectRatio(
++        aspectRatio: 16 / 9,
++        child: Stack(
++          fit: StackFit.expand,
++          children: <Widget>[
++            TvLivePreview(
++              key: const ValueKey<String>('emotion-channels-preview-video'),
++              channel: channel,
++              enabled:
++                  widget.active &&
++                  !_covered &&
++                  !_opening &&
++                  !_background &&
++                  (_wide || !_previewHidden),
++              // Télécommande : 800 ms de répit pendant qu'on parcourt la
++              // liste. Toucher : l'appui est un choix explicite, l'aperçu
++              // démarre presque aussitôt.
++              debounce: Duration(milliseconds: _tv ? 800 : 250),
++              resolver: widget.previewResolver,
++              showFailureActions: true,
++              onChooseAnother: () {
++                if (_tv) {
++                  _focusChannel(_shownIndices[_channelId] ?? 0);
++                } else if (!_wide) {
++                  setState(() => _previewHidden = true);
++                }
++              },
++            ),
++          ],
++        ),
++      ),
++    ),
++  );
++
++  List<Widget> _description(Channel channel) => <Widget>[
++    SizedBox(height: _tv ? CinematicSpacing.m : CinematicSpacing.xs),
++    Text(
++      channel.cleanName,
++      style: _tv
++          ? AppTextStyles.headlineLarge
++          : AppTextStyles.bodyLarge.copyWith(fontWeight: FontWeight.w700),
++      maxLines: 1,
++      overflow: TextOverflow.ellipsis,
++    ),
++    if (channel.currentProgram?.isNotEmpty ?? false)
++      Padding(
++        padding: const EdgeInsets.only(top: CinematicSpacing.micro),
++        child: Text(
++          channel.currentProgram!,
++          style: _tv ? AppTextStyles.bodyLarge : AppTextStyles.bodySmall,
++          maxLines: 1,
++          overflow: TextOverflow.ellipsis,
++        ),
++      ),
++  ];
++
++  /// Actions de la chaîne choisie. Libellés conservés partout (revue et
++  /// lecteurs d'écran) ; au toucher, une rangée défilante compacte.
++  Widget _actions(Channel channel, {bool fullscreen = false}) {
++    final favorite = _favoriteIds.contains(channel.id);
++    final dense = !_tv;
++    final style = dense
++        ? const ButtonStyle(
++            visualDensity: VisualDensity.compact,
++            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
++          )
++        : null;
++    final buttons = <Widget>[
++      if (fullscreen)
++        FilledButton.icon(
++          key: const ValueKey<String>('emotion-channel-fullscreen'),
++          focusNode: _previewFocus,
++          style: style,
++          onPressed: () => unawaited(_openPlayer(channel)),
++          icon: const Icon(Icons.fullscreen_rounded),
++          label: const Text('Plein écran'),
++        ),
++      if (channel.catchupSupported)
++        OutlinedButton.icon(
++          style: style,
++          onPressed: () => unawaited(_replay(channel)),
++          icon: const Icon(Icons.replay_rounded),
++          label: const Text('Replay'),
++        ),
++      OutlinedButton.icon(
++        style: style,
++        onPressed: () => unawaited(_toggleFavorite(channel)),
++        icon: Icon(
++          favorite ? Icons.star_rounded : Icons.star_outline_rounded,
++        ),
++        label: Text(favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'),
++      ),
++      OutlinedButton.icon(
++        style: style,
++        onPressed: () => _openDestination(widget.onSearch),
++        icon: const Icon(Icons.search_rounded),
++        label: const Text('Rechercher'),
++      ),
++    ];
++    if (!dense) {
++      return Wrap(
++        spacing: CinematicSpacing.xs,
++        runSpacing: CinematicSpacing.xs,
++        children: buttons,
++      );
++    }
++    return SingleChildScrollView(
++      scrollDirection: Axis.horizontal,
++      child: Row(
++        children: <Widget>[
++          for (final button in buttons)
++            Padding(
++              padding: const EdgeInsets.only(right: CinematicSpacing.xs),
++              child: button,
++            ),
++        ],
++      ),
++    );
++  }
++
++  /// Panneau « En direct » des gabarits larges (TV et téléphone en paysage).
 +  Widget _preview() {
 +    final channel = _selected;
 +    if (channel == null || !_allowed(channel)) return _emptyPreview();
-+    final fullscreen = FilledButton.icon(
-+      key: const ValueKey<String>('emotion-channel-fullscreen'),
-+      focusNode: _previewFocus,
-+      onPressed: () => unawaited(_openPlayer(channel)),
-+      icon: const Icon(Icons.fullscreen_rounded),
-+      label: const Text('Plein écran'),
++    // Les actions occupent toujours le bas du panneau. Seule la vidéo cède
++    // de la hauteur lorsque la police ou le bandeau d'import grandit ; son
++    // ratio reste 16:9 et le nom suit immédiatement sous l'image. Le bouton
++    // plein écran garde le même focus dans l'en-tête du panneau, sans
++    // recouvrir les actions d'erreur lorsque la vidéo est réduite.
++    return Padding(
++      padding: EdgeInsets.all(_tv ? CinematicSpacing.m : CinematicSpacing.xs),
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.stretch,
++        children: <Widget>[
++          Expanded(
++            child: Column(
++              crossAxisAlignment: CrossAxisAlignment.stretch,
++              children: <Widget>[
++                Flexible(
++                  child: Align(
++                    alignment: Alignment.topCenter,
++                    heightFactor: 1,
++                    child: _previewVideo(channel),
++                  ),
++                ),
++                ..._description(channel),
++              ],
++            ),
++          ),
++          SizedBox(height: _tv ? CinematicSpacing.xs : CinematicSpacing.micro),
++          _actions(channel),
++        ],
++      ),
 +    );
-+    final preview = Semantics(
-+      label: 'Aperçu vidéo de ${channel.cleanName}',
-+      container: true,
-+      explicitChildNodes: true,
-+      child: ClipRRect(
-+        borderRadius: BorderRadius.circular(CinematicSpacing.radiusM),
-+        child: AspectRatio(
-+          aspectRatio: 16 / 9,
-+          child: Stack(
-+            fit: StackFit.expand,
++  }
++
++  /// Carte d'aperçu du portrait, au-dessus de la liste. La vidéo est bornée
++  /// en hauteur pour laisser des chaînes visibles même à 320 dp de large.
++  Widget _previewCard(Channel channel, {required double maxVideoHeight}) {
++    final palette = AppColors.lumiere(context);
++    return Container(
++      key: const ValueKey<String>('emotion-channels-preview'),
++      padding: const EdgeInsets.all(CinematicSpacing.xs),
++      decoration: BoxDecoration(
++        color: palette.elevated.withValues(alpha: 0.72),
++        border: Border.all(color: palette.border),
++        borderRadius: BorderRadius.circular(CinematicSpacing.radiusL),
++      ),
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.stretch,
++        children: <Widget>[
++          Center(
++            child: ConstrainedBox(
++              constraints: BoxConstraints(maxWidth: maxVideoHeight * 16 / 9),
++              child: _previewVideo(channel),
++            ),
++          ),
++          Row(
 +            children: <Widget>[
-+              TvLivePreview(
-+                key: const ValueKey<String>('emotion-channels-preview-video'),
-+                channel: channel,
-+                enabled:
-+                    widget.active &&
-+                    !_covered &&
-+                    !_opening &&
-+                    !_background &&
-+                    (_tv || _phoneStep == _PhoneStep.preview),
-+                debounce: const Duration(milliseconds: 800),
-+                resolver: widget.previewResolver,
-+                showFailureActions: true,
-+                onChooseAnother: () {
-+                  if (_tv)
-+                    _focusChannel(_shownIndices[_channelId] ?? 0);
-+                  else
-+                    _phoneBack();
-+                },
++              Expanded(
++                child: Column(
++                  crossAxisAlignment: CrossAxisAlignment.start,
++                  children: _description(channel),
++                ),
++              ),
++              IconButton(
++                tooltip: 'Masquer l’aperçu',
++                onPressed: () => setState(() => _previewHidden = true),
++                icon: const Icon(Icons.expand_less_rounded),
 +              ),
 +            ],
 +          ),
-+        ),
++          _actions(channel, fullscreen: true),
++        ],
 +      ),
-+    );
-+    final description = <Widget>[
-+      const SizedBox(height: CinematicSpacing.m),
-+      Text(
-+        channel.cleanName,
-+        style: AppTextStyles.headlineLarge,
-+        maxLines: _tv ? 1 : 2,
-+        overflow: TextOverflow.ellipsis,
-+      ),
-+      if (channel.currentProgram?.isNotEmpty ?? false)
-+        Padding(
-+          padding: const EdgeInsets.only(top: CinematicSpacing.xs),
-+          child: Text(
-+            channel.currentProgram!,
-+            style: AppTextStyles.bodyLarge,
-+            maxLines: _tv ? 1 : 2,
-+            overflow: TextOverflow.ellipsis,
-+          ),
-+        ),
-+    ];
-+    final favorite = _favoriteIds.contains(channel.id);
-+    final actions = Wrap(
-+      spacing: CinematicSpacing.xs,
-+      runSpacing: CinematicSpacing.xs,
-+      children: <Widget>[
-+        if (channel.catchupSupported)
-+          OutlinedButton.icon(
-+            onPressed: () => unawaited(_replay(channel)),
-+            icon: const Icon(Icons.replay_rounded),
-+            label: const Text('Replay'),
-+          ),
-+        OutlinedButton.icon(
-+          onPressed: () => unawaited(_toggleFavorite(channel)),
-+          icon: Icon(
-+            favorite ? Icons.star_rounded : Icons.star_outline_rounded,
-+          ),
-+          label: Text(favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'),
-+        ),
-+        OutlinedButton.icon(
-+          onPressed: () => _openDestination(widget.onSearch),
-+          icon: const Icon(Icons.search_rounded),
-+          label: const Text('Rechercher'),
-+        ),
-+      ],
-+    );
-+    if (_tv) {
-+      // Les actions occupent toujours le bas du panneau. Seule la vidéo
-+      // cède de la hauteur lorsque la police ou le bandeau d'import grandit ;
-+      // son ratio reste 16:9 et le nom suit immédiatement sous l'image.
-+      // Le bouton plein écran garde le même focus dans l'en-tête du panneau,
-+      // sans recouvrir les actions d'erreur lorsque la vidéo est réduite.
-+      return Padding(
-+        padding: const EdgeInsets.all(CinematicSpacing.m),
-+        child: Column(
-+          crossAxisAlignment: CrossAxisAlignment.stretch,
-+          children: <Widget>[
-+            Expanded(
-+              child: Column(
-+                crossAxisAlignment: CrossAxisAlignment.stretch,
-+                children: <Widget>[
-+                  Flexible(
-+                    child: Align(
-+                      alignment: Alignment.topCenter,
-+                      heightFactor: 1,
-+                      child: preview,
-+                    ),
-+                  ),
-+                  ...description,
-+                ],
-+              ),
-+            ),
-+            const SizedBox(height: CinematicSpacing.xs),
-+            actions,
-+          ],
-+        ),
-+      );
-+    }
-+    return ListView(
-+      padding: const EdgeInsets.all(CinematicSpacing.m),
-+      children: <Widget>[
-+        preview,
-+        ...description,
-+        const SizedBox(height: CinematicSpacing.m),
-+        fullscreen,
-+        const SizedBox(height: CinematicSpacing.xs),
-+        actions,
-+      ],
 +    );
 +  }
 +
@@ -1214,9 +1503,12 @@ new file mode 100644
 +    this.onNode,
 +    this.onFocused,
 +    this.onKey,
++    this.dense = false,
 +  });
 +  final String label;
 +  final bool selected;
++  // Toucher : hauteur minimale et marges réduites (« lignes serrées »).
++  final bool dense;
 +  final VoidCallback onPressed;
 +  final Widget child;
 +  final FocusNode? focusNode;
@@ -1282,13 +1574,18 @@ new file mode 100644
 +          focusNode: _focus,
 +          onPressed: widget.onPressed,
 +          style: ButtonStyle(
-+            minimumSize: const WidgetStatePropertyAll<Size>(
-+              Size(0, CinematicSpacing.xxl),
++            minimumSize: WidgetStatePropertyAll<Size>(
++              Size(0, widget.dense ? CinematicSpacing.xl : CinematicSpacing.xxl),
 +            ),
-+            padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
++            tapTargetSize: widget.dense
++                ? MaterialTapTargetSize.shrinkWrap
++                : MaterialTapTargetSize.padded,
++            padding: WidgetStatePropertyAll<EdgeInsetsGeometry>(
 +              EdgeInsets.symmetric(
 +                horizontal: CinematicSpacing.xs,
-+                vertical: CinematicSpacing.xs,
++                vertical: widget.dense
++                    ? CinematicSpacing.micro
++                    : CinematicSpacing.xs,
 +              ),
 +            ),
 +            foregroundColor: WidgetStatePropertyAll(palette.textPrimary),
@@ -1327,7 +1624,7 @@ diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_scre
 new file mode 100644
 --- /dev/null
 +++ b/test/emotion/channels_screen_test.dart
-@@ -0,0 +1,454 @@
+@@ -0,0 +1,556 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:ui' show SemanticsFlag;
@@ -1434,10 +1731,14 @@ new file mode 100644
 +  );
 +}
 +
-+Future<void> _size(WidgetTester tester, DeviceClass device) async {
-+  tester.view.physicalSize = device == DeviceClass.tv
-+      ? const Size(1280, 720)
-+      : const Size(390, 844);
++Future<void> _size(
++  WidgetTester tester,
++  DeviceClass device, {
++  Size? logical,
++}) async {
++  tester.view.physicalSize =
++      logical ??
++      (device == DeviceClass.tv ? const Size(1280, 720) : const Size(390, 844));
 +  tester.view.devicePixelRatio = 1;
 +  addTearDown(tester.view.resetPhysicalSize);
 +  addTearDown(tester.view.resetDevicePixelRatio);
@@ -1608,8 +1909,17 @@ new file mode 100644
 +    },
 +  );
 +
++  test('gabarit large décidé par la place, pas par la classe TV', () {
++    expect(emotionChannelsWide(const Size(1280, 720), tv: true), isTrue);
++    expect(emotionChannelsWide(const Size(844, 390), tv: false), isTrue);
++    expect(emotionChannelsWide(const Size(640, 320), tv: false), isTrue);
++    expect(emotionChannelsWide(const Size(390, 844), tv: false), isFalse);
++    expect(emotionChannelsWide(const Size(520, 400), tv: false), isFalse);
++    expect(emotionChannelsWide(const Size(700, 400), tv: true), isFalse);
++  });
++
 +  testWidgets(
-+    'téléphone : groupes, chaînes, aperçu puis plein écran ; Replay conditionnel',
++    'téléphone portrait : groupes, chaînes et aperçu sur le même écran',
 +    (tester) async {
 +      await _size(tester, DeviceClass.phone);
 +      final played = <String>[];
@@ -1617,30 +1927,119 @@ new file mode 100644
 +        _host(player: (_, channel, __) async => played.add(channel.id)),
 +      );
 +      await _frames(tester);
++      // Le sélecteur compact et la liste sont visibles ensemble, sans étape.
++      expect(_group('group:Information').hitTestable(), findsOneWidget);
++      expect(_row('1').hitTestable(), findsOneWidget);
 +      expect(find.byType(TvLivePreview), findsNothing);
 +      await tester.tap(_group('group:Information'));
++      await _frames(tester);
++      expect(_row('2').hitTestable(), findsOneWidget);
++      expect(find.byType(TvLivePreview), findsNothing);
++      // Premier appui : choix + aperçu, la liste reste à l'écran.
++      await tester.tap(_row('1'));
++      await _frames(tester);
++      expect(find.byType(TvLivePreview), findsOneWidget);
++      expect(_row('2').hitTestable(), findsOneWidget);
++      expect(_group('group:Information').hitTestable(), findsOneWidget);
++      expect(find.text('Replay'), findsNothing);
++      expect(played, isEmpty);
++      await tester.tap(_row('2'));
++      await _frames(tester);
++      expect(find.text('Replay'), findsOneWidget);
++      expect(played, isEmpty);
++      // Second appui sur la ligne choisie : plein écran.
++      await tester.tap(_row('2'));
++      await _frames(tester);
++      expect(played, <String>['2']);
++      await tester.tap(
++        find.byKey(const ValueKey<String>('emotion-channel-fullscreen')),
++      );
++      await _frames(tester);
++      expect(played, <String>['2', '2']);
++      // Replier l'aperçu rend la place à la liste ; un choix le rouvre.
++      await tester.tap(find.byTooltip('Masquer l’aperçu'));
 +      await _frames(tester);
 +      expect(find.byType(TvLivePreview), findsNothing);
 +      await tester.tap(_row('1'));
 +      await _frames(tester);
 +      expect(find.byType(TvLivePreview), findsOneWidget);
-+      expect(find.text('Replay'), findsNothing);
-+      await tester.tap(
-+        find.byKey(const ValueKey<String>('emotion-channels-back')),
-+      );
-+      await _frames(tester);
-+      await tester.tap(_row('2'));
-+      await _frames(tester);
-+      expect(find.text('Replay'), findsOneWidget);
-+      await tester.tap(
-+        find.byKey(const ValueKey<String>('emotion-channel-fullscreen')),
-+      );
-+      await _frames(tester);
-+      expect(played, <String>['2']);
++      expect(played, <String>['2', '2']);
 +      expect(tester.takeException(), isNull);
 +      await tester.pumpWidget(const SizedBox());
 +    },
 +  );
++
++  testWidgets(
++    'téléphone portrait : « Tous les groupes » ouvre la liste complète',
++    (tester) async {
++      await _size(tester, DeviceClass.phone);
++      await tester.pumpWidget(_host());
++      await _frames(tester);
++      await tester.tap(find.byTooltip('Tous les groupes'));
++      await _frames(tester, 20);
++      final sport = find.descendant(
++        of: find.byType(BottomSheet),
++        matching: find.text('Sport'),
++      );
++      expect(sport, findsOneWidget);
++      await tester.tap(sport);
++      await _frames(tester, 20);
++      expect(find.byType(BottomSheet), findsNothing);
++      expect(_row('3').hitTestable(), findsOneWidget);
++      expect(_row('1'), findsNothing);
++      expect(tester.takeException(), isNull);
++      await tester.pumpWidget(const SizedBox());
++    },
++  );
++
++  for (final size in <Size>[const Size(844, 390), const Size(640, 320)]) {
++    testWidgets(
++      'téléphone paysage ${size.width.toInt()}×${size.height.toInt()} : '
++      'trois panneaux 22/27/51 dans le même cadre, toucher sans focus TV',
++      (tester) async {
++        await _size(tester, DeviceClass.phone, logical: size);
++        final played = <String>[];
++        await tester.pumpWidget(
++          _host(player: (_, channel, __) async => played.add(channel.id)),
++        );
++        await _frames(tester);
++        final rects = <Rect>[
++          for (final name in <String>['groups', 'channels', 'preview'])
++            tester.getRect(
++              find.byKey(ValueKey<String>('emotion-channels-$name')),
++            ),
++        ];
++        final total = rects.fold<double>(0, (sum, r) => sum + r.width);
++        expect(rects[0].width / total, closeTo(.22, .001));
++        expect(rects[1].width / total, closeTo(.27, .001));
++        expect(rects[2].width / total, closeTo(.51, .001));
++        // Même cadre : les trois panneaux sont côte à côte et à l'écran.
++        expect(rects[0].right, lessThanOrEqualTo(rects[1].left));
++        expect(rects[1].right, lessThanOrEqualTo(rects[2].left));
++        for (final rect in rects) {
++          expect(rect.top, rects[0].top);
++          expect(rect.bottom, lessThanOrEqualTo(size.height));
++        }
++        await tester.tap(_group('group:Information'));
++        await _frames(tester);
++        await tester.tap(_row('2'));
++        await _frames(tester);
++        expect(find.byType(TvLivePreview), findsOneWidget);
++        expect(find.text('Replay').hitTestable(), findsOneWidget);
++        expect(played, isEmpty);
++        await tester.tap(_row('2'));
++        await _frames(tester);
++        expect(played, <String>['2']);
++        await tester.tap(
++          find.byKey(const ValueKey<String>('emotion-channel-fullscreen')),
++        );
++        await _frames(tester);
++        expect(played, <String>['2', '2']);
++        expect(tester.takeException(), isNull);
++        await tester.pumpWidget(const SizedBox());
++      },
++    );
++  }
 +
 +  testWidgets('dernier groupe et dernière chaîne restaurés au remontage', (
 +    tester,
@@ -1973,7 +2372,7 @@ diff --git a/lib/features/tv/presentation/tv_live_preview.dart b/lib/features/tv
      _debounce = Timer(wait, _start);
    }
  
-@@ -357,7 +411,33 @@
+@@ -357,9 +411,35 @@
    /// Réglages) : chaque étape de l'aperçu est journalisée pour qu'un échec
    /// silencieux (repli logo) reste DIAGNOSTICABLE à distance.
    void _diag(String message, {String level = 'info'}) {
@@ -1981,8 +2380,8 @@ diff --git a/lib/features/tv/presentation/tv_live_preview.dart b/lib/features/tv
 +    // ni URL de fournisseur, ni détail d'exception dans ce nouveau parcours.
 +    if (widget.showFailureActions) return;
      StreamDiagnostics.instance.recordEvent('aperçu', message, level: level);
-+  }
-+
+   }
+ 
 +  void _fail(int session) {
 +    if (!widget.showFailureActions || session != _session || !_canStart) {
 +      return;
@@ -2004,9 +2403,11 @@ diff --git a/lib/features/tv/presentation/tv_live_preview.dart b/lib/features/tv
 +    _reset(disposePlayer: true);
 +    setState(() {});
 +    widget.onChooseAnother!();
-   }
- 
++  }
++
    /// Une seule ligne de journal par session d'app pour la désactivation
+   /// « ligne 1 connexion » (sinon chaque survol de chaîne écrirait la même).
+   static bool _singleConnLogged = false;
 @@ -371,7 +451,17 @@
    Future<void> _start() async {
      // Tests widget : aucun démarrage (la branche startImmediately de
@@ -2214,12 +2615,10 @@ diff --git a/lib/features/tv/presentation/tv_live_preview.dart b/lib/features/tv
      }
      // Le flux a-t-il VRAIMENT présenté une image animée ? (cf. _presented)
      if (c.firstFrame && c.isPlaying) _presented = true;
-@@ -597,6 +729,70 @@
-         _uiPlaying = c.isPlaying;
-       });
+@@ -599,6 +731,70 @@
      }
-+  }
-+
+   }
+ 
 +  Widget _failureActions() {
 +    // Une zone d'aperçu peut ne faire que 320 × 180 dp sur téléphone.
 +    // Le logo disparaît dans cet état ; le défilement reste possible avec
@@ -2282,9 +2681,11 @@ diff --git a/lib/features/tv/presentation/tv_live_preview.dart b/lib/features/tv
 +        ),
 +      ),
 +    );
-   }
- 
++  }
++
    @override
+   Widget build(BuildContext context) {
+     final NativeVideoController? c = _ctrl;
 @@ -617,13 +813,14 @@
      // cadre noir. Le verrou évite que la vidéo re-disparaisse à chaque
      // micro-rebuffer.

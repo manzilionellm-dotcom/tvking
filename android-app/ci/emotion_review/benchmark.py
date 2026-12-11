@@ -22,13 +22,15 @@ from smoke import ADD, BASELINE_PACKAGE, CHANNELS, HOME_ENTRY, LOCKED, LOCK_ERRO
 def fixtures(directory):
     small = (directory / "emotion-authorized.m3u").read_bytes()
     files = [("small-4", "benchmark-small-4.m3u", small, 4)]
-    lines = ["#EXTM3U"]
-    for index in range(5000):
-        name = "Emotion QA Direct" if index == 0 else f"Emotion ZBench {index:05d}"
-        group = "Emotion QA Live" if index == 0 else f"Emotion Bench group {index // 100:02d}"
-        lines.extend((f'#EXTINF:-1 tvg-id="emotion.bench.{index}" group-title="{group}",{name}',
-                      f"http://127.0.0.1:18472/direct.ts?bench={index}"))
-    files.append(("large-5000", "benchmark-large-5000.m3u", ("\n".join(lines)+"\n").encode(), 5000))
+    for count in (5000, 25000):
+        lines = ["#EXTM3U"]
+        for index in range(count):
+            name = "Emotion QA Direct" if index == 0 else f"Emotion ZBench {index:05d}"
+            group = "Emotion QA Live" if index == 0 else f"Emotion Bench group {index // 100:03d}"
+            lines.extend((f'#EXTINF:-1 tvg-id="emotion.bench.{index}" group-title="{group}",{name}',
+                          f"http://127.0.0.1:18472/direct.ts?bench={index}"))
+        files.append((f"large-{count}", f"benchmark-large-{count}.m3u",
+                      ("\n".join(lines)+"\n").encode(), count))
     result = []
     for name, filename, body, count in files:
         (directory / filename).write_bytes(body)
@@ -158,7 +160,9 @@ class Benchmark:
         before = len(pattern.findall(self.http_log.read_text(errors="replace")))
         origin = time.monotonic()
         client.adb("shell", "input", "tap", str(x), str(y))
-        metrics, raw = self.wait_usable(client, origin, 150, loaded=True)
+        # 25 000 entrées : délai plus long, mais toujours borné et rapporté.
+        metrics, raw = self.wait_usable(client, origin, 300 if source["entries"] > 5000 else 150,
+                                        loaded=True)
         after = len(pattern.findall(self.http_log.read_text(errors="replace")))
         if after <= before:
             raise RuntimeError("Aucun téléchargement HTTP200 neuf de la fixture d'import")
@@ -203,7 +207,7 @@ class Benchmark:
 
     def report(self):
         summary = []
-        for scenario in ("cold-empty", "import-small-4", "import-large-5000"):
+        for scenario in ("cold-empty", "import-small-4", "import-large-5000", "import-large-25000"):
             for label in self.clients:
                 rows = [r for r in self.results if r["scenario"] == scenario and r["version"] == label]
                 good = [r["observedUsableMs"] for r in rows if r["status"] == "passed"]
@@ -215,7 +219,8 @@ class Benchmark:
                 "baselinePackage": BASELINE_PACKAGE, "candidatePackage": PACKAGE,
                 "baselineSha256": "88230d1368cafc9f0321b3e4e086456b4d5c6fb5cf5e67ad48caf3d1b492372a",
                 "fixtures": self.sources, "startupRepetitions": 3, "importRepetitions": 1,
-                "comparisonComplete": len(self.results) == 10 and all(r["status"] == "passed" for r in self.results),
+                "comparisonComplete": len(self.results) == 11 and all(r["status"] == "passed" for r in self.results),
+                "note25000": "25 000 entrées : candidat seul ; le témoin (essai 2) échoue déjà à 5 000 en 150 s.",
                 "protocol": [
                     "Deux APK simultanés, même AVD/image/CPU/RAM/densité ; ordre alterné entre versions.",
                     "Force-stop des deux apps et pm clear du seul paquet de test mesuré avant chaque condition.",
@@ -237,6 +242,10 @@ class Benchmark:
                 self.measure(label, "cold-empty", repetition)
         for index, source in enumerate(self.sources):
             order = ("baseline5", "candidate3") if index % 2 == 0 else ("candidate3", "baseline5")
+            if source["entries"] > 5000:
+                # Le témoin n'a jamais rendu 5 000 entrées utilisables en
+                # 150 s : 25 000 ne mesurerait que son délai d'abandon.
+                order = ("candidate3",)
             for label in order:
                 self.measure(label, "import-" + source["name"], 1, source)
         for client in self.clients.values():

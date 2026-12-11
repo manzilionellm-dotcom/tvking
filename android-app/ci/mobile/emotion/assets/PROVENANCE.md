@@ -1,7 +1,8 @@
 # Provenance des visuels Emotion
 
 - `mark.png`, `wordmark.png`, `launcher.png`, `coast.webp`, `mountain.webp` : ressources déjà présentes dans la recette Emotion du dépôt ; conservées.
-- `emotion-lighthouse.webp`, `emotion-night-background.webp` : illustrations originales créées pour cette revue, puis converties en WebP sans modification du contenu. Ce ne sont ni des affiches, ni des images de films. Aucune chaîne, logo de diffuseur ou vidéo de la capture de référence n’a été repris. Le texte de repli de l’accueil est « Votre cinéma », sans nom de film inventé.
+- `mark-eye-right.png`, `mark-eye-cover.png`, `mark-eye-closed.png` : calques dérivés de `mark.png` pour le clin d’œil de l’ouverture, même repère 512 × 512. Le premier est l’œil droit d’origine extrait tel quel ; le deuxième repeint l’écran de la mascotte sous cet œil avec son propre dégradé, ajusté sur les pixels voisins ; le troisième trace l’œil fermé avec l’encre de la mascotte (couleur de sa pupille). Recette reproductible : `make_mascot_layers.py mark.png assets/`.
+- Fonds : les anciennes illustrations `emotion-lighthouse.webp` et `emotion-night-background.webp` (créées pour la revue précédente) sont retirées. Sans vrai fond TMDB, l’application affiche un fond neutre (dégradé de la palette), jamais une image générée ni reprise d’une autre application.
 - `tmdb-logo.svg`, `tmdb-logo.png` : logo officiel TMDB bleu, SVG téléchargé le 11 décembre 2026 à l’adresse ci-dessous ; PNG converti sans retouche pour le rendu Android. Présent dans À propos avec la mention d’attribution officielle.
 
 Source du logo : https://www.themoviedb.org/assets/2/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg
