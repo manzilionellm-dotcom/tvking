@@ -83,6 +83,8 @@ jobs:
           git apply "$recipe/emotion/import-background.patch"
           git apply --check "$recipe/emotion/opening-mascot.patch"
           git apply "$recipe/emotion/opening-mascot.patch"
+          git apply --check "$recipe/emotion/remote-focus.patch"
+          git apply "$recipe/emotion/remote-focus.patch"
           cp pubspec.lock "$RUNNER_TEMP/emotion-pubspec.lock"
           flutter create --no-pub --platforms=android --org com.manzilionellm.tvking --project-name tv_king .
           cp "$RUNNER_TEMP/emotion-pubspec.lock" pubspec.lock

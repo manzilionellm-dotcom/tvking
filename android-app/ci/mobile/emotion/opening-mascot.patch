@@ -871,3 +871,45 @@ diff --git a/test/emotion/resume_lock_route_test.dart b/test/emotion/resume_lock
        await tester.pump();
        expect(find.byType(LockScreen), findsOneWidget);
        final navigator = Navigator.of(tester.element(find.byType(LockScreen)));
+diff --git a/lib/main.dart b/lib/main.dart
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -677,7 +677,9 @@
+     final bool show = await StartupAdRepository.instance.shouldShow();
+     if (mounted) {
+       setState(() {
+-        _adShow = show;
++        // Emotion : Chaînes est déjà construit sous l'ouverture. Une pub
++        // connue après la fin de l'ouverture n'interrompt pas l'écran.
++        _adShow = show && !(kEmotionBrand && emotionOpeningDone.value);
+         _adResolved = true;
+       });
+     }
+@@ -1063,7 +1065,9 @@
+               }
+               return const SimpleHomeScreen();
+             }
+-            if (!_adResolved) return const _Splash();
++            // Emotion : l'ouverture animée couvre déjà cette attente. Chaînes
++            // se construit dessous au lieu d'un second écran de logo.
++            if (!_adResolved && !kEmotionBrand) return const _Splash();
+             if (_adShow && !_adDone) {
+               return StartupAdScreen(
+                 config: StartupAdRepository.instance.config,
+@@ -1098,6 +1102,16 @@
+ 
+   @override
+   Widget build(BuildContext context) {
++    // Emotion : l'ouverture est le seul écran de marque. Si une courte attente
++    // reste après elle (préférences encore en lecture), fond seul, sans
++    // second logo ni slogan.
++    if (kEmotionBrand) {
++      return ColoredBox(
++        key: const ValueKey<String>('emotion-quiet-splash'),
++        color: AppColors.lumiere(context).canvas,
++        child: const SizedBox.expand(),
++      );
++    }
+     return Scaffold(
+       backgroundColor: AppColors.voidSurface,
+       body: SafeArea(

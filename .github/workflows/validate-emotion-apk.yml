@@ -29,7 +29,7 @@ jobs:
           import assert from 'node:assert/strict';
           const r = JSON.parse(fs.readFileSync('android-app/docs/emotion-qa-request.json', 'utf8'));
           assert.equal(r.package, 'com.manzilionellm.tvking.emotionreview3');
-          assert.equal(r.versionCode, 7);
+          assert.equal(r.versionCode, 8);
           assert.deepEqual(r.profiles, ['phone', 'tv']);
           assert.equal(r.artifactName, 'Emotion-TV-Test-4-universal');
           assert.match(String(r.apkRunId), /^[0-9]+$/);

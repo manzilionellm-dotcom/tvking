@@ -1011,6 +1011,16 @@ class Smoke:
             physical = "640x1384" if width_dp == 320 else "780x1688"
             self.adb("shell", "wm", "size", physical)
             self.adb("shell", "wm", "density", "320")
+            try:
+                return self._channels_layout(width_dp)
+            finally:
+                # Les cas suivants retrouvent l'écran natif de l'AVD.
+                self.adb("shell", "wm", "size", "reset", check=False)
+                self.adb("shell", "wm", "density", "reset", check=False)
+                time.sleep(1.0)
+        return self._channels_layout(width_dp)
+
+    def _channels_layout(self, width_dp=None):
         self.launch()
         root = self.ready()
         groups = self.group_nodes(root)
@@ -1067,16 +1077,50 @@ class Smoke:
         sizes = re.findall(r"(\d+)x(\d+)", size)
         return {"bounds": boxes, "shares": shares, "display": sizes[-1] if sizes else None}
 
+    def rotation(self):
+        """Rotation affichée (0 portrait naturel, 1 paysage) selon l'entrée."""
+        out = self.adb("shell", "dumpsys", "input", check=False)
+        found = re.search(r"SurfaceOrientation:\s*(\d)", out)
+        return int(found.group(1)) if found else None
+
+    def set_rotation(self, value, strict=True):
+        """Verrouille la rotation sans capteur et attend qu'elle soit appliquée."""
+        self.adb("shell", "settings", "put", "system", "accelerometer_rotation", "0", check=False)
+        self.adb("shell", "wm", "user-rotation", "lock", str(value), check=False)
+        self.adb("shell", "settings", "put", "system", "user_rotation", str(value), check=False)
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            if self.rotation() == value:
+                time.sleep(0.8)
+                return value
+            time.sleep(0.5)
+        if strict:
+            raise RuntimeError(f"Rotation {value} non appliquée par l'émulateur "
+                               f"(lue : {self.rotation()})")
+        return self.rotation()
+
+    def landscape(self, root):
+        nodes = [self.bounds(node) for node in root.iter("node")]
+        nodes = [b for b in nodes if b]
+        if not nodes:
+            return False
+        width = max(b[2] for b in nodes) - min(b[0] for b in nodes)
+        height = max(b[3] for b in nodes) - min(b[1] for b in nodes)
+        return width > height
+
     def channels_phone_landscape(self):
         """Téléphone en paysage : les trois panneaux dans un même cadre."""
         if self.profile != "phone":
             raise NotExecuted("Cas réservé au téléphone")
-        self.adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
-        self.adb("shell", "settings", "put", "system", "user_rotation", "1")
+        self.adb("shell", "wm", "size", "reset", check=False)
+        self.adb("shell", "wm", "density", "reset", check=False)
+        self.set_rotation(1)
         try:
-            time.sleep(1.5)
             self.launch()
             root = self.ready()
+            if not self.landscape(root):
+                raise RuntimeError("Paysage : l'arbre UIAutomator reste en portrait "
+                                   f"(rotation {self.rotation()})")
             label = self.channels_list()
             self.select((label,), activate=True)
             preview_label = ("Aperçu vidéo de Emotion QA Direct",)
@@ -1100,8 +1144,7 @@ class Smoke:
                     "group": group, "channel": row, "preview": preview,
                     "displayPortraitPx": [width, height]}
         finally:
-            self.adb("shell", "settings", "put", "system", "user_rotation", "0", check=False)
-            time.sleep(1.5)
+            self.set_rotation(0, strict=False)
 
     def launch_video(self, name, animated=True, clear=False):
         """Lancement filmé : ouverture animée (ou logo fixe) puis Chaînes."""

@@ -34,7 +34,10 @@ Après préparation production-video, `prepare_novatube_video.py` et `free/prepa
    et le rafraîchissement d'une liste remplace ses chaînes en une seule transaction SQLite.
 8. `opening-mascot.patch` : ouverture animée (≈ 2 s : apparition, clin d'œil, antennes ambre, transition vers Chaînes),
    logo fixe bref hors ligne ou en mouvement réduit, jamais rejouée au retour du plein écran. Les calques du clin d'œil
-   sont dérivés de `mark.png` par `make_mascot_layers.py` (voir `assets/PROVENANCE.md`).
+   sont dérivés de `mark.png` par `make_mascot_layers.py` (voir `assets/PROVENANCE.md`). Pendant l'ouverture, Chaînes
+   se construit dessous : plus de second écran de logo (« Votre télé, vos listes ») pendant la lecture du réglage pub.
+   `remote-focus.patch` : après un changement de groupe, la ligne détruite ne retire plus le nœud de focus de la ligne
+   qui la remplace ; la télécommande entre de nouveau dans la liste (cas TV `07-preview-error-retry-and-change`).
 9. `prepare-native-review.py` : correctif de préflight GPU à la demande pour le seul package review3 ; préparation du lanceur TV ;
    fond de lancement natif sombre (couleur du canevas, sans icône système sur Android 12+) pour éviter tout flash blanc.
    Puis `prepare-release-rules.py` protège les JNI et modèles nécessaires au lecteur.

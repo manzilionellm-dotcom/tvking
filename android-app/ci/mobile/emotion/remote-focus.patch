@@ -1,0 +1,130 @@
+diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/lib/features/emotion/presentation/emotion_channels_screen.dart
+--- a/lib/features/emotion/presentation/emotion_channels_screen.dart
++++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
+@@ -1143,11 +1143,14 @@
+           label: '${group.label} · ${group.channels.length}',
+           selected: group.id == _group,
+           dense: !_tv,
+-          onNode: (node) {
+-            if (node == null)
+-              _groupNodes.remove(group.id);
+-            else
++          onNode: (node, attached) {
++            // Une ligne retirée en fin d'image ne doit pas effacer le nœud
++            // de la ligne qui la remplace pour le même identifiant.
++            if (attached) {
+               _groupNodes[group.id] = node;
++            } else if (identical(_groupNodes[group.id], node)) {
++              _groupNodes.remove(group.id);
++            }
+           },
+           onKey: (event) {
+             if (event is KeyDownEvent &&
+@@ -1219,11 +1222,17 @@
+             label: 'Chaîne ${index + 1} · ${channel.cleanName}',
+             selected: channel.sourceScopedId == _channelId,
+             dense: !_tv,
+-            onNode: (node) {
+-              if (node == null)
+-                _channelNodes.remove(channel.sourceScopedId);
+-              else
+-                _channelNodes[channel.sourceScopedId] = node;
++            onNode: (node, attached) {
++              // Changer de groupe déplace une chaîne d'une ligne à l'autre :
++              // l'ancienne ligne est détruite APRÈS la création de la
++              // nouvelle. Ne retirer que le nœud qu'elle avait inscrit,
++              // sinon la télécommande ne peut plus entrer dans la liste.
++              final id = channel.sourceScopedId;
++              if (attached) {
++                _channelNodes[id] = node;
++              } else if (identical(_channelNodes[id], node)) {
++                _channelNodes.remove(id);
++              }
+             },
+             onFocused: () {
+               if (_tv) _chooseChannel(channel, open: false);
+@@ -1605,7 +1614,8 @@
+   final VoidCallback onPressed;
+   final Widget child;
+   final FocusNode? focusNode;
+-  final ValueChanged<FocusNode?>? onNode;
++  // `attached` : vrai à l'insertion, faux à la destruction de CE nœud.
++  final void Function(FocusNode node, bool attached)? onNode;
+   final VoidCallback? onFocused;
+   final KeyEventResult Function(KeyEvent)? onKey;
+   @override
+@@ -1618,7 +1628,7 @@
+   @override
+   void initState() {
+     super.initState();
+-    widget.onNode?.call(_focus);
++    widget.onNode?.call(_focus, true);
+     _focus.addListener(_changed);
+   }
+ 
+@@ -1641,7 +1651,7 @@
+ 
+   @override
+   void dispose() {
+-    widget.onNode?.call(null);
++    widget.onNode?.call(_focus, false);
+     _focus.removeListener(_changed);
+     if (widget.focusNode == null) _focus.dispose();
+     super.dispose();
+diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_screen_test.dart
+--- a/test/emotion/channels_screen_test.dart
++++ b/test/emotion/channels_screen_test.dart
+@@ -233,6 +233,53 @@
+     }
+   });
+ 
++  testWidgets(
++    'TV : après un changement de groupe, la télécommande entre dans la liste',
++    (tester) async {
++      await _size(tester, DeviceClass.tv);
++      final semantics = tester.ensureSemantics();
++      try {
++        await tester.pumpWidget(_host());
++        await _frames(tester);
++        // « Toutes les chaînes » montre 1, 2, 3. Dans Sport, la chaîne 3
++        // passe de la troisième ligne à la première : l'ancienne ligne est
++        // détruite après la création de la nouvelle.
++        await tester.tap(_group('group:Sport'));
++        await _frames(tester);
++        await _expectFocus(tester, '3');
++        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
++        await _frames(tester, 3);
++        expect(
++          tester
++              .getSemantics(_group('group:Sport'))
++              .hasFlag(SemanticsFlag.isFocused),
++          isTrue,
++        );
++        // Droite sur le groupe déjà choisi : retour dans la liste.
++        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
++        await _expectFocus(tester, '3');
++        // Retour à « Toutes les chaînes » : la chaîne 3 reprend la troisième
++        // ligne et reste joignable au pas à pas.
++        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
++        await _frames(tester, 3);
++        await tester.tap(_group('all'));
++        await _frames(tester);
++        await _expectFocus(tester, '1');
++        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
++        await _expectFocus(tester, '2');
++        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
++        await _expectFocus(tester, '3');
++        expect(tester.takeException(), isNull);
++      } finally {
++        try {
++          await tester.pumpWidget(const SizedBox());
++        } finally {
++          semantics.dispose();
++        }
++      }
++    },
++  );
++
+   testWidgets(
+     'TV : flèches rapides sans flux, aperçu après 800 ms, arrêt hors écran',
+     (tester) async {
