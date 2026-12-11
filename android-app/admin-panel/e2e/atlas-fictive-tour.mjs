@@ -113,15 +113,18 @@ try {
 }
 
 // Copie bornée des captures dans le journal (même format que la revue Emotion).
-for (const file of shots) {
+// Pas de process.exit() : sur un tube plein, les écritures restent en file et
+// une sortie forcée tronquerait les captures. process.exitCode laisse tout vider.
+const say = line => console.log(line);
+writeFileSync(join(out, 'atlas-tour.json'), JSON.stringify(results, null, 2) + '\n');
+for (const file of [...shots, join(out, 'atlas-tour.json')]) {
   const data = readFileSync(file);
   const name = file.split('/').pop();
-  console.log(`EMOTION_EVIDENCE_BEGIN atlas/${name} ${data.length} ${createHash('sha256').update(data).digest('hex')}`);
+  say(`EMOTION_EVIDENCE_BEGIN atlas/${name} ${data.length} ${createHash('sha256').update(data).digest('hex')}`);
   const encoded = data.toString('base64');
-  for (let i = 0; i < encoded.length; i += 3000) console.log('EVB ' + encoded.slice(i, i + 3000));
-  console.log(`EMOTION_EVIDENCE_END atlas/${name}`);
+  for (let i = 0; i < encoded.length; i += 3000) say('EVB ' + encoded.slice(i, i + 3000));
+  say(`EMOTION_EVIDENCE_END atlas/${name}`);
 }
-writeFileSync(join(out, 'atlas-tour.json'), JSON.stringify(results, null, 2) + '\n');
 const failed = results.filter(r => !r.ok);
-console.log(`Parcours Atlas : ${results.length - failed.length}/${results.length} contrôles réussis`);
-process.exit(failed.length ? 1 : 0);
+say(`Parcours Atlas : ${results.length - failed.length}/${results.length} contrôles réussis`);
+process.exitCode = failed.length ? 1 : 0;
