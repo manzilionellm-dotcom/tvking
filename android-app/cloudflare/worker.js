@@ -55,7 +55,7 @@
 // API v1 — App Licensing Platform (cf. cloudflare/api_v1.js)
 // Routee depuis le bas du fetch() en haut de la chaine de match.
 import { apiV1 } from './api_v1.js';
-import { readCinema } from './home_cinema.js';
+import { publicCinema } from './home_cinema.js';
 import { publicLogin, readAtlasSettings } from './atlas_settings.js';
 // Migration KV → D1 (cf. cloudflare/migrate_kv_to_d1.js) — exposee
 // via POST /admin/migrate-to-d1 et protegee par X-Admin-Secret.
@@ -3592,8 +3592,13 @@ async function handleRequest(request, env, ctx) {
 
     if (segments[0] === 'api' && segments[1] === 'home-cinema' && segments.length === 2) {
       if (request.method !== 'GET') return badRequest('only GET supported on /api/home-cinema');
-      const config = await readCinema(env.DB);
-      return json(config.enabled ? config : { ...config, slides: [] });
+      const result = await publicCinema(env, {
+        app: url.searchParams.get('app'),
+        device: url.searchParams.get('device') ?? 'tv',
+        id: url.searchParams.get('id'), kind: url.searchParams.get('kind'),
+      });
+      return result.config ? json(result.config)
+        : json({ error: 'cinema_unavailable' }, result.status);
     }
 
     // /api/home-layout — accueil dynamique (Centre de controle, Module 1/8).

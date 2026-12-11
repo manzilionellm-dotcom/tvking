@@ -72,7 +72,7 @@ const JSON_HEADERS = {
   'Cache-Control': 'no-store',
 };
 
-import { lookupCinema, parseCinema, readCinema, saveCinema, tmdbConfigured } from './home_cinema.js';
+import { cinemaConfigKey, lookupCinema, parseCinema, readCinema, saveCinema, tmdbConfigured } from './home_cinema.js';
 import { parseAtlasSettings, readAtlasSettings, validExpiry, writeAtlasSettings } from './atlas_settings.js';
 
 function jsonResp(body, status = 200) {
@@ -713,9 +713,13 @@ async function apiV1Inner(request, env) {
     return errResp('method_not_allowed', 'Method not allowed', 405);
   }
 
-  // Carrousel commun : seul le propriétaire peut administrer les visuels.
+  // Un service partagé ; une clé séparée pour l'essai Emotion seulement.
   if (parts[0] === 'home-cinema') {
     if (a.user.role !== 'super_admin') return errResp('forbidden', 'Owner only', 403);
+    const app = url.searchParams.get('app');
+    try { cinemaConfigKey(app); } catch {
+      return errResp('invalid_cinema_app', 'Application non prise en charge.', 400);
+    }
     if (parts.length === 2 && parts[1] === 'tmdb-status' && request.method === 'GET') {
       return jsonResp({ configured: tmdbConfigured(env) });
     }
@@ -726,14 +730,14 @@ async function apiV1Inner(request, env) {
           ? 'Import TMDB désactivé : licence et configuration serveur requises.'
           : 'Aucun visuel importable pour ce titre.', result.status);
     }
-    if (parts.length === 1 && request.method === 'GET') return jsonResp(await readCinema(env.DB));
+    if (parts.length === 1 && request.method === 'GET') return jsonResp(await readCinema(env.DB, app));
     if (parts.length === 1 && request.method === 'PUT') {
       const raw = await request.text();
       if (raw.length > 20000) return errResp('too_large', 'Configuration trop volumineuse.', 413);
       let config;
       try { config = parseCinema(JSON.parse(raw)); } catch { /* JSON invalide */ }
       if (!config) return errResp('invalid_cinema', 'Vérifie les champs et les liens HTTPS des images.');
-      await saveCinema(env.DB, config);
+      await saveCinema(env.DB, config, app);
       return jsonResp(config);
     }
   }

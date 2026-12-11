@@ -973,17 +973,25 @@ export const planCostsApi = {
     }),
 };
 
+export type CinemaApp = '' | 'com.manzilionellm.tvking.emotionreview3';
+export type CinemaTmdb = {
+  id: number; kind: 'movie' | 'tv'; backdropPath: string;
+  phoneImage: string; tvImage: string;
+};
 export type CinemaSlide = {
   title: string; details: string; image: string; rating: number | null;
+  tmdb?: CinemaTmdb;
 };
 export type CinemaSettings = { enabled: boolean; seconds: number; slides: CinemaSlide[] };
+const cinemaPath = (suffix: string, app: CinemaApp) => '/api/v1/home-cinema' + suffix +
+  (app ? '?' + new URLSearchParams({ app }) : '');
 export const homeCinemaApi = {
-  tmdbStatus: () => request<{ configured: boolean }>('/api/v1/home-cinema/tmdb-status'),
-  get: () => request<CinemaSettings>('/api/v1/home-cinema'),
-  save: (body: CinemaSettings) =>
-    request<CinemaSettings>('/api/v1/home-cinema', { method: 'PUT', body }),
-  tmdb: (id: string, kind: 'movie' | 'tv') => request<CinemaSlide>(
-    '/api/v1/home-cinema/tmdb?' + new URLSearchParams({ id, kind }),
+  tmdbStatus: (app: CinemaApp = '') => request<{ configured: boolean }>(cinemaPath('/tmdb-status', app)),
+  get: (app: CinemaApp = '') => request<CinemaSettings>(cinemaPath('', app)),
+  save: (body: CinemaSettings, app: CinemaApp = '') =>
+    request<CinemaSettings>(cinemaPath('', app), { method: 'PUT', body }),
+  tmdb: (id: string, kind: 'movie' | 'tv', app: CinemaApp = '') => request<CinemaSlide>(
+    '/api/v1/home-cinema/tmdb?' + new URLSearchParams({ id, kind, ...(app ? { app } : {}) }),
   ),
 };
 
