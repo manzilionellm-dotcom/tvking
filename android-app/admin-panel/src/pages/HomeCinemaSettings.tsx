@@ -4,6 +4,8 @@ import { ApiError, homeCinemaApi, type CinemaApp, type CinemaSettings, type Cine
 const emptySlide = (): CinemaSlide => ({ title: '', details: '', image: '', rating: null });
 const field = 'w-full rounded-md border border-white/15 bg-black/20 px-3 py-2';
 const button = 'rounded-md border border-white/15 px-3 py-2 disabled:opacity-40';
+// Champs compacts : même fond sombre que la Configuration Atlas (texte lisible).
+const control = 'rounded-md border border-white/15 bg-slate px-3 py-2 disabled:opacity-40';
 
 export function HomeCinemaSettings({ onLogout }: { onLogout: () => void }) {
   const [app, setApp] = useState<CinemaApp>('');
@@ -93,10 +95,10 @@ export function HomeCinemaSettings({ onLogout }: { onLogout: () => void }) {
       <fieldset disabled={busy} className="space-y-4">
       <div className="flex flex-wrap items-center gap-4">
         <label><input type="checkbox" checked={config.enabled} onChange={(e) => change({ ...config, enabled: e.target.checked })} /> Activer pour cette application</label>
-        <label>Durée par image <input className={button + ' w-20'} type="number" min={4} max={30} required value={config.seconds || ''} onChange={(e) => change({ ...config, seconds: Number(e.target.value) })} /> s</label>
+        <label>Durée par image <input className={control + ' w-20'} type="number" min={4} max={30} required value={config.seconds || ''} onChange={(e) => change({ ...config, seconds: Number(e.target.value) })} /> s</label>
       </div>
       <label className="block">Format de prévisualisation
-        <select className={button} aria-label="Format de prévisualisation" value={device}
+        <select className={control} aria-label="Format de prévisualisation" value={device}
           onChange={(e) => setDevice(e.target.value === 'phone' ? 'phone' : 'tv')}>
           <option value="tv">Android TV</option><option value="phone">Téléphone</option>
         </select>
@@ -137,8 +139,8 @@ export function HomeCinemaSettings({ onLogout }: { onLogout: () => void }) {
         </p>
         <p className="text-sm">Disponible seulement après autorisation commerciale, configuration serveur et ajout des crédits dans les applications.</p>
         <div className="my-2 flex flex-wrap items-end gap-2">
-          <label>Type <select className={button} value={kind} onChange={(e) => setKind(e.target.value === 'tv' ? 'tv' : 'movie')}><option value="movie">Film</option><option value="tv">Série</option></select></label>
-          <label>ID TMDB <input className={button + ' w-28'} value={tmdbId} inputMode="numeric" onChange={(e) => setTmdbId(e.target.value)} /></label>
+          <label>Type <select className={control} value={kind} onChange={(e) => setKind(e.target.value === 'tv' ? 'tv' : 'movie')}><option value="movie">Film</option><option value="tv">Série</option></select></label>
+          <label>ID TMDB <input className={control + ' w-28'} value={tmdbId} inputMode="numeric" onChange={(e) => setTmdbId(e.target.value)} /></label>
           <button type="button" disabled={tmdbConfigured !== true || !/^[1-9][0-9]{0,8}$/.test(tmdbId) || config.slides.length >= 10} className={button} onClick={async () => {
             setBusy(true); setMessage('');
             try { append(await homeCinemaApi.tmdb(tmdbId, kind, app)); setTmdbId(''); }

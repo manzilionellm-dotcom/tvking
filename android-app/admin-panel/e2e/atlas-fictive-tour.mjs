@@ -51,6 +51,12 @@ const browser = await chromium.launch();
 try {
   // ---- Propriétaire (super-admin) : les 13 entrées ---------------------
   const owner = await session(browser, 'super_admin');
+  const ownerHeaders = { Authorization: 'Bearer ' + fictiveToken('super_admin') };
+  // Licence fictive pour que la page Activations ait une échéance à modifier.
+  const activated = await owner.page.request.post(base + '/api/v1/activate', {
+    headers: ownerHeaders, data: { mac: FICTIVE_MAC, plan: 'monthly', app_id: 'app_7motion' },
+  });
+  check('activation fictive préparée', activated.ok(), 'HTTP ' + activated.status());
   const pages = [
     ['01-dns-serveurs', '/servers'], ['02-utilisateurs-mac', '/devices'],
     ['03-code-activation', '/activate'], ['04-expiration', '/activations'],
@@ -66,6 +72,27 @@ try {
       alert.length ? 'message : ' + alert.join(' | ').slice(0, 160) : 'page chargée');
     await shot(owner.page, 'atlas-' + name);
   }
+
+  // ---- Date d’expiration (4) : sauvegarde, relecture et effet côté app ---
+  await open(owner.page, '/activations');
+  await owner.page.getByRole('button', { name: 'Modifier la date' }).first().click();
+  const target = await owner.page.evaluate(() => {
+    const d = new Date(Date.now() + 40 * 86400000);
+    d.setSeconds(0, 0);
+    const p = n => String(n).padStart(2, '0');
+    return { ms: d.getTime(), local: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}` };
+  });
+  await owner.page.fill('#exact-expiry', target.local);
+  await owner.page.getByRole('button', { name: 'Enregistrer l’échéance' }).click();
+  await owner.page.getByText('Date d’expiration enregistrée.').waitFor({ timeout: 10000 });
+  await shot(owner.page, 'atlas-04b-expiration-enregistree');
+  await open(owner.page, '/activations');
+  const licences = await (await owner.page.request.get(base + '/api/v1/licenses', { headers: ownerHeaders })).json();
+  const licence = (licences.items || []).find(item => item.device_mac === FICTIVE_MAC);
+  check('échéance relue après rechargement', licence && licence.expires_at === target.ms,
+    licence ? new Date(licence.expires_at).toISOString() : 'licence absente');
+  const status = await (await owner.page.request.get(base + '/api/status/' + FICTIVE_MAC)).json();
+  check('effet côté app : /api/status paid_until', status.paid_until === target.ms, String(status.paid_until));
 
   // ---- Longueur MAC (7) + écran de connexion (9) : sauvegarde et relecture
   await open(owner.page, '/atlas-settings');
