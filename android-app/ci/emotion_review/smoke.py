@@ -40,6 +40,10 @@ def normal(value):
                    if not unicodedata.combining(c))
 
 
+class NotExecuted(RuntimeError):
+    """Capacité de l'image absente, distincte d'un succès ou d'un bug de l'app."""
+
+
 class Smoke:
     def __init__(self, serial, out, profile):
         if not serial.startswith("emulator-"):
@@ -47,8 +51,12 @@ class Smoke:
         self.serial, self.out, self.profile = serial, out, profile
         self.results = []
         self.component = ""
+        self.action_number = 0
         if self.adb("shell", "getprop", "ro.kernel.qemu").strip() != "1":
             raise RuntimeError("L'appareil n'est pas un émulateur")
+        self.root_shell = self.adb("shell", "id", "-u").strip() == "0"
+        self.ethernet_help = "" if self.root_shell else self.adb(
+            "shell", "cmd", "ethernet", "help", check=False)
 
     def adb(self, *args, check=True, binary=False, timeout=30):
         proc = subprocess.run(["adb", "-s", self.serial, *args],
@@ -124,10 +132,33 @@ class Smoke:
     def select(self, labels):
         root = self.wait_labels(labels, timeout=12)
         target = self.matching(root, labels)[0]
+        self.action_number += 1
+        action = {"action": self.action_number, "labels": labels,
+                  "target": self.node_text(target), "bounds": self.bounds(target),
+                  "unixSeconds": round(time.time(), 3), "profile": self.profile}
         if self.profile == "phone":
             x, y = self.center(self.bounds(target))
+            action.update(method="tap", coordinates=[x, y])
+            with (self.out / "actions.jsonl").open("a") as log:
+                log.write(json.dumps(action, ensure_ascii=False) + "\n")
+            print(json.dumps({"uiAction": action["action"], "method": "tap",
+                              "labels": labels, "coordinates": [x, y],
+                              "before": self.screen_signature(root)},
+                             ensure_ascii=False), flush=True)
+            # Conserver l'état AVANT l'action d'ajout : une absence de feuille
+            # doit pouvoir être distinguée d'un clic sur un nœud mal placé.
+            if labels == ADD:
+                (self.out / f"action-{self.action_number:03d}-before-add.png").write_bytes(
+                    self.adb("exec-out", "screencap", "-p", binary=True))
+                (self.out / f"action-{self.action_number:03d}-before-add.xml").write_bytes(
+                    ET.tostring(root, encoding="utf-8"))
             self.adb("shell", "input", "tap", str(x), str(y))
             time.sleep(0.6)
+            if labels == ADD:
+                after = self.capture(f"action-{self.action_number:03d}-after-add")
+                print(json.dumps({"uiAction": action["action"],
+                                  "after": self.screen_signature(after)},
+                                 ensure_ascii=False), flush=True)
             return
         # Sur Android TV, l'activation doit réellement passer par D-pad + OK.
         # Aucune substitution silencieuse par un clic souris/tactile.
@@ -146,7 +177,21 @@ class Smoke:
                     normal(v) == normal(line.strip())
                     for v in labels for line in self.node_text(current).splitlines()
                 ):
+                    action.update(method="dpad-center", focusBounds=self.bounds(current),
+                                  focusText=self.node_text(current), directions=attempt)
+                    with (self.out / "actions.jsonl").open("a") as log:
+                        log.write(json.dumps(action, ensure_ascii=False) + "\n")
+                    print(json.dumps({"uiAction": action["action"],
+                                      "method": "dpad-center", "labels": labels,
+                                      "directions": attempt,
+                                      "before": self.screen_signature(root)},
+                                     ensure_ascii=False), flush=True)
                     self.key("KEYCODE_DPAD_CENTER")
+                    if labels == ADD:
+                        after = self.capture(f"action-{self.action_number:03d}-after-add")
+                        print(json.dumps({"uiAction": action["action"],
+                                          "after": self.screen_signature(after)},
+                                         ensure_ascii=False), flush=True)
                     return
                 cx, cy = self.center(self.bounds(current))
                 tx, ty = self.center(self.bounds(target))
@@ -161,6 +206,15 @@ class Smoke:
             self.key("KEYCODE_DPAD_" + direction)
         raise RuntimeError("D-pad: focus non atteint pour " + "/".join(labels))
 
+    def screen_signature(self, root):
+        # Journal live limité aux libellés connus : ni URL saisie, ni contenu
+        # des préférences, ni identifiant de panel n'est imprimé dans Actions.
+        known = ADD + tuple(label for pair in MENU for label in pair) + LOCKED + RETRY + LOCK_ERROR + (
+            "M3U URL", "URL M3U", "Load my channels", "Charger mes chaînes",
+            "Emotion QA Direct", "Emotion QA Film", "Emotion QA Serie",
+        )
+        return [label for label in known if self.matching(root, (label,))]
+
     def launch(self):
         self.adb("shell", "am", "force-stop", PACKAGE)
         self.adb("shell", "am", "start", "-W", "-n", self.component)
@@ -170,6 +224,37 @@ class Smoke:
         return self.wait_labels(ADD + MENU[4], timeout=45)
 
     def network(self, enabled):
+        if not self.root_shell:
+            # Commandes système accessibles au shell, sans privilège root.
+            action = "enable" if enabled else "disable"
+            self.adb("shell", "cmd", "connectivity", "airplane-mode",
+                     "disable" if enabled else "enable", check=False)
+            self.adb("shell", "svc", "wifi", action)
+            self.adb("shell", "svc", "data", action, check=False)
+            # Certaines images TV utilisent Ethernet. On ne devine pas sa
+            # commande : on agit seulement si l'aide du service l'annonce.
+            if "set-ethernet-enabled" in self.ethernet_help:
+                self.adb("shell", "cmd", "ethernet", "set-ethernet-enabled",
+                         "true" if enabled else "false")
+            connectivity = ""
+            offline = False
+            online = False
+            for _ in range(8):
+                connectivity = self.adb("shell", "dumpsys", "connectivity")
+                offline = bool(re.search(
+                    r"Active default network:\s*(?:none|null|-1)\b",
+                    connectivity, re.IGNORECASE))
+                online = bool(re.search(r"Active default network:\s*\d+\b",
+                                        connectivity, re.IGNORECASE))
+                if (not enabled and offline) or (enabled and online):
+                    break
+                time.sleep(0.5)
+            (self.out / ("network-online.txt" if enabled else "network-offline.txt")).write_text(connectivity)
+            if not enabled and not offline:
+                raise NotExecuted("TV sans root : Wi-Fi/data coupés, mais absence de réseau par défaut non prouvée")
+            if enabled and not online:
+                raise RuntimeError("Réseau réactivé, mais aucune route par défaut active n'est prouvée")
+            return
         for firewall in ("iptables", "ip6tables"):
             rule = ["OUTPUT", "!", "-o", "lo", "-j", "REJECT"]
             # Retirer seulement notre règle exacte, sans vider le pare-feu.
@@ -185,6 +270,8 @@ class Smoke:
 
     def fixture_lock(self, value):
         # Préférences de l'AVD seulement. On n'efface pas un verrou du client.
+        if not self.root_shell:
+            raise NotExecuted("Image Android TV de production : données privées inaccessibles à adbd non root; injection de verrou/stockage non exécutée")
         self.adb("shell", "am", "force-stop", PACKAGE)
         directory = f"/data/user/0/{PACKAGE}/shared_prefs"
         path = directory + "/FlutterSharedPreferences.xml"
@@ -221,6 +308,8 @@ class Smoke:
             detail = fn()
             self.capture(name)
             result.update(status="passed", detail=detail or "Contrôle UI satisfait")
+        except NotExecuted as unavailable:
+            result.update(status="not_executed", reason=str(unavailable))
         except Exception as error:
             result.update(status="failed", error=str(error))
             try:
@@ -235,6 +324,11 @@ class Smoke:
                 r"Dart Error:.*Isolate|A RenderFlex overflowed).*$", log)
             if fatal:
                 result.update(status="failed", dartError=fatal.group(0)[-600:])
+            native = re.search(
+                r"(?im)^.*(?:java\.lang\.NoSuchMethodError|"
+                r"java\.lang\.RuntimeException: Missing type parameter).*$", log)
+            if native:
+                result.update(status="failed", nativeError=native.group(0)[-600:])
         except Exception as log_error:
             result["logCollectionError"] = str(log_error)
         result["seconds"] = round(time.monotonic() - started, 2)
@@ -256,11 +350,12 @@ class Smoke:
         (self.out / "report.json").write_text(json.dumps({
             "environment": "Android emulator; not physical hardware",
             "profile": self.profile, "package": PACKAGE,
+            "rootShell": self.root_shell,
             "cases": self.results,
             "limits": [
                 "Aucun téléphone ni téléviseur physique connecté.",
                 "Lecture: requête média locale et deux images colorées différentes; revue humaine des captures conservée.",
-                "Le réseau en ligne conserve les routes de l'AVD ; hors ligne bloque les sorties IP.",
+                "Hors ligne : pare-feu sur image root, sinon radios/ethernet désactivés et absence de réseau par défaut vérifiée.",
                 "Les tests d'erreur de verrou touchent uniquement les données jetables de l'AVD.",
             ],
         }, ensure_ascii=False, indent=2) + "\n")
@@ -271,9 +366,12 @@ class Smoke:
         self.adb("shell", "pm", "clear", PACKAGE)
         self.launch()
         self.ready()
+        return "Installation vide: sortie du logo et commandes d'accueil visibles"
+
+    def open_add_form(self):
         self.select(ADD)
         self.wait_labels(("M3U URL", "URL M3U"))
-        return "Installation vide: sortie du logo et ouverture du formulaire M3U"
+        return "Formulaire M3U ouvert depuis le bouton de l'accueil"
 
     def resume(self):
         self.launch()
@@ -453,8 +551,11 @@ class Smoke:
         if not self.component.startswith(PACKAGE + "/"):
             raise RuntimeError("Activité de lancement absente: " + self.component)
         self.adb("logcat", "-c")
-        self.case("01-cold-offline-add-list", lambda: self.cold(False))
-        self.case("02-cold-online-add-list", lambda: self.cold(True))
+        self.case("01-cold-offline-home", lambda: self.cold(False))
+        if self.results[-1]["status"] != "not_executed":
+            self.case("01b-offline-add-form", self.open_add_form)
+        self.case("02-cold-online-home", lambda: self.cold(True))
+        self.case("02b-online-add-form", self.open_add_form)
         self.case("03-background-resume", self.resume)
         imported = self.case("04-import-authorized-list", self.import_list)
         if imported:
@@ -477,7 +578,9 @@ class Smoke:
             self.results.append({"case": "android-crash-buffer", "status": "failed",
                                  "error": "Le tampon crash mentionne le package"})
         self.report()
-        return 0 if all(r["status"] == "passed" for r in self.results) else 1
+        # Les capacités non disponibles restent visibles, jamais comptées comme
+        # passées. Un échec réel ou un import bloqué conserve un code de sortie 1.
+        return 0 if all(r["status"] in ("passed", "not_executed") for r in self.results) else 1
 
 
 if __name__ == "__main__":

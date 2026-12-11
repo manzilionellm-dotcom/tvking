@@ -23,6 +23,17 @@ cleanup() {
     kill "$emu_pid" >/dev/null 2>&1 || true
   fi
   if [[ -n "$media_pid" ]]; then kill "$media_pid" >/dev/null 2>&1 || true; fi
+  # L'émulateur peut journaliser sa clé ADB publique ; elle n'est pas utile
+  # pour diagnostiquer l'app et ne doit pas figurer dans les preuves livrées.
+  python3 - "$out/emulator.txt" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+if p.exists():
+    text = p.read_text(errors='replace')
+    text = re.sub(r'(?im)^.*(?:public key|adbkey|adb auth key).*$', '[ADB identity redacted]', text)
+    text = re.sub(r'[A-Za-z0-9+/]{200,}={0,2}', '[encoded value redacted]', text)
+    p.write_text(text)
+PY
   echo "$status" > "$out/exit-code.txt"
   exit "$status"
 }
@@ -31,7 +42,7 @@ sdkmanager platform-tools emulator 'build-tools;36.0.0' "$image" \
   </dev/null > "$out/sdk-install.txt" 2>&1
 "$sdk/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" > "$out/signature.txt"
 "$sdk/build-tools/36.0.0/aapt2" dump badging "$apk" > "$out/badging.txt"
-grep -Fq "name='com.manzilionellm.tvking.emotionreview2' versionCode='3' versionName='0.4.0-emotion-test.2'" "$out/badging.txt"
+grep -Fq "name='com.manzilionellm.tvking.emotionreview2' versionCode='4' versionName='0.4.0-emotion-test.2'" "$out/badging.txt"
 grep -Fq "application-label:'Emotion TV (test 2)'" "$out/badging.txt"
 grep -Fq 'leanback-launchable-activity:' "$out/badging.txt"
 sha256sum "$apk" > "$out/apk-sha256.txt"
@@ -52,9 +63,12 @@ for ((i=0; i<120; i++)); do
   sleep 3
 done
 test "$booted" = true
-adb -s "$serial" root > "$out/adb-root.txt" 2>&1
+adb -s "$serial" root > "$out/adb-root.txt" 2>&1 || true
 adb -s "$serial" wait-for-device
-test "$(adb -s "$serial" shell id -u | tr -d '\r')" = 0
+# Android TV officiel est une image utilisateur : adbd non root est normal.
+# Les parcours UI n'exigent pas root ; seules les injections de données privées
+# seront déclarées non exécutées par smoke.py quand cette capacité manque.
+adb -s "$serial" shell id -u | tr -d '\r' > "$out/adb-shell-uid.txt"
 test "$(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r')" = 1
 adb -s "$serial" shell getprop ro.product.cpu.abilist > "$out/device-abis.txt"
 grep -q x86_64 "$out/device-abis.txt"
