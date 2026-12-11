@@ -1,0 +1,489 @@
+#!/usr/bin/env python3
+"""Parcours de revue sur un émulateur jetable, avec preuves de chaque résultat.
+
+Aucun hook de test n'est compilé dans l'APK. Les erreurs de stockage sont
+simulées uniquement dans les préférences privées de CET émulateur, après les
+parcours normaux. Une capture ou un processus vivant, seuls, ne valent pas une
+preuve d'accueil : les contrôles attendent des commandes visibles précises.
+"""
+
+import argparse
+import io
+import json
+import re
+import subprocess
+import time
+import unicodedata
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+PACKAGE = "com.manzilionellm.tvking.emotionreview2"
+PLAYLIST_URL = "http://127.0.0.1:18472/emotion-authorized.m3u"
+ADD = ("Add an M3U list", "Ajouter une liste M3U")
+MENU = (
+    ("Live", "Direct"),
+    ("Movies", "Films"),
+    ("TV Series", "Series", "Séries"),
+    ("Sports", "Sport"),
+    ("My playlists", "Mes listes", "Mes playlists"),
+)
+LOCKED = ("App locked", "Application verrouillée", "Appli verrouillée")
+RETRY = ("Try again", "Réessayer")
+LOCK_ERROR = (
+    "Could not read the lock setting.",
+    "Impossible de lire le réglage de verrouillage.",
+)
+
+
+def normal(value):
+    return "".join(c for c in unicodedata.normalize("NFKD", value.casefold())
+                   if not unicodedata.combining(c))
+
+
+class Smoke:
+    def __init__(self, serial, out, profile):
+        if not serial.startswith("emulator-"):
+            raise RuntimeError("Ce script refuse un appareil physique")
+        self.serial, self.out, self.profile = serial, out, profile
+        self.results = []
+        self.component = ""
+        if self.adb("shell", "getprop", "ro.kernel.qemu").strip() != "1":
+            raise RuntimeError("L'appareil n'est pas un émulateur")
+
+    def adb(self, *args, check=True, binary=False, timeout=30):
+        proc = subprocess.run(["adb", "-s", self.serial, *args],
+                              capture_output=True, timeout=timeout)
+        if check and proc.returncode:
+            raise RuntimeError(f"adb {args[0]} a échoué ({proc.returncode}): "
+                               + proc.stderr.decode(errors="replace")[-500:])
+        return proc.stdout if binary else proc.stdout.decode(errors="replace")
+
+    def key(self, key):
+        self.adb("shell", "input", "keyevent", key)
+        time.sleep(0.35)
+
+    def tree(self):
+        last = ""
+        for _ in range(3):
+            try:
+                self.adb("shell", "uiautomator", "dump", "--compressed",
+                         "/sdcard/emotion-review-ui.xml", timeout=20)
+                raw = self.adb("shell", "cat", "/sdcard/emotion-review-ui.xml")
+                return ET.fromstring(raw), raw
+            except (RuntimeError, ET.ParseError, subprocess.TimeoutExpired) as e:
+                last = str(e)
+                time.sleep(1)
+        raise RuntimeError("Arbre accessible non lisible: " + last)
+
+    @staticmethod
+    def node_text(node):
+        return "\n".join(filter(None, (node.get("text"), node.get("content-desc"))))
+
+    def matching(self, root, labels):
+        wanted = {normal(value) for value in labels}
+        candidates = []
+        for node in root.iter("node"):
+            lines = {normal(v.strip()) for v in self.node_text(node).splitlines()}
+            if wanted.intersection(lines) and self.bounds(node):
+                candidates.append(node)
+        # Le libellé d'un bouton peut aussi apparaître dans un parent fusionné.
+        return sorted(candidates, key=lambda n: (
+            n.get("clickable") != "true", len(self.node_text(n))))
+
+    @staticmethod
+    def bounds(node):
+        values = list(map(int, re.findall(r"-?\d+", node.get("bounds", ""))))
+        if len(values) != 4 or values[2] <= values[0] or values[3] <= values[1]:
+            return None
+        return tuple(values)
+
+    @staticmethod
+    def center(bounds):
+        return ((bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2)
+
+    def capture(self, name):
+        (self.out / f"{name}.png").write_bytes(
+            self.adb("exec-out", "screencap", "-p", binary=True))
+        root, raw = self.tree()
+        (self.out / f"{name}.xml").write_text(raw)
+        return root
+
+    def wait_labels(self, labels, timeout=35):
+        deadline = time.monotonic() + timeout
+        last = ""
+        while time.monotonic() < deadline:
+            root, _ = self.tree()
+            if self.matching(root, labels):
+                return root
+            last = " | ".join(self.node_text(n) for n in root.iter("node"))[-600:]
+            if not self.adb("shell", "pidof", PACKAGE, check=False).strip():
+                raise RuntimeError("Le processus Android s'est arrêté")
+            time.sleep(1.5)
+        raise RuntimeError(f"Écran attendu absent ({'/'.join(labels)}), visible: {last}")
+
+    def select(self, labels):
+        root = self.wait_labels(labels, timeout=12)
+        target = self.matching(root, labels)[0]
+        if self.profile == "phone":
+            x, y = self.center(self.bounds(target))
+            self.adb("shell", "input", "tap", str(x), str(y))
+            time.sleep(0.6)
+            return
+        # Sur Android TV, l'activation doit réellement passer par D-pad + OK.
+        # Aucune substitution silencieuse par un clic souris/tactile.
+        history = set()
+        for attempt in range(32):
+            root, _ = self.tree()
+            matches = self.matching(root, labels)
+            if not matches:
+                raise RuntimeError("Le bouton visé a disparu pendant le parcours D-pad")
+            target = matches[0]
+            focused = [n for n in root.iter("node")
+                       if n.get("focused") == "true" and self.bounds(n)]
+            if focused:
+                current = focused[-1]
+                if self.bounds(current) == self.bounds(target) or any(
+                    normal(v) in normal(self.node_text(current)) for v in labels
+                ):
+                    self.key("KEYCODE_DPAD_CENTER")
+                    return
+                cx, cy = self.center(self.bounds(current))
+                tx, ty = self.center(self.bounds(target))
+                direction = ("RIGHT" if tx > cx else "LEFT") if abs(tx-cx) > abs(ty-cy) \
+                    else ("DOWN" if ty > cy else "UP")
+                state = (self.bounds(current), direction)
+                if state in history:
+                    direction = ("DOWN", "RIGHT", "UP", "LEFT")[attempt % 4]
+                history.add(state)
+            else:
+                direction = "DOWN" if attempt % 2 == 0 else "RIGHT"
+            self.key("KEYCODE_DPAD_" + direction)
+        raise RuntimeError("D-pad: focus non atteint pour " + "/".join(labels))
+
+    def launch(self):
+        self.adb("shell", "am", "force-stop", PACKAGE)
+        self.adb("shell", "am", "start", "-W", "-n", self.component)
+
+    def ready(self):
+        # La liste vide donne l'ajout M3U ; le catalogue chargé donne le menu.
+        return self.wait_labels(ADD + MENU[4], timeout=45)
+
+    def network(self, enabled):
+        for firewall in ("iptables", "ip6tables"):
+            rule = ["OUTPUT", "!", "-o", "lo", "-j", "REJECT"]
+            # Retirer seulement notre règle exacte, sans vider le pare-feu.
+            for _ in range(4):
+                proc = subprocess.run(["adb", "-s", self.serial, "shell", firewall,
+                                       "-w", "-C", *rule], capture_output=True)
+                if proc.returncode:
+                    break
+                self.adb("shell", firewall, "-w", "-D", *rule)
+            if not enabled:
+                self.adb("shell", firewall, "-w", "-I", "OUTPUT", "1", *rule[1:])
+                self.adb("shell", firewall, "-w", "-C", *rule)
+
+    def fixture_lock(self, value):
+        # Préférences de l'AVD seulement. On n'efface pas un verrou du client.
+        self.adb("shell", "am", "force-stop", PACKAGE)
+        directory = f"/data/user/0/{PACKAGE}/shared_prefs"
+        path = directory + "/FlutterSharedPreferences.xml"
+        raw = self.adb("shell", "cat", path, check=False)
+        try:
+            root = ET.fromstring(raw)
+        except ET.ParseError:
+            root = ET.Element("map")
+        for item in list(root):
+            if item.get("name") == "flutter.security.lock_on_open":
+                root.remove(item)
+        if value is True:
+            ET.SubElement(root, "boolean", name="flutter.security.lock_on_open", value="true")
+        elif value == "corrupt":
+            ET.SubElement(root, "string", name="flutter.security.lock_on_open").text = "QA_INVALID_TYPE"
+        else:
+            raise RuntimeError("Fixture de déverrouillage interdite")
+        local = self.out / "fixture-preferences.xml"
+        local.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
+        uid = self.adb("shell", "stat", "-c", "%u", f"/data/user/0/{PACKAGE}").strip()
+        if not uid.isdigit():
+            raise RuntimeError("UID app invalide")
+        self.adb("shell", "mkdir", "-p", directory)
+        self.adb("push", str(local), path)
+        self.adb("shell", "chown", f"{uid}:{uid}", directory, path)
+        self.adb("shell", "chmod", "660", path)
+        self.adb("shell", "restorecon", "-R", directory, check=False)
+        local.unlink()  # Les préférences complètes ne quittent pas l'émulateur.
+
+    def case(self, name, fn):
+        started = time.monotonic()
+        result = {"case": name, "profile": self.profile}
+        try:
+            detail = fn()
+            self.capture(name)
+            result.update(status="passed", detail=detail or "Contrôle UI satisfait")
+        except Exception as error:
+            result.update(status="failed", error=str(error))
+            try:
+                self.capture(name + "-failure")
+            except Exception as capture_error:
+                result["captureError"] = str(capture_error)
+        try:
+            log = self.app_log()
+            (self.out / f"{name}-app-logcat.txt").write_text(log)
+            fatal = re.search(
+                r"(?im)^.*(?:Unhandled Exception|FATAL EXCEPTION|"
+                r"Dart Error:.*Isolate|A RenderFlex overflowed).*$", log)
+            if fatal:
+                result.update(status="failed", dartError=fatal.group(0)[-600:])
+        except Exception as log_error:
+            result["logCollectionError"] = str(log_error)
+        result["seconds"] = round(time.monotonic() - started, 2)
+        self.results.append(result)
+        self.report()
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+        return result["status"] == "passed"
+
+    def app_log(self):
+        pid = self.adb("shell", "pidof", PACKAGE, check=False).strip().split(" ")[0]
+        if not pid.isdigit():
+            return "Processus arrêté : consulter le tampon crash Android.\n"
+        log = self.adb("logcat", "-d", "--pid=" + pid, "-v", "threadtime")
+        log = re.sub(r"(?i)(authorization|token|secret|password)([=: ]+)\S+",
+                     r"\1\2[redacted]", log)
+        return re.sub(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b", "[device-id]", log)
+
+    def report(self):
+        (self.out / "report.json").write_text(json.dumps({
+            "environment": "Android emulator; not physical hardware",
+            "profile": self.profile, "package": PACKAGE,
+            "cases": self.results,
+            "limits": [
+                "Aucun téléphone ni téléviseur physique connecté.",
+                "Lecture: requête média locale et deux images colorées différentes; revue humaine des captures conservée.",
+                "Le réseau en ligne conserve les routes de l'AVD ; hors ligne bloque les sorties IP.",
+                "Les tests d'erreur de verrou touchent uniquement les données jetables de l'AVD.",
+            ],
+        }, ensure_ascii=False, indent=2) + "\n")
+
+    def cold(self, online):
+        self.network(online)
+        self.adb("shell", "am", "force-stop", PACKAGE)
+        self.adb("shell", "pm", "clear", PACKAGE)
+        self.launch()
+        self.ready()
+        self.select(ADD)
+        self.wait_labels(("M3U URL", "URL M3U"))
+        return "Installation vide: sortie du logo et ouverture du formulaire M3U"
+
+    def resume(self):
+        self.launch()
+        self.ready()
+        self.key("KEYCODE_HOME")
+        time.sleep(2)
+        self.adb("shell", "am", "start", "-W", "-n", self.component)
+        self.ready()
+        return "Retour d'arrière-plan: commandes d'accueil visibles"
+
+    def import_list(self):
+        self.network(True)
+        self.launch()
+        self.ready()
+        self.select(ADD)
+        root = self.wait_labels(("M3U URL", "URL M3U"))
+        fields = [n for n in root.iter("node")
+                  if n.get("class") == "android.widget.EditText" and self.bounds(n)]
+        if not fields:
+            raise RuntimeError("Champ de saisie M3U non accessible")
+        # Saisie d'URL au clavier, après accès au formulaire par les commandes UI.
+        x, y = self.center(self.bounds(fields[0]))
+        self.adb("shell", "input", "tap", str(x), str(y))
+        self.adb("shell", "input", "text", PLAYLIST_URL)
+        self.key("KEYCODE_BACK")
+        self.select(("Load my channels", "Charger mes chaînes"))
+        time.sleep(6)
+        # La calibration facultative est une vraie feuille de l'app existante.
+        root, _ = self.tree()
+        later = ("Later", "Plus tard", "Not now", "Pas maintenant")
+        if self.matching(root, later):
+            self.select(later)
+        self.launch()
+        self.ready()
+        root, _ = self.tree()
+        if self.matching(root, ADD):
+            raise RuntimeError("L'import n'a pas remplacé l'écran de liste vide")
+        media_log = (self.out / "media-http.txt").read_text(errors="replace")
+        if 'GET /emotion-authorized.m3u' not in media_log or ' 200 ' not in media_log:
+            raise RuntimeError("Le serveur de test ne prouve pas le téléchargement M3U")
+        return "Liste de 4 mires locales importée par le formulaire utilisateur"
+
+    def destination(self, index):
+        self.launch()
+        self.ready()
+        self.select(MENU[index])
+        if index == 0:
+            self.select(("Emotion QA Live",))
+        # Ces éléments appartiennent aux destinations existantes, pas au menu.
+        markers = (
+            ("Emotion QA Direct",),
+            ("Emotion QA Film",),
+            ("Emotion QA Serie", "Emotion QA Serie S01E01"),
+            ("Highlights", "À l’affiche", "My teams", "Mes équipes", "My matches", "Mes matchs"),
+            ("My source", "Ma source", "emotion-authorized.m3u"),
+        )
+        self.wait_labels(markers[index], timeout=35)
+        return "Destination ouverte depuis son raccourci; liste locale conservée"
+
+    def playback(self, kind):
+        from PIL import Image, ImageChops
+
+        names = {"direct": (0, "direct.ts"), "film": (1, "film.mp4"),
+                 "episode": (2, "episode.mp4"), "sports": (0, "sports.ts")}
+        index, path = names[kind]
+        if kind == "sports":
+            self.launch()
+            self.ready()
+            self.select(MENU[0])
+            self.select(("Emotion QA Sports group",))
+            self.wait_labels(("Emotion QA Sports",))
+        else:
+            self.destination(index)
+        requests = re.compile(r'GET /' + re.escape(path) + r' [^\n]*" (?:200|206) ')
+        log_path = self.out / "media-http.txt"
+        before = len(requests.findall(log_path.read_text(errors="replace")))
+        if kind == "direct":
+            self.select(("Emotion QA Direct",))
+        elif kind == "sports":
+            self.select(("Emotion QA Sports",))
+        elif kind == "film":
+            self.select(("Emotion QA Film",))
+            self.select(("Watch", "Regarder", "Resume", "Reprendre"))
+        else:
+            self.select(("Emotion QA Serie",))
+            self.select(("S01E01 · Emotion QA Serie S01E01",))
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            count = len(requests.findall(log_path.read_text(errors="replace")))
+            if count > before:
+                break
+            time.sleep(0.5)
+        else:
+            raise RuntimeError("Aucune requête HTTP 200/206 du lecteur vers " + path)
+        time.sleep(3)
+        first = self.adb("exec-out", "screencap", "-p", binary=True)
+        time.sleep(2)
+        second = self.adb("exec-out", "screencap", "-p", binary=True)
+        (self.out / f"playback-{kind}-1.png").write_bytes(first)
+        (self.out / f"playback-{kind}-2.png").write_bytes(second)
+
+        def middle(raw):
+            image = Image.open(io.BytesIO(raw)).convert("RGB")
+            w, h = image.size
+            return image.crop((w//5, h//3, 4*w//5, 2*h//3)).resize((160, 90))
+
+        frame1, frame2 = middle(first), middle(second)
+        pixels = list(frame2.getdata())
+        colored = sum(max(p)-min(p) > 85 and max(p) > 100 for p in pixels) / len(pixels)
+        changed = sum(max(p) > 20 for p in ImageChops.difference(frame1, frame2).getdata()) / len(pixels)
+        if colored < 0.12 or changed < 0.005:
+            raise RuntimeError(f"Mire décodée/mobile non prouvée: couleur={colored:.4f}, changement={changed:.4f}")
+        return {"media": path, "newHttpRequests": count-before,
+                "coloredPixelFraction": round(colored, 4),
+                "changedPixelFraction": round(changed, 4),
+                "proof": "HTTP 200/206 et deux captures de mire colorée en mouvement"}
+
+    def pinned_menu(self):
+        self.launch()
+        root = self.ready()
+        before = []
+        for labels in MENU:
+            nodes = self.matching(root, labels)
+            if not nodes:
+                raise RuntimeError("Une destination du menu n'est pas visible")
+            before.append(self.bounds(nodes[0]))
+        if self.profile == "phone":
+            self.adb("shell", "input", "swipe", "390", "1350", "390", "650", "450")
+        else:
+            for _ in range(7):
+                self.key("KEYCODE_DPAD_DOWN")
+        root, _ = self.tree()
+        after = []
+        for labels in MENU:
+            nodes = self.matching(root, labels)
+            if not nodes:
+                raise RuntimeError("Le menu a disparu pendant le défilement")
+            after.append(self.bounds(nodes[0]))
+        if before != after:
+            raise RuntimeError(f"Le menu a bougé: {before} -> {after}")
+        return "Positions des cinq raccourcis inchangées après défilement"
+
+    def locked(self):
+        self.fixture_lock(True)
+        self.launch()
+        root = self.wait_labels(LOCKED)
+        if self.matching(root, ADD + MENU[4]):
+            raise RuntimeError("Accueil accessible alors que le verrou est actif")
+        self.capture("lock-cold-start")
+        self.key("KEYCODE_HOME")
+        self.adb("shell", "am", "start", "-W", "-n", self.component)
+        self.wait_labels(LOCKED)
+        self.key("KEYCODE_BACK")
+        self.adb("shell", "am", "start", "-W", "-n", self.component)
+        self.wait_labels(LOCKED)
+        return "Verrou actif conservé au démarrage, après arrière-plan et après Retour"
+
+    def retry_failed_storage(self):
+        self.fixture_lock("corrupt")
+        self.launch()
+        root = self.wait_labels(LOCK_ERROR)
+        if self.matching(root, ADD + MENU[4]):
+            raise RuntimeError("Verrou inconnu traité comme désactivé")
+        self.capture("retry-storage-error")
+        self.select(RETRY)
+        root = self.wait_labels(LOCK_ERROR)
+        if self.matching(root, ADD + MENU[4]):
+            raise RuntimeError("Réessayer a ouvert l'accueil malgré le stockage invalide")
+        return "Erreur de stockage visible; Réessayer relance sans ouvrir un verrou inconnu"
+
+    def run(self):
+        category = "android.intent.category.LEANBACK_LAUNCHER" if self.profile == "tv" \
+            else "android.intent.category.LAUNCHER"
+        self.component = self.adb("shell", "cmd", "package", "resolve-activity", "--brief",
+                                  "-a", "android.intent.action.MAIN", "-c", category,
+                                  PACKAGE).strip().splitlines()[-1]
+        if not self.component.startswith(PACKAGE + "/"):
+            raise RuntimeError("Activité de lancement absente: " + self.component)
+        self.adb("logcat", "-c")
+        self.case("01-cold-offline-add-list", lambda: self.cold(False))
+        self.case("02-cold-online-add-list", lambda: self.cold(True))
+        self.case("03-background-resume", self.resume)
+        imported = self.case("04-import-authorized-list", self.import_list)
+        if imported:
+            for index, name in enumerate(("direct", "films", "series", "sports", "playlists")):
+                self.case(f"05-{index}-{name}", lambda i=index: self.destination(i))
+            self.case("06-fixed-menu", self.pinned_menu)
+            self.case("07-catalogue-background-resume", self.resume)
+            for kind in ("direct", "film", "episode", "sports"):
+                self.case("07-playback-" + kind, lambda k=kind: self.playback(k))
+        else:
+            self.results.append({"case": "catalogue-navigation", "status": "blocked",
+                                 "reason": "Import non prouvé; aucune validation inventée"})
+        self.case("08-lock-cold-background-back", self.locked)
+        self.case("09-storage-error-retry-closed", self.retry_failed_storage)
+        self.network(True)
+        # Journal limité au PID de l'app, puis masquage des identifiants réseau.
+        (self.out / "app-logcat.txt").write_text(self.app_log())
+        crashes = self.adb("logcat", "-d", "-b", "crash")
+        if PACKAGE in crashes:
+            self.results.append({"case": "android-crash-buffer", "status": "failed",
+                                 "error": "Le tampon crash mentionne le package"})
+        self.report()
+        return 0 if all(r["status"] == "passed" for r in self.results) else 1
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--serial", required=True)
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--profile", choices=("phone", "tv"), required=True)
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    raise SystemExit(Smoke(args.serial, args.out, args.profile).run())

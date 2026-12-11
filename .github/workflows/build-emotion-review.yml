@@ -2,7 +2,12 @@ name: Emotion TV — APK de revue
 on:
   push:
     branches: [feature/emotion-tv-play-review]
-    paths: ['.github/workflows/build-emotion-review.yml', 'android-app/ci/mobile/emotion/**']
+    paths:
+      - '.github/workflows/build-emotion-review.yml'
+      - 'android-app/ci/mobile/emotion/**'
+      - 'android-app/ci/mobile/emotion-startup/**'
+      - 'android-app/ci/emotion_review/**'
+      - 'android-app/ci/emotion-delivery/panel-preview.html'
 permissions:
   contents: read
 jobs:
@@ -56,6 +61,10 @@ jobs:
           bash "$recipe/emotion/prepare-emotion-review.sh" "$PWD"
           git apply --check "$recipe/emotion-startup/startup.patch"
           git apply "$recipe/emotion-startup/startup.patch"
+          git apply --check "$recipe/emotion-startup/hardening.patch"
+          git apply "$recipe/emotion-startup/hardening.patch"
+          git apply --check "$recipe/emotion/tv-navigation.patch"
+          git apply "$recipe/emotion/tv-navigation.patch"
           cp pubspec.lock "$RUNNER_TEMP/emotion-pubspec.lock"
           flutter create --no-pub --platforms=android --org com.manzilionellm.tvking --project-name tv_king .
           cp "$RUNNER_TEMP/emotion-pubspec.lock" pubspec.lock
@@ -82,26 +91,99 @@ jobs:
           flutter gen-l10n
           dart run flutter_launcher_icons -f emotion_launcher_review.yaml
           flutter test --no-pub --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true test/emotion test/free_play
-          flutter build apk --no-pub --release --no-tree-shake-icons --target-platform android-arm64 --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true --build-name=0.4.0-emotion-test.2 --build-number=2
+          flutter build apk --no-pub --release --no-tree-shake-icons --target-platform android-arm,android-arm64,android-x64 --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true --build-name=0.4.0-emotion-test.2 --build-number=3
           apk=build/app/outputs/flutter-apk/app-release.apk
           bt="$ANDROID_HOME/build-tools/36.0.0"
-          "$bt/apksigner" verify --verbose --print-certs "$apk"
-          "$bt/aapt2" dump badging "$apk" > "$RUNNER_TEMP/emotion-badging.txt"
-          grep -F "name='com.manzilionellm.tvking.emotionreview2' versionCode='2' versionName='0.4.0-emotion-test.2'" "$RUNNER_TEMP/emotion-badging.txt"
-          grep -F "application-label:'Emotion TV (test 2)'" "$RUNNER_TEMP/emotion-badging.txt"
+          deliverable="$RUNNER_TEMP/Emotion-TV-Test-2"
+          mkdir -p "$deliverable"
+          "$bt/apksigner" verify --verbose --print-certs "$apk" | tee "$deliverable/signature.txt"
+          "$bt/aapt2" dump badging "$apk" > "$deliverable/badging.txt"
+          grep -F "name='com.manzilionellm.tvking.emotionreview2' versionCode='3' versionName='0.4.0-emotion-test.2'" "$deliverable/badging.txt"
+          grep -F "application-label:'Emotion TV (test 2)'" "$deliverable/badging.txt"
+          grep -F 'leanback-launchable-activity:' "$deliverable/badging.txt"
           unzip -tq "$apk"
           python3 - "$apk" <<'PY'
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1]) as apk:
               files = set(apk.namelist())
-              assert 'lib/arm64-v8a/libapp.so' in files
+              for abi in ('armeabi-v7a', 'arm64-v8a', 'x86_64'):
+                  assert f'lib/{abi}/libapp.so' in files, abi
+                  assert f'lib/{abi}/libflutter.so' in files, abi
               assert all('assets/flutter_assets/assets/emotion/' + name in files for name in ('mark.png','wordmark.png','coast.webp','mountain.webp'))
           PY
-          cp "$apk" "$RUNNER_TEMP/Emotion-TV-Test-2-arm64.apk"
-          sha256sum "$RUNNER_TEMP/Emotion-TV-Test-2-arm64.apk"
+          cp "$apk" "$deliverable/Emotion-TV-Test-2.apk"
+          (cd "$deliverable" && sha256sum Emotion-TV-Test-2.apk > SHA256SUMS.txt)
+          cat "$deliverable/SHA256SUMS.txt"
+          python3 - "$deliverable" <<'PY'
+          import hashlib, json, os, pathlib, sys
+          out = pathlib.Path(sys.argv[1])
+          apk = out / 'Emotion-TV-Test-2.apk'
+          result = {
+              'file': apk.name, 'bytes': apk.stat().st_size,
+              'sha256': hashlib.file_digest(apk.open('rb'), 'sha256').hexdigest(),
+              'package': 'com.manzilionellm.tvking.emotionreview2',
+              'versionName': '0.4.0-emotion-test.2', 'versionCode': 3,
+              'label': 'Emotion TV (test 2)',
+              'abis': ['armeabi-v7a', 'arm64-v8a', 'x86_64'],
+              'sourceCommit': os.environ['GITHUB_SHA'],
+              'runId': os.environ['GITHUB_RUN_ID'],
+              'distribution': 'private-preview-only',
+          }
+          (out / 'build.json').write_text(json.dumps(result, indent=2) + '\n')
+          PY
+          cp "$GITHUB_WORKSPACE/mission/android-app/ci/emotion-delivery/panel-preview.html" "$deliverable/panel-preview.html"
+          mkdir -p "$deliverable/emotion-assets"
+          for asset in wordmark.png coast.webp mountain.webp; do
+            cp "$recipe/emotion/assets/$asset" "$deliverable/emotion-assets/$asset"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Emotion-TV-Test-2-arm64
-          path: ${{ runner.temp }}/Emotion-TV-Test-2-arm64.apk
+          name: Emotion-TV-Test-2-universal
+          path: ${{ runner.temp }}/Emotion-TV-Test-2/
           retention-days: 7
           if-no-files-found: error
+  smoke:
+    name: APK exact — émulateur ${{ matrix.profile }}
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [phone, tv]
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Emotion-TV-Test-2-universal
+          path: candidate
+      - name: Vérifier les octets conservés par le build
+        working-directory: candidate
+        run: sha256sum --check SHA256SUMS.txt
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Préparer KVM et les mires locales
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0 ffmpeg python3-pil
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Démarrer, importer et vérifier les reprises sans modifier le panel
+        run: bash android-app/ci/emotion_review/run_emulator.sh candidate/Emotion-TV-Test-2.apk evidence "${{ matrix.profile }}"
+      - name: Conserver les preuves, y compris les erreurs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Emotion-TV-Test-2-emulator-${{ matrix.profile }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn

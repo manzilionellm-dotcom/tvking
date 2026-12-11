@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Livraison statique de l'APK de revue : la source temporaire reste une
+# variable sensible Vercel, et les deux empreintes fixent les octets livrés.
+set -euo pipefail
+archive_sha="${1:?empreinte SHA-256 archive requise}"
+apk_sha="${2:?empreinte SHA-256 APK requise}"
+run_id="${3:?run GitHub requis}"
+source_commit="${4:?commit source requis}"
+[[ "$archive_sha" =~ ^[a-f0-9]{64}$ && "$apk_sha" =~ ^[a-f0-9]{64}$ ]]
+[[ "$run_id" =~ ^[0-9]+$ && "$source_commit" =~ ^[a-f0-9]{40}$ ]]
+: "${EMOTION_APK_BUILD_SOURCE_3:?source privee artefact absente}"
+temporary_dir="$(mktemp -d)"
+trap 'rm -rf "$temporary_dir"' EXIT
+curl -fsL --retry 2 --max-time 240 --output "$temporary_dir/review.zip" "$EMOTION_APK_BUILD_SOURCE_3"
+printf '%s  %s\n' "$archive_sha" "$temporary_dir/review.zip" | sha256sum -c
+unzip -Z1 "$temporary_dir/review.zip" > "$temporary_dir/archive-entries.txt"
+# Les preuves de signature et le manifeste peuvent accompagner l'APK dans
+# l'artefact CI. Seul l'APK nommé exactement ici devient téléchargeable.
+test "$(grep -cxF 'Emotion-TV-Test-2.apk' "$temporary_dir/archive-entries.txt")" = 1
+mkdir -p out
+unzip -p "$temporary_dir/review.zip" 'Emotion-TV-Test-2.apk' > out/Emotion-TV-Test-2.apk
+printf '%s  %s\n' "$apk_sha" 'out/Emotion-TV-Test-2.apk' | sha256sum -c
+unzip -tq out/Emotion-TV-Test-2.apk
+unzip -Z1 out/Emotion-TV-Test-2.apk > "$temporary_dir/entries.txt"
+for abi in armeabi-v7a arm64-v8a x86_64; do
+  grep -Fx "lib/$abi/libapp.so" "$temporary_dir/entries.txt"
+  grep -Fx "lib/$abi/libflutter.so" "$temporary_dir/entries.txt"
+done
+# Le panel ci-dessous est une simulation locale, sans écriture distante.
+mkdir -p out/emotion-assets
+for asset in panel-preview.html emotion-assets/wordmark.png emotion-assets/coast.webp emotion-assets/mountain.webp; do
+  test "$(grep -cxF "$asset" "$temporary_dir/archive-entries.txt")" = 1
+  unzip -p "$temporary_dir/review.zip" "$asset" > "out/$asset"
+done
+printf '%s  Emotion-TV-Test-2.apk\n' "$apk_sha" > out/sha256.txt
+cat > out/release.json <<EOF
+{"name":"Emotion TV (test 2)","package":"com.manzilionellm.tvking.emotionreview2","versionName":"0.4.0-emotion-test.2","versionCode":3,"sha256":"$apk_sha","githubRun":"$run_id","sourceCommit":"$source_commit","architectures":["armeabi-v7a","arm64-v8a","x86_64"],"distribution":"private-preview"}
+EOF
+cat > out/index.html <<'EOF'
+<!doctype html>
+<html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Emotion TV (test 2)</title>
+<style>body{margin:0;background:#100e0b;color:#f7f1e7;font:18px/1.6 system-ui,sans-serif;display:grid;min-height:100vh;place-items:center}main{max-width:620px;padding:32px}h1{line-height:1.15}a.download{display:inline-block;background:#eab45f;color:#15100b;text-decoration:none;padding:16px 24px;border-radius:12px;font-weight:700}a:focus-visible{outline:3px solid white;outline-offset:5px}.muted{color:#c4b8a5}</style>
+<main><p class="muted">ESSAI PRIVÉ · ANDROID ET ANDROID TV</p><h1>Emotion TV<br>(test 2)</h1><p>Le thème Ambre cinéma, vos listes personnelles et le lecteur existant.</p><p><a class="download" href="/Emotion-TV-Test-2.apk" download>Télécharger l’APK</a></p><p class="muted">Android 7 ou plus récent. L’application s’installe à côté de 7 MOTION et du premier essai. Aucun fichier ZIP à extraire.</p><p class="muted">Ouvrez l’application, ajoutez votre liste autorisée, puis validez le démarrage et la navigation sur votre appareil.</p></main></html>
+EOF
