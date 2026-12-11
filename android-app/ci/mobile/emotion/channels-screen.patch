@@ -1624,7 +1624,7 @@ diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_scre
 new file mode 100644
 --- /dev/null
 +++ b/test/emotion/channels_screen_test.dart
-@@ -0,0 +1,556 @@
+@@ -0,0 +1,560 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:ui' show SemanticsFlag;
@@ -1928,9 +1928,13 @@ new file mode 100644
 +      );
 +      await _frames(tester);
 +      // Le sélecteur compact et la liste sont visibles ensemble, sans étape.
-+      expect(_group('group:Information').hitTestable(), findsOneWidget);
++      expect(_group('all').hitTestable(), findsOneWidget);
 +      expect(_row('1').hitTestable(), findsOneWidget);
 +      expect(find.byType(TvLivePreview), findsNothing);
++      // La bande défile horizontalement : on amène la puce à l'écran, comme
++      // le ferait un glissement du doigt.
++      await tester.ensureVisible(_group('group:Information'));
++      await _frames(tester);
 +      await tester.tap(_group('group:Information'));
 +      await _frames(tester);
 +      expect(_row('2').hitTestable(), findsOneWidget);

@@ -292,7 +292,17 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
                    }.contains(event.logicalKey)) {
                  _finish();
                  return KeyEventResult.handled;
-@@ -92,42 +236,286 @@
+@@ -85,49 +229,296 @@
+             child: GestureDetector(
+               onTap: _finish,
+               behavior: HitTestBehavior.opaque,
++              // Un seul libellé pour les lecteurs d'écran : la mascotte et le
++              // nom sont décoratifs, le voile entier est le bouton « Passer ».
+               child: Semantics(
+                 button: true,
++                excludeSemantics: true,
+                 label: emotionText(
+                   context,
                    'Passer l’introduction',
                    'Skip intro',
                  ),
@@ -836,3 +846,28 @@ diff --git a/test/emotion/startup_regression_test.dart b/test/emotion/startup_re
      await tester.pump();
      expect(find.bySemanticsLabel('Skip intro'), findsNothing);
      expect(find.text('App ready'), findsOneWidget);
+diff --git a/test/emotion/resume_lock_route_test.dart b/test/emotion/resume_lock_route_test.dart
+--- a/test/emotion/resume_lock_route_test.dart
++++ b/test/emotion/resume_lock_route_test.dart
+@@ -7,6 +7,7 @@
+ import 'package:shared_preferences/shared_preferences.dart';
+ import 'package:tv_king/core/branding/emotion_brand.dart';
+ import 'package:tv_king/core/flavor/flavor.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_opening.dart';
+ import 'package:tv_king/features/onboarding/data/device_class_repository.dart';
+ import 'package:tv_king/features/security/presentation/lock_screen.dart';
+ import 'package:tv_king/l10n/generated/app_localizations.dart';
+@@ -34,9 +35,13 @@
+       messenger.setMockMethodCallHandler(channel, (_) async => false);
+       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+ 
++      debugResetEmotionOpening();
+       await tester.pumpWidget(const TvKingApp());
+       await tester.pump();
+       await tester.pump(const Duration(seconds: 2));
++      // L'ouverture animée dure environ 2 s (filet à 3 s) : le verrou est
++      // déjà prêt dessous, mais on ne le touche qu'une fois le voile retiré.
++      await tester.pump(const Duration(milliseconds: 1100));
+       await tester.pump();
+       expect(find.byType(LockScreen), findsOneWidget);
+       final navigator = Navigator.of(tester.element(find.byType(LockScreen)));
