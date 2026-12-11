@@ -28,6 +28,9 @@ ALL_CHANNELS = ("Toutes les chaînes", "All channels")
 FULLSCREEN = ("Plein écran", "Full screen", "Fullscreen")
 IMPORT_READY = ("Playlist ready", "Liste prête")
 IMPORT_DOWNLOADING = ("Downloading playlist…", "Téléchargement de la liste…")
+PREVIEW_ERROR = ("Aperçu indisponible",)
+CHOOSE_ANOTHER = ("Choisir une autre chaîne",)
+PREVIEW_ERROR_URL = PLAYLIST_URL.rsplit("/", 1)[0] + "/emotion-preview-error.m3u"
 MENU = (
     ("Live", "Direct"),
     ("Movies", "Films"),
@@ -812,6 +815,27 @@ class Smoke:
         requests = re.compile(r'GET /' + re.escape(path) + r'(?:\?[^ ]*)? [^\n]*" (?:200|206) ')
         return len(requests.findall((self.out / "media-http.txt").read_text(errors="replace")))
 
+    def http_count(self, path, status):
+        requests = re.compile(r'GET /' + re.escape(path) + r'(?:\?[^ ]*)? [^\n]*" '
+                              + str(status) + r' ')
+        return len(requests.findall((self.out / "media-http.txt").read_text(errors="replace")))
+
+    def quiet_http_count(self, path, status):
+        # Après l'état d'erreur, laisser finir le démontage natif. Une requête
+        # automatique encore en vol ne doit pas être créditée au bouton Retry.
+        deadline = time.monotonic() + 10
+        count = self.http_count(path, status)
+        stable_since = time.monotonic()
+        while time.monotonic() < deadline:
+            self.require_alive()
+            time.sleep(0.25)
+            current = self.http_count(path, status)
+            if current != count:
+                count, stable_since = current, time.monotonic()
+            if time.monotonic() - stable_since >= 2:
+                return count
+        raise RuntimeError("Requêtes média encore automatiques après erreur : attribution au clic Réessayer impossible")
+
     def prove_media(self, path, before, prefix, bounds=None, fullscreen=True):
         from PIL import Image, ImageChops
 
@@ -1000,6 +1024,114 @@ class Smoke:
                 return "Même processus après arrière-plan du lecteur, puis Chaînes navigable après Retour"
         raise RuntimeError("Chaînes non retrouvé après reprise et fermeture du lecteur")
 
+    def preview_error_retry(self):
+        bad_path = "preview-unavailable.ts"
+        self.network(True)
+        self.launch()
+        root = self.ready()
+        via_lists = not bool(self.matching(root, ADD))
+        if via_lists:
+            self.home()
+            self.select(MENU[4])
+            self.select(("Add a playlist", "Ajouter une playlist"))
+        else:
+            self.select(ADD)
+        root = self.wait_labels(("M3U URL", "URL M3U"))
+        fields = [n for n in root.iter("node")
+                  if n.get("class") == "android.widget.EditText" and self.bounds(n)]
+        if not fields:
+            raise RuntimeError("Champ URL absent pour la source d'erreur d'aperçu")
+        x, y = self.center(self.bounds(fields[0]))
+        self.adb("shell", "input", "tap", str(x), str(y))
+        self.adb("shell", "input", "text", PREVIEW_ERROR_URL)
+        self.key("KEYCODE_BACK")
+        root = self.wait_labels(("Load my channels", "Charger mes chaînes"))
+        fields = sorted((n for n in root.iter("node")
+                         if n.get("class") == "android.widget.EditText" and self.bounds(n)),
+                        key=lambda node: self.bounds(node)[1])
+        if len(fields) != 2:
+            raise RuntimeError("Les deux champs M3U URL/nom ne sont pas identifiables pour la fixture")
+        x, y = self.center(self.bounds(fields[1]))
+        self.adb("shell", "input", "tap", str(x), str(y))
+        self.adb("shell", "input", "text", "Emotion%sQA%sPreview")
+        self.key("KEYCODE_BACK")
+        source_before = self.http_count("emotion-preview-error.m3u", 200)
+        self.select(("Load my channels", "Charger mes chaînes"))
+        if via_lists:
+            # La feuille se ferme au lancement ; la bannière vit sur Home,
+            # sous la route Mes listes. Revenir sans interrompre l'import.
+            self.wait_labels(("Add a playlist", "Ajouter une playlist"))
+            self.key("KEYCODE_BACK")
+        self.wait_labels(IMPORT_READY, timeout=60)
+        if self.http_count("emotion-preview-error.m3u", 200) <= source_before:
+            raise RuntimeError("Import de la source d'erreur sans nouveau HTTP 200")
+        self.select(("Close", "Fermer"))
+        if via_lists:
+            self.select(MENU[0])
+        root = self.ready()
+        groups = self.group_nodes(root, "Emotion QA Preview")
+        if not groups or groups[0][2] != 2:
+            raise RuntimeError("La source dédiée n'expose pas son groupe exact de deux chaînes")
+        self.select((groups[0][1],))
+        bad_label = self.channel_label("Emotion QA Error")
+        self.select((bad_label,), activate=False)
+        pid = self.require_alive()
+        root = self.wait_labels(PREVIEW_ERROR, timeout=45)
+        if not self.matching(root, RETRY) or not self.matching(root, CHOOSE_ANOTHER):
+            raise RuntimeError("Erreur d'aperçu visible sans ses deux actions utilisateur")
+        if self.http_count(bad_path, 404) < 1:
+            raise RuntimeError("L'état d'erreur ne correspond à aucune vraie réponse média 404")
+        self.capture("preview-error-before-retry")
+        before = self.quiet_http_count(bad_path, 404)
+        self.select(RETRY)
+        deadline = time.monotonic() + 20
+        while self.http_count(bad_path, 404) <= before and time.monotonic() < deadline:
+            self.require_alive()
+            time.sleep(0.25)
+        after = self.http_count(bad_path, 404)
+        if after <= before:
+            raise RuntimeError("Réessayer n'a provoqué aucune nouvelle requête HTTP vers le flux 404")
+        self.wait_labels(PREVIEW_ERROR, timeout=45)
+        self.capture("preview-error-after-retry")
+        # L'erreur vidéo ne doit pas capturer toute la navigation. Exercer
+        # réellement Home puis Retour avant de choisir l'autre chaîne.
+        self.select(HOME_ENTRY)
+        root = self.wait_labels(MENU[4])
+        if any(not self.matching(root, labels) for labels in MENU):
+            raise RuntimeError("Navigation Home bloquée après l'erreur d'aperçu")
+        self.capture("preview-error-home-usable")
+        self.key("KEYCODE_BACK")
+        self.wait_labels(PREVIEW_ERROR, timeout=45)
+        self.select(CHOOSE_ANOTHER)
+        root = self.wait_labels((bad_label,))
+        if self.profile == "tv":
+            current = self.matching(root, (bad_label,))[0]
+            if current.get("focused") != "true":
+                raise RuntimeError("Choisir une autre chaîne n'a pas rendu le focus à la liste TV")
+        self.capture("preview-error-returned-to-list")
+        good_label = self.channel_label("Emotion QA Recovery")
+        valid_before = self.media_count("direct.ts")
+        self.select((good_label,), activate=False)
+        preview_label = ("Aperçu vidéo de Emotion QA Recovery",)
+        root = self.wait_labels(preview_label, timeout=30)
+        area = self.bounds(self.matching(root, preview_label)[0])
+        recovered = self.prove_media("direct.ts", valid_before, "preview-error-recovery",
+                                     bounds=area, fullscreen=False)
+        if self.require_alive() != pid:
+            raise RuntimeError("Le processus a changé entre erreur d'aperçu et récupération")
+        # Finir sur un écran sans lecteur pour que la collecte XML finale
+        # n'attribue pas une limite UIAutomator à la preuve vidéo déjà obtenue.
+        self.select(HOME_ENTRY)
+        root = self.wait_labels(MENU[4])
+        if any(not self.matching(root, labels) for labels in MENU):
+            raise RuntimeError("Home inutilisable après la récupération vidéo")
+        return {"source": "Emotion QA Preview", "sourceLiveCount": 2,
+                "sourceActivationProof": "Named group contains the two dedicated channels",
+                "http404BeforeRetry": before, "http404AfterRetry": after,
+                "quietSecondsBeforeRetry": 2, "sameProcess": pid,
+                "homeUsableDuringFailure": True, "returnedToChannelList": True,
+                "recovery": recovered}
+
     def locked(self):
         self.fixture_lock(True)
         self.launch()
@@ -1060,6 +1192,7 @@ class Smoke:
         else:
             self.results.append({"case": "catalogue-navigation", "status": "blocked",
                                  "reason": "Import non prouvé; aucune validation inventée"})
+        self.case("07-preview-error-retry-and-change", self.preview_error_retry)
         self.case("08-lock-cold-background-back", self.locked)
         self.case("09-storage-error-retry-closed", self.retry_failed_storage)
         self.network(True)

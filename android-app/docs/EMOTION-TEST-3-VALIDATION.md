@@ -69,3 +69,22 @@ fixtures ont été corrigés dans le harnais de composants. Le test de flèches 
 immédiatement le focus ; un scroll hors champ force une nouvelle image.
 Le test conserve son exigence ligne 1 → 2 → 3 et aperçu de la troisième chaîne.
 Ces corrections nécessitent une nouvelle exécution avant validation.
+
+### Deuxième exécution complète et préparation de l’aperçu en erreur
+
+Run `48783484290` : 61 tests réussis, un échec. Les flèches 1 → 2 → 3 et
+l’aperçu différé passent. L’assertion restante cherchait un aperçu désactivé
+alors que l’écran inactif le retire complètement ; elle exige désormais cette
+absence et aucune nouvelle résolution. Ce résultat porte sur des tests Flutter,
+pas sur le nouvel APK Android.
+
+Le panneau vidéo TV garde maintenant ses actions fixes en bas, avec le bouton
+plein écran dans l’en-tête. Le nouveau parcours Emotion expose Réessayer et
+Choisir une autre chaîne après erreur ou après 12 secondes sans première image.
+Le chargement s’adapte aux petites vignettes ; les boutons restent à leur taille
+normale. Onze tests supplémentaires couvrent erreurs, délai, annulation, reprise
+explicite et contraintes de taille ; exécution complète encore nécessaire.
+
+Une catégorie générale ne suffit plus à classer tous ses éléments comme publics :
+le filtre adulte classe aussi chaque nom, une fois au changement de source.
+Le cas d’un nom adulte dans un groupe général est inclus dans le test existant.

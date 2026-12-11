@@ -17,6 +17,14 @@ from urllib.parse import urlsplit
 class Handler(http.server.SimpleHTTPRequestHandler):
     release_file = None
 
+    def do_GET(self):
+        # Une vraie réponse HTTP, jamais une erreur injectée dans l'APK.
+        # Le chemin est réservé à la source dédiée d'erreur d'aperçu.
+        if urlsplit(self.path).path == "/preview-unavailable.ts":
+            self.send_error(404, "Authorized QA preview fixture unavailable")
+            return
+        super().do_GET()
+
     def copyfile(self, source, outputfile):
         if urlsplit(self.path).path != "/emotion-authorized.m3u":
             return super().copyfile(source, outputfile)

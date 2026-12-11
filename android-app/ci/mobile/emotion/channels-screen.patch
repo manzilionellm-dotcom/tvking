@@ -2,7 +2,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
 new file mode 100644
 --- /dev/null
 +++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
-@@ -0,0 +1,1242 @@
+@@ -0,0 +1,1325 @@
 +import 'dart:async';
 +import 'dart:convert';
 +
@@ -115,6 +115,7 @@ new file mode 100644
 +  List<Channel> _shown = const <Channel>[];
 +  List<Channel>? _sourceChannels;
 +  List<Channel> _liveChannels = const <Channel>[];
++  Set<String> _adultChannelIds = <String>{};
 +  Map<String, Channel> _shownById = const <String, Channel>{};
 +  Map<String, int> _shownIndices = const <String, int>{};
 +  String _group = _all;
@@ -313,14 +314,18 @@ new file mode 100644
 +      _liveChannels = widget.channels
 +          .where(ContentPartition.isLive)
 +          .toList(growable: false);
++      // Une catégorie peut mélanger des noms adultes et tout public. Le
++      // premier nom du groupe ne peut pas décider l'accès des suivants.
++      // Classer chaque identité une seule fois par liste garde les flèches
++      // légères, sans rendre un nom interdit visible dans un groupe général.
++      _adultChannelIds = <String>{
++        for (final c in _liveChannels)
++          if (ContentPartition.isAdult(c.name, c.category)) c.sourceScopedId,
++      };
 +    }
-+    final adultCategories = <String, bool>{};
 +    for (final channel in _liveChannels) {
 +      if (HiddenCategoriesStore.instance.isHidden(channel.category)) continue;
-+      final isAdult = adultCategories.putIfAbsent(
-+        channel.category,
-+        () => ContentPartition.isAdult(channel.name, channel.category),
-+      );
++      final isAdult = _adultChannelIds.contains(channel.sourceScopedId);
 +      if (isAdult) {
 +        if (!_kids) adult.add(channel);
 +        continue;
@@ -617,7 +622,7 @@ new file mode 100644
 +                        'assets/emotion/emotion-night-background.webp',
 +                  ),
 +                ),
-+                ColoredBox(color: palette.canvas.withValues(alpha: 0.74)),
++                ColoredBox(color: palette.canvas.withValues(alpha: 0.42)),
 +                Padding(
 +                  padding: EdgeInsets.all(
 +                    _tv ? CinematicSpacing.l : CinematicSpacing.s,
@@ -787,6 +792,20 @@ new file mode 100644
 +        child: _panel(
 +          key: const ValueKey<String>('emotion-channels-preview'),
 +          title: 'En direct',
++          action: _selected != null && _allowed(_selected!)
++              ? IconButton(
++                  key: const ValueKey<String>('emotion-channel-fullscreen'),
++                  focusNode: _previewFocus,
++                  tooltip: 'Plein écran',
++                  constraints: const BoxConstraints.tightFor(
++                    width: CinematicSpacing.xl,
++                    height: CinematicSpacing.xl,
++                  ),
++                  padding: EdgeInsets.zero,
++                  onPressed: () => unawaited(_openPlayer(_selected!)),
++                  icon: const Icon(Icons.fullscreen_rounded),
++                )
++              : null,
 +          child: _preview(),
 +        ),
 +      ),
@@ -835,12 +854,17 @@ new file mode 100644
 +        : _PhoneStep.groups;
 +  });
 +
-+  Widget _panel({Key? key, required String title, required Widget child}) {
++  Widget _panel({
++    Key? key,
++    required String title,
++    required Widget child,
++    Widget? action,
++  }) {
 +    final palette = AppColors.lumiere(context);
 +    return Container(
 +      key: key,
 +      decoration: BoxDecoration(
-+        color: palette.elevated.withValues(alpha: 0.88),
++        color: palette.elevated.withValues(alpha: 0.60),
 +        border: Border.all(color: palette.border),
 +        borderRadius: BorderRadius.circular(CinematicSpacing.radiusL),
 +      ),
@@ -849,12 +873,24 @@ new file mode 100644
 +        crossAxisAlignment: CrossAxisAlignment.stretch,
 +        children: <Widget>[
 +          Padding(
-+            padding: const EdgeInsets.all(CinematicSpacing.m),
-+            child: Text(
-+              title,
-+              maxLines: 1,
-+              overflow: TextOverflow.ellipsis,
-+              style: AppTextStyles.headlineMedium,
++            padding: EdgeInsets.symmetric(
++              horizontal: CinematicSpacing.m,
++              vertical: action == null
++                  ? CinematicSpacing.m
++                  : CinematicSpacing.s,
++            ),
++            child: Row(
++              children: <Widget>[
++                Expanded(
++                  child: Text(
++                    title,
++                    maxLines: 1,
++                    overflow: TextOverflow.ellipsis,
++                    style: AppTextStyles.headlineMedium,
++                  ),
++                ),
++                if (action != null) action,
++              ],
 +            ),
 +          ),
 +          Expanded(child: child),
@@ -995,21 +1031,26 @@ new file mode 100644
 +  Widget _preview() {
 +    final channel = _selected;
 +    if (channel == null || !_allowed(channel)) return _emptyPreview();
-+    return ListView(
-+      padding: const EdgeInsets.all(CinematicSpacing.m),
-+      children: <Widget>[
-+        Semantics(
-+          label: 'Aperçu vidéo de ${channel.cleanName}',
-+          container: true,
-+          explicitChildNodes: true,
-+          child: ClipRRect(
-+            borderRadius: BorderRadius.circular(CinematicSpacing.radiusM),
-+            child: AspectRatio(
-+              aspectRatio: 16 / 9,
-+              child: TvLivePreview(
-+                key: ValueKey<String>(
-+                  'emotion-preview:${channel.sourceScopedId}',
-+                ),
++    final fullscreen = FilledButton.icon(
++      key: const ValueKey<String>('emotion-channel-fullscreen'),
++      focusNode: _previewFocus,
++      onPressed: () => unawaited(_openPlayer(channel)),
++      icon: const Icon(Icons.fullscreen_rounded),
++      label: const Text('Plein écran'),
++    );
++    final preview = Semantics(
++      label: 'Aperçu vidéo de ${channel.cleanName}',
++      container: true,
++      explicitChildNodes: true,
++      child: ClipRRect(
++        borderRadius: BorderRadius.circular(CinematicSpacing.radiusM),
++        child: AspectRatio(
++          aspectRatio: 16 / 9,
++          child: Stack(
++            fit: StackFit.expand,
++            children: <Widget>[
++              TvLivePreview(
++                key: const ValueKey<String>('emotion-channels-preview-video'),
 +                channel: channel,
 +                enabled:
 +                    widget.active &&
@@ -1019,62 +1060,104 @@ new file mode 100644
 +                    (_tv || _phoneStep == _PhoneStep.preview),
 +                debounce: const Duration(milliseconds: 800),
 +                resolver: widget.previewResolver,
++                showFailureActions: true,
++                onChooseAnother: () {
++                  if (_tv)
++                    _focusChannel(_shownIndices[_channelId] ?? 0);
++                  else
++                    _phoneBack();
++                },
 +              ),
-+            ),
++            ],
 +          ),
 +        ),
-+        const SizedBox(height: CinematicSpacing.m),
-+        Text(
-+          channel.cleanName,
-+          style: AppTextStyles.headlineLarge,
-+          maxLines: 2,
-+          overflow: TextOverflow.ellipsis,
-+        ),
-+        if (channel.currentProgram?.isNotEmpty ?? false)
-+          Padding(
-+            padding: const EdgeInsets.only(top: CinematicSpacing.xs),
-+            child: Text(
-+              channel.currentProgram!,
-+              style: AppTextStyles.bodyLarge,
-+              maxLines: 2,
-+              overflow: TextOverflow.ellipsis,
-+            ),
++      ),
++    );
++    final description = <Widget>[
++      const SizedBox(height: CinematicSpacing.m),
++      Text(
++        channel.cleanName,
++        style: AppTextStyles.headlineLarge,
++        maxLines: _tv ? 1 : 2,
++        overflow: TextOverflow.ellipsis,
++      ),
++      if (channel.currentProgram?.isNotEmpty ?? false)
++        Padding(
++          padding: const EdgeInsets.only(top: CinematicSpacing.xs),
++          child: Text(
++            channel.currentProgram!,
++            style: AppTextStyles.bodyLarge,
++            maxLines: _tv ? 1 : 2,
++            overflow: TextOverflow.ellipsis,
 +          ),
-+        const SizedBox(height: CinematicSpacing.m),
-+        FilledButton.icon(
-+          key: const ValueKey<String>('emotion-channel-fullscreen'),
-+          focusNode: _previewFocus,
-+          onPressed: () => unawaited(_openPlayer(channel)),
-+          icon: const Icon(Icons.fullscreen_rounded),
-+          label: const Text('Plein écran'),
 +        ),
-+        const SizedBox(height: CinematicSpacing.xs),
-+        Wrap(
-+          spacing: CinematicSpacing.xs,
-+          runSpacing: CinematicSpacing.xs,
++    ];
++    final favorite = _favoriteIds.contains(channel.id);
++    final actions = Wrap(
++      spacing: CinematicSpacing.xs,
++      runSpacing: CinematicSpacing.xs,
++      children: <Widget>[
++        if (channel.catchupSupported)
++          OutlinedButton.icon(
++            onPressed: () => unawaited(_replay(channel)),
++            icon: const Icon(Icons.replay_rounded),
++            label: const Text('Replay'),
++          ),
++        OutlinedButton.icon(
++          onPressed: () => unawaited(_toggleFavorite(channel)),
++          icon: Icon(
++            favorite ? Icons.star_rounded : Icons.star_outline_rounded,
++          ),
++          label: Text(favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'),
++        ),
++        OutlinedButton.icon(
++          onPressed: () => _openDestination(widget.onSearch),
++          icon: const Icon(Icons.search_rounded),
++          label: const Text('Rechercher'),
++        ),
++      ],
++    );
++    if (_tv) {
++      // Les actions occupent toujours le bas du panneau. Seule la vidéo
++      // cède de la hauteur lorsque la police ou le bandeau d'import grandit ;
++      // son ratio reste 16:9 et le nom suit immédiatement sous l'image.
++      // Le bouton plein écran garde le même focus dans l'en-tête du panneau,
++      // sans recouvrir les actions d'erreur lorsque la vidéo est réduite.
++      return Padding(
++        padding: const EdgeInsets.all(CinematicSpacing.m),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.stretch,
 +          children: <Widget>[
-+            OutlinedButton.icon(
-+              onPressed: () => unawaited(_toggleFavorite(channel)),
-+              icon: Icon(
-+                _favoriteIds.contains(channel.id)
-+                    ? Icons.star_rounded
-+                    : Icons.star_outline_rounded,
++            Expanded(
++              child: Column(
++                crossAxisAlignment: CrossAxisAlignment.stretch,
++                children: <Widget>[
++                  Flexible(
++                    child: Align(
++                      alignment: Alignment.topCenter,
++                      heightFactor: 1,
++                      child: preview,
++                    ),
++                  ),
++                  ...description,
++                ],
 +              ),
-+              label: const Text('Favoris'),
 +            ),
-+            OutlinedButton.icon(
-+              onPressed: () => _openDestination(widget.onSearch),
-+              icon: const Icon(Icons.search_rounded),
-+              label: const Text('Recherche'),
-+            ),
-+            if (channel.catchupSupported)
-+              OutlinedButton.icon(
-+                onPressed: () => unawaited(_replay(channel)),
-+                icon: const Icon(Icons.replay_rounded),
-+                label: const Text('Replay'),
-+              ),
++            const SizedBox(height: CinematicSpacing.xs),
++            actions,
 +          ],
 +        ),
++      );
++    }
++    return ListView(
++      padding: const EdgeInsets.all(CinematicSpacing.m),
++      children: <Widget>[
++        preview,
++        ...description,
++        const SizedBox(height: CinematicSpacing.m),
++        fullscreen,
++        const SizedBox(height: CinematicSpacing.xs),
++        actions,
 +      ],
 +    );
 +  }
@@ -1249,7 +1332,7 @@ diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_scre
 new file mode 100644
 --- /dev/null
 +++ b/test/emotion/channels_screen_test.dart
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,464 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:ui' show SemanticsFlag;
@@ -1432,6 +1515,23 @@ new file mode 100644
 +        tester.getSemantics(_row('2')).hasFlag(SemanticsFlag.isFocused),
 +        isTrue,
 +      );
++      for (final action in ['Replay', 'Ajouter aux favoris', 'Rechercher']) {
++        expect(find.text(action).hitTestable(), findsOneWidget);
++      }
++      final panel = tester.getRect(
++        find.byKey(const ValueKey<String>('emotion-channels-preview')),
++      );
++      expect(
++        tester.getRect(find.text('Rechercher')).bottom,
++        lessThan(panel.bottom),
++      );
++      expect(
++        find.descendant(
++          of: find.byKey(const ValueKey<String>('emotion-channels-preview')),
++          matching: find.byType(ListView),
++        ),
++        findsNothing,
++      );
 +      final before = tester.getRect(_row('2'));
 +      await tester.sendKeyEvent(LogicalKeyboardKey.select);
 +      await _frames(tester, 20);
@@ -1497,10 +1597,9 @@ new file mode 100644
 +        );
 +        await tester.pumpWidget(_host(resolver: resolve, active: false));
 +        await _frames(tester);
-+        expect(
-+          tester.widget<TvLivePreview>(find.byType(TvLivePreview)).enabled,
-+          isFalse,
-+        );
++        // Hors écran, le composant est retiré entièrement : aucun lecteur
++        // natif ne reste sous l'accueil et aucune nouvelle résolution.
++        expect(find.byType(TvLivePreview), findsNothing);
 +        await tester.pump(const Duration(seconds: 2));
 +        expect(resolved, <String>['3']);
 +        expect(tester.takeException(), isNull);
@@ -1663,12 +1762,21 @@ new file mode 100644
 +            ..._channels,
 +            _channel('secret', group: 'XXX ADULT'),
 +            _channel('hidden', group: 'Masqué'),
++            // Même catégorie que Canal 1 : le nom adulte reste protégé.
++            const Channel(
++              id: 'adult-name',
++              name: 'XXX ADULT',
++              category: 'Information',
++              streamUrl: 'https://authorized-fixture.invalid/adult-name.m3u8',
++              isLive: true,
++            ),
 +          ],
 +        ),
 +      );
 +      await _frames(tester);
 +      expect(_row('secret'), findsNothing);
 +      expect(_row('hidden'), findsNothing);
++      expect(_row('adult-name'), findsNothing);
 +      expect(_group('adult'), findsOneWidget);
 +      expect(
 +        tester.widget<TvLivePreview>(find.byType(TvLivePreview)).channel.id,
@@ -1679,6 +1787,7 @@ new file mode 100644
 +      expect(_group('adult'), findsNothing);
 +      expect(_row('secret'), findsNothing);
 +      expect(_row('hidden'), findsNothing);
++      expect(_row('adult-name'), findsNothing);
 +      expect(
 +        tester.widget<TvLivePreview>(find.byType(TvLivePreview)).channel.id,
 +        '1',
@@ -1687,4 +1796,983 @@ new file mode 100644
 +      await tester.pumpWidget(const SizedBox());
 +    },
 +  );
++}
+diff --git a/lib/features/tv/presentation/tv_live_preview.dart b/lib/features/tv/presentation/tv_live_preview.dart
+--- a/lib/features/tv/presentation/tv_live_preview.dart
++++ b/lib/features/tv/presentation/tv_live_preview.dart
+@@ -28,6 +28,9 @@
+ import 'package:native_video_player/native_video_player.dart';
+ 
+ import '../../../core/playback/stream_slot.dart';
++import '../../../core/theme/app_colors.dart';
++import '../../../core/theme/app_text_styles.dart';
++import '../../../core/theme/cinematic_spacing.dart';
+ 
+ import '../../channels/domain/channel.dart';
+ import '../../player/data/local_stream_relay.dart';
+@@ -61,6 +64,8 @@
+     this.startImmediately = false,
+     this.debounce = const Duration(milliseconds: 600),
+     this.resolver,
++    this.showFailureActions = false,
++    this.onChooseAnother,
+   });
+ 
+   /// Observer de navigation GLOBAL (enregistré par TvApp sur son Navigator).
+@@ -102,6 +107,13 @@
+   /// Résolution d'URL (défaut : [resolveSource]). Surchargé par les tests.
+   final TvPreviewResolver? resolver;
+ 
++  /// Option Emotion : une tentative sans première image aboutit à un état
++  /// d'erreur actionnable. Les autres écrans gardent leur repli historique.
++  final bool showFailureActions;
++
++  /// Rend le choix à la liste de chaînes sans ouvrir un autre flux ici.
++  final VoidCallback? onChooseAnother;
++
+   /// Parité TvPlayerScreen._loadCurrentUrl : format gagnant mémorisé par la
+   /// cascade + signature (UA) gagnante de la source + relais local pour le
+   /// live TS (1 connexion, reconnexion, DoH). Best-effort : si le relais ne
+@@ -111,13 +123,17 @@
+     String? userAgent;
+     final pl.Playlist? src = StreamBlockedFallback.xtreamPlaylistFor(channel);
+     if (src?.id != null) {
+-      final XtreamContentType type =
+-          StreamBlockedFallback.contentTypeOf(channel);
+-      final String? code =
+-          await XtreamUrlFormatStore.instance.winningFormat(src!.id!, type);
++      final XtreamContentType type = StreamBlockedFallback.contentTypeOf(
++        channel,
++      );
++      final String? code = await XtreamUrlFormatStore.instance.winningFormat(
++        src!.id!,
++        type,
++      );
+       // Même auto-correctif que le plein écran : un format HLS mémorisé pour
+       // du LIVE sature les comptes « max 1 connexion » → on l'ignore.
+-      final bool hlsLiveMemorized = type == XtreamContentType.live &&
++      final bool hlsLiveMemorized =
++          type == XtreamContentType.live &&
+           code != null &&
+           code.contains('m3u8');
+       if (code != null && !hlsLiveMemorized) {
+@@ -148,6 +164,20 @@
+   Timer? _debounce;
+   bool _resolving = false;
+ 
++  // Le budget inclut la résolution, l'attente du créneau et la première
++  // image. Un fournisseur muet ne peut pas laisser Emotion charger à vie.
++  static const Duration _firstFrameBudget = Duration(seconds: 12);
++  Timer? _failureDeadline;
++  bool _failed = false;
++  bool _appActive = true;
++  int? _loadedSession;
++
++  bool get _canStart =>
++      mounted &&
++      widget.enabled &&
++      !_covered &&
++      (!widget.showFailureActions || _appActive);
++
+   /// `true` quand un AUTRE écran est posé par-dessus celui-ci (didPushNext) :
+   /// l'aperçu reste coupé tant qu'on n'est pas revenu (didPopNext).
+   bool _covered = false;
+@@ -160,6 +190,8 @@
+   void initState() {
+     super.initState();
+     WidgetsBinding.instance.addObserver(this);
++    final AppLifecycleState? state = WidgetsBinding.instance.lifecycleState;
++    _appActive = state == null || state == AppLifecycleState.resumed;
+     if (widget.enabled) _schedule();
+   }
+ 
+@@ -171,6 +203,7 @@
+   /// arrière-plan et on ré-arme au retour.
+   @override
+   void didChangeAppLifecycleState(AppLifecycleState state) {
++    _appActive = state == AppLifecycleState.resumed;
+     switch (state) {
+       case AppLifecycleState.paused:
+       case AppLifecycleState.hidden:
+@@ -180,7 +213,13 @@
+       case AppLifecycleState.resumed:
+         if (widget.enabled && !_covered) _schedule();
+       case AppLifecycleState.inactive:
+-        break; // transitions brèves (dialogue…) → on ne coupe pas
++        // Le nouveau bouton ne doit jamais ouvrir une connexion pendant
++        // qu'un dialogue système ou une autre fenêtre détient le focus.
++        if (widget.showFailureActions) {
++          _reset(disposePlayer: true);
++          if (mounted) setState(() {});
++        }
++        break; // les autres écrans gardent leur comportement historique
+     }
+   }
+ 
+@@ -231,13 +270,17 @@
+   void didUpdateWidget(TvLivePreview old) {
+     super.didUpdateWidget(old);
+     // (Pas de setState ici : didUpdateWidget précède déjà un rebuild.)
+-    if (old.enabled != widget.enabled) {
++    if (old.enabled != widget.enabled ||
++        old.showFailureActions != widget.showFailureActions) {
+       // Suspension / reprise (plein écran) : libération COMPLÈTE du lecteur
+       // natif — c'est la garantie « jamais 2 flux ouverts ». La reprise
+       // (false→true) n'arrive qu'au RETOUR d'un plein écran → répit long.
+       _reset(disposePlayer: true);
+       if (widget.enabled) _schedule(afterRouteReturn: true);
+-    } else if (old.channel.id != widget.channel.id) {
++    } else if (old.channel.id != widget.channel.id ||
++        (widget.showFailureActions &&
++            (old.channel.sourceScopedId != widget.channel.sourceScopedId ||
++                old.channel.streamUrl != widget.channel.streamUrl))) {
+       // FLUIDITÉ : changer de chaîne NE détruit PAS la vue native (créer /
+       // détruire une PlatformView + un ExoPlayer à chaque cran de défilement
+       // saccadait toute l'UI). On garde le lecteur, on annule juste
+@@ -284,11 +327,24 @@
+     _session++;
+     _debounce?.cancel();
+     _debounce = null;
++    _failureDeadline?.cancel();
++    _failureDeadline = null;
++    _failed = false;
++    _loadedSession = null;
+     _presentGuard?.cancel();
+     _presentGuard = null;
+     _resolving = false;
+     _loggedFirstFrame = false;
+     _loggedError = false;
++    if (widget.showFailureActions) {
++      // Deux sources peuvent partager le même id. Les anciennes trames ne
++      // valident jamais la tentative suivante, même avec une vue réutilisée.
++      _playingChannelId = null;
++      _uiFirstFrame = false;
++      _uiHasError = false;
++      _uiPlaying = false;
++      _presented = false;
++    }
+     if (disposePlayer) {
+       // Le lecteur part. AUDIT 19/08 : `unregister` sec + dispose non
+       // attendu = exactement le motif corrigé par handOff sur les lecteurs
+@@ -307,8 +363,7 @@
+           }
+           leaving.dispose();
+         }();
+-        StreamSlot.instance
+-            .handOff(this, shutdown, label: 'fermeture aperçu');
++        StreamSlot.instance.handOff(this, shutdown, label: 'fermeture aperçu');
+       } else {
+         StreamSlot.instance.unregister(this);
+       }
+@@ -334,7 +389,7 @@
+   void _schedule({bool afterRouteReturn = false}) {
+     // Tests widget : aperçu neutralisé (cf. debugDisableAutoStart).
+     if (TvLivePreview.debugDisableAutoStart) return;
+-    if (_covered) return; // un écran est posé par-dessus → aperçu coupé
++    if (!_canStart) return;
+     _debounce?.cancel();
+     // TOUJOURS anti-rebondi ici : le démarrage immédiat d'une SÉLECTION (OK)
+     // passe par la branche dédiée de didUpdateWidget (transition
+@@ -345,11 +400,10 @@
+     // une vraie pause du défilement (moins de churn décodeur/réseau).
+     final Duration base = afterRouteReturn
+         ? (_kResumeAfterRoute > widget.debounce
+-            ? _kResumeAfterRoute
+-            : widget.debounce)
++              ? _kResumeAfterRoute
++              : widget.debounce)
+         : widget.debounce;
+-    final Duration wait =
+-        TvMemoryGuard.instance.lowSpec ? base * 2 : base;
++    final Duration wait = TvMemoryGuard.instance.lowSpec ? base * 2 : base;
+     _debounce = Timer(wait, _start);
+   }
+ 
+@@ -357,7 +411,33 @@
+   /// Réglages) : chaque étape de l'aperçu est journalisée pour qu'un échec
+   /// silencieux (repli logo) reste DIAGNOSTICABLE à distance.
+   void _diag(String message, {String level = 'info'}) {
++    // Les erreurs Emotion restent génériques : ni identifiant de chaîne,
++    // ni URL de fournisseur, ni détail d'exception dans ce nouveau parcours.
++    if (widget.showFailureActions) return;
+     StreamDiagnostics.instance.recordEvent('aperçu', message, level: level);
++  }
++
++  void _fail(int session) {
++    if (!widget.showFailureActions || session != _session || !_canStart) {
++      return;
++    }
++    // Invalider AVANT de montrer les actions : une résolution tardive ne
++    // doit ni ouvrir une vue native ni effacer le nouvel état d'erreur.
++    _reset(disposePlayer: true);
++    setState(() => _failed = true);
++  }
++
++  void _retry() {
++    if (!_failed || !_canStart) return;
++    _reset(disposePlayer: true);
++    unawaited(_start());
++  }
++
++  void _chooseAnother() {
++    if (!_failed || !_canStart || widget.onChooseAnother == null) return;
++    _reset(disposePlayer: true);
++    setState(() {});
++    widget.onChooseAnother!();
+   }
+ 
+   /// Une seule ligne de journal par session d'app pour la désactivation
+@@ -371,7 +451,17 @@
+   Future<void> _start() async {
+     // Tests widget : aucun démarrage (la branche startImmediately de
+     // didUpdateWidget appelle _start directement — d'où ce second garde).
+-    if (TvLivePreview.debugDisableAutoStart) return;
++    if (TvLivePreview.debugDisableAutoStart || !_canStart) return;
++    if (widget.showFailureActions && _resolving) return;
++    final int session = _session;
++    if (widget.showFailureActions) {
++      _failureDeadline?.cancel();
++      _failureDeadline = Timer(_firstFrameBudget, () => _fail(session));
++      setState(() {
++        _failed = false;
++        _resolving = true;
++      });
++    }
+     // LIGNE NEUVE (terrain 20/08 : « nouveau lien » → aperçu qui consomme le
+     // créneau → « limite 1/1 » à la vraie lecture) : le garde 1-connexion
+     // ci-dessous est AVEUGLE tant que player_api n'a jamais été lu
+@@ -383,16 +473,19 @@
+     // asynchrone ajouté : le contrat « même frame » des tests est préservé.)
+     if (StreamDiagnostics.instance.xtreamMaxConnections == null &&
+         !_accountProbeAttempted) {
+-      final pl.Playlist? src =
+-          StreamBlockedFallback.xtreamPlaylistFor(widget.channel);
++      final pl.Playlist? src = StreamBlockedFallback.xtreamPlaylistFor(
++        widget.channel,
++      );
+       if (src != null &&
+           src.xtreamServer != null &&
+           src.xtreamUsername != null &&
+           src.xtreamPassword != null) {
+         _accountProbeAttempted = true;
+         final int probeSession = _session;
+-        _diag('Compte jamais contrôlé → lecture des compteurs réels '
+-            '(max_connections) avant le premier aperçu');
++        _diag(
++          'Compte jamais contrôlé → lecture des compteurs réels '
++          '(max_connections) avant le premier aperçu',
++        );
+         try {
+           // fetchAccountInfo alimente lui-même StreamDiagnostics.
+           await XtreamClient(
+@@ -402,10 +495,12 @@
+             timeout: const Duration(seconds: 5),
+           ).fetchAccountInfo();
+         } catch (e) {
+-          _diag('Compteurs du compte illisibles ($e) — aperçu inchangé',
+-              level: 'warn');
++          _diag(
++            'Compteurs du compte illisibles ($e) — aperçu inchangé',
++            level: 'warn',
++          );
+         }
+-        if (!mounted || probeSession != _session || _covered) return;
++        if (!_canStart || probeSession != _session) return;
+       }
+     }
+     // LIGNE À 1 CONNEXION (demande exploitant 19/08 : « aucun flux ne doit
+@@ -416,10 +511,16 @@
+     // atteinte » au moment de la vraie lecture). Logo + infos restent
+     // affichés ; seul le lecteur plein écran ouvre un flux.
+     if (StreamDiagnostics.instance.singleConnectionLine) {
++      // Aperçu volontairement interdit pour préserver l'unique connexion :
++      // ce cas ne doit pas devenir une fausse erreur au bout de 12 secondes.
++      _failureDeadline?.cancel();
++      _failureDeadline = null;
+       if (!_singleConnLogged) {
+         _singleConnLogged = true;
+-        _diag('Compte à 1 connexion → aperçu vidéo désactivé (aucun flux '
+-            'de confort : seule la vraie lecture ouvre une connexion)');
++        _diag(
++          'Compte à 1 connexion → aperçu vidéo désactivé (aucun flux '
++          'de confort : seule la vraie lecture ouvre une connexion)',
++        );
+       }
+       if (mounted && _resolving) setState(() => _resolving = false);
+       return;
+@@ -436,9 +537,13 @@
+         // résolution + `setUrl` ci-dessous.
+         !already.isStopped) {
+       already.play();
++      if (widget.showFailureActions && already.firstFrame) {
++        _failureDeadline?.cancel();
++        _failureDeadline = null;
++      }
++      if (widget.showFailureActions) setState(() => _resolving = false);
+       return;
+     }
+-    final int session = _session;
+     final String name = widget.channel.cleanName;
+     _diag('[$name] anti-rebond écoulé → résolution de l\'URL d\'aperçu');
+     setState(() => _resolving = true);
+@@ -453,37 +558,48 @@
+     final Future<void>? mustWait = StreamSlot.instance.claimIfNeeded(this);
+     if (mustWait != null) {
+       await mustWait;
+-      if (!mounted || session != _session || _covered) {
++      if (!_canStart || session != _session) {
+         _diag('[$name] aperçu abandonné pendant la réclamation du créneau');
+-        if (mounted) setState(() => _resolving = false);
++        if (mounted && session == _session) {
++          setState(() => _resolving = false);
++        }
+         return;
+       }
+     }
+     TvPreviewSource? src;
+     try {
+       src = await (widget.resolver ?? TvLivePreview.resolveSource)(
+-          widget.channel);
++        widget.channel,
++      );
+     } catch (e) {
+       src = null; // échec de résolution → on reste sur le logo
+       _diag('[$name] résolution impossible : $e', level: 'warn');
+     }
+-    if (!mounted || session != _session) {
++    if (!_canStart || session != _session) {
+       _diag('[$name] résolution abandonnée (focus déjà reparti)');
+       return;
+     }
+     if (src == null) {
+-      setState(() => _resolving = false);
++      if (widget.showFailureActions) {
++        _fail(session);
++      } else {
++        setState(() => _resolving = false);
++      }
+       return;
+     }
+-    _diag('[$name] lecture aperçu : '
+-        '${StreamDiagnostics.maskCredentials(src.url)}'
+-        '${src.userAgent == null ? '' : ' (UA: ${src.userAgent})'}');
++    _diag(
++      '[$name] lecture aperçu : '
++      '${StreamDiagnostics.maskCredentials(src.url)}'
++      '${src.userAgent == null ? '' : ' (UA: ${src.userAgent})'}',
++    );
+     // Lecteur PERSISTANT : créé au 1er aperçu, puis simple setUrl aux zaps
+     // suivants (créer/détruire la vue native à chaque chaîne saccadait l'UI).
+     if (_covered) return; // recouvert pendant la résolution → on n'ouvre pas
+     NativeVideoController? c = _ctrl;
+     if (c == null) {
+-      final NativeVideoController created = NativeVideoController(preview: true);
++      final NativeVideoController created = NativeVideoController(
++        preview: true,
++      );
+       created.setVolume(0); // muet — le son n'arrive qu'en plein écran
+       created.addListener(_onPlayer);
+       StreamSlot.instance.register(
+@@ -495,12 +611,16 @@
+         teardown: () => created.stop(),
+       );
+       c = created;
++      // Le délai peut expirer pendant claim(). Le reset doit déjà posséder
++      // ce contrôleur afin de le libérer, même avant le premier setUrl.
++      if (widget.showFailureActions) _ctrl = created;
+     }
+     // L'aperçu réclame le créneau comme tout le monde : il fait taire la file
+     // de téléchargements avant d'ouvrir, et il sera lui-même démonté dès que
+     // le plein écran réclamera. Une connexion à la fois, sans exception.
+     await StreamSlot.instance.claim(this);
+-    if (!mounted || session != _session || _covered) return;
++    if (!_canStart || session != _session) return;
++    _loadedSession = session;
+     c.setUrl(src.url, userAgent: src.userAgent);
+     _presentGuard?.cancel(); // nouvelle chaîne : on ré-arme sur SA 1re trame
+     _presentGuard = null;
+@@ -558,6 +678,17 @@
+     if (!mounted) return;
+     final NativeVideoController? c = _ctrl;
+     if (c == null) return;
++    if (widget.showFailureActions) {
++      if (_loadedSession != _session || !_canStart) return;
++      if (c.hasError) {
++        _fail(_session);
++        return;
++      }
++      if (c.firstFrame) {
++        _failureDeadline?.cancel();
++        _failureDeadline = null;
++      }
++    }
+     if (c.firstFrame && !_loggedFirstFrame) {
+       _loggedFirstFrame = true;
+       _diag('[${widget.channel.cleanName}] 1re image aperçu OK');
+@@ -565,12 +696,13 @@
+     if (c.hasError && !_loggedError) {
+       _loggedError = true;
+       _diag(
+-          '[${widget.channel.cleanName}] échec aperçu : '
+-          '${c.lastErrorCodeName ?? 'erreur'}'
+-          '${c.lastErrorCode == null ? '' : ' (${c.lastErrorCode})'}'
+-          ' — ${c.lastErrorCauseMessage ?? c.lastErrorMessage ?? 'lecture impossible'}'
+-          ' → repli logo',
+-          level: 'warn');
++        '[${widget.channel.cleanName}] échec aperçu : '
++        '${c.lastErrorCodeName ?? 'erreur'}'
++        '${c.lastErrorCode == null ? '' : ' (${c.lastErrorCode})'}'
++        ' — ${c.lastErrorCauseMessage ?? c.lastErrorMessage ?? 'lecture impossible'}'
++        ' → repli logo',
++        level: 'warn',
++      );
+     }
+     // Le flux a-t-il VRAIMENT présenté une image animée ? (cf. _presented)
+     if (c.firstFrame && c.isPlaying) _presented = true;
+@@ -597,6 +729,70 @@
+         _uiPlaying = c.isPlaying;
+       });
+     }
++  }
++
++  Widget _failureActions() {
++    // Une zone d'aperçu peut ne faire que 320 × 180 dp sur téléphone.
++    // Le logo disparaît dans cet état ; le défilement reste possible avec
++    // de grands caractères et le focus des vrais boutons suit la télécommande.
++    return ColoredBox(
++      color: AppColors.surface,
++      child: SingleChildScrollView(
++        padding: const EdgeInsets.all(CinematicSpacing.s),
++        child: Column(
++          mainAxisSize: MainAxisSize.min,
++          crossAxisAlignment: CrossAxisAlignment.stretch,
++          children: <Widget>[
++            Text(
++              'Aperçu indisponible',
++              textAlign: TextAlign.center,
++              style: AppTextStyles.bodyLarge,
++            ),
++            const SizedBox(height: CinematicSpacing.xs),
++            FilledButton(
++              onPressed: _canStart ? _retry : null,
++              style: FilledButton.styleFrom(
++                backgroundColor: AppColors.accent,
++                foregroundColor: AppColors.surface,
++                textStyle: AppTextStyles.button,
++              ),
++              child: const Text('Réessayer'),
++            ),
++            const SizedBox(height: CinematicSpacing.micro),
++            OutlinedButton(
++              onPressed: _canStart && widget.onChooseAnother != null
++                  ? _chooseAnother
++                  : null,
++              style: OutlinedButton.styleFrom(
++                foregroundColor: AppColors.textPrimary,
++                textStyle: AppTextStyles.button,
++              ),
++              child: const Text(
++                'Choisir une autre chaîne',
++                textAlign: TextAlign.center,
++              ),
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++
++  Widget _fitFallback(Widget child) {
++    if (!widget.showFailureActions) return child;
++    // Sur téléphone, 320 dp moins les marges donnent une vidéo de 256 ×
++    // 144 dp. Logo + nom + attente peuvent dépasser sa hauteur naturelle.
++    // Seuls ces éléments non interactifs peuvent être réduits ensemble ;
++    // les boutons d'erreur conservent leur taille et leur zone défilable.
++    return LayoutBuilder(
++      builder: (_, constraints) => FittedBox(
++        fit: BoxFit.scaleDown,
++        child: ConstrainedBox(
++          constraints: BoxConstraints(maxWidth: constraints.maxWidth),
++          child: child,
++        ),
++      ),
++    );
+   }
+ 
+   @override
+@@ -617,13 +813,14 @@
+     // cadre noir. Le verrou évite que la vidéo re-disparaisse à chaque
+     // micro-rebuffer.
+     final bool sameChannel = _playingChannelId == widget.channel.id;
+-    final bool videoReady = c != null &&
++    final bool videoReady =
++        c != null &&
+         sameChannel &&
+         !c.hasError &&
+         c.firstFrame &&
+         (c.isPlaying || _presented);
+-    final bool loading = _resolving ||
+-        (c != null && sameChannel && !videoReady && !c.hasError);
++    final bool loading =
++        _resolving || (c != null && sameChannel && !videoReady && !c.hasError);
+     return Container(
+       clipBehavior: Clip.antiAlias,
+       decoration: BoxDecoration(
+@@ -638,7 +835,9 @@
+         fit: StackFit.expand,
+         children: <Widget>[
+           if (c != null) NativeVideoView(controller: c),
+-          if (!videoReady)
++          if (widget.showFailureActions && _failed)
++            _failureActions()
++          else if (!videoReady)
+             Container(
+               decoration: const BoxDecoration(
+                 gradient: LinearGradient(
+@@ -648,42 +847,50 @@
+                 ),
+               ),
+               alignment: Alignment.center,
+-              child: Column(
+-                mainAxisSize: MainAxisSize.min,
+-                children: <Widget>[
+-                  TvChannelLogo(
++              child: _fitFallback(
++                Column(
++                  mainAxisSize: MainAxisSize.min,
++                  children: <Widget>[
++                    TvChannelLogo(
+                       logoUrl: widget.channel.logoUrl,
+                       label: widget.channel.name,
+                       size: 88,
+-                      radius: 12),
+-                  const SizedBox(height: 12),
+-                  // NOM de la chaîne TOUJOURS affiché sous le logo. Repli
+-                  // ROBUSTE : même si le logo distant se charge en
+-                  // transparent / se rend en noir (ou si le monogramme
+-                  // n'apparaît pas), l'aperçu reste IDENTIFIABLE et n'est
+-                  // jamais un cadre « noir » anonyme. Le fond dégradé opaque
+-                  // ci-dessus garantit déjà la lisibilité du texte clair.
+-                  Padding(
+-                    padding: const EdgeInsets.symmetric(horizontal: 16),
+-                    child: Text(
+-                      widget.channel.cleanName,
+-                      maxLines: 1,
+-                      overflow: TextOverflow.ellipsis,
+-                      textAlign: TextAlign.center,
+-                      style: TvTokens.ui(TvDimens.label,
+-                          weight: FontWeight.w600, color: TvTokens.text),
++                      radius: 12,
+                     ),
+-                  ),
+-                  if (loading) ...<Widget>[
+-                    const SizedBox(height: 10),
+-                    const SizedBox(
+-                      width: 18,
+-                      height: 18,
+-                      child: CircularProgressIndicator(
+-                          strokeWidth: 2, color: TvTokens.gold),
++                    const SizedBox(height: 12),
++                    // NOM de la chaîne TOUJOURS affiché sous le logo. Repli
++                    // ROBUSTE : même si le logo distant se charge en
++                    // transparent / se rend en noir (ou si le monogramme
++                    // n'apparaît pas), l'aperçu reste IDENTIFIABLE et n'est
++                    // jamais un cadre « noir » anonyme. Le fond dégradé opaque
++                    // ci-dessus garantit déjà la lisibilité du texte clair.
++                    Padding(
++                      padding: const EdgeInsets.symmetric(horizontal: 16),
++                      child: Text(
++                        widget.channel.cleanName,
++                        maxLines: 1,
++                        overflow: TextOverflow.ellipsis,
++                        textAlign: TextAlign.center,
++                        style: TvTokens.ui(
++                          TvDimens.label,
++                          weight: FontWeight.w600,
++                          color: TvTokens.text,
++                        ),
++                      ),
+                     ),
++                    if (loading) ...<Widget>[
++                      const SizedBox(height: 10),
++                      const SizedBox(
++                        width: 18,
++                        height: 18,
++                        child: CircularProgressIndicator(
++                          strokeWidth: 2,
++                          color: TvTokens.gold,
++                        ),
++                      ),
++                    ],
+                   ],
+-                ],
++                ),
+               ),
+             ),
+         ],
+diff --git a/test/emotion/channel_preview_failure_test.dart b/test/emotion/channel_preview_failure_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/channel_preview_failure_test.dart
+@@ -0,0 +1,361 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:google_fonts/google_fonts.dart';
++import 'package:native_video_player/native_video_player.dart';
++import 'package:tv_king/features/channels/domain/channel.dart';
++import 'package:tv_king/features/tv/core/tv_logo.dart';
++import 'package:tv_king/features/tv/presentation/tv_live_preview.dart';
++
++// Aucun accès réseau : le résolveur est toujours injecté et seules les
++// anciennes tentatives annulées peuvent finir avec une URL fictive.
++Channel _channel({int? playlistId, String suffix = 'original'}) => Channel(
++  id: 'same-provider-id',
++  playlistId: playlistId,
++  name: 'Chaîne de test',
++  category: 'Test',
++  streamUrl: 'https://authorized-fixture.invalid/$suffix.m3u8',
++  isLive: true,
++);
++
++Widget _host({
++  required TvPreviewResolver resolver,
++  Channel? channel,
++  bool enabled = true,
++  bool showFailureActions = true,
++  Size previewSize = const Size(320, 180),
++  VoidCallback? onChooseAnother,
++  GlobalKey<NavigatorState>? navigatorKey,
++}) => MaterialApp(
++  navigatorKey: navigatorKey,
++  navigatorObservers: <NavigatorObserver>[TvLivePreview.routeObserver],
++  home: Scaffold(
++    body: Center(
++      child: SizedBox(
++        width: previewSize.width,
++        height: previewSize.height,
++        child: TvLivePreview(
++          key: const ValueKey<String>('persistent-preview'),
++          channel: channel ?? _channel(),
++          enabled: enabled,
++          resolver: resolver,
++          showFailureActions: showFailureActions,
++          onChooseAnother: onChooseAnother,
++        ),
++      ),
++    ),
++  ),
++);
++
++Future<void> _start(WidgetTester tester) async {
++  await tester.pump(const Duration(milliseconds: 600));
++  await tester.pump();
++}
++
++Future<void> _close(WidgetTester tester) async {
++  await tester.pumpWidget(const SizedBox.shrink());
++  await tester.pump();
++  // Ne pas avancer de 12 secondes ici : l'invariant Flutter doit détecter
++  // un éventuel timer oublié au dispose, au lieu de le laisser s'écouler.
++  expect(tester.takeException(), isNull);
++}
++
++void main() {
++  setUp(() {
++    GoogleFonts.config.allowRuntimeFetching = false;
++    TvLivePreview.debugDisableAutoStart = false;
++  });
++
++  testWidgets(
++    'échec générique en 320 dp et Réessayer résout réellement à nouveau',
++    (tester) async {
++      var calls = 0;
++      final retry = Completer<TvPreviewSource>();
++      await tester.pumpWidget(
++        _host(
++          resolver: (_) {
++            calls++;
++            if (calls == 1)
++              return Future<TvPreviewSource>.error('détail privé');
++            return retry.future;
++          },
++          onChooseAnother: () {},
++        ),
++      );
++      await _start(tester);
++      expect(calls, 1);
++      expect(find.text('Aperçu indisponible'), findsOneWidget);
++      expect(find.text('détail privé'), findsNothing);
++      expect(find.byType(TvChannelLogo), findsNothing);
++      expect(find.byType(NativeVideoView), findsNothing);
++      expect(
++        tester.takeException(),
++        isNull,
++        reason: 'aucun débordement à 320 dp',
++      );
++
++      await tester.tap(find.text('Réessayer'));
++      await tester.pump();
++      expect(calls, 2, reason: 'le bouton doit reprendre le vrai pipeline');
++      expect(find.text('Aperçu indisponible'), findsNothing);
++      expect(find.byType(CircularProgressIndicator), findsOneWidget);
++      await _close(tester);
++    },
++  );
++
++  testWidgets('Choisir une autre chaîne rend la main sans ouvrir de flux', (
++    tester,
++  ) async {
++    var resolutions = 0;
++    var choices = 0;
++    await tester.pumpWidget(
++      _host(
++        resolver: (_) async {
++          resolutions++;
++          throw StateError('indisponible');
++        },
++        onChooseAnother: () => choices++,
++      ),
++    );
++    await _start(tester);
++    await tester.tap(find.text('Choisir une autre chaîne'));
++    await tester.pump();
++    expect(choices, 1);
++    expect(resolutions, 1);
++    expect(find.byType(NativeVideoView), findsNothing);
++    await _close(tester);
++  });
++
++  testWidgets('attente et erreur tiennent dans une vidéo de 256 × 144 dp', (
++    tester,
++  ) async {
++    final pending = Completer<TvPreviewSource>();
++    var choices = 0;
++    await tester.pumpWidget(
++      _host(
++        previewSize: const Size(256, 144),
++        resolver: (_) => pending.future,
++        onChooseAnother: () => choices++,
++      ),
++    );
++    await _start(tester);
++    expect(tester.getSize(find.byType(TvLivePreview)), const Size(256, 144));
++    expect(find.byType(TvChannelLogo), findsOneWidget);
++    expect(find.byType(CircularProgressIndicator), findsOneWidget);
++    expect(
++      tester.takeException(),
++      isNull,
++      reason: 'chargement sans débordement',
++    );
++
++    pending.completeError(StateError('indisponible'));
++    await tester.pump();
++    await tester.pump();
++    expect(find.text('Aperçu indisponible'), findsOneWidget);
++    expect(find.byType(TvChannelLogo), findsNothing);
++    expect(tester.takeException(), isNull, reason: 'erreur sans débordement');
++    // L'action reste de taille normale et atteignable en faisant défiler.
++    await tester.ensureVisible(find.text('Choisir une autre chaîne'));
++    await tester.pump();
++    await tester.tap(find.text('Choisir une autre chaîne'));
++    await tester.pump();
++    expect(choices, 1);
++    await _close(tester);
++  });
++
++  testWidgets('une résolution sans réponse échoue au budget de 12 secondes', (
++    tester,
++  ) async {
++    final pending = Completer<TvPreviewSource>();
++    await tester.pumpWidget(_host(resolver: (_) => pending.future));
++    await _start(tester);
++    await tester.pump(const Duration(milliseconds: 11999));
++    expect(find.text('Aperçu indisponible'), findsNothing);
++    await tester.pump(const Duration(milliseconds: 1));
++    await tester.pump();
++    expect(find.text('Aperçu indisponible'), findsOneWidget);
++    expect(find.text('Réessayer'), findsOneWidget);
++    expect(find.byType(CircularProgressIndicator), findsNothing);
++    await _close(tester);
++  });
++
++  testWidgets('la réponse tardive d’un délai expiré ne remplace pas le retry', (
++    tester,
++  ) async {
++    final first = Completer<TvPreviewSource>();
++    final second = Completer<TvPreviewSource>();
++    var calls = 0;
++    await tester.pumpWidget(
++      _host(resolver: (_) => ++calls == 1 ? first.future : second.future),
++    );
++    await _start(tester);
++    await tester.pump(const Duration(seconds: 12));
++    await tester.pump();
++    await tester.tap(find.text('Réessayer'));
++    await tester.pump();
++    expect(calls, 2);
++    first.complete(const TvPreviewSource(url: 'https://late.invalid/old.m3u8'));
++    await tester.pump();
++    expect(find.byType(NativeVideoView), findsNothing);
++    expect(find.byType(CircularProgressIndicator), findsOneWidget);
++    expect(find.text('Aperçu indisponible'), findsNothing);
++    await _close(tester);
++  });
++
++  testWidgets('deux sources ou URLs avec le même id invalident la tentative', (
++    tester,
++  ) async {
++    final resolved = <Channel>[];
++    final first = Completer<TvPreviewSource>();
++    final later = Completer<TvPreviewSource>();
++    Future<TvPreviewSource> resolver(Channel channel) {
++      resolved.add(channel);
++      return resolved.length == 1 ? first.future : later.future;
++    }
++
++    await tester.pumpWidget(
++      _host(channel: _channel(playlistId: 1), resolver: resolver),
++    );
++    await _start(tester);
++    await tester.pumpWidget(
++      _host(channel: _channel(playlistId: 2), resolver: resolver),
++    );
++    await _start(tester);
++    expect(resolved.map((c) => c.sourceScopedId).toList(), <String>[
++      'same-provider-id@p1',
++      'same-provider-id@p2',
++    ]);
++    first.complete(const TvPreviewSource(url: 'https://late.invalid/old.m3u8'));
++    await tester.pump();
++    expect(find.byType(NativeVideoView), findsNothing);
++
++    await tester.pumpWidget(
++      _host(
++        channel: _channel(playlistId: 2, suffix: 'updated'),
++        resolver: resolver,
++      ),
++    );
++    await _start(tester);
++    expect(resolved, hasLength(3));
++    expect(resolved.last.streamUrl, contains('/updated.m3u8'));
++    await _close(tester);
++  });
++
++  testWidgets('un ancien bouton ne relance rien quand l’aperçu est désactivé', (
++    tester,
++  ) async {
++    var calls = 0;
++    Future<TvPreviewSource> resolver(Channel _) async {
++      calls++;
++      throw StateError('indisponible');
++    }
++
++    await tester.pumpWidget(_host(resolver: resolver));
++    await _start(tester);
++    final retry = tester
++        .widget<FilledButton>(find.byType(FilledButton))
++        .onPressed!;
++    await tester.pumpWidget(_host(resolver: resolver, enabled: false));
++    retry();
++    await tester.pump(const Duration(seconds: 13));
++    expect(calls, 1);
++    expect(find.byType(NativeVideoView), findsNothing);
++    await _close(tester);
++  });
++
++  testWidgets('un ancien bouton ne relance rien sous une autre route', (
++    tester,
++  ) async {
++    var calls = 0;
++    final navigatorKey = GlobalKey<NavigatorState>();
++    await tester.pumpWidget(
++      _host(
++        navigatorKey: navigatorKey,
++        resolver: (_) async {
++          calls++;
++          throw StateError('indisponible');
++        },
++      ),
++    );
++    await _start(tester);
++    final retry = tester
++        .widget<FilledButton>(find.byType(FilledButton))
++        .onPressed!;
++    unawaited(
++      navigatorKey.currentState!.push<void>(
++        MaterialPageRoute<void>(
++          builder: (_) => const Scaffold(body: Text('Écran au premier plan')),
++        ),
++      ),
++    );
++    await tester.pump();
++    await tester.pump(const Duration(milliseconds: 400));
++    retry();
++    await tester.pump(const Duration(seconds: 13));
++    expect(calls, 1);
++    expect(find.byType(NativeVideoView, skipOffstage: false), findsNothing);
++    await _close(tester);
++  });
++
++  testWidgets(
++    'un ancien bouton ne relance rien quand l’application est inactive',
++    (tester) async {
++      var calls = 0;
++      await tester.pumpWidget(
++        _host(
++          resolver: (_) async {
++            calls++;
++            throw StateError('indisponible');
++          },
++        ),
++      );
++      await _start(tester);
++      final retry = tester
++          .widget<FilledButton>(find.byType(FilledButton))
++          .onPressed!;
++      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
++      retry();
++      await tester.pump(const Duration(seconds: 13));
++      expect(calls, 1);
++      expect(find.byType(NativeVideoView), findsNothing);
++      await _close(tester);
++      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
++    },
++  );
++
++  testWidgets(
++    'dispose annule le timer et ignore une résolution encore en vol',
++    (tester) async {
++      final pending = Completer<TvPreviewSource>();
++      await tester.pumpWidget(_host(resolver: (_) => pending.future));
++      await _start(tester);
++      await _close(tester);
++      pending.complete(
++        const TvPreviewSource(url: 'https://late.invalid/old.m3u8'),
++      );
++      await tester.pump();
++      expect(find.byType(NativeVideoView), findsNothing);
++      expect(tester.takeException(), isNull);
++      // Le test finit avant 12 secondes : tout timer restant fait échouer
++      // automatiquement l'invariant de TestWidgetsFlutterBinding.
++    },
++  );
++
++  testWidgets('le mode historique garde son repli et aucun bouton nouveau', (
++    tester,
++  ) async {
++    await tester.pumpWidget(
++      _host(
++        showFailureActions: false,
++        resolver: (_) async => throw StateError('indisponible'),
++      ),
++    );
++    await _start(tester);
++    await tester.pump(const Duration(seconds: 13));
++    expect(find.byType(TvChannelLogo), findsOneWidget);
++    expect(find.text('Aperçu indisponible'), findsNothing);
++    expect(find.text('Réessayer'), findsNothing);
++    await _close(tester);
++  });
 +}

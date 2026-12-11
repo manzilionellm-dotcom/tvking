@@ -27,3 +27,12 @@ http://127.0.0.1:18472/film.mp4
 #EXTINF:-1 group-title="TV Series",Emotion QA Serie S01E01
 http://127.0.0.1:18472/episode.mp4
 M3U
+# Source séparée, importée seulement après les quatre lectures normales.
+# Les fixtures et volumes du benchmark ne sont pas modifiés par ce scénario.
+cat > "$out/emotion-preview-error.m3u" <<'M3U'
+#EXTM3U
+#EXTINF:-1 tvg-id="emotion.qa.preview.error" group-title="Emotion QA Preview",Emotion QA Error
+http://127.0.0.1:18472/preview-unavailable.ts
+#EXTINF:-1 tvg-id="emotion.qa.preview.recovery" group-title="Emotion QA Preview",Emotion QA Recovery
+http://127.0.0.1:18472/direct.ts?preview_recovery=1
+M3U

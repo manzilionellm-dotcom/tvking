@@ -16,7 +16,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from smoke import ADD, BASELINE_PACKAGE, CHANNELS, HOME_ENTRY, MENU, PACKAGE, Smoke, normal
+from smoke import ADD, BASELINE_PACKAGE, CHANNELS, HOME_ENTRY, LOCKED, LOCK_ERROR, MENU, PACKAGE, Smoke, normal
 
 
 def fixtures(directory):
@@ -65,7 +65,7 @@ class Benchmark:
     def usable(self, client, root, loaded):
         if client.package not in {n.get("package") for n in root.iter("node")}:
             return False
-        if client.matching(root, ("App locked", "Application verrouillée", "Try again", "Réessayer")):
+        if client.matching(root, LOCKED + LOCK_ERROR):
             return False
         if client.entry == "legacy":
             navigation = bool(client.matching(root, MENU[4]))
