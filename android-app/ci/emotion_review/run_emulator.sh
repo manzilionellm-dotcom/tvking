@@ -42,7 +42,7 @@ sdkmanager platform-tools emulator 'build-tools;36.0.0' "$image" \
   </dev/null > "$out/sdk-install.txt" 2>&1
 "$sdk/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" > "$out/signature.txt"
 "$sdk/build-tools/36.0.0/aapt2" dump badging "$apk" > "$out/badging.txt"
-grep -Fq "name='com.manzilionellm.tvking.emotionreview2' versionCode='4' versionName='0.4.0-emotion-test.2'" "$out/badging.txt"
+grep -Fq "name='com.manzilionellm.tvking.emotionreview2' versionCode='5' versionName='0.4.0-emotion-test.2'" "$out/badging.txt"
 grep -Fq "application-label:'Emotion TV (test 2)'" "$out/badging.txt"
 grep -Fq 'leanback-launchable-activity:' "$out/badging.txt"
 sha256sum "$apk" > "$out/apk-sha256.txt"
@@ -85,6 +85,13 @@ adb -s "$serial" shell svc power stayon true
 adb -s "$serial" shell settings put global window_animation_scale 0
 adb -s "$serial" shell settings put global transition_animation_scale 0
 adb -s "$serial" shell settings put global animator_duration_scale 0
+if [[ "${EMOTION_QA_TOUCH_TRACE:-0}" == 1 ]]; then
+  # Diagnostic visuel limité à l'AVD éphémère, jamais à un appareil client.
+  adb -s "$serial" shell settings put system show_touches 1
+  adb -s "$serial" shell settings put system pointer_location 1
+  adb -s "$serial" shell settings get system show_touches > "$out/show-touches.txt"
+  adb -s "$serial" shell settings get system pointer_location > "$out/pointer-location.txt"
+fi
 adb -s "$serial" shell input keyevent KEYCODE_WAKEUP
 adb -s "$serial" shell input keyevent KEYCODE_MENU
 adb -s "$serial" install --no-streaming "$apk" > "$out/install.txt" 2>&1

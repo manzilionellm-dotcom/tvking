@@ -65,6 +65,8 @@ jobs:
           git apply "$recipe/emotion-startup/hardening.patch"
           git apply --check "$recipe/emotion/tv-navigation.patch"
           git apply "$recipe/emotion/tv-navigation.patch"
+          git apply --check "$recipe/emotion/cinema-remote.patch"
+          git apply "$recipe/emotion/cinema-remote.patch"
           cp pubspec.lock "$RUNNER_TEMP/emotion-pubspec.lock"
           flutter create --no-pub --platforms=android --org com.manzilionellm.tvking --project-name tv_king .
           cp "$RUNNER_TEMP/emotion-pubspec.lock" pubspec.lock
@@ -92,14 +94,14 @@ jobs:
           flutter gen-l10n
           dart run flutter_launcher_icons -f emotion_launcher_review.yaml
           flutter test --no-pub --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true test/emotion test/free_play
-          flutter build apk --no-pub --release --no-tree-shake-icons --target-platform android-arm,android-arm64,android-x64 --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true --build-name=0.4.0-emotion-test.2 --build-number=4
+          flutter build apk --no-pub --release --no-tree-shake-icons --target-platform android-arm,android-arm64,android-x64 --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true --build-name=0.4.0-emotion-test.2 --build-number=5
           apk=build/app/outputs/flutter-apk/app-release.apk
           bt="$ANDROID_HOME/build-tools/36.0.0"
           deliverable="$RUNNER_TEMP/Emotion-TV-Test-2"
           mkdir -p "$deliverable"
           "$bt/apksigner" verify --verbose --print-certs "$apk" | tee "$deliverable/signature.txt"
           "$bt/aapt2" dump badging "$apk" > "$deliverable/badging.txt"
-          grep -F "name='com.manzilionellm.tvking.emotionreview2' versionCode='4' versionName='0.4.0-emotion-test.2'" "$deliverable/badging.txt"
+          grep -F "name='com.manzilionellm.tvking.emotionreview2' versionCode='5' versionName='0.4.0-emotion-test.2'" "$deliverable/badging.txt"
           grep -F "application-label:'Emotion TV (test 2)'" "$deliverable/badging.txt"
           grep -F 'leanback-launchable-activity:' "$deliverable/badging.txt"
           unzip -tq "$apk"
@@ -123,7 +125,7 @@ jobs:
               'file': apk.name, 'bytes': apk.stat().st_size,
               'sha256': hashlib.file_digest(apk.open('rb'), 'sha256').hexdigest(),
               'package': 'com.manzilionellm.tvking.emotionreview2',
-              'versionName': '0.4.0-emotion-test.2', 'versionCode': 4,
+              'versionName': '0.4.0-emotion-test.2', 'versionCode': 5,
               'label': 'Emotion TV (test 2)',
               'abis': ['armeabi-v7a', 'arm64-v8a', 'x86_64'],
               'sourceCommit': os.environ['GITHUB_SHA'],
@@ -179,6 +181,8 @@ jobs:
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
       - name: Démarrer, importer et vérifier les reprises sans modifier le panel
+        env:
+          EMOTION_QA_TOUCH_TRACE: '1'
         run: bash android-app/ci/emotion_review/run_emulator.sh candidate/Emotion-TV-Test-2.apk evidence "${{ matrix.profile }}"
       - name: Conserver les preuves, y compris les erreurs
         if: always()

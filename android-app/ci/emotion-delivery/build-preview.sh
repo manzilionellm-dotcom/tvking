@@ -33,9 +33,32 @@ for asset in panel-preview.html emotion-assets/wordmark.png emotion-assets/coast
   unzip -p "$temporary_dir/review.zip" "$asset" > "out/$asset"
 done
 printf '%s  Emotion-TV-Test-2.apk\n' "$apk_sha" > out/sha256.txt
-cat > out/release.json <<EOF
-{"name":"Emotion TV (test 2)","package":"com.manzilionellm.tvking.emotionreview2","versionName":"0.4.0-emotion-test.2","versionCode":3,"sha256":"$apk_sha","githubRun":"$run_id","sourceCommit":"$source_commit","architectures":["armeabi-v7a","arm64-v8a","x86_64"],"distribution":"private-preview"}
-EOF
+# Les métadonnées doivent provenir du même artefact que le binaire, afin de
+# ne jamais annoncer un ancien numéro de build après une correction native.
+test "$(grep -cxF 'build.json' "$temporary_dir/archive-entries.txt")" = 1
+unzip -p "$temporary_dir/review.zip" build.json > "$temporary_dir/build.json"
+node - "$temporary_dir/build.json" "$apk_sha" "$run_id" "$source_commit" <<'JS'
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const [metadataPath, sha256, runId, sourceCommit] = process.argv.slice(2);
+const build = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
+assert.equal(build.file, 'Emotion-TV-Test-2.apk');
+assert.equal(build.package, 'com.manzilionellm.tvking.emotionreview2');
+assert.equal(build.label, 'Emotion TV (test 2)');
+assert.equal(build.versionName, '0.4.0-emotion-test.2');
+assert.ok(Number.isInteger(build.versionCode) && build.versionCode > 0);
+assert.equal(build.bytes, fs.statSync('out/Emotion-TV-Test-2.apk').size);
+assert.equal(build.sha256, sha256);
+assert.equal(String(build.runId), runId);
+assert.equal(build.sourceCommit, sourceCommit);
+assert.deepEqual([...build.abis].sort(), ['arm64-v8a', 'armeabi-v7a', 'x86_64']);
+fs.writeFileSync('out/release.json', JSON.stringify({
+  name: build.label, package: build.package, versionName: build.versionName,
+  versionCode: build.versionCode, bytes: build.bytes, sha256,
+  githubRun: runId, sourceCommit, architectures: build.abis,
+  distribution: 'private-preview',
+}, null, 2) + '\n');
+JS
 cat > out/index.html <<'EOF'
 <!doctype html>
 <html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Emotion TV (test 2)</title>

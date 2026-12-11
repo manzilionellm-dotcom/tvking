@@ -10,6 +10,7 @@ preuve d'accueil : les contrôles attendent des commandes visibles précises.
 import argparse
 import io
 import json
+import os
 import re
 import subprocess
 import time
@@ -52,6 +53,8 @@ class Smoke:
         self.results = []
         self.component = ""
         self.action_number = 0
+        self.trace_touches = os.environ.get("EMOTION_QA_TOUCH_TRACE") == "1"
+        self.touch_videos = []
         if self.adb("shell", "getprop", "ro.kernel.qemu").strip() != "1":
             raise RuntimeError("L'appareil n'est pas un émulateur")
         self.root_shell = self.adb("shell", "id", "-u").strip() == "0"
@@ -72,15 +75,33 @@ class Smoke:
 
     def tree(self):
         last = ""
-        for _ in range(3):
+        ui_path = "/sdcard/emotion-review-ui.xml"
+        for attempt in range(1, 4):
+            diagnostic = {"unixSeconds": round(time.time(), 3), "attempt": attempt}
             try:
-                self.adb("shell", "uiautomator", "dump", "--compressed",
-                         "/sdcard/emotion-review-ui.xml", timeout=20)
-                raw = self.adb("shell", "cat", "/sdcard/emotion-review-ui.xml")
-                return ET.fromstring(raw), raw
+                # UIAutomator peut signaler une absence d'état stable sans
+                # échouer le processus. Supprimer l'ancien XML empêche de
+                # présenter l'écran précédent comme un état courant.
+                self.adb("shell", "rm", "-f", ui_path)
+                proc = subprocess.run(
+                    ["adb", "-s", self.serial, "shell", "uiautomator",
+                     "dump", "--compressed", ui_path],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
+                message = proc.stdout.decode(errors="replace")
+                diagnostic.update(exitCode=proc.returncode, output=message[-1200:])
+                if proc.returncode or "dumped to:" not in message:
+                    raise RuntimeError("UIAutomator n'a pas produit un nouvel XML: " + message[-500:])
+                raw = self.adb("shell", "cat", ui_path)
+                root = ET.fromstring(raw)
+                diagnostic["status"] = "fresh"
+                return root, raw
             except (RuntimeError, ET.ParseError, subprocess.TimeoutExpired) as e:
                 last = str(e)
+                diagnostic.update(status="failed", error=last[-1200:])
                 time.sleep(1)
+            finally:
+                with (self.out / "uiautomator-dumps.jsonl").open("a") as log:
+                    log.write(json.dumps(diagnostic, ensure_ascii=False) + "\n")
         raise RuntimeError("Arbre accessible non lisible: " + last)
 
     @staticmethod
@@ -152,6 +173,8 @@ class Smoke:
                     self.adb("exec-out", "screencap", "-p", binary=True))
                 (self.out / f"action-{self.action_number:03d}-before-add.xml").write_bytes(
                     ET.tostring(root, encoding="utf-8"))
+            if labels == ADD:
+                self.start_touch_video()
             self.adb("shell", "input", "tap", str(x), str(y))
             time.sleep(0.6)
             if labels == ADD:
@@ -186,6 +209,8 @@ class Smoke:
                                       "directions": attempt,
                                       "before": self.screen_signature(root)},
                                      ensure_ascii=False), flush=True)
+                    if labels == ADD:
+                        self.start_touch_video()
                     self.key("KEYCODE_DPAD_CENTER")
                     if labels == ADD:
                         after = self.capture(f"action-{self.action_number:03d}-after-add")
@@ -205,6 +230,37 @@ class Smoke:
                 direction = "DOWN" if attempt % 2 == 0 else "RIGHT"
             self.key("KEYCODE_DPAD_" + direction)
         raise RuntimeError("D-pad: focus non atteint pour " + "/".join(labels))
+
+    def start_touch_video(self):
+        if not self.trace_touches:
+            return
+        name = f"action-{self.action_number:03d}-add"
+        remote = f"/sdcard/emotion-review-{name}.mp4"
+        size = "1280x720" if self.profile == "tv" else "720x1280"
+        proc = subprocess.Popen(
+            ["adb", "-s", self.serial, "shell", "screenrecord", "--time-limit", "12",
+             "--bit-rate", "2000000", "--size", size, remote],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.touch_videos.append((name, remote, proc))
+        # Attendre le démarrage de l'encodeur avant d'injecter le geste.
+        time.sleep(0.8)
+
+    def collect_touch_videos(self):
+        errors = []
+        for name, remote, proc in self.touch_videos:
+            try:
+                output, _ = proc.communicate(timeout=20)
+                (self.out / f"{name}-screenrecord.txt").write_bytes(output)
+                if proc.returncode:
+                    raise RuntimeError(f"screenrecord: code {proc.returncode}")
+                self.adb("pull", remote, str(self.out / f"{name}.mp4"))
+                self.adb("shell", "rm", "-f", remote)
+            except Exception as error:
+                if proc.poll() is None:
+                    proc.kill()
+                errors.append(f"{name}: {error}")
+        self.touch_videos = []
+        return errors
 
     def screen_signature(self, root):
         # Journal live limité aux libellés connus : ni URL saisie, ni contenu
@@ -316,6 +372,9 @@ class Smoke:
                 self.capture(name + "-failure")
             except Exception as capture_error:
                 result["captureError"] = str(capture_error)
+        video_errors = self.collect_touch_videos()
+        if video_errors:
+            result["touchVideoErrors"] = video_errors
         try:
             log = self.app_log()
             (self.out / f"{name}-app-logcat.txt").write_text(log)
