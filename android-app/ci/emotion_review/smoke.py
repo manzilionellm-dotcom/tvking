@@ -177,6 +177,84 @@ class Smoke:
     def center(bounds):
         return ((bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2)
 
+    def source_fields(self, root):
+        """Champs URL/nom réels ; les champs TV au repos sont des View readonly."""
+        nodes = list(root.iter("node"))
+        positions = {node: index for index, node in enumerate(nodes)}
+        visible = [node for node in nodes if self.bounds(node)
+                   and node.get("enabled") != "false"
+                   and node.get("package", self.package) == self.package]
+        native = [node for node in visible if node.get("class") == "android.widget.EditText"]
+        if len(native) > 2:
+            raise RuntimeError("Formulaire M3U ambigu : plus de deux champs éditables")
+        if len(native) == 2 or self.profile != "tv":
+            if not native:
+                raise RuntimeError("Formulaire M3U : aucun champ EditText accessible")
+            return sorted(native, key=lambda node: self.bounds(node)[1])
+
+        # Libellés exacts loginUrlM3u/loginNameOptional, et bouton suivant.
+        # L'XML réel expose URL, View vide, Nom, View vide, Charger. On exige
+        # à la fois cet ordre et les limites visibles ; aucun pixel fixe.
+        labels = (("M3U URL", "URL M3U"), ("Name (optional)", "Nom (optionnel)"),
+                  ("Load my channels", "Charger mes chaînes"))
+        anchors = []
+        for aliases in labels:
+            found = [node for node in self.matching(root, aliases) if node in visible]
+            if len(found) != 1:
+                raise RuntimeError("Formulaire M3U TV : libellé absent ou ambigu (" + aliases[0] + ")")
+            anchors.append(found[0])
+
+        result = []
+        for label, following in zip(anchors, anchors[1:]):
+            start, end = self.bounds(label), self.bounds(following)
+
+            def in_field_area(node):
+                bounds = self.bounds(node)
+                return (positions[label] < positions[node] < positions[following]
+                        and start[0] <= bounds[0] < bounds[2] <= start[2]
+                        and start[3] <= bounds[1] < bounds[3] <= end[1])
+
+            candidates = [node for node in native if in_field_area(node)]
+            if not candidates:
+                candidates = [node for node in visible if in_field_area(node)
+                              and node.get("class") == "android.view.View"
+                              and node.get("focusable") == "true"
+                              and not self.node_text(node).strip()]
+            if len(candidates) != 1:
+                raise RuntimeError("Formulaire M3U TV : champ absent ou ambigu sous "
+                                   + self.node_text(label))
+            result.append(candidates[0])
+        return result
+
+    def activate_source_field(self, node, name):
+        # Le tap n'est pas une preuve d'édition : sur TV il fait d'abord
+        # passer le TextField de readonly à éditable. Attendre le vrai
+        # EditText focalisé avant de transmettre le moindre caractère.
+        x, y = self.center(self.bounds(node))
+        self.adb("shell", "input", "tap", str(x), str(y))
+        self.action_number += 1
+        prefix = f"source-field-{self.action_number:03d}-{name}"
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            root, raw = self.tree()
+            self.require_alive()
+            (self.out / f"{prefix}-activated.xml").write_text(raw)
+            fields = [candidate for candidate in root.iter("node")
+                      if candidate.get("class") == "android.widget.EditText"
+                      and candidate.get("focused") == "true"
+                      and candidate.get("enabled") != "false"
+                      and candidate.get("package", self.package) == self.package
+                      and self.bounds(candidate)]
+            if len(fields) > 1:
+                raise RuntimeError("Activation M3U ambiguë : plusieurs champs éditables focalisés")
+            if len(fields) == 1:
+                expected_hint, actual_hint = node.get("hint", ""), fields[0].get("hint", "")
+                if expected_hint and actual_hint and expected_hint != actual_hint:
+                    raise RuntimeError("Le champ M3U focalisé ne correspond pas au champ touché")
+                return fields[0]
+            time.sleep(0.3)
+        raise RuntimeError("Le champ M3U n'est pas devenu un EditText focalisé après le tap : " + name)
+
     def capture(self, name, include_xml=True):
         (self.out / f"{name}.png").write_bytes(
             self.adb("exec-out", "screencap", "-p", binary=True))
@@ -729,13 +807,9 @@ class Smoke:
         self.ready()
         self.select(ADD)
         root = self.wait_labels(("M3U URL", "URL M3U"))
-        fields = [n for n in root.iter("node")
-                  if n.get("class") == "android.widget.EditText" and self.bounds(n)]
-        if not fields:
-            raise RuntimeError("Champ de saisie M3U non accessible")
+        fields = self.source_fields(root)
         # Saisie d'URL au clavier, après accès au formulaire par les commandes UI.
-        x, y = self.center(self.bounds(fields[0]))
-        self.adb("shell", "input", "tap", str(x), str(y))
+        self.activate_source_field(fields[0], "import-url")
         self.adb("shell", "input", "text", PLAYLIST_URL)
         self.key("KEYCODE_BACK")
         self.select(("Load my channels", "Charger mes chaînes"))
@@ -1013,15 +1087,31 @@ class Smoke:
         self.adb("shell", "am", "start", "-W", "-n", self.component)
         if self.require_alive() != before:
             raise RuntimeError("Le processus a changé pendant la reprise depuis le lecteur")
-        # Le lecteur natif n'a pas toujours d'XML exploitable. Retour ferme
-        # d'abord ce lecteur, puis ses pages de détail/catalogue (4 au plus).
-        for _ in range(4):
+        # Le film est ouvert depuis l'accueil cinéma : le retour normal peut
+        # retrouver cet accueil après le lecteur et ses pages de catalogue.
+        # Il faut alors ACTIONNER Direct et retrouver la liste, pas accepter
+        # une image d'accueil seule ni relancer le processus pour obtenir Vert.
+        for step in range(1, 5):
             self.key("KEYCODE_BACK")
-            root, _ = self.tree(compressed=False)
+            root, raw = self.tree(compressed=False)
+            (self.out / f"film-resume-back-{step}.xml").write_text(raw)
             if self.require_alive() != before:
                 raise RuntimeError("Le processus a changé en quittant le lecteur repris")
-            if (self.group_nodes(root) or self.matching(root, ADD)) and self.matching(root, CHANNELS):
-                return "Même processus après arrière-plan du lecteur, puis Chaînes navigable après Retour"
+            route = "Retour vers Chaînes"
+            if all(self.matching(root, labels) for labels in MENU):
+                self.capture("film-resume-origin-home", include_xml=False)
+                self.select(MENU[0])
+                root = self.ready()
+                route = "Retour vers l'accueil d'origine, puis Direct actionné"
+            groups = self.group_nodes(root)
+            if groups and self.matching(root, CHANNELS):
+                if groups[0][2] != 2:
+                    raise RuntimeError("La liste après reprise du film ne contient plus exactement 2 chaînes")
+                if self.require_alive() != before:
+                    raise RuntimeError("Le processus a changé en rouvrant Chaînes après le film")
+                return {"sameProcess": before, "backPresses": step,
+                        "route": route, "sourceLiveCount": 2,
+                        "proof": "Retour UI et liste conservée, sans relancement de l'application"}
         raise RuntimeError("Chaînes non retrouvé après reprise et fermeture du lecteur")
 
     def preview_error_retry(self):
@@ -1037,22 +1127,15 @@ class Smoke:
         else:
             self.select(ADD)
         root = self.wait_labels(("M3U URL", "URL M3U"))
-        fields = [n for n in root.iter("node")
-                  if n.get("class") == "android.widget.EditText" and self.bounds(n)]
-        if not fields:
-            raise RuntimeError("Champ URL absent pour la source d'erreur d'aperçu")
-        x, y = self.center(self.bounds(fields[0]))
-        self.adb("shell", "input", "tap", str(x), str(y))
+        fields = self.source_fields(root)
+        self.activate_source_field(fields[0], "preview-error-url")
         self.adb("shell", "input", "text", PREVIEW_ERROR_URL)
         self.key("KEYCODE_BACK")
         root = self.wait_labels(("Load my channels", "Charger mes chaînes"))
-        fields = sorted((n for n in root.iter("node")
-                         if n.get("class") == "android.widget.EditText" and self.bounds(n)),
-                        key=lambda node: self.bounds(node)[1])
+        fields = self.source_fields(root)
         if len(fields) != 2:
             raise RuntimeError("Les deux champs M3U URL/nom ne sont pas identifiables pour la fixture")
-        x, y = self.center(self.bounds(fields[1]))
-        self.adb("shell", "input", "tap", str(x), str(y))
+        self.activate_source_field(fields[1], "preview-error-name")
         self.adb("shell", "input", "text", "Emotion%sQA%sPreview")
         self.key("KEYCODE_BACK")
         source_before = self.http_count("emotion-preview-error.m3u", 200)

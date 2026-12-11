@@ -145,12 +145,8 @@ class Benchmark:
         self.wait_usable(client, setup, 90)
         self.tap(client, ADD)
         root = client.wait_labels(("M3U URL", "URL M3U"), timeout=35)
-        fields = [n for n in root.iter("node") if n.get("class") == "android.widget.EditText" and client.bounds(n)]
-        if not fields:
-            raise RuntimeError("Champ URL absent avant la mesure d'import")
-        x, y = client.center(client.bounds(fields[0]))
-        client.adb("shell", "input", "tap", str(x), str(y))
-        time.sleep(0.3)
+        fields = client.source_fields(root)
+        client.activate_source_field(fields[0], "benchmark-" + source["name"])
         client.adb("shell", "input", "text", "http://127.0.0.1:18472/" + source["file"])
         client.key("KEYCODE_BACK")
         root = client.wait_labels(("Load my channels", "Charger mes chaînes"), timeout=35)
