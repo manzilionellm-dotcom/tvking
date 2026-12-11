@@ -52,7 +52,7 @@ grep -Fq 'leanback-launchable-activity:' "$out/badging.txt"
 sha256sum "$apk" > "$out/apk-sha256.txt"
 printf 'no\n' | avdmanager create avd --force --name emotion_review \
   --package "$image" --device "$device" > "$out/avd-create.txt" 2>&1
-# Les mires utilisent 10.0.2.2 ; aucun DNS externe dans cet AVD de QA.
+# Les mires utilisent 127.0.0.1 via adb reverse ; aucun DNS externe dans cet AVD de QA.
 # Le panel de production ne reçoit ni inscription ni mutation de ce test.
 "$sdk/emulator/emulator" -avd emotion_review -port 5554 \
   -no-window -no-audio -no-snapshot -wipe-data -no-boot-anim \

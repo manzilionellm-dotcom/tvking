@@ -57,5 +57,15 @@ Un succès sur les fixtures ne prouve pas une connexion réelle à TMDB. Aucun
 réglage, déploiement ou visuel de production n'a été changé.
 
 Les AVD de comparaison utilisent un DNS local sans résolution publique. Le réseau
-« en ligne » du test est celui des mires HTTP du runner (10.0.2.2) ; le panel de
+« en ligne » du test est celui des mires HTTP du runner via adb reverse (127.0.0.1) ; le panel de
 production est inaccessible. Cela ne valide pas une connexion réelle au panel.
+
+### Première exécution complète des tests
+
+Run `48782340373` : 55 tests réussis, sept échecs dans les nouveaux tests Chaînes.
+Deux nettoyages Semantics tardifs et quatre initialisations SQLite absentes des
+fixtures ont été corrigés dans le harnais de composants. Le test de flèches a
+également révélé un focus différé : une ligne déjà montée reçoit maintenant
+immédiatement le focus ; un scroll hors champ force une nouvelle image.
+Le test conserve son exigence ligne 1 → 2 → 3 et aperçu de la troisième chaîne.
+Ces corrections nécessitent une nouvelle exécution avant validation.

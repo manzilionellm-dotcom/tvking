@@ -1,0 +1,3 @@
+{"benchmark":"xtream_epg_alias_merge","variant":"before","channels":5000,"uniqueEpgIds":5000,"runsMicroseconds":[55765,60851,52693],"medianMilliseconds":55.765,"verifiedPairs":5000,"allMappingsVerified":true,"platform":"linux","dart":"3.13.5"}
+{"benchmark":"xtream_epg_alias_merge","variant":"before","channels":20000,"uniqueEpgIds":20000,"runsMicroseconds":[1091005,1112726,1070651],"medianMilliseconds":1091.005,"verifiedPairs":20000,"allMappingsVerified":true,"platform":"linux","dart":"3.13.5"}
+{"benchmark":"xtream_epg_alias_merge","variant":"before","channels":50000,"uniqueEpgIds":50000,"runsMicroseconds":[7549502,7096780,7333050],"medianMilliseconds":7333.05,"verifiedPairs":50000,"allMappingsVerified":true,"platform":"linux","dart":"3.13.5"}

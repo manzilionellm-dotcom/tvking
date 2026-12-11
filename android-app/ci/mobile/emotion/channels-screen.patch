@@ -2,7 +2,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
 new file mode 100644
 --- /dev/null
 +++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
-@@ -0,0 +1,1229 @@
+@@ -0,0 +1,1242 @@
 +import 'dart:async';
 +import 'dart:convert';
 +
@@ -54,6 +54,7 @@ new file mode 100644
 +    this.active = true,
 +    this.player,
 +    this.previewResolver,
++    this.favoritesInitializer,
 +  });
 +
 +  final List<Channel> channels;
@@ -72,6 +73,9 @@ new file mode 100644
 +  final EmotionChannelPlayer? player;
 +  @visibleForTesting
 +  final TvPreviewResolver? previewResolver;
++
++  @visibleForTesting
++  final Future<void> Function()? favoritesInitializer;
 +
 +  @override
 +  State<EmotionChannelsScreen> createState() => _EmotionChannelsScreenState();
@@ -154,9 +158,9 @@ new file mode 100644
 +
 +  Future<void> _loadFavorites() async {
 +    try {
-+      await FavoritesRepository.instance.initialize().timeout(
-+        const Duration(seconds: 2),
-+      );
++      await (widget.favoritesInitializer?.call() ??
++              FavoritesRepository.instance.initialize())
++          .timeout(const Duration(seconds: 2));
 +      if (!mounted) return;
 +      _favoriteIds = Set<String>.of(FavoritesRepository.instance.current);
 +      _sourcesChanged();
@@ -515,7 +519,12 @@ new file mode 100644
 +    if (!_tv || !widget.active || index < 0 || index >= _shown.length) return;
 +    final id = _shown[index].sourceScopedId;
 +    final generation = ++_focusGeneration;
-+    if (_channelScroll.hasClients && _channelNodes[id]?.context == null) {
++    final visibleNode = _channelNodes[id];
++    if (visibleNode?.context != null) {
++      visibleNode!.requestFocus();
++      return;
++    }
++    if (_channelScroll.hasClients) {
 +      _channelScroll.jumpTo(
 +        (index * _rowExtent).clamp(
 +          0.0,
@@ -527,6 +536,9 @@ new file mode 100644
 +      if (!mounted || generation != _focusGeneration || !widget.active) return;
 +      _channelNodes[id]?.requestFocus();
 +    });
++    // Un callback post-frame seul ne provoque pas de nouvelle image.
++    // Le scroll d'une ligne hors champ doit réellement monter cette ligne.
++    WidgetsBinding.instance.ensureVisualUpdate();
 +  }
 +
 +  void _restoreChannelFocus() {
@@ -535,6 +547,7 @@ new file mode 100644
 +      final index = _shownIndices[_channelId] ?? -1;
 +      if (index >= 0) _focusChannel(index);
 +    });
++    WidgetsBinding.instance.ensureVisualUpdate();
 +  }
 +
 +  KeyEventResult _channelKey(KeyEvent event, int index) {
@@ -1236,7 +1249,7 @@ diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_scre
 new file mode 100644
 --- /dev/null
 +++ b/test/emotion/channels_screen_test.dart
-@@ -0,0 +1,393 @@
+@@ -0,0 +1,438 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:ui' show SemanticsFlag;
@@ -1306,6 +1319,7 @@ new file mode 100644
 +      onSettings: () {},
 +      player: player,
 +      previewResolver: resolver,
++      favoritesInitializer: () async {},
 +      active: active,
 +    ),
 +  ),
@@ -1318,6 +1332,28 @@ new file mode 100644
 +  for (var i = 0; i < count; i++) {
 +    await tester.pump(const Duration(milliseconds: 20));
 +  }
++}
++
++Future<void> _expectFocus(WidgetTester tester, String id) async {
++  // Borne explicite : une flèche ne doit pas être perdue pendant des callbacks
++  // post-frame. Ne pas déduire la ligne focalisée du seul résultat du lecteur.
++  for (var frame = 0; frame < 8; frame++) {
++    await tester.pump(const Duration(milliseconds: 20));
++    if (_row(id).evaluate().isNotEmpty &&
++        tester.getSemantics(_row(id)).hasFlag(SemanticsFlag.isFocused)) {
++      return;
++    }
++  }
++  expect(
++    _row(id),
++    findsOneWidget,
++    reason: 'Ligne $id absente après huit frames',
++  );
++  expect(
++    tester.getSemantics(_row(id)).hasFlag(SemanticsFlag.isFocused),
++    isTrue,
++    reason: 'Le focus doit atteindre exactement la ligne $id après huit frames',
++  );
 +}
 +
 +Future<void> _size(WidgetTester tester, DeviceClass device) async {
@@ -1347,79 +1383,85 @@ new file mode 100644
 +  ) async {
 +    await _size(tester, DeviceClass.tv);
 +    final semantics = tester.ensureSemantics();
-+    addTearDown(semantics.dispose);
-+    final opened = <String>[];
-+    await tester.pumpWidget(
-+      _host(
-+        player: (context, channel, list) async {
-+          opened.add(channel.id);
-+          expect(list.map((c) => c.id), <String>['1', '2']);
-+          expect(
-+            tester.widget<TvLivePreview>(find.byType(TvLivePreview)).enabled,
-+            isFalse,
-+          );
-+          await Navigator.of(context).push<void>(
-+            MaterialPageRoute<void>(
-+              builder: (context) => Scaffold(
-+                body: Center(
-+                  child: FilledButton(
-+                    onPressed: () => Navigator.of(context).pop(),
-+                    child: const Text('Fermer le lecteur de test'),
++    try {
++      final opened = <String>[];
++      await tester.pumpWidget(
++        _host(
++          player: (context, channel, list) async {
++            opened.add(channel.id);
++            expect(list.map((c) => c.id), <String>['1', '2']);
++            expect(
++              tester.widget<TvLivePreview>(find.byType(TvLivePreview)).enabled,
++              isFalse,
++            );
++            await Navigator.of(context).push<void>(
++              MaterialPageRoute<void>(
++                builder: (context) => Scaffold(
++                  body: Center(
++                    child: FilledButton(
++                      onPressed: () => Navigator.of(context).pop(),
++                      child: const Text('Fermer le lecteur de test'),
++                    ),
 +                  ),
 +                ),
 +              ),
-+            ),
-+          );
-+        },
-+      ),
-+    );
-+    await _frames(tester);
-+    final widths = <double>[
-+      for (final name in <String>['groups', 'channels', 'preview'])
++            );
++          },
++        ),
++      );
++      await _frames(tester);
++      final widths = <double>[
++        for (final name in <String>['groups', 'channels', 'preview'])
++          tester
++              .getSize(find.byKey(ValueKey<String>('emotion-channels-$name')))
++              .width,
++      ];
++      final total = widths.reduce((a, b) => a + b);
++      expect(widths[0] / total, closeTo(.22, .001));
++      expect(widths[1] / total, closeTo(.27, .001));
++      expect(widths[2] / total, closeTo(.51, .001));
++      await tester.tap(_group('group:Information'));
++      await _frames(tester);
++      expect(
++        tester.getSemantics(_row('1')).hasFlag(SemanticsFlag.isFocused),
++        isTrue,
++      );
++      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
++      await _frames(tester, 3);
++      expect(
++        tester.getSemantics(_row('2')).hasFlag(SemanticsFlag.isFocused),
++        isTrue,
++      );
++      final before = tester.getRect(_row('2'));
++      await tester.sendKeyEvent(LogicalKeyboardKey.select);
++      await _frames(tester, 20);
++      expect(opened, <String>['2']);
++      expect(find.text('Fermer le lecteur de test'), findsOneWidget);
++      await tester.tap(find.text('Fermer le lecteur de test'));
++      await _frames(tester, 22);
++      expect(
++        tester.getSemantics(_row('2')).hasFlag(SemanticsFlag.isFocused),
++        isTrue,
++      );
++      expect(
++        tester.getSemantics(_row('2')).hasFlag(SemanticsFlag.isSelected),
++        isTrue,
++      );
++      expect(
 +        tester
-+            .getSize(find.byKey(ValueKey<String>('emotion-channels-$name')))
-+            .width,
-+    ];
-+    final total = widths.reduce((a, b) => a + b);
-+    expect(widths[0] / total, closeTo(.22, .001));
-+    expect(widths[1] / total, closeTo(.27, .001));
-+    expect(widths[2] / total, closeTo(.51, .001));
-+    await tester.tap(_group('group:Information'));
-+    await _frames(tester);
-+    expect(
-+      tester.getSemantics(_row('1')).hasFlag(SemanticsFlag.isFocused),
-+      isTrue,
-+    );
-+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-+    await _frames(tester, 3);
-+    expect(
-+      tester.getSemantics(_row('2')).hasFlag(SemanticsFlag.isFocused),
-+      isTrue,
-+    );
-+    final before = tester.getRect(_row('2'));
-+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
-+    await _frames(tester, 20);
-+    expect(opened, <String>['2']);
-+    expect(find.text('Fermer le lecteur de test'), findsOneWidget);
-+    await tester.tap(find.text('Fermer le lecteur de test'));
-+    await _frames(tester, 22);
-+    expect(
-+      tester.getSemantics(_row('2')).hasFlag(SemanticsFlag.isFocused),
-+      isTrue,
-+    );
-+    expect(
-+      tester.getSemantics(_row('2')).hasFlag(SemanticsFlag.isSelected),
-+      isTrue,
-+    );
-+    expect(
-+      tester
-+          .getSemantics(_group('group:Information'))
-+          .hasFlag(SemanticsFlag.isSelected),
-+      isTrue,
-+    );
-+    expect(tester.getRect(_row('2')), before);
-+    expect(tester.takeException(), isNull);
-+    await tester.pumpWidget(const SizedBox());
++            .getSemantics(_group('group:Information'))
++            .hasFlag(SemanticsFlag.isSelected),
++        isTrue,
++      );
++      expect(tester.getRect(_row('2')), before);
++      expect(tester.takeException(), isNull);
++    } finally {
++      try {
++        await tester.pumpWidget(const SizedBox());
++      } finally {
++        semantics.dispose();
++      }
++    }
 +  });
 +
 +  testWidgets(
@@ -1428,37 +1470,47 @@ new file mode 100644
 +      await _size(tester, DeviceClass.tv);
 +      TvLivePreview.debugDisableAutoStart = false;
 +      final semantics = tester.ensureSemantics();
-+      addTearDown(semantics.dispose);
-+      final resolved = <String>[];
-+      final pending = Completer<TvPreviewSource>();
-+      Future<TvPreviewSource> resolve(Channel channel) {
-+        resolved.add(channel.id);
-+        return pending.future;
-+      }
++      try {
++        final resolved = <String>[];
++        final pending = Completer<TvPreviewSource>();
++        Future<TvPreviewSource> resolve(Channel channel) {
++          resolved.add(channel.id);
++          return pending.future;
++        }
 +
-+      await tester.pumpWidget(_host(resolver: resolve));
-+      await _frames(tester);
-+      await tester.pump(const Duration(milliseconds: 350));
-+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-+      await _frames(tester, 3);
-+      await tester.pump(const Duration(milliseconds: 350));
-+      expect(resolved, isEmpty);
-+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-+      await _frames(tester, 3);
-+      expect(resolved, isEmpty);
-+      await tester.pump(const Duration(milliseconds: 850));
-+      expect(resolved, <String>['3']);
-+      expect(find.bySemanticsLabel('Aperçu vidéo de Canal 3'), findsOneWidget);
-+      await tester.pumpWidget(_host(resolver: resolve, active: false));
-+      await _frames(tester);
-+      expect(
-+        tester.widget<TvLivePreview>(find.byType(TvLivePreview)).enabled,
-+        isFalse,
-+      );
-+      await tester.pump(const Duration(seconds: 2));
-+      expect(resolved, <String>['3']);
-+      expect(tester.takeException(), isNull);
-+      await tester.pumpWidget(const SizedBox());
++        await tester.pumpWidget(_host(resolver: resolve));
++        await _frames(tester);
++        await _expectFocus(tester, '1');
++        await tester.pump(const Duration(milliseconds: 350));
++        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
++        await _expectFocus(tester, '2');
++        await tester.pump(const Duration(milliseconds: 350));
++        expect(resolved, isEmpty);
++        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
++        await _expectFocus(tester, '3');
++        expect(resolved, isEmpty);
++        await tester.pump(const Duration(milliseconds: 850));
++        expect(resolved, <String>['3']);
++        expect(
++          find.bySemanticsLabel('Aperçu vidéo de Canal 3'),
++          findsOneWidget,
++        );
++        await tester.pumpWidget(_host(resolver: resolve, active: false));
++        await _frames(tester);
++        expect(
++          tester.widget<TvLivePreview>(find.byType(TvLivePreview)).enabled,
++          isFalse,
++        );
++        await tester.pump(const Duration(seconds: 2));
++        expect(resolved, <String>['3']);
++        expect(tester.takeException(), isNull);
++      } finally {
++        try {
++          await tester.pumpWidget(const SizedBox());
++        } finally {
++          semantics.dispose();
++        }
++      }
 +    },
 +  );
 +
@@ -1501,38 +1553,44 @@ new file mode 100644
 +  ) async {
 +    await _size(tester, DeviceClass.tv);
 +    final semantics = tester.ensureSemantics();
-+    addTearDown(semantics.dispose);
-+    await tester.pumpWidget(_host());
-+    await _frames(tester);
-+    await tester.tap(_group('group:Information'));
-+    await _frames(tester);
-+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-+    await _frames(tester);
-+    await tester.pump(const Duration(milliseconds: 400));
-+    final prefs = await SharedPreferences.getInstance();
-+    expect(
-+      jsonDecode(prefs.getString('emotion.channels.choice.v1')!),
-+      <String, String>{'group': 'group:Information', 'channel': '2'},
-+    );
-+    await tester.pumpWidget(const SizedBox());
-+    await tester.pumpWidget(_host());
-+    await _frames(tester, 12);
-+    expect(
-+      tester.getSemantics(_row('2')).hasFlag(SemanticsFlag.isSelected),
-+      isTrue,
-+    );
-+    expect(
-+      tester.getSemantics(_row('2')).hasFlag(SemanticsFlag.isFocused),
-+      isTrue,
-+    );
-+    expect(
-+      tester
-+          .getSemantics(_group('group:Information'))
-+          .hasFlag(SemanticsFlag.isSelected),
-+      isTrue,
-+    );
-+    expect(tester.takeException(), isNull);
-+    await tester.pumpWidget(const SizedBox());
++    try {
++      await tester.pumpWidget(_host());
++      await _frames(tester);
++      await tester.tap(_group('group:Information'));
++      await _frames(tester);
++      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
++      await _frames(tester);
++      await tester.pump(const Duration(milliseconds: 400));
++      final prefs = await SharedPreferences.getInstance();
++      expect(
++        jsonDecode(prefs.getString('emotion.channels.choice.v1')!),
++        <String, String>{'group': 'group:Information', 'channel': '2'},
++      );
++      await tester.pumpWidget(const SizedBox());
++      await tester.pumpWidget(_host());
++      await _frames(tester, 12);
++      expect(
++        tester.getSemantics(_row('2')).hasFlag(SemanticsFlag.isSelected),
++        isTrue,
++      );
++      expect(
++        tester.getSemantics(_row('2')).hasFlag(SemanticsFlag.isFocused),
++        isTrue,
++      );
++      expect(
++        tester
++            .getSemantics(_group('group:Information'))
++            .hasFlag(SemanticsFlag.isSelected),
++        isTrue,
++      );
++      expect(tester.takeException(), isNull);
++    } finally {
++      try {
++        await tester.pumpWidget(const SizedBox());
++      } finally {
++        semantics.dispose();
++      }
++    }
 +  });
 +
 +  testWidgets('sans liste : CTA dans Chaînes sur téléphone étroit et sur TV', (
