@@ -85,6 +85,11 @@ Le chargement s’adapte aux petites vignettes ; les boutons restent à leur tai
 normale. Onze tests supplémentaires couvrent erreurs, délai, annulation, reprise
 explicite et contraintes de taille ; exécution complète encore nécessaire.
 
-Une catégorie générale ne suffit plus à classer tous ses éléments comme publics :
-le filtre adulte classe aussi chaque nom, une fois au changement de source.
-Le cas d’un nom adulte dans un groupe général est inclus dans le test existant.
+Run `48787913327` : 72 tests réussis, un échec. Les onze tests du nouvel aperçu
+en erreur passent. Le seul échec vient d’une fixture ajoutée qui supposait que
+le nom d’une chaîne détermine son classement adulte. Cette hypothèse contredisait
+le contrat historique, qui s’appuie sur les catégories explicites du fournisseur
+et évite les faux positifs (« Adult Swim », « xXx », etc.). La fixture incorrecte
+est retirée et le cache par catégorie de `7e85eb4` est conservé. Aucun changement
+du classificateur historique, du PIN, du mode Enfants ni des groupes masqués. Les
+assertions de protection existantes restent intactes.

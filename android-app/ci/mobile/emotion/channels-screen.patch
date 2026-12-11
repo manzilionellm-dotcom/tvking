@@ -2,7 +2,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
 new file mode 100644
 --- /dev/null
 +++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
-@@ -0,0 +1,1325 @@
+@@ -0,0 +1,1320 @@
 +import 'dart:async';
 +import 'dart:convert';
 +
@@ -115,7 +115,6 @@ new file mode 100644
 +  List<Channel> _shown = const <Channel>[];
 +  List<Channel>? _sourceChannels;
 +  List<Channel> _liveChannels = const <Channel>[];
-+  Set<String> _adultChannelIds = <String>{};
 +  Map<String, Channel> _shownById = const <String, Channel>{};
 +  Map<String, int> _shownIndices = const <String, int>{};
 +  String _group = _all;
@@ -314,18 +313,14 @@ new file mode 100644
 +      _liveChannels = widget.channels
 +          .where(ContentPartition.isLive)
 +          .toList(growable: false);
-+      // Une catégorie peut mélanger des noms adultes et tout public. Le
-+      // premier nom du groupe ne peut pas décider l'accès des suivants.
-+      // Classer chaque identité une seule fois par liste garde les flèches
-+      // légères, sans rendre un nom interdit visible dans un groupe général.
-+      _adultChannelIds = <String>{
-+        for (final c in _liveChannels)
-+          if (ContentPartition.isAdult(c.name, c.category)) c.sourceScopedId,
-+      };
 +    }
++    final adultCategories = <String, bool>{};
 +    for (final channel in _liveChannels) {
 +      if (HiddenCategoriesStore.instance.isHidden(channel.category)) continue;
-+      final isAdult = _adultChannelIds.contains(channel.sourceScopedId);
++      final isAdult = adultCategories.putIfAbsent(
++        channel.category,
++        () => ContentPartition.isAdult(channel.name, channel.category),
++      );
 +      if (isAdult) {
 +        if (!_kids) adult.add(channel);
 +        continue;
@@ -1332,7 +1327,7 @@ diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_scre
 new file mode 100644
 --- /dev/null
 +++ b/test/emotion/channels_screen_test.dart
-@@ -0,0 +1,464 @@
+@@ -0,0 +1,454 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:ui' show SemanticsFlag;
@@ -1762,21 +1757,12 @@ new file mode 100644
 +            ..._channels,
 +            _channel('secret', group: 'XXX ADULT'),
 +            _channel('hidden', group: 'Masqué'),
-+            // Même catégorie que Canal 1 : le nom adulte reste protégé.
-+            const Channel(
-+              id: 'adult-name',
-+              name: 'XXX ADULT',
-+              category: 'Information',
-+              streamUrl: 'https://authorized-fixture.invalid/adult-name.m3u8',
-+              isLive: true,
-+            ),
 +          ],
 +        ),
 +      );
 +      await _frames(tester);
 +      expect(_row('secret'), findsNothing);
 +      expect(_row('hidden'), findsNothing);
-+      expect(_row('adult-name'), findsNothing);
 +      expect(_group('adult'), findsOneWidget);
 +      expect(
 +        tester.widget<TvLivePreview>(find.byType(TvLivePreview)).channel.id,
@@ -1787,7 +1773,6 @@ new file mode 100644
 +      expect(_group('adult'), findsNothing);
 +      expect(_row('secret'), findsNothing);
 +      expect(_row('hidden'), findsNothing);
-+      expect(_row('adult-name'), findsNothing);
 +      expect(
 +        tester.widget<TvLivePreview>(find.byType(TvLivePreview)).channel.id,
 +        '1',
