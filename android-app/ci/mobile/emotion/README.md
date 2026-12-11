@@ -1,54 +1,80 @@
-# Emotion TV — revue visuelle de 7 MOTION
+# Emotion TV — essai Android et Android TV
 
-Ce dossier ne construit, ne signe et ne publie rien automatiquement. Il prépare un
-candidat de revue sur le lecteur Play existant `com.manzilionellm.tvking`, sans
-réécrire le lecteur, les favoris, la base locale, les playlists, le Cast,
-les profils, le contrôle parental ni les opérations Atlas.
+Cette recette reprend le lecteur Play existant, base `37fdf3305c5de9d35e20fd6567df38008fc7a7ee`
+et préparation épinglée à `8ea5a55075d8b5ad334643b780067c486a917f61`.
+La branche de revue est `feature/emotion-tv-play-review`, PR brouillon #305.
+Aucun merge, AAB, Play Store, panel ou domaine de production n'est publié par ce workflow.
 
-## Repartir du lecteur Play
+## Identité du nouvel essai
 
-Utiliser la recette `ci/mobile/prepare-production-video.sh` (base
-`37fdf3305c5de9d35e20fd6567df38008fc7a7ee`, recette Play vérifiée dans le dépôt
-`8ea5a55075d8b5ad334643b780067c486a917f61`). Appliquer normalement
-`prepare_novatube_video.py` et `free/prepare-sources.sh`. Le patch Emotion est
-postérieur à ces étapes et s'interrompt si les fichiers attendus ne correspondent
-pas. Il ne faut pas l'appliquer à main, ZUNO, NOVATUBE, une édition TV distincte
-ou à un projet mobile sorti d'une autre recette.
+- Nom : **Emotion TV (test 3)** ; version `0.4.0-emotion-test.3`, code 7.
+- Package : `com.manzilionellm.tvking.emotionreview3`, distinct de 7 MOTION et des essais 1/2.
+- APK universel ARMv7, ARM64 et x86_64, Android 7+, lanceurs téléphone et Leanback.
+- Signature de test créée dans le job CI ; aucune clé de production.
+- La signature, l'identité, les trois architectures, le SHA-256 et la taille sont vérifiés dans le workflow.
 
-```sh
-bash "$RECIPE/emotion/prepare-emotion-review.sh" "$PHONE"
-cd "$PHONE"
-flutter pub get --enforce-lockfile
-flutter gen-l10n
-flutter test --no-pub --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true test/emotion/branding_test.dart
+## Ordre de préparation
+
+Le workflow `.github/workflows/build-emotion-review.yml` est la recette exécutable.
+Après préparation production-video, `prepare_novatube_video.py` et `free/prepare-sources.sh` :
+
+1. `prepare-emotion-review.sh` : identité visuelle et assets locaux.
+2. `emotion-startup/startup.patch`, puis `hardening.patch` : démarrage borné, réessai, reprise et verrou.
+3. `tv-navigation.patch`, `cinema-remote.patch`, `catalogue-semantics.patch`, `source-form-remote.patch` : navigation, lecteur existant, saisie TV sans réouverture intempestive du clavier.
+4. `import-performance.patch` : comptage EPG constant plutôt qu'un parcours complet par entrée.
+5. `channels-screen.patch`, `cinema-home.patch` : Chaînes au lancement ; 22/27/51 % sur TV ; parcours groupes → chaînes → aperçu sur mobile ; Accueil cinéma secondaire sans groupes.
+6. `tmdb-backdrops.patch` : client du service Atlas commun, ID/type explicites, repli local et crédits.
+7. `import-background.patch` : import indépendant de la feuille de saisie et bandeau de progression ; le menu reste disponible.
+8. `prepare-native-review.py` : correctif de préflight GPU à la demande pour le seul package review3 ; préparation du lanceur TV. Puis `prepare-release-rules.py` protège les JNI et modèles nécessaires au lecteur.
+
+Les recettes s'appliquent uniquement à la copie assemblée, après contrôle des fichiers attendus.
+Ne pas appliquer ces patches directement à main ou à une autre édition.
+
+## Un seul service TMDB : Atlas #302
+
+Le backend canonique est `android-app/cloudflare/home_cinema.js` dans la PR Atlas #302.
+Emotion n'a ni second proxy TMDB, ni deuxième éditeur du carrousel.
+
+Atlas conserve le choix des références, l'ordre, la durée et les aperçus téléphone/TV.
+Le scope Emotion est isolé dans `home_cinema.v1:com.manzilionellm.tvking.emotionreview3`.
+L'absence de scope conserve la configuration historique des autres éditions.
+
+Le client utilise l'URL de lecture définie par `EMOTION_TMDB_PROXY` :
+
+```text
+/api/home-cinema?app=com.manzilionellm.tvking.emotionreview3&device=phone|tv
+/api/home-cinema?app=com.manzilionellm.tvking.emotionreview3&device=phone|tv&kind=movie|tv&id=123
 ```
 
-Le rendu Emotion est volontairement conditionné aux **deux** paramètres
-`PLAY_BUILD=true` et `EMOTION_BRAND=true`. La recette Play actuelle et le package
-public ne changent pas par ce brouillon. Une fois le dossier Android préparé
-par la recette standard (`prepare_play.py` inclus), l'outil
-`prepare-native-review.py "$PHONE"`, puis
-`dart run flutter_launcher_icons -f emotion_launcher_review.yaml`, permettent de
-préparer le nom et les icônes Android **sans** changer l’identifiant Play,
-les permissions ni les clés. Ne pas publier ni remettre un binaire au client
-avant la revue du package, de la signature, de la compatibilité upgrade et des
-fonctionnements sur téléphone et télécommande. Le package existant signé par
-Play ne doit pas être remplacé par un APK de test signé autrement.
+Cette variable est une URL de métadonnées, jamais une clé. Elle est vide par défaut.
+Le jeton `TMDB_READ_TOKEN` reste dans l'environnement du serveur Atlas. Aucun jeton,
+cookie de contournement Vercel, titre de recherche approximatif ou secret ne va dans l'APK.
+Une Preview protégée qui redirige vers une connexion est traitée comme indisponible.
+Le test réel avec TMDB actif nécessite donc un endpoint Preview de lecture utilisable,
+une configuration par application et la configuration serveur autorisée.
 
-## Ce qui change
+Les images viennent du `backdrop_path` de l'ID exact, avec URL et taille provenant de
+`/configuration`. Les appels se font après le premier rendu, hors du démarrage,
+de l'import et du changement de chaîne. Les requêtes de catalogue attendent un focus
+stable et n'effacent jamais la vidéo. Un changement d'identité remet immédiatement
+le décor local. Les transferts sont bornés (JSON 128 Ko ; image 8 Mo, avec délais).
+Le titre TMDB n'est affiché qu'après décodage du fond correspondant.
 
-- Logo Emotion TV et palette Ambre dans l’édition de revue.
-- Animation d’ouverture intégrée (1,55 s au maximum), passable, sans réseau,
-  non rejouée en changeant de page et omise en mode mouvement réduit.
-- Accueil cinéma avec fonds d’illustration d’origine et commandes fixes.
-  Les cinq raccourcis appellent les écrans existants : Direct, Films,
-  Séries, Sport et Mes listes. En l’absence de liste, l’ajout de sources
-  de la version Play reste disponible tel quel.
-- Réglage utilisateur pour suspendre le défilement. Le carrousel Atlas est lu
-  en lecture seule sur le backend déjà utilisé par cette édition ; sans réponse
-  exploitable, seuls les visuels de secours intégrés sont affichés. Aucun
-  contenu n'est fourni et l'import TMDB n'est pas activé.
-- Le navigateur des chaînes reste celui de l’édition Play : cette première
-  adaptation ne remplace pas son parcours par le Direct TV à trois colonnes.
-  Les autres éditions et l’interface d’administration continuent de suivre
-  leurs propres branches, notamment la PR Atlas #302.
+La licence commerciale n'est pas confirmée. L'intégration reste désactivée en production.
+Les crédits et le logo officiels sont dans À propos ; voir `assets/PROVENANCE.md`.
+
+## Validation
+
+Les mesures de la boucle EPG sont distinctes de celles de l'application :
+le script `tool/emotion_epg_import_benchmark.dart`, injecté par le patch, mesure le
+compteur sur Linux/Dart, pas un import Android complet.
+
+Le workflow installe le témoin exact déjà livré (essai 2 code 5) et le nouvel essai
+sur le même AVD. Il mesure trois démarrages et un import de 4 puis 5 000 entrées
+par package, puis exerce le vrai APK téléphone et TV. Les temps incluent le coût
+ADB/UIAutomator, journalisé dans le rapport. Un échec du témoin reste un échec.
+
+Les médias QA sont des mires créées localement par FFmpeg, servies par le runner.
+Elles ne sont pas incluses dans l'APK et ne sont ajoutées à aucune liste utilisateur.
+Les captures du workflow doivent être inspectées avant d'annoncer un écran validé.
+Aucune preuve d'émulateur ne constitue un test sur téléphone ou téléviseur physique.

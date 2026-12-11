@@ -1,13 +1,7 @@
 diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/features/playlists/presentation/m3u_login_sheet.dart
 --- a/lib/features/playlists/presentation/m3u_login_sheet.dart
 +++ b/lib/features/playlists/presentation/m3u_login_sheet.dart
-@@ -12,11 +12,15 @@
- // =========================================================
-
- import 'package:flutter/material.dart';
-+import 'package:flutter/services.dart';
-
- import '../../../core/i18n/l10n_extension.dart';
+@@ -17,10 +17,14 @@
  import '../../../core/theme/app_colors.dart';
  import '../../../core/update/build_flags.dart';
  import '../../../core/theme/app_text_styles.dart';
@@ -17,86 +11,232 @@ diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/feat
  import '../data/import_progress.dart';
  import '../data/playlist_repository.dart';
  import '../data/source_link_utils.dart';
-@@ -228,43 +232,43 @@
-
+ import '../domain/playlist.dart';
++import 'emotion_remote_text_field.dart';
+ import 'import_progress_screen.dart';
+ import 'source_calibration_sheet.dart';
+ 
+@@ -68,8 +72,9 @@
+   }
+ 
+   Future<void> _submit() async {
+-    final String name =
+-        _nameCtrl.text.trim().isEmpty ? context.l10n.mySource : _nameCtrl.text.trim();
++    final String name = _nameCtrl.text.trim().isEmpty
++        ? context.l10n.mySource
++        : _nameCtrl.text.trim();
+     setState(() => _error = null);
+ 
+     if (_mode == 'm3u') {
+@@ -82,8 +87,10 @@
+       }
+       // « Smart » : repli automatique get.php → API Xtream si le
+       // téléchargement M3U est refusé (cf. addM3uPlaylistSmart).
+-      await _run((ImportProgressCallback op) => PlaylistRepository.instance
+-          .addM3uPlaylistSmart(name: name, url: url, onProgress: op));
++      await _run(
++        (ImportProgressCallback op) => PlaylistRepository.instance
++            .addM3uPlaylistSmart(name: name, url: url, onProgress: op),
++      );
+     } else {
+       String server = SourceLinkUtils.ensureScheme(_serverCtrl.text);
+       String user = _userCtrl.text.trim();
+@@ -111,14 +118,16 @@
+         setState(() => _error = context.l10n.loginCredsRequired);
+         return;
+       }
+-      await _run((ImportProgressCallback op) =>
+-          PlaylistRepository.instance.addXtreamPlaylist(
+-            name: name,
+-            serverUrl: server,
+-            username: user,
+-            password: pass,
+-            onProgress: op,
+-          ));
++      await _run(
++        (ImportProgressCallback op) =>
++            PlaylistRepository.instance.addXtreamPlaylist(
++              name: name,
++              serverUrl: server,
++              username: user,
++              password: pass,
++              onProgress: op,
++            ),
++      );
+     }
+   }
+ 
+@@ -133,10 +142,10 @@
+     // au lieu du mini-spinner figé : l'utilisateur VOIT que ça avance.
+     final ImportOutcome<Playlist> outcome =
+         await runImportWithProgress<Playlist>(
+-      context,
+-      title: 'IMPORT DE TA SOURCE',
+-      task: task,
+-    );
++          context,
++          title: 'IMPORT DE TA SOURCE',
++          task: task,
++        );
+     if (!mounted) return;
+ 
+     if (!outcome.ok) {
+@@ -155,8 +164,10 @@
+     ScaffoldMessenger.of(context).showSnackBar(
+       SnackBar(
+         behavior: SnackBarBehavior.floating,
+-        content: Text(context.l10n.loginSourceAdded,
+-            style: AppTextStyles.bodyMedium),
++        content: Text(
++          context.l10n.loginSourceAdded,
++          style: AppTextStyles.bodyMedium,
++        ),
+       ),
+     );
+     // Calibration proposée automatiquement à la FIN de l'ajout : on
+@@ -165,7 +176,8 @@
+     final List<Playlist> all = PlaylistRepository.instance.currentPlaylists;
+     if (all.isNotEmpty) {
+       final Playlist added = all.reduce(
+-          (Playlist a, Playlist b) => a.createdAt >= b.createdAt ? a : b);
++        (Playlist a, Playlist b) => a.createdAt >= b.createdAt ? a : b,
++      );
+       if (added.id != null && nav.mounted) {
+         showSourceCalibrationSheet(nav.context, added, proposal: true);
+       }
+@@ -206,9 +218,10 @@
+                   children: <Widget>[
+                     Icon(Icons.link_rounded, color: AppColors.accent, size: 22),
+                     const SizedBox(width: 10),
+-                    Text(context.l10n.loginMySourcePerso,
+-                        style:
+-                            AppTextStyles.headlineLarge.copyWith(fontSize: 22)),
++                    Text(
++                      context.l10n.loginMySourcePerso,
++                      style: AppTextStyles.headlineLarge.copyWith(fontSize: 22),
++                    ),
+                   ],
+                 ),
+                 if (kIsPlayBuild) ...<Widget>[
+@@ -228,7 +241,7 @@
+ 
                  if (_mode == 'm3u') ...<Widget>[
                    _label(context.l10n.loginUrlM3u),
 -                  TextField(
-+                  _remoteField(TextField(
++                  _sourceField(
                      controller: _urlCtrl,
                      keyboardType: TextInputType.url,
                      autocorrect: false,
-                     decoration: const InputDecoration(
-                       hintText: 'http://serveur.com/get.php?username=…',
-                     ),
--                  ),
-+                  )),
+@@ -238,7 +251,7 @@
+                   ),
                  ] else ...<Widget>[
                    _label(context.l10n.loginServerXtream),
 -                  TextField(
-+                  _remoteField(TextField(
++                  _sourceField(
                      controller: _serverCtrl,
                      keyboardType: TextInputType.url,
                      autocorrect: false,
-                     decoration: const InputDecoration(
-                       hintText: 'http://serveur.com:8080',
-                     ),
--                  ),
-+                  )),
+@@ -248,10 +261,10 @@
+                   ),
                    const SizedBox(height: 12),
                    _label(context.l10n.loginUsername),
 -                  TextField(controller: _userCtrl, autocorrect: false),
-+                  _remoteField(TextField(controller: _userCtrl, autocorrect: false)),
++                  _sourceField(controller: _userCtrl, autocorrect: false),
                    const SizedBox(height: 12),
                    _label(context.l10n.loginPassword),
 -                  TextField(
-+                  _remoteField(TextField(
++                  _sourceField(
                      controller: _passCtrl,
                      obscureText: true,
                      autocorrect: false,
--                  ),
-+                  )),
+@@ -259,7 +272,7 @@
                  ],
                  const SizedBox(height: 12),
                  _label(context.l10n.loginNameOptional),
 -                TextField(
-+                _remoteField(TextField(
++                _sourceField(
                    controller: _nameCtrl,
                    decoration: InputDecoration(
                      hintText: context.l10n.loginNameHint,
+@@ -279,13 +292,19 @@
+                     child: Row(
+                       crossAxisAlignment: CrossAxisAlignment.start,
+                       children: <Widget>[
+-                        Icon(Icons.error_outline_rounded,
+-                            color: AppColors.live, size: 18),
++                        Icon(
++                          Icons.error_outline_rounded,
++                          color: AppColors.live,
++                          size: 18,
++                        ),
+                         const SizedBox(width: 8),
+                         Expanded(
+-                          child: Text(_error!,
+-                              style: AppTextStyles.bodyMedium
+-                                  .copyWith(fontSize: 12)),
++                          child: Text(
++                            _error!,
++                            style: AppTextStyles.bodyMedium.copyWith(
++                              fontSize: 12,
++                            ),
++                          ),
+                         ),
+                       ],
+                     ),
+@@ -304,9 +323,11 @@
+                             child: CircularProgressIndicator(strokeWidth: 2),
+                           )
+                         : const Icon(Icons.check_rounded, size: 20),
+-                    label: Text(_busy
+-                        ? context.l10n.loginVerifying
+-                        : context.l10n.loginLoadChannels),
++                    label: Text(
++                      _busy
++                          ? context.l10n.loginVerifying
++                          : context.l10n.loginLoadChannels,
++                    ),
                    ),
--                ),
-+                )),
-                 if (_error != null) ...<Widget>[
-                   const SizedBox(height: 16),
-                   Container(
-@@ -325,10 +329,34 @@
+                 ),
+                 const SizedBox(height: 8),
+@@ -325,16 +346,54 @@
      );
    }
-
+ 
 +  bool get _emotionTv =>
 +      kEmotionBrand && DeviceClassRepository.instance.isTvFor(context);
 +
-+  // Après fermeture du clavier TV, Haut/Bas quittent le champ monoligne.
-+  // Gauche/Droite restent affectées à l'édition du texte.
-+  Widget _remoteField(TextField field) => !_emotionTv
-+      ? field
-+      : Shortcuts(
-+          shortcuts: const <ShortcutActivator, Intent>{
-+            SingleActivator(LogicalKeyboardKey.arrowDown): NextFocusIntent(),
-+            SingleActivator(LogicalKeyboardKey.arrowUp): PreviousFocusIntent(),
-+          },
-+          child: field,
++  // Le mobile garde exactement le TextField usuel. Sur TV, le focus seul
++  // n'ouvre pas le clavier ; OK ou un toucher permet de saisir le contenu.
++  Widget _sourceField({
++    required TextEditingController controller,
++    TextInputType? keyboardType,
++    bool autocorrect = true,
++    bool obscureText = false,
++    InputDecoration decoration = const InputDecoration(),
++  }) => _emotionTv
++      ? EmotionRemoteTextField(
++          controller: controller,
++          keyboardType: keyboardType,
++          autocorrect: autocorrect,
++          obscureText: obscureText,
++          decoration: decoration,
++        )
++      : TextField(
++          controller: controller,
++          keyboardType: keyboardType,
++          autocorrect: autocorrect,
++          obscureText: obscureText,
++          decoration: decoration,
 +        );
 +
 +  Widget _modeControl({required VoidCallback? onTap, required Widget child}) =>
 +      _emotionTv
-+          ? PremiumPress(
-+              onTap: onTap,
-+              borderRadius: BorderRadius.circular(10),
-+              child: child,
-+            )
-+          : GestureDetector(onTap: onTap, child: child);
++      ? PremiumPress(
++          onTap: onTap,
++          borderRadius: BorderRadius.circular(10),
++          child: child,
++        )
++      : GestureDetector(onTap: onTap, child: child);
 +
    Widget _modeButton(String label, String value) {
      final bool selected = _mode == value;
@@ -106,11 +246,173 @@ diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/feat
          onTap: _busy ? null : () => setState(() => _mode = value),
          child: Container(
            height: 44,
+           alignment: Alignment.center,
+           decoration: BoxDecoration(
+-            color: selected ? AppColors.accent.withValues(alpha: 0.15) : AppColors.surface,
++            color: selected
++                ? AppColors.accent.withValues(alpha: 0.15)
++                : AppColors.surface,
+             borderRadius: BorderRadius.circular(10),
+             border: Border.all(
+               color: selected ? AppColors.accent : AppColors.border,
+@@ -355,14 +414,14 @@
+   }
+ 
+   Widget _label(String text) => Padding(
+-        padding: const EdgeInsets.only(bottom: 6),
+-        child: Text(
+-          text,
+-          style: AppTextStyles.labelSmall.copyWith(
+-            color: AppColors.textSecondary,
+-            fontSize: 11,
+-            letterSpacing: 1.2,
+-          ),
+-        ),
+-      );
++    padding: const EdgeInsets.only(bottom: 6),
++    child: Text(
++      text,
++      style: AppTextStyles.labelSmall.copyWith(
++        color: AppColors.textSecondary,
++        fontSize: 11,
++        letterSpacing: 1.2,
++      ),
++    ),
++  );
+ }
+diff --git a/lib/features/playlists/presentation/emotion_remote_text_field.dart b/lib/features/playlists/presentation/emotion_remote_text_field.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/playlists/presentation/emotion_remote_text_field.dart
+@@ -0,0 +1,123 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++
++/// Champ TV : le focus sert à parcourir le formulaire. Seul OK ou un toucher
++/// ouvre l'édition et le clavier. Arriver au champ suivant avec Bas ne doit
++/// pas ouvrir un clavier qui intercepterait les flèches de la télécommande.
++class EmotionRemoteTextField extends StatefulWidget {
++  const EmotionRemoteTextField({
++    super.key,
++    required this.controller,
++    this.keyboardType,
++    this.autocorrect = true,
++    this.obscureText = false,
++    this.decoration = const InputDecoration(),
++  });
++
++  final TextEditingController controller;
++  final TextInputType? keyboardType;
++  final bool autocorrect;
++  final bool obscureText;
++  final InputDecoration decoration;
++
++  @override
++  State<EmotionRemoteTextField> createState() => _EmotionRemoteTextFieldState();
++}
++
++class _EmotionRemoteTextFieldState extends State<EmotionRemoteTextField> {
++  final FocusNode _focus = FocusNode(debugLabel: 'Emotion source field');
++  bool _editing = false;
++
++  @override
++  void initState() {
++    super.initState();
++    _focus.addListener(_focusChanged);
++  }
++
++  void _focusChanged() {
++    if (!_focus.hasFocus && _editing) {
++      setState(() => _editing = false);
++    }
++  }
++
++  void _beginEditing() {
++    if (!_editing) setState(() => _editing = true);
++    _focus.requestFocus();
++    // EditableText ouvre la connexion après la mise en page lorsqu'un champ
++    // déjà focalisé passe de readOnly à éditable ; aucune temporisation.
++  }
++
++  void _finishEditing() {
++    if (_editing) setState(() => _editing = false);
++    unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
++  }
++
++  void _move(bool forward) {
++    _finishEditing();
++    final scope = FocusScope.of(context);
++    if (forward) {
++      scope.nextFocus();
++    } else {
++      scope.previousFocus();
++    }
++  }
++
++  @override
++  void dispose() {
++    _focus.removeListener(_focusChanged);
++    _focus.dispose();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) => Actions(
++    actions: <Type, Action<Intent>>{
++      _MoveFieldIntent: CallbackAction<_MoveFieldIntent>(
++        onInvoke: (intent) {
++          _move(intent.forward);
++          return null;
++        },
++      ),
++      _EditFieldIntent: CallbackAction<_EditFieldIntent>(
++        onInvoke: (_) {
++          _beginEditing();
++          return null;
++        },
++      ),
++    },
++    child: Shortcuts(
++      shortcuts: const <ShortcutActivator, Intent>{
++        SingleActivator(LogicalKeyboardKey.arrowDown): _MoveFieldIntent(true),
++        SingleActivator(LogicalKeyboardKey.arrowUp): _MoveFieldIntent(false),
++        SingleActivator(LogicalKeyboardKey.select): _EditFieldIntent(),
++        SingleActivator(LogicalKeyboardKey.enter): _EditFieldIntent(),
++        SingleActivator(LogicalKeyboardKey.numpadEnter): _EditFieldIntent(),
++      },
++      child: TextField(
++        controller: widget.controller,
++        focusNode: _focus,
++        keyboardType: widget.keyboardType,
++        autocorrect: widget.autocorrect,
++        obscureText: widget.obscureText,
++        decoration: widget.decoration,
++        readOnly: !_editing,
++        showCursor: _editing,
++        enableInteractiveSelection: _editing,
++        textInputAction: TextInputAction.done,
++        onTap: _beginEditing,
++        onEditingComplete: _finishEditing,
++      ),
++    ),
++  );
++}
++
++class _MoveFieldIntent extends Intent {
++  const _MoveFieldIntent(this.forward);
++  final bool forward;
++}
++
++class _EditFieldIntent extends Intent {
++  const _EditFieldIntent();
++}
 diff --git a/test/emotion/source_form_remote_test.dart b/test/emotion/source_form_remote_test.dart
 new file mode 100644
 --- /dev/null
 +++ b/test/emotion/source_form_remote_test.dart
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,219 @@
 +import 'package:flutter/material.dart';
 +import 'package:flutter/services.dart';
 +import 'package:flutter_test/flutter_test.dart';
@@ -178,6 +480,9 @@ new file mode 100644
 +    'TV : URL, nom puis chargement au D-pad ; édition gauche/droite conservée',
 +    (tester) async {
 +      await _openForm(tester, DeviceClass.tv);
++      await tester.tap(find.byType(TextField).first);
++      await tester.pumpAndSettle();
++      expect(tester.testTextInput.isVisible, isTrue);
 +      await tester.enterText(
 +        find.byType(TextField).first,
 +        'file://fixture.invalid/list.m3u',
@@ -193,14 +498,87 @@ new file mode 100644
 +
 +      await _key(tester, LogicalKeyboardKey.arrowDown);
 +      expect(_editor(tester, 1).focusNode.hasFocus, isTrue);
++      // Sur Android TV, rouvrir l'IME ici capture toutes les flèches :
++      // le test doit vérifier le clavier, pas seulement le focus Flutter.
++      expect(tester.testTextInput.isVisible, isFalse);
 +      await _key(tester, LogicalKeyboardKey.arrowUp);
 +      expect(_editor(tester, 0).focusNode.hasFocus, isTrue);
 +      await _key(tester, LogicalKeyboardKey.arrowDown);
 +      await _key(tester, LogicalKeyboardKey.arrowDown);
 +      expect(_hasFocus(tester, 'Charger mes chaînes'), isTrue);
++      expect(tester.testTextInput.isVisible, isFalse);
 +      await _key(tester, LogicalKeyboardKey.select);
 +      expect(
 +        find.text('URL invalide. Elle doit commencer par http:// ou https://'),
++        findsOneWidget,
++      );
++      expect(tester.takeException(), isNull);
++      await tester.pumpWidget(const SizedBox.shrink());
++    },
++    skip: !kEmotionBrand,
++  );
++
++  testWidgets(
++    'TV : OK édite le nom, son effacement puis Bas atteignent Charger sans IME',
++    (tester) async {
++      await _openForm(tester, DeviceClass.tv);
++      await tester.tap(find.byType(TextField).first);
++      await tester.pumpAndSettle();
++      await tester.enterText(
++        find.byType(TextField).first,
++        'file://fixture.invalid/list.m3u',
++      );
++      tester.testTextInput.hide();
++      await _key(tester, LogicalKeyboardKey.arrowDown);
++      expect(_editor(tester, 1).focusNode.hasFocus, isTrue);
++      expect(tester.testTextInput.isVisible, isFalse);
++      await _key(tester, LogicalKeyboardKey.select);
++      expect(tester.testTextInput.isVisible, isTrue);
++      await tester.enterText(find.byType(TextField).at(1), 'Nom provisoire');
++      tester.testTextInput.updateEditingValue(const TextEditingValue());
++      await tester.pump();
++      expect(_editor(tester, 1).controller.text, isEmpty);
++      await tester.testTextInput.receiveAction(TextInputAction.done);
++      await tester.pumpAndSettle();
++      expect(tester.testTextInput.isVisible, isFalse);
++      await _key(tester, LogicalKeyboardKey.arrowDown);
++      expect(_hasFocus(tester, 'Charger mes chaînes'), isTrue);
++      expect(tester.testTextInput.isVisible, isFalse);
++      await _key(tester, LogicalKeyboardKey.select);
++      expect(
++        find.text('URL invalide. Elle doit commencer par http:// ou https://'),
++        findsOneWidget,
++      );
++      expect(tester.takeException(), isNull);
++      await tester.pumpWidget(const SizedBox.shrink());
++    },
++    skip: !kEmotionBrand,
++  );
++
++  testWidgets(
++    'TV : les quatre champs Xtream se parcourent sans rouvrir le clavier',
++    (tester) async {
++      await _openForm(tester, DeviceClass.tv);
++      await tester.tap(find.text('Xtream'));
++      await tester.pumpAndSettle();
++      await tester.tap(find.byType(TextField).first);
++      await tester.pumpAndSettle();
++      await tester.enterText(
++        find.byType(TextField).first,
++        'file://fixture.invalid/server',
++      );
++      tester.testTextInput.hide();
++      for (var field = 1; field < 4; field += 1) {
++        await _key(tester, LogicalKeyboardKey.arrowDown);
++        expect(_editor(tester, field).focusNode.hasFocus, isTrue);
++        expect(tester.testTextInput.isVisible, isFalse);
++      }
++      await _key(tester, LogicalKeyboardKey.arrowDown);
++      expect(_hasFocus(tester, 'Charger mes chaînes'), isTrue);
++      expect(tester.testTextInput.isVisible, isFalse);
++      await _key(tester, LogicalKeyboardKey.select);
++      expect(
++        find.text('Serveur invalide. Format : http://serveur.com:8080'),
 +        findsOneWidget,
 +      );
 +      expect(tester.takeException(), isNull);

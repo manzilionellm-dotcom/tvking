@@ -18,9 +18,16 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-PACKAGE = "com.manzilionellm.tvking.emotionreview2"
+PACKAGE = "com.manzilionellm.tvking.emotionreview3"
+BASELINE_PACKAGE = "com.manzilionellm.tvking.emotionreview2"
 PLAYLIST_URL = "http://127.0.0.1:18472/emotion-authorized.m3u"
-ADD = ("Add an M3U list", "Ajouter une liste M3U")
+ADD = ("Ajouter une liste", "Add an M3U list", "Ajouter une liste M3U")
+CHANNELS = ("Chaînes", "Channels")
+HOME_ENTRY = ("Accueil", "Home")
+ALL_CHANNELS = ("Toutes les chaînes", "All channels")
+FULLSCREEN = ("Plein écran", "Full screen", "Fullscreen")
+IMPORT_READY = ("Playlist ready", "Liste prête")
+IMPORT_DOWNLOADING = ("Downloading playlist…", "Téléchargement de la liste…")
 MENU = (
     ("Live", "Direct"),
     ("Movies", "Films"),
@@ -47,7 +54,10 @@ class NotExecuted(RuntimeError):
 
 
 class Smoke:
-    def __init__(self, serial, out, profile):
+    def __init__(self, serial, out, profile, package=PACKAGE, entry="channels"):
+        if package not in (PACKAGE, BASELINE_PACKAGE):
+            raise RuntimeError("Package de revue non autorisé")
+        self.package, self.entry = package, entry
         if not serial.startswith("emulator-"):
             raise RuntimeError("Ce script refuse un appareil physique")
         self.serial, self.out, self.profile = serial, out, profile
@@ -182,7 +192,7 @@ class Smoke:
             if self.matching(root, labels):
                 return root
             last = " | ".join(self.node_text(n) for n in root.iter("node"))[-600:]
-            if not self.adb("shell", "pidof", PACKAGE, check=False).strip():
+            if not self.adb("shell", "pidof", self.package, check=False).strip():
                 raise RuntimeError("Le processus Android s'est arrêté")
             time.sleep(1.5)
         raise RuntimeError(f"Écran attendu absent ({'/'.join(labels)}), visible: {last}")
@@ -220,7 +230,7 @@ class Smoke:
             if self.catalogue_candidates(root, labels):
                 return root
             packages = {n.get("package") for n in root.iter("node")}
-            if PACKAGE not in packages:
+            if self.package not in packages:
                 raise RuntimeError("Recherche catalogue : l'application a quitté le premier plan")
             if attempt == len(controls):
                 break
@@ -247,7 +257,7 @@ class Smoke:
                 self.key("KEYCODE_DPAD_" + direction)
         raise RuntimeError("Cible catalogue absente après recherche bornée : " + "/".join(labels))
 
-    def select(self, labels, reveal=False):
+    def select(self, labels, reveal=False, activate=True):
         root = self.reveal_target(labels) if reveal else self.wait_labels(labels, timeout=12)
         targets = self.catalogue_candidates(root, labels) if reveal else self.matching(root, labels)
         target = targets[0]
@@ -298,7 +308,7 @@ class Smoke:
                     (self.out / f"action-{self.action_number:03d}-target-lost.png").write_bytes(
                         self.adb("exec-out", "screencap", "-p", binary=True))
                 packages = {n.get("package") for n in root.iter("node")}
-                if PACKAGE not in packages:
+                if self.package not in packages:
                     raise RuntimeError("D-pad: l'application n'est plus au premier plan")
                 if missing_count > 6:
                     raise RuntimeError("D-pad: cible absente après 6 recherches bornées")
@@ -320,19 +330,20 @@ class Smoke:
                     normal(v) == normal(line.strip())
                     for v in labels for line in self.node_text(current).splitlines()
                 ):
-                    action.update(method="dpad-center", focusBounds=self.bounds(current),
+                    action.update(method="dpad-center" if activate else "dpad-focus", focusBounds=self.bounds(current),
                                   focusText=self.node_text(current), directions=attempt)
                     with (self.out / "actions.jsonl").open("a") as log:
                         log.write(json.dumps(action, ensure_ascii=False) + "\n")
                     print(json.dumps({"uiAction": action["action"],
-                                      "method": "dpad-center", "labels": labels,
+                                      "method": "dpad-center" if activate else "dpad-focus", "labels": labels,
                                       "directions": attempt,
                                       "before": self.screen_signature(root)},
                                      ensure_ascii=False), flush=True)
                     if labels == ADD:
                         self.start_touch_video()
-                    self.key("KEYCODE_DPAD_CENTER")
-                    if labels == ADD:
+                    if activate:
+                        self.key("KEYCODE_DPAD_CENTER")
+                    if labels == ADD and activate:
                         after = self.capture(f"action-{self.action_number:03d}-after-add")
                         print(json.dumps({"uiAction": action["action"],
                                           "after": self.screen_signature(after)},
@@ -382,7 +393,7 @@ class Smoke:
         print(json.dumps(event, ensure_ascii=False), flush=True)
 
     def require_alive(self):
-        pid = self.adb("shell", "pidof", PACKAGE, check=False).strip().split(" ")[0]
+        pid = self.adb("shell", "pidof", self.package, check=False).strip().split(" ")[0]
         if not pid.isdigit():
             raise RuntimeError("Le processus Android s'est arrêté (dernier PID " + (self.last_pid or "inconnu") + ")")
         self.last_pid = pid
@@ -392,7 +403,7 @@ class Smoke:
     def process_diagnostics(self, name):
         # Les sorties système restent celles de cet AVD éphémère et de l'app.
         # exit-info distingue notamment ANR, manque de mémoire et arrêt explicite.
-        info = self.adb("shell", "dumpsys", "activity", "exit-info", PACKAGE, check=False)
+        info = self.adb("shell", "dumpsys", "activity", "exit-info", self.package, check=False)
         (self.out / f"{name}-exit-info.txt").write_text(info)
         system = self.adb("logcat", "-d", "-b", "system", "-b", "events", "-v", "threadtime", check=False)
         pids = self.case_pids | ({self.last_pid} if self.last_pid else set())
@@ -435,20 +446,67 @@ class Smoke:
     def screen_signature(self, root):
         # Journal live limité aux libellés connus : ni URL saisie, ni contenu
         # des préférences, ni identifiant de panel n'est imprimé dans Actions.
-        known = ADD + tuple(label for pair in MENU for label in pair) + LOCKED + RETRY + LOCK_ERROR + (
+        known = ADD + CHANNELS + HOME_ENTRY + ALL_CHANNELS + FULLSCREEN + tuple(label for pair in MENU for label in pair) + LOCKED + RETRY + LOCK_ERROR + (
             "M3U URL", "URL M3U", "Load my channels", "Charger mes chaînes",
             "Emotion QA Direct", "Emotion QA Film", "Emotion QA Serie",
         )
         return [label for label in known if self.matching(root, (label,))]
 
     def launch(self):
-        self.adb("shell", "am", "force-stop", PACKAGE)
+        self.adb("shell", "am", "force-stop", self.package)
         self.adb("shell", "am", "start", "-W", "-n", self.component)
         self.require_alive()
 
     def ready(self):
-        # La liste vide donne l'ajout M3U ; le catalogue chargé donne le menu.
-        return self.wait_labels(ADD + MENU[4], timeout=45)
+        if self.entry == "legacy":
+            return self.wait_labels(ADD + MENU[4], timeout=45)
+        # Le nouveau démarrage doit réellement être Chaînes. La présence d'un
+        # menu Home ne suffit plus à valider la nouvelle route initiale.
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            root, _ = self.tree(compressed=False)
+            self.require_alive()
+            navigation = self.matching(root, CHANNELS) and self.matching(root, HOME_ENTRY)
+            if navigation and (self.matching(root, ADD) or self.group_nodes(root)):
+                return root
+            time.sleep(0.5)
+        raise RuntimeError("Chaînes initiale absente : commandes Accueil/Chaînes et ajout ou groupe compté exigés")
+
+    def group_nodes(self, root, name="Toutes les chaînes"):
+        pattern = re.compile(r"^" + re.escape(normal(name)) + r" · ([0-9]+)$")
+        result = []
+        for node in root.iter("node"):
+            for line in self.node_text(node).splitlines():
+                match = pattern.fullmatch(normal(line.strip()))
+                if match and self.bounds(node):
+                    result.append((node, line.strip(), int(match.group(1))))
+        return result
+
+    def channels_list(self):
+        root = self.ready()
+        groups = self.group_nodes(root)
+        if not groups or groups[0][2] < 1:
+            raise RuntimeError("Le groupe Toutes les chaînes est absent ou vide")
+        self.select((groups[0][1],))
+        return self.channel_label("Emotion QA Direct")
+
+    def home(self):
+        self.ready()
+        if self.entry != "legacy":
+            self.select(HOME_ENTRY)
+        root = self.wait_labels(MENU[4], timeout=35)
+        if any(not self.matching(root, labels) for labels in MENU):
+            raise RuntimeError("L'accueil cinéma n'expose pas ses cinq destinations")
+        return root
+
+    def resolve_activity(self):
+        category = "android.intent.category.LEANBACK_LAUNCHER" if self.profile == "tv" \
+            else "android.intent.category.LAUNCHER"
+        self.component = self.adb("shell", "cmd", "package", "resolve-activity", "--brief",
+                                  "-a", "android.intent.action.MAIN", "-c", category,
+                                  self.package).strip().splitlines()[-1]
+        if not self.component.startswith(self.package + "/"):
+            raise RuntimeError("Activité de lancement absente: " + self.component)
 
     def network(self, enabled):
         if not self.root_shell:
@@ -499,8 +557,8 @@ class Smoke:
         # Préférences de l'AVD seulement. On n'efface pas un verrou du client.
         if not self.root_shell:
             raise NotExecuted("Image Android TV de production : données privées inaccessibles à adbd non root; injection de verrou/stockage non exécutée")
-        self.adb("shell", "am", "force-stop", PACKAGE)
-        directory = f"/data/user/0/{PACKAGE}/shared_prefs"
+        self.adb("shell", "am", "force-stop", self.package)
+        directory = f"/data/user/0/{self.package}/shared_prefs"
         path = directory + "/FlutterSharedPreferences.xml"
         raw = self.adb("shell", "cat", path, check=False)
         try:
@@ -518,7 +576,7 @@ class Smoke:
             raise RuntimeError("Fixture de déverrouillage interdite")
         local = self.out / "fixture-preferences.xml"
         local.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
-        uid = self.adb("shell", "stat", "-c", "%u", f"/data/user/0/{PACKAGE}").strip()
+        uid = self.adb("shell", "stat", "-c", "%u", f"/data/user/0/{self.package}").strip()
         if not uid.isdigit():
             raise RuntimeError("UID app invalide")
         self.adb("shell", "mkdir", "-p", directory)
@@ -567,6 +625,10 @@ class Smoke:
                 r"java\.lang\.RuntimeException: Missing type parameter).*$", log)
             if native:
                 result.update(status="failed", nativeError=native.group(0)[-600:])
+            if (self.entry != "legacy" and name in (
+                    "01-cold-offline-channels", "02-cold-online-channels",
+                    "03-background-resume") and "ai.preflight.begin" in log):
+                result.update(status="failed", nativeError="Préflight GPU lancé avant une demande de lecture")
         except Exception as log_error:
             result["logCollectionError"] = str(log_error)
         if result["status"] == "passed":
@@ -586,7 +648,7 @@ class Smoke:
         return result["status"] == "passed"
 
     def app_log(self):
-        pid = self.adb("shell", "pidof", PACKAGE, check=False).strip().split(" ")[0]
+        pid = self.adb("shell", "pidof", self.package, check=False).strip().split(" ")[0]
         if pid.isdigit():
             self.case_pids.add(pid)
             self.last_pid = pid
@@ -605,7 +667,7 @@ class Smoke:
     def report(self):
         (self.out / "report.json").write_text(json.dumps({
             "environment": "Android emulator; not physical hardware",
-            "profile": self.profile, "package": PACKAGE,
+            "profile": self.profile, "package": self.package,
             "rootShell": self.root_shell,
             "cases": self.results,
             "limits": [
@@ -618,25 +680,45 @@ class Smoke:
 
     def cold(self, online):
         self.network(online)
-        self.adb("shell", "am", "force-stop", PACKAGE)
-        self.adb("shell", "pm", "clear", PACKAGE)
+        self.adb("shell", "am", "force-stop", self.package)
+        self.adb("shell", "pm", "clear", self.package)
         self.launch()
         self.ready()
-        return "Installation vide: sortie du logo et commandes d'accueil visibles"
+        return "Installation vide: sortie du logo, route Chaînes et ajout de liste utilisables"
 
     def open_add_form(self):
         self.select(ADD)
         self.wait_labels(("M3U URL", "URL M3U"))
-        return "Formulaire M3U ouvert depuis le bouton de l'accueil"
+        return "Formulaire M3U ouvert depuis le bouton de Chaînes"
 
-    def resume(self):
+    def resume(self, loaded=False):
+        def expected_screen():
+            root = self.ready()
+            if not loaded:
+                return
+            deadline = time.monotonic() + 45
+            while True:
+                groups = self.group_nodes(root)
+                if (groups and groups[0][2] == 2 and not self.matching(root, ADD)
+                        and self.matching(root, CHANNELS) and self.matching(root, HOME_ENTRY)):
+                    return
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Reprise chargée : le compteur exact de 2 chaînes n'est pas revenu")
+                time.sleep(0.5)
+                root, _ = self.tree(compressed=False)
+                self.require_alive()
+
         self.launch()
-        self.ready()
+        expected_screen()
+        before = self.require_alive()
         self.key("KEYCODE_HOME")
         time.sleep(2)
         self.adb("shell", "am", "start", "-W", "-n", self.component)
-        self.ready()
-        return "Retour d'arrière-plan: commandes d'accueil visibles"
+        expected_screen()
+        if self.require_alive() != before:
+            raise RuntimeError("Le processus a changé pendant la reprise de Chaînes")
+        return ("Retour d'arrière-plan : même processus, route Chaînes et compteur exact de 2 chaînes avant/après"
+                if loaded else "Retour d'arrière-plan : même processus, route Chaînes et commandes visibles")
 
     def import_list(self):
         self.network(True)
@@ -654,12 +736,26 @@ class Smoke:
         self.adb("shell", "input", "text", PLAYLIST_URL)
         self.key("KEYCODE_BACK")
         self.select(("Load my channels", "Charger mes chaînes"))
-        time.sleep(6)
-        # La calibration facultative est une vraie feuille de l'app existante.
-        root, _ = self.tree()
-        later = ("Later", "Plus tard", "Not now", "Pas maintenant")
-        if self.matching(root, later):
-            self.select(later)
+        # Le serveur local retient la fin de ce seul M3U jusqu'à l'action UI.
+        # Aucune temporisation n'est compilée dans l'application.
+        try:
+            self.wait_labels(IMPORT_DOWNLOADING, timeout=45)
+            self.capture("import-background-downloading")
+            self.select(HOME_ENTRY)
+            root = self.wait_labels(MENU[4])
+            if any(not self.matching(root, labels) for labels in MENU):
+                raise RuntimeError("Les commandes de l'accueil sont bloquées pendant l'import")
+            if not self.matching(root, IMPORT_DOWNLOADING):
+                raise RuntimeError("Le téléchargement n'est plus en cours pendant le contrôle d'accueil")
+            server_log = (self.out / "media-http.txt").read_text(errors="replace")
+            if "SLOW_SOURCE_COMPLETED" in server_log:
+                raise RuntimeError("La fixture a fini avant le contrôle de navigation pendant import")
+            self.capture("import-background-home-usable")
+        finally:
+            (self.out / "slow-source-release").write_text("release\n")
+        self.wait_labels(IMPORT_READY, timeout=60)
+        self.capture("import-background-ready")
+        self.select(("Close", "Fermer"))
         self.launch()
         self.ready()
         root, _ = self.tree()
@@ -668,11 +764,18 @@ class Smoke:
         media_log = (self.out / "media-http.txt").read_text(errors="replace")
         if 'GET /emotion-authorized.m3u' not in media_log or ' 200 ' not in media_log:
             raise RuntimeError("Le serveur de test ne prouve pas le téléchargement M3U")
-        return "Liste de 4 mires locales importée par le formulaire utilisateur"
+        groups = self.group_nodes(root)
+        if not groups or groups[0][2] != 2:
+            raise RuntimeError("La liste de 4 entrées doit exposer exactement 2 chaînes directes")
+        return "4 mires importées ; Accueil actionné pendant le téléchargement retenu, puis 2 chaînes directes disponibles"
 
     def destination(self, index):
         self.launch()
         self.ready()
+        if index == 0 and self.entry != "legacy":
+            self.channels_list()
+            return "Chaînes ouverte au démarrage; ligne Direct de la source locale visible"
+        self.home()
         self.select(MENU[index])
         if index == 0:
             self.select(("Emotion QA Live",), reveal=True)
@@ -691,36 +794,31 @@ class Smoke:
             self.wait_labels(markers[index], timeout=35)
         return "Destination ouverte depuis son raccourci; liste locale conservée"
 
-    def playback(self, kind):
+    def channel_label(self, name):
+        # Numéro dépendant de l'ordre réel, nom de fixture strict. Ne jamais
+        # confondre un titre d'aperçu avec la ligne accessible de la chaîne.
+        pattern = re.compile(r"^chaine [0-9]+ · " + re.escape(normal(name)) + r"$")
+        for _ in range(5):
+            root, _ = self.tree(compressed=False)
+            self.require_alive()
+            for node in root.iter("node"):
+                for line in self.node_text(node).splitlines():
+                    if pattern.fullmatch(normal(line.strip())) and self.bounds(node):
+                        return line.strip()
+            time.sleep(0.5)
+        raise RuntimeError("Ligne accessible de chaîne absente : " + name)
+
+    def media_count(self, path):
+        requests = re.compile(r'GET /' + re.escape(path) + r'(?:\?[^ ]*)? [^\n]*" (?:200|206) ')
+        return len(requests.findall((self.out / "media-http.txt").read_text(errors="replace")))
+
+    def prove_media(self, path, before, prefix, bounds=None, fullscreen=True):
         from PIL import Image, ImageChops
 
-        names = {"direct": (0, "direct.ts"), "film": (1, "film.mp4"),
-                 "episode": (2, "episode.mp4"), "sports": (0, "sports.ts")}
-        index, path = names[kind]
-        if kind == "sports":
-            self.launch()
-            self.ready()
-            self.select(MENU[0])
-            self.select(("Emotion QA Sports group",), reveal=True)
-            self.wait_labels(("Emotion QA Sports",))
-        else:
-            self.destination(index)
-        requests = re.compile(r'GET /' + re.escape(path) + r' [^\n]*" (?:200|206) ')
-        log_path = self.out / "media-http.txt"
-        before = len(requests.findall(log_path.read_text(errors="replace")))
-        if kind == "direct":
-            self.select(("Emotion QA Direct",), reveal=True)
-        elif kind == "sports":
-            self.select(("Emotion QA Sports",), reveal=True)
-        elif kind == "film":
-            self.select(("Emotion QA Film",), reveal=True)
-            self.select(("Watch", "Regarder", "Resume", "Reprendre"), reveal=True)
-        else:
-            self.select(("Emotion QA Serie",), reveal=True)
-            self.select(("S01E01 · Emotion QA Serie S01E01",), reveal=True)
         deadline = time.monotonic() + 25
         while time.monotonic() < deadline:
-            count = len(requests.findall(log_path.read_text(errors="replace")))
+            count = self.media_count(path)
+            self.require_alive()
             if count > before:
                 break
             time.sleep(0.5)
@@ -730,30 +828,136 @@ class Smoke:
         first = self.adb("exec-out", "screencap", "-p", binary=True)
         time.sleep(2)
         second = self.adb("exec-out", "screencap", "-p", binary=True)
-        (self.out / f"playback-{kind}-1.png").write_bytes(first)
-        (self.out / f"playback-{kind}-2.png").write_bytes(second)
+        (self.out / f"{prefix}-1.png").write_bytes(first)
+        (self.out / f"{prefix}-2.png").write_bytes(second)
 
         def middle(raw):
             image = Image.open(io.BytesIO(raw)).convert("RGB")
             w, h = image.size
-            return image.crop((w//5, h//3, 4*w//5, 2*h//3)).resize((160, 90))
+            area = bounds or (w//5, h//3, 4*w//5, 2*h//3)
+            if not (0 <= area[0] < area[2] <= w and 0 <= area[1] < area[3] <= h):
+                raise RuntimeError("Cadre d'aperçu hors de la capture")
+            return image.crop(area).resize((160, 90))
 
         frame1, frame2 = middle(first), middle(second)
         pixels = list(frame2.getdata())
         colored = sum(max(p)-min(p) > 85 and max(p) > 100 for p in pixels) / len(pixels)
         changed = sum(max(p) > 20 for p in ImageChops.difference(frame1, frame2).getdata()) / len(pixels)
-        if colored < 0.12 or changed < 0.005:
+        # Une petite vignette à droite ne suffit pas à prouver le plein écran.
+        minimum_color = 0.40 if fullscreen else 0.12
+        if colored < minimum_color or changed < 0.005:
             raise RuntimeError(f"Mire décodée/mobile non prouvée: couleur={colored:.4f}, changement={changed:.4f}")
         proof = {"media": path, "newHttpRequests": count-before,
                  "coloredPixelFraction": round(colored, 4),
                  "changedPixelFraction": round(changed, 4),
+                 "videoBounds": bounds, "scope": "fullscreen" if fullscreen else "preview",
+                 "alivePid": self.require_alive(),
                  "proof": "HTTP 200/206 et deux captures de mire colorée en mouvement"}
-        (self.out / f"playback-{kind}.json").write_text(json.dumps(proof, ensure_ascii=False, indent=2) + "\n")
+        (self.out / f"{prefix}.json").write_text(json.dumps(proof, ensure_ascii=False, indent=2) + "\n")
         return proof
+
+    def preview_fullscreen_back(self):
+        before = self.media_count("direct.ts")
+        self.launch()
+        label = self.channels_list()
+        root = self.wait_labels((label,))
+        previous_bounds = self.bounds(self.matching(root, (label,))[0])
+        self.select((label,), activate=False)
+        preview_label = ("Aperçu vidéo de Emotion QA Direct",)
+        root = self.wait_labels(preview_label, timeout=30)
+        if self.profile == "tv":
+            row = self.matching(root, (label,))[0]
+            # Le focus peut recentrer la liste ; c'est cette position avant
+            # le plein écran qui doit être restaurée, pas le haut initial.
+            previous_bounds = self.bounds(row)
+            if row.get("selected") != "true" or row.get("focused") != "true":
+                raise RuntimeError("L'aperçu TV n'a pas sa ligne sélectionnée et focalisée")
+        area = self.bounds(self.matching(root, preview_label)[0])
+        preview = self.prove_media("direct.ts", before, "preview-direct", bounds=area, fullscreen=False)
+        pid = self.require_alive()
+        fullscreen_before = self.media_count("direct.ts")
+        if self.profile == "tv":
+            self.key("KEYCODE_DPAD_CENTER")
+        else:
+            self.select(FULLSCREEN)
+        fullscreen = self.prove_media("direct.ts", fullscreen_before, "fullscreen-direct")
+        self.key("KEYCODE_BACK")
+        if self.profile == "phone":
+            # Le téléphone revient d'abord à son volet Aperçu, puis Retour
+            # restitue la liste. La TV garde simultanément les trois volets.
+            self.wait_labels(preview_label)
+            self.capture("fullscreen-back-phone-preview")
+            self.key("KEYCODE_BACK")
+        root = self.wait_labels((label,), timeout=35)
+        row = self.matching(root, (label,))[0]
+        if self.require_alive() != pid:
+            raise RuntimeError("Le processus a changé au retour du plein écran")
+        if row.get("selected") != "true" or self.bounds(row) != previous_bounds:
+            raise RuntimeError("Retour plein écran : sélection ou position de ligne modifiée")
+        if self.profile == "tv" and row.get("focused") != "true":
+            raise RuntimeError("Retour plein écran : focus TV non restitué à la même ligne")
+        return {"preview": preview, "fullscreen": fullscreen,
+                "returnedChannel": label, "unchangedBounds": previous_bounds,
+                "sameProcess": pid}
+
+    def channels_layout(self, width_dp=None):
+        if width_dp and self.profile == "phone":
+            physical = "640x1384" if width_dp == 320 else "780x1688"
+            self.adb("shell", "wm", "size", physical)
+            self.adb("shell", "wm", "density", "320")
+        self.launch()
+        root = self.ready()
+        groups = self.group_nodes(root)
+        if not groups:
+            raise RuntimeError("Groupe de chaînes absent dans la disposition")
+        group = self.bounds(groups[0][0])
+        prefix = f"channels-layout-{self.profile}-{width_dp or '1080p'}"
+        self.capture(prefix + "-groups")
+        label = self.channels_list()
+        root = self.wait_labels((label,))
+        row = self.bounds(self.matching(root, (label,))[0])
+        self.capture(prefix + "-list")
+        self.select((label,), activate=False)
+        root = self.wait_labels(("Aperçu vidéo de Emotion QA Direct",), timeout=30)
+        self.capture(prefix + "-preview")
+        preview = self.bounds(self.matching(root, ("Aperçu vidéo de Emotion QA Direct",))[0])
+        if self.profile == "tv":
+            group = self.bounds(self.group_nodes(root)[0][0])
+            row = self.bounds(self.matching(root, (label,))[0])
+            if not (self.center(group)[0] < self.center(row)[0] < self.center(preview)[0]):
+                raise RuntimeError("TV : groupes, chaînes et aperçu ne sont pas disposés en trois colonnes")
+            return {"groups": group, "channel": row, "preview": preview, "layout": "three-columns"}
+        return {"widthDp": width_dp, "group": group, "channel": row,
+                "preview": preview, "layout": "sequential-groups-list-preview"}
+
+    def playback(self, kind):
+        names = {"direct": (0, "direct.ts"), "film": (1, "film.mp4"),
+                 "episode": (2, "episode.mp4"), "sports": (0, "sports.ts")}
+        index, path = names[kind]
+        before = self.media_count(path)
+        if kind in ("direct", "sports") and self.entry != "legacy":
+            self.launch()
+            self.channels_list()
+            name = "Emotion QA Direct" if kind == "direct" else "Emotion QA Sports"
+            label = self.channel_label(name)
+            self.select((label,), activate=False)
+            if self.profile == "tv":
+                self.key("KEYCODE_DPAD_CENTER")
+            else:
+                self.select(FULLSCREEN)
+        else:
+            self.destination(index)
+        if kind == "film":
+            self.select(("Emotion QA Film",), reveal=True)
+            self.select(("Watch", "Regarder", "Resume", "Reprendre"), reveal=True)
+        elif kind == "episode":
+            self.select(("Emotion QA Serie",), reveal=True)
+            self.select(("S01E01 · Emotion QA Serie S01E01",), reveal=True)
+        return self.prove_media(path, before, "playback-" + kind)
 
     def pinned_menu(self):
         self.launch()
-        root = self.ready()
+        root = self.home()
         before = []
         for labels in MENU:
             nodes = self.matching(root, labels)
@@ -776,11 +980,31 @@ class Smoke:
             raise RuntimeError(f"Le menu a bougé: {before} -> {after}")
         return "Positions des cinq raccourcis inchangées après défilement"
 
+    def resume_from_video(self):
+        # Le retour depuis un lecteur détruit aussi une surface native : ce
+        # cas couvre le risque ANR observé, sans force-stop ni nouvelle donnée.
+        before = self.require_alive()
+        self.key("KEYCODE_HOME")
+        time.sleep(2)
+        self.adb("shell", "am", "start", "-W", "-n", self.component)
+        if self.require_alive() != before:
+            raise RuntimeError("Le processus a changé pendant la reprise depuis le lecteur")
+        # Le lecteur natif n'a pas toujours d'XML exploitable. Retour ferme
+        # d'abord ce lecteur, puis ses pages de détail/catalogue (4 au plus).
+        for _ in range(4):
+            self.key("KEYCODE_BACK")
+            root, _ = self.tree(compressed=False)
+            if self.require_alive() != before:
+                raise RuntimeError("Le processus a changé en quittant le lecteur repris")
+            if (self.group_nodes(root) or self.matching(root, ADD)) and self.matching(root, CHANNELS):
+                return "Même processus après arrière-plan du lecteur, puis Chaînes navigable après Retour"
+        raise RuntimeError("Chaînes non retrouvé après reprise et fermeture du lecteur")
+
     def locked(self):
         self.fixture_lock(True)
         self.launch()
         root = self.wait_labels(LOCKED)
-        if self.matching(root, ADD + MENU[4]):
+        if self.matching(root, ADD + MENU[4] + CHANNELS + ALL_CHANNELS):
             raise RuntimeError("Accueil accessible alors que le verrou est actif")
         self.capture("lock-cold-start")
         self.key("KEYCODE_HOME")
@@ -795,38 +1019,44 @@ class Smoke:
         self.fixture_lock("corrupt")
         self.launch()
         root = self.wait_labels(LOCK_ERROR)
-        if self.matching(root, ADD + MENU[4]):
+        if self.matching(root, ADD + MENU[4] + CHANNELS + ALL_CHANNELS):
             raise RuntimeError("Verrou inconnu traité comme désactivé")
         self.capture("retry-storage-error")
         self.select(RETRY)
         root = self.wait_labels(LOCK_ERROR)
-        if self.matching(root, ADD + MENU[4]):
+        if self.matching(root, ADD + MENU[4] + CHANNELS + ALL_CHANNELS):
             raise RuntimeError("Réessayer a ouvert l'accueil malgré le stockage invalide")
         return "Erreur de stockage visible; Réessayer relance sans ouvrir un verrou inconnu"
 
     def run(self):
-        category = "android.intent.category.LEANBACK_LAUNCHER" if self.profile == "tv" \
-            else "android.intent.category.LAUNCHER"
-        self.component = self.adb("shell", "cmd", "package", "resolve-activity", "--brief",
-                                  "-a", "android.intent.action.MAIN", "-c", category,
-                                  PACKAGE).strip().splitlines()[-1]
-        if not self.component.startswith(PACKAGE + "/"):
-            raise RuntimeError("Activité de lancement absente: " + self.component)
+        self.resolve_activity()
         self.adb("logcat", "-c")
-        self.case("01-cold-offline-home", lambda: self.cold(False))
+        self.case("01-cold-offline-channels", lambda: self.cold(False))
         if self.results[-1]["status"] != "not_executed":
             self.case("01b-offline-add-form", self.open_add_form)
-        self.case("02-cold-online-home", lambda: self.cold(True))
+        self.case("02-cold-online-channels", lambda: self.cold(True))
         self.case("02b-online-add-form", self.open_add_form)
         self.case("03-background-resume", self.resume)
         imported = self.case("04-import-authorized-list", self.import_list)
         if imported:
+            if self.profile == "phone":
+                try:
+                    self.case("04b-channels-phone-320dp", lambda: self.channels_layout(320))
+                    self.case("04c-channels-phone-390dp", lambda: self.channels_layout(390))
+                finally:
+                    self.adb("shell", "wm", "size", "780x1688")
+                    self.adb("shell", "wm", "density", "320")
+            else:
+                self.case("04b-channels-tv-three-columns", self.channels_layout)
             for index, name in enumerate(("direct", "films", "series", "sports", "playlists")):
                 self.case(f"05-{index}-{name}", lambda i=index: self.destination(i))
             self.case("06-fixed-menu", self.pinned_menu)
-            self.case("07-catalogue-background-resume", self.resume)
+            self.case("07-catalogue-background-resume", lambda: self.resume(loaded=True))
+            self.case("07-preview-fullscreen-back", self.preview_fullscreen_back)
             for kind in ("direct", "film", "episode", "sports"):
-                self.case("07-playback-" + kind, lambda k=kind: self.playback(k))
+                played = self.case("07-playback-" + kind, lambda k=kind: self.playback(k))
+                if played and kind == "film":
+                    self.case("07-film-background-return", self.resume_from_video)
         else:
             self.results.append({"case": "catalogue-navigation", "status": "blocked",
                                  "reason": "Import non prouvé; aucune validation inventée"})
@@ -836,7 +1066,7 @@ class Smoke:
         # Journal limité au PID de l'app, puis masquage des identifiants réseau.
         (self.out / "app-logcat.txt").write_text(self.app_log())
         crashes = self.adb("logcat", "-d", "-b", "crash")
-        if PACKAGE in crashes:
+        if self.package in crashes:
             self.results.append({"case": "android-crash-buffer", "status": "failed",
                                  "error": "Le tampon crash mentionne le package"})
         self.report()

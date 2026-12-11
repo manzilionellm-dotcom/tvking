@@ -18,15 +18,15 @@ root = Path(sys.argv[1]).resolve()
 gradle = root / "android/app/build.gradle.kts"
 manifest = root / "android/app/src/main/AndroidManifest.xml"
 android = "http://schemas.android.com/apk/res/android"
-expected_id = "com.manzilionellm.tvking.emotionreview2"
+expected_id = "com.manzilionellm.tvking.emotionreview3"
 application_ids = re.findall(
     r'^\s*applicationId\s*=\s*"([^"]+)"', gradle.read_text(), re.M
 )
 application = ET.parse(manifest).getroot().find("application")
 if application_ids != [expected_id] or application is None:
     raise SystemExit("Règles R8 réservées au package Emotion de revue")
-if application.get(f"{{{android}}}label") != "Emotion TV (test 2)":
-    raise SystemExit("Libellé Emotion TV (test 2) attendu avant la copie R8")
+if application.get(f"{{{android}}}label") != "Emotion TV (test 3)":
+    raise SystemExit("Libellé Emotion TV (test 3) attendu avant la copie R8")
 
 source = root / "ci/proguard-rules.pro"
 rules = {

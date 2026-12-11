@@ -10,8 +10,10 @@ ffmpeg -hide_banner -loglevel error -y \
   -f lavfi -i 'sine=frequency=440:sample_rate=48000' \
   -t 30 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 25 \
   -c:a aac -b:a 64k -movflags +faststart "$out/film.mp4"
-ffmpeg -hide_banner -loglevel error -y -i "$out/film.mp4" \
-  -c copy -f mpegts "$out/direct.ts"
+# L'aperçu TV démarre avant les sondages UI. Garder une mire vivante assez
+# longtemps pour observer le mouvement après navigation, sans réencoder.
+ffmpeg -hide_banner -loglevel error -y -stream_loop 5 -i "$out/film.mp4" \
+  -t 180 -c copy -f mpegts "$out/direct.ts"
 cp "$out/direct.ts" "$out/sports.ts"
 cp "$out/film.mp4" "$out/episode.mp4"
 cat > "$out/emotion-authorized.m3u" <<'M3U'

@@ -1,0 +1,31 @@
+--- a/packages/novatube_video/android/src/main/kotlin/com/manzilionellm/novatube_video/ai/AiPictureEngine.kt
++++ b/packages/novatube_video/android/src/main/kotlin/com/manzilionellm/novatube_video/ai/AiPictureEngine.kt
+@@ -23,10 +23,14 @@
+  */
+ class AiPictureEngine internal constructor(context: Context) {
+     private val app = context.applicationContext
++    // Emotion de revue : aucun benchmark GPU sur le simple premier écran.
++    // Sa fermeture EGL peut bloquer la surface Flutter pendant Home/retour.
++    // Les demandes de géométrie du vrai lecteur réarment toujours le préflight.
++    private val automaticPreflight = app.packageName != "com.manzilionellm.tvking.emotionreview3"
+     private val executor = Executors.newSingleThreadExecutor { task -> Thread(task, "ZunoAI-idle").apply { isDaemon = true } }
+     private val running = AtomicBoolean(false)
+     private val attempts = AtomicInteger()
+-    @Volatile private var retryPending = true
++    @Volatile private var retryPending = automaticPreflight
+     @Volatile private var permanentlyRefused = false
+     private val admission = AiPreflightGate { if (retryPending) startPreflight() }
+     private val wanted = LinkedHashMap<String, Pair<Int, Int>>()
+@@ -82,7 +86,11 @@
+                         }
+                         preflightRefusal = null
+                         // Tailles réellement vues en priorité au prochain vrai idle.
+-                        val sizes = synchronized(wanted) { (wanted.values.toList() + BENCHMARK_SIZES).distinct() }
++                        val sizes = synchronized(wanted) {
++                            val requested = wanted.values.toList()
++                            if (automaticPreflight) (requested + BENCHMARK_SIZES).distinct()
++                            else requested.distinct()
++                        }
+                         for ((width, height) in sizes) {
+                             if (cancelled()) throw AiWorkCancelled()
+                             val id = key(width, height)

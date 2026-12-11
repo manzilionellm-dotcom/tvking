@@ -1,0 +1,142 @@
+diff --git a/lib/features/epg/data/epg_alias_index.dart b/lib/features/epg/data/epg_alias_index.dart
+--- a/lib/features/epg/data/epg_alias_index.dart
++++ b/lib/features/epg/data/epg_alias_index.dart
+@@ -20,6 +20,7 @@
+ 
+   /// Clef = [EpgId.normalize], valeur = Channel.id uniques, ordre d'ajout.
+   final Map<String, List<String>> _byNorm = <String, List<String>>{};
++  int _pairCount = 0;
+ 
+   /// Chaînes vues SANS `epg_channel_id` (fournisseur muet → pas d'alias).
+   /// Compteur seulement : on n'invente pas d'id à partir du nom
+@@ -27,13 +28,9 @@
+   int emptyEpgIdCount = 0;
+ 
+   /// Nombre de paires (epg_id, channel_id) — c'est « #aliases en table ».
+-  int get pairCount {
+-    int n = 0;
+-    for (final List<String> v in _byNorm.values) {
+-      n += v.length;
+-    }
+-    return n;
+-  }
++  // Le garde-fou Xtream lit ce total avant chaque ajout. Le recalculer
++  // sur toutes les clés rendait cette fusion quadratique sur le fil UI.
++  int get pairCount => _pairCount;
+ 
+   /// Nombre d'ids EPG distincts (après normalisation).
+   int get keyCount => _byNorm.length;
+@@ -52,7 +49,10 @@
+       return;
+     }
+     final List<String> list = _byNorm.putIfAbsent(norm, () => <String>[]);
+-    if (!list.contains(ch)) list.add(ch);
++    if (!list.contains(ch)) {
++      list.add(ch);
++      _pairCount++;
++    }
+   }
+ 
+   /// Enregistre qu'une chaîne n'avait pas d'`epg_channel_id` (sans
+diff --git a/tool/emotion_epg_import_benchmark.dart b/tool/emotion_epg_import_benchmark.dart
+new file mode 100644
+--- /dev/null
++++ b/tool/emotion_epg_import_benchmark.dart
+@@ -0,0 +1,70 @@
++import 'dart:convert';
++import 'dart:io';
++
++import '../lib/features/epg/data/epg_alias_index.dart';
++
++// Mesure ciblée de la fusion réellement utilisée par XtreamClient : la garde
++// pairCount est lue avant chaque ajout. Aucune source distante n'est utilisée.
++// La création du jeu synthétique et sa validation sont hors chronométrage.
++void main(List<String> arguments) {
++  final String variant = arguments.isEmpty ? 'working-tree' : arguments.first;
++  _merge(_fixture(1000)); // Préchauffage identique avant chaque série.
++  for (final int count in <int>[5000, 20000, 50000]) {
++    final Map<String, List<String>> fixture = _fixture(count);
++    final List<int> timings = <int>[];
++    for (var run = 0; run < 3; run++) {
++      final Stopwatch watch = Stopwatch()..start();
++      final EpgAliasIndex index = _merge(fixture);
++      watch.stop();
++      timings.add(watch.elapsedMicroseconds);
++      _verify(index, count);
++    }
++    final List<int> ordered = List<int>.from(timings)..sort();
++    stdout.writeln(
++      jsonEncode(<String, Object>{
++        'benchmark': 'xtream_epg_alias_merge',
++        'variant': variant,
++        'channels': count,
++        'uniqueEpgIds': count,
++        'runsMicroseconds': timings,
++        'medianMilliseconds': ordered[1] / 1000,
++        'verifiedPairs': count,
++        'allMappingsVerified': true,
++        'platform': Platform.operatingSystem,
++        'dart': Platform.version.split(' ').first,
++      }),
++    );
++  }
++}
++
++Map<String, List<String>> _fixture(int count) => <String, List<String>>{
++  for (var i = 0; i < count; i++) 'station-$i.fr': <String>['xtream-$i'],
++};
++
++EpgAliasIndex _merge(Map<String, List<String>> aliases) {
++  final EpgAliasIndex index = EpgAliasIndex();
++  for (final MapEntry<String, List<String>> entry in aliases.entries) {
++    for (final String channel in entry.value) {
++      if (index.pairCount >= 60000) break;
++      index.add(entry.key, channel);
++    }
++  }
++  return index;
++}
++
++void _verify(EpgAliasIndex index, int count) {
++  final Map<String, List<String>> actual = index.toMap();
++  if (index.pairCount != count ||
++      actual.length != count ||
++      index.emptyEpgIdCount != 0) {
++    throw StateError('Comptes incohérents pour $count chaînes synthétiques.');
++  }
++  for (var i = 0; i < count; i++) {
++    final List<String>? channels = actual['station-$i'];
++    if (channels == null ||
++        channels.length != 1 ||
++        channels.single != 'xtream-$i') {
++      throw StateError('Correspondance altérée au rang $i.');
++    }
++  }
++}
+diff --git a/test/emotion/import_performance_test.dart b/test/emotion/import_performance_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/import_performance_test.dart
+@@ -0,0 +1,22 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:tv_king/features/epg/data/epg_alias_index.dart';
++
++void main() {
++  test('compteur constant : normalisation, doublons, reconstruction et copies défensives', () {
++    final index = EpgAliasIndex.fromMap({
++      'station.fr': [' a ', 'a', 'b'],
++      'STATION.FR': ['b', 'c'],
++      '': ['d'],
++    });
++    expect(index.pairCount, 3);
++    expect(index.emptyEpgIdCount, 1);
++    index.add('station.fr', 'a');
++    expect(index.pairCount, 3);
++    final copy = index.toMap();
++    copy.values.first.clear();
++    expect(index.pairCount, 3);
++    index.addSelfAliases(['x', 'y']);
++    expect(index.pairCount, 5);
++    expect(index.lookup('station.fr'), ['a', 'b', 'c']);
++  });
++}

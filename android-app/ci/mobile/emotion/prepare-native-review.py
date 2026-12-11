@@ -1,6 +1,8 @@
-"""Opt-in branding for a prepared Android project; never uploads or signs a build."""
+"""Prépare le natif de la seule revue Emotion, sans signature ni publication."""
+import hashlib
 import re
 import shutil
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -22,6 +24,18 @@ tree = ET.parse(manifest)
 app = tree.getroot().find("application")
 if app is None:
     raise SystemExit("Missing Android application")
+
+# L'ANR du build 5 a laissé le thread principal dans nativeSurfaceDestroyed,
+# le raster en attente EGL et le préflight IA dans AiEglSession.close.
+# Le patch porte sur la copie du plugin de revue seulement ; le package
+# emotionreview3 est aussi vérifié dans le Kotlin ; les autres apps conservent
+# leur démarrage automatique.
+engine = root / "packages/novatube_video/android/src/main/kotlin/com/manzilionellm/novatube_video/ai/AiPictureEngine.kt"
+if hashlib.sha256(engine.read_bytes()).hexdigest() != "e475e1d73704d993227b3b7992fd0b8c3ebf3e51a9fd38c930c934d1fb4077d0":
+    raise SystemExit("Préflight IA différent du build diagnostiqué : revue requise")
+patch = Path(__file__).resolve().with_name("ai-demand.patch")
+subprocess.run(["git", "-C", str(root), "apply", "--check", str(patch)], check=True)
+subprocess.run(["git", "-C", str(root), "apply", str(patch)], check=True)
 app.set(f"{{{ns}}}label", "Emotion TV")
 
 # Un seul APK de revue pour téléphone et Android TV. Le lanceur TV n'affiche

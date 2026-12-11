@@ -5,7 +5,9 @@ set -euo pipefail
 apk="$(readlink -f "${1:?APK requis}")"
 out="$(mkdir -p "${2:?preuves requises}" && readlink -f "$2")"
 profile="${3:?phone ou tv requis}"
-expected_code="${EMOTION_EXPECTED_VERSION_CODE:-6}"
+expected_code="${EMOTION_EXPECTED_VERSION_CODE:-7}"
+candidate_package=com.manzilionellm.tvking.emotionreview3
+baseline_package=com.manzilionellm.tvking.emotionreview2
 [[ "$expected_code" =~ ^[0-9]+$ ]] || { echo "Code de version attendu non numérique" >&2; exit 2; }
 case "$profile" in
   phone) image='system-images;android-30;google_apis;x86_64'; device=pixel_2 ;;
@@ -44,15 +46,17 @@ sdkmanager platform-tools emulator 'build-tools;36.0.0' "$image" \
   </dev/null > "$out/sdk-install.txt" 2>&1
 "$sdk/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" > "$out/signature.txt"
 "$sdk/build-tools/36.0.0/aapt2" dump badging "$apk" > "$out/badging.txt"
-grep -Fq "name='com.manzilionellm.tvking.emotionreview2' versionCode='$expected_code' versionName='0.4.0-emotion-test.2'" "$out/badging.txt"
-grep -Fq "application-label:'Emotion TV (test 2)'" "$out/badging.txt"
+grep -Fq "name='$candidate_package' versionCode='$expected_code' versionName='0.4.0-emotion-test.3'" "$out/badging.txt"
+grep -Fq "application-label:'Emotion TV (test 3)'" "$out/badging.txt"
 grep -Fq 'leanback-launchable-activity:' "$out/badging.txt"
 sha256sum "$apk" > "$out/apk-sha256.txt"
 printf 'no\n' | avdmanager create avd --force --name emotion_review \
   --package "$image" --device "$device" > "$out/avd-create.txt" 2>&1
+# Les mires utilisent 10.0.2.2 ; aucun DNS externe dans cet AVD de QA.
+# Le panel de production ne reçoit ni inscription ni mutation de ce test.
 "$sdk/emulator/emulator" -avd emotion_review -port 5554 \
   -no-window -no-audio -no-snapshot -wipe-data -no-boot-anim \
-  -gpu swiftshader -accel on -memory 3072 -cores 2 \
+  -gpu swiftshader -accel on -memory 3072 -cores 2 -dns-server 127.0.0.1 \
   -camera-back none -camera-front none > "$out/emulator.txt" 2>&1 &
 emu_pid=$!
 booted=false
@@ -101,14 +105,41 @@ adb -s "$serial" shell input keyevent KEYCODE_WAKEUP
 adb -s "$serial" shell input keyevent KEYCODE_MENU
 adb -s "$serial" install --no-streaming "$apk" > "$out/install.txt" 2>&1
 grep -q Success "$out/install.txt"
-installed="$(adb -s "$serial" shell pm path com.manzilionellm.tvking.emotionreview2 | tr -d '\r' | sed -n 's/^package://p')"
+installed="$(adb -s "$serial" shell pm path "$candidate_package" | tr -d '\r' | sed -n 's/^package://p')"
 test -n "$installed"
 adb -s "$serial" shell sha256sum "$installed" > "$out/installed-sha256.txt"
 test "$(awk '{print $1}' "$out/apk-sha256.txt")" = "$(awk '{print $1}' "$out/installed-sha256.txt")"
+if [[ -n "${EMOTION_BASELINE_APK:-}" ]]; then
+  baseline_apk="$(readlink -f "$EMOTION_BASELINE_APK")"
+  test "$(sha256sum "$baseline_apk" | awk '{print $1}')" = 88230d1368cafc9f0321b3e4e086456b4d5c6fb5cf5e67ad48caf3d1b492372a
+  "$sdk/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$baseline_apk" > "$out/baseline-signature.txt"
+  "$sdk/build-tools/36.0.0/aapt2" dump badging "$baseline_apk" > "$out/baseline-badging.txt"
+  grep -Fq "name='$baseline_package' versionCode='5' versionName='0.4.0-emotion-test.2'" "$out/baseline-badging.txt"
+  adb -s "$serial" install --no-streaming "$baseline_apk" > "$out/baseline-install.txt" 2>&1
+  grep -q Success "$out/baseline-install.txt"
+  baseline_installed="$(adb -s "$serial" shell pm path "$baseline_package" | tr -d '\r' | sed -n 's/^package://p')"
+  test -n "$baseline_installed"
+  adb -s "$serial" shell sha256sum "$baseline_installed" > "$out/baseline-installed-sha256.txt"
+  test "$(awk '{print $1}' "$out/baseline-installed-sha256.txt")" = 88230d1368cafc9f0321b3e4e086456b4d5c6fb5cf5e67ad48caf3d1b492372a
+  # La présence simultanée de deux chemins APK distincts prouve la coexistence
+  # dans cet AVD. Aucun paquet 7 MOTION ni premier essai n'est remplacé.
+  printf '%s %s\n%s %s\n' "$candidate_package" "$installed" "$baseline_package" "$baseline_installed" > "$out/coexistence.txt"
+fi
 media="$RUNNER_TEMP/emotion-media-$profile"
 bash "$scripts/make_test_media.sh" "$media"
-python3 -u -m http.server 18472 --bind 127.0.0.1 --directory "$media" \
+python3 -u "$scripts/media_server.py" --directory "$media" --release-file "$out/slow-source-release" \
   > "$out/media-http.txt" 2>&1 &
 media_pid=$!
 adb -s "$serial" reverse tcp:18472 tcp:18472
+if [[ -n "${EMOTION_BASELINE_APK:-}" ]]; then
+  benchmark_status=0
+  /usr/bin/python3 "$scripts/benchmark.py" --serial "$serial" --out "$out/benchmark" \
+    --profile "$profile" --media-dir "$media" --http-log "$out/media-http.txt" || benchmark_status=$?
+  printf '%s\n' "$benchmark_status" > "$out/benchmark-exit-code.txt"
+  # Un échec historique ou une collecte benchmark interrompue ne doit pas
+  # supprimer les vérifications possibles du candidat. Le rapport le garde.
+  adb -s "$serial" shell am force-stop "$baseline_package"
+  adb -s "$serial" shell am force-stop "$candidate_package"
+  adb -s "$serial" shell pm clear "$candidate_package" > "$out/post-benchmark-clear.txt"
+fi
 /usr/bin/python3 "$scripts/smoke.py" --serial "$serial" --out "$out" --profile "$profile"

@@ -1,0 +1,648 @@
+diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib/features/simple_home/presentation/simple_home_screen.dart
+--- a/lib/features/simple_home/presentation/simple_home_screen.dart
++++ b/lib/features/simple_home/presentation/simple_home_screen.dart
+@@ -29,6 +29,11 @@
+ import '../../../core/branding/emotion_brand.dart';
+ import '../../emotion/presentation/emotion_hero.dart';
+ import '../../emotion/presentation/emotion_navigation.dart';
++import '../../emotion/presentation/emotion_channels_screen.dart';
++import '../../emotion/presentation/emotion_cinema_home.dart';
++import '../../emotion/presentation/emotion_import_banner.dart';
++import '../../emotion/data/emotion_import_session.dart';
++import '../../onboarding/data/device_class_repository.dart';
+ import '../../vod/presentation/cinema_screen.dart';
+ import '../../playlists/presentation/playlists_screen.dart';
+ import '../../../core/flavor/flavor.dart';
+@@ -75,12 +80,93 @@
+ }
+ 
+ class _SimpleHomeScreenState extends State<SimpleHomeScreen> {
++  bool _emotionHomeSelected = false;
++
+   final GlobalKey _emotionDirectAnchor = GlobalKey();
+   final ValueNotifier<int> _emotionDirectRequests = ValueNotifier<int>(0);
+ 
+   // Le navigateur existant revient au Direct, même depuis une catégorie.
+   // La notification ne touche ni les sources ni le lecteur en cours.
+-  void _showEmotionDirect() => _emotionDirectRequests.value++;
++  void _showEmotionDirect() {
++    if (kEmotionBrand) {
++      setState(() => _emotionHomeSelected = false);
++    } else {
++      _emotionDirectRequests.value++;
++    }
++  }
++
++  void _showEmotionHome() => setState(() => _emotionHomeSelected = true);
++
++  void _showEmotionSettings() =>
++      unawaited(_openEmotionPage(const ProfileScreen()));
++
++  void _addEmotionList() =>
++      unawaited(_openFromBottomBar(() => showM3uLoginSheet(context)));
++
++  // Les deux vues restent montées : revenir du cinéma conserve exactement
++  // la catégorie, la ligne, les défilements et les nœuds de focus du Direct.
++  Widget _emotionShell(List<Channel> channels) {
++    final isTv = DeviceClassRepository.instance.isTvFor(context);
++    return PopScope<Object?>(
++      canPop: !_emotionHomeSelected,
++      onPopInvokedWithResult: (didPop, _) {
++        if (!didPop && _emotionHomeSelected) _showEmotionDirect();
++      },
++      child: Scaffold(
++        backgroundColor: AppColors.background,
++        extendBody: false,
++        bottomNavigationBar: isTv
++            ? null
++            : SafeArea(top: false, child: _buildBottomBar()),
++        body: SafeArea(
++          bottom: isTv,
++          child: Column(
++            children: <Widget>[
++              Expanded(
++                child: IndexedStack(
++                  index: _emotionHomeSelected ? 1 : 0,
++                  children: <Widget>[
++                    ExcludeFocus(
++                      excluding: _emotionHomeSelected,
++                      child: TickerMode(
++                        enabled: !_emotionHomeSelected,
++                        child: EmotionChannelsScreen(
++                          channels: channels,
++                          active: !_emotionHomeSelected,
++                          onHome: _showEmotionHome,
++                          onMovies: () => unawaited(
++                            _openEmotionPage(const CinemaScreen(initialTab: 0)),
++                          ),
++                          onSeries: () => unawaited(
++                            _openEmotionPage(const CinemaScreen(initialTab: 1)),
++                          ),
++                          onSearch: () =>
++                              unawaited(_openEmotionPage(const SearchScreen())),
++                          onAdd: _addEmotionList,
++                          onSettings: _showEmotionSettings,
++                        ),
++                      ),
++                    ),
++                    ExcludeFocus(
++                      excluding: !_emotionHomeSelected,
++                      child: TickerMode(
++                        enabled: _emotionHomeSelected,
++                        child: EmotionCinemaHome(
++                          shortcuts: _emotionShortcuts(),
++                          onSettings: _showEmotionSettings,
++                        ),
++                      ),
++                    ),
++                  ],
++                ),
++              ),
++              EmotionImportBanner(onChooseAnother: _addEmotionList),
++            ],
++          ),
++        ),
++      ),
++    );
++  }
+ 
+   Future<void> _openEmotionPage(Widget child) => _openFromBottomBar(
+     () =>
+@@ -223,8 +309,8 @@
+       if (PlaylistRepository.instance.currentChannels.isEmpty) return;
+       unawaited(
+         VodRepository.instance.fetchMovies().catchError(
+-              (Object _) => const <VodMovie>[],
+-            ),
++          (Object _) => const <VodMovie>[],
++        ),
+       );
+     });
+     // TEMPS RÉEL : dès que le revendeur pousse une source depuis le panel,
+@@ -281,6 +367,7 @@
+   /// paraissait ne « rien faire ».
+   Future<void> _pollActivation() async {
+     if (_polling || _importing || !mounted) return;
++    if (kEmotionBrand && EmotionImportSession.instance.running) return;
+     // Ne pas empiler un import du panel au-dessus d'une saisie personnelle.
+     if (kIsPlayBuild && ModalRoute.of(context)?.isCurrent == false) return;
+     // Déjà des chaînes ? on arrête le sondage (cas course / retour écran).
+@@ -319,8 +406,10 @@
+       await runImportWithProgress<RemoteSyncResult>(
+         context,
+         title: context.l10n.activationLoadingTitle,
+-        task: (onProgress) => RemoteSourceRepository.applySources(pending,
+-            onProgress: onProgress),
++        task: (onProgress) => RemoteSourceRepository.applySources(
++          pending,
++          onProgress: onProgress,
++        ),
+       );
+     } catch (_) {
+       // Best-effort : un échec ne doit jamais bloquer l'accueil.
+@@ -346,6 +435,7 @@
+       initialData: PlaylistRepository.instance.currentChannels,
+       builder: (BuildContext context, AsyncSnapshot<List<Channel>> snap) {
+         final List<Channel> channels = snap.data ?? const <Channel>[];
++        if (kEmotionBrand) return _emotionShell(channels);
+         return Scaffold(
+           backgroundColor: colors.canvas,
+           // Le catalogue passe réellement sous le dock : le flou prélève
+@@ -443,7 +533,13 @@
+                 ),
+                 const SizedBox(height: 3),
+                 Text(
+-                  kEmotionBrand ? emotionText(context, 'Votre télé, vos listes', 'Your TV, your playlists') : FlavorConfig.current.appTagline,
++                  kEmotionBrand
++                      ? emotionText(
++                          context,
++                          'Votre télé, vos listes',
++                          'Your TV, your playlists',
++                        )
++                      : FlavorConfig.current.appTagline,
+                   style: AppTextStyles.brandTagline,
+                 ),
+               ],
+@@ -460,14 +556,19 @@
+                 child: Row(
+                   mainAxisSize: MainAxisSize.min,
+                   children: <Widget>[
+-                    Icon(Icons.local_fire_department_outlined,
+-                        size: 18, color: colors.textSecondary),
++                    Icon(
++                      Icons.local_fire_department_outlined,
++                      size: 18,
++                      color: colors.textSecondary,
++                    ),
+                     const SizedBox(width: 3),
+-                    Text('$streak',
+-                        style: AppTextStyles.bodySmall.copyWith(
+-                          color: colors.textSecondary,
+-                          fontWeight: FontWeight.w600,
+-                        )),
++                    Text(
++                      '$streak',
++                      style: AppTextStyles.bodySmall.copyWith(
++                        color: colors.textSecondary,
++                        fontWeight: FontWeight.w600,
++                      ),
++                    ),
+                   ],
+                 ),
+               );
+@@ -564,6 +665,8 @@
+   // ----- Barre du bas -----
+   Widget _buildBottomBar() {
+     return HomeNavigationBar(
++      onHome: kEmotionBrand ? _showEmotionHome : null,
++      homeSelected: !kEmotionBrand || _emotionHomeSelected,
+       onFavorites: () => _openFromBottomBar(
+         () => Navigator.of(context).push<void>(
+           MaterialPageRoute<void>(builder: (_) => const FavoritesScreen()),
+@@ -579,9 +682,11 @@
+           MaterialPageRoute<void>(builder: (_) => const SearchScreen()),
+         ),
+       ),
+-      onAdd: () => _openFromBottomBar(() => kIsPlayBuild
+-          ? showM3uLoginSheet(context)
+-          : showActivationSheet(context)),
++      onAdd: () => _openFromBottomBar(
++        () => kIsPlayBuild
++            ? showM3uLoginSheet(context)
++            : showActivationSheet(context),
++      ),
+     );
+   }
+ }
+@@ -616,8 +721,11 @@
+                 color: AppColors.accent.withValues(alpha: 0.18),
+                 shape: BoxShape.circle,
+               ),
+-              child: const Icon(Icons.card_giftcard_rounded,
+-                  color: AppColors.accent, size: 22),
++              child: const Icon(
++                Icons.card_giftcard_rounded,
++                color: AppColors.accent,
++                size: 22,
++              ),
+             ),
+             const SizedBox(width: 14),
+             Expanded(
+@@ -641,8 +749,11 @@
+                 ],
+               ),
+             ),
+-            const Icon(Icons.chevron_right_rounded,
+-                color: AppColors.accent, size: 24),
++            const Icon(
++              Icons.chevron_right_rounded,
++              color: AppColors.accent,
++              size: 24,
++            ),
+           ],
+         ),
+       ),
+@@ -673,8 +784,11 @@
+               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+               child: Row(
+                 children: <Widget>[
+-                  Icon(Icons.card_giftcard_outlined,
+-                      color: colors.textSecondary, size: 20),
++                  Icon(
++                    Icons.card_giftcard_outlined,
++                    color: colors.textSecondary,
++                    size: 20,
++                  ),
+                   const SizedBox(width: 10),
+                   Expanded(
+                     child: Text(
+@@ -686,8 +800,11 @@
+                       ),
+                     ),
+                   ),
+-                  Icon(Icons.chevron_right_rounded,
+-                      color: colors.textSecondary, size: 20),
++                  Icon(
++                    Icons.chevron_right_rounded,
++                    color: colors.textSecondary,
++                    size: 20,
++                  ),
+                 ],
+               ),
+             ),
+diff --git a/lib/features/simple_home/presentation/widgets/home_navigation_bar.dart b/lib/features/simple_home/presentation/widgets/home_navigation_bar.dart
+--- a/lib/features/simple_home/presentation/widgets/home_navigation_bar.dart
++++ b/lib/features/simple_home/presentation/widgets/home_navigation_bar.dart
+@@ -18,8 +18,12 @@
+     required this.onSport,
+     required this.onSearch,
+     required this.onAdd,
++    this.onHome,
++    this.homeSelected = true,
+   });
+ 
++  final VoidCallback? onHome;
++  final bool homeSelected;
+   final VoidCallback onFavorites;
+   final VoidCallback onSport;
+   final VoidCallback onSearch;
+@@ -56,8 +60,8 @@
+                     child: _Destination(
+                       icon: Icons.home_rounded,
+                       label: context.l10n.navHome,
+-                      selected: true,
+-                      onTap: () {},
++                      selected: homeSelected,
++                      onTap: onHome ?? () {},
+                     ),
+                   ),
+                   Expanded(
+@@ -114,8 +118,9 @@
+   @override
+   Widget build(BuildContext context) {
+     final colors = AppColors.lumiere(context);
+-    final Color foreground =
+-        selected ? colors.textPrimary : colors.textSecondary;
++    final Color foreground = selected
++        ? colors.textPrimary
++        : colors.textSecondary;
+     return Semantics(
+       button: true,
+       selected: selected,
+@@ -139,14 +144,18 @@
+                   children: <Widget>[
+                     Container(
+                       padding: const EdgeInsets.symmetric(
+-                          horizontal: 12, vertical: 5),
++                        horizontal: 12,
++                        vertical: 5,
++                      ),
+                       decoration: BoxDecoration(
+                         color: selected ? AppColors.accent : Colors.transparent,
+                         borderRadius: BorderRadius.circular(12),
+                       ),
+-                      child: Icon(icon,
+-                          size: 23,
+-                          color: selected ? AppColors.onAccent : foreground),
++                      child: Icon(
++                        icon,
++                        size: 23,
++                        color: selected ? AppColors.onAccent : foreground,
++                      ),
+                     ),
+                     const SizedBox(height: 4),
+                     Text(
+@@ -156,8 +165,9 @@
+                       textAlign: TextAlign.center,
+                       style: AppTextStyles.bodySmall.copyWith(
+                         color: foreground,
+-                        fontWeight:
+-                            selected ? FontWeight.w600 : FontWeight.w400,
++                        fontWeight: selected
++                            ? FontWeight.w600
++                            : FontWeight.w400,
+                       ),
+                     ),
+                   ],
+diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/features/emotion/presentation/emotion_opening.dart
+--- a/lib/features/emotion/presentation/emotion_opening.dart
++++ b/lib/features/emotion/presentation/emotion_opening.dart
+@@ -20,7 +20,7 @@
+   late final AnimationController _anim =
+       AnimationController(
+         vsync: this,
+-        duration: const Duration(milliseconds: 1550),
++        duration: const Duration(milliseconds: 650),
+       )..addStatusListener((AnimationStatus status) {
+         if (status == AnimationStatus.completed) _finish();
+       });
+@@ -40,7 +40,7 @@
+     if (_visible) {
+       _anim.forward();
+       // The UI can be resumed with a muted ticker (for example during a call).
+-      _deadline = Timer(const Duration(milliseconds: 1600), _finish);
++      _deadline = Timer(const Duration(milliseconds: 700), _finish);
+     }
+   }
+ 
+diff --git a/lib/main.dart b/lib/main.dart
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -63,6 +63,7 @@
+ import 'features/vod/data/playback_position_repository.dart';
+ import 'features/vod/data/vod_download_service.dart';
+ import 'features/simple_home/presentation/simple_home_screen.dart';
++import 'features/tv/presentation/tv_live_preview.dart';
+ import 'features/admin/data/admin_credentials.dart';
+ import 'features/device/data/device_identity.dart';
+ import 'features/epg/data/epg_repository.dart';
+@@ -486,6 +487,10 @@
+           // à distance via le panel « Thème »).
+           title: BrandConfig.instance.appName,
+           debugShowCheckedModeBanner: false,
++          // L'aperçu se libère avant toute route et avant le verrou de reprise.
++          navigatorObservers: <NavigatorObserver>[
++            if (kEmotionBrand) TvLivePreview.routeObserver,
++          ],
+           // Thème VERROUILLÉ en Cinema (sombre). L'app est conçue
+           // « Maison Noir » : ses ~900 couleurs sont des constantes
+           // sombres (AppColors). Un thème clair Material laissait ces
+diff --git a/lib/features/emotion/presentation/emotion_cinema_home.dart b/lib/features/emotion/presentation/emotion_cinema_home.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/emotion/presentation/emotion_cinema_home.dart
+@@ -0,0 +1,181 @@
++import 'package:flutter/material.dart';
++
++import '../../../core/branding/emotion_brand.dart';
++import '../../../core/theme/app_colors.dart';
++import '../../../core/theme/app_text_styles.dart';
++import '../../../core/theme/cinematic_spacing.dart';
++import 'emotion_navigation.dart';
++import 'emotion_backdrop.dart';
++
++/// Accueil éditorial séparé du navigateur de chaînes. Le décor est embarqué :
++/// ni réseau, ni catalogue, ni lecteur ne conditionnent son premier affichage.
++class EmotionCinemaHome extends StatefulWidget {
++  const EmotionCinemaHome({
++    super.key,
++    required this.shortcuts,
++    required this.onSettings,
++  });
++
++  final List<EmotionShortcut> shortcuts;
++  final VoidCallback onSettings;
++
++  @override
++  State<EmotionCinemaHome> createState() => _EmotionCinemaHomeState();
++}
++
++class _EmotionCinemaHomeState extends State<EmotionCinemaHome> {
++  EmotionBackdropItem? _featured;
++  void _featuredChanged(EmotionBackdropItem? item) {
++    if (!mounted ||
++        (_featured?.key == item?.key && _featured?.title == item?.title))
++      return;
++    setState(() => _featured = item);
++  }
++
++  Widget _scenery() => Stack(
++    fit: StackFit.expand,
++    children: <Widget>[
++      EmotionBackdrop(
++        fallbackAsset: 'assets/emotion/emotion-lighthouse.webp',
++        carousel: true,
++        onItem: _featuredChanged,
++      ),
++      DecoratedBox(
++        decoration: BoxDecoration(
++          gradient: LinearGradient(
++            begin: Alignment.topCenter,
++            end: Alignment.bottomCenter,
++            colors: <Color>[
++              AppColors.background.withValues(alpha: .28),
++              AppColors.background.withValues(alpha: .05),
++              AppColors.background.withValues(alpha: .88),
++            ],
++            stops: const <double>[0, .4, 1],
++          ),
++        ),
++      ),
++    ],
++  );
++
++  Widget _brand(BuildContext context) => Padding(
++    padding: const EdgeInsets.all(CinematicSpacing.m),
++    child: Row(
++      children: <Widget>[
++        Image.asset(
++          kEmotionMark,
++          width: 42,
++          height: 42,
++          semanticLabel: kEmotionName,
++          errorBuilder: (_, __, ___) => const Icon(Icons.live_tv, size: 36),
++        ),
++        const SizedBox(width: CinematicSpacing.xs),
++        Expanded(
++          child: Text(
++            kEmotionName,
++            style: AppTextStyles.headlineMedium.copyWith(
++              color: AppColors.lumiere(context).textPrimary,
++            ),
++          ),
++        ),
++        IconButton(
++          onPressed: widget.onSettings,
++          tooltip: emotionText(context, 'Réglages', 'Settings'),
++          icon: const Icon(Icons.settings_outlined),
++        ),
++      ],
++    ),
++  );
++
++  Widget _title(BuildContext context, {required bool wide}) => Padding(
++    padding: EdgeInsets.all(wide ? CinematicSpacing.xl : CinematicSpacing.m),
++    child: Column(
++      mainAxisSize: MainAxisSize.min,
++      crossAxisAlignment: CrossAxisAlignment.start,
++      children: <Widget>[
++        Text(
++          _featured == null
++              ? emotionText(context, 'Vos contenus', 'Your collection')
++              : 'TMDB',
++          style: AppTextStyles.bodyLarge.copyWith(color: AppColors.textPrimary),
++        ),
++        const SizedBox(height: CinematicSpacing.xs),
++        Text(
++          _featured?.title ??
++              emotionText(context, 'Votre cinéma', 'Your cinema'),
++          key: const ValueKey<String>('emotion-cinema-title'),
++          style:
++              (wide ? AppTextStyles.displayLarge : AppTextStyles.headlineLarge)
++                  .copyWith(
++                    color: AppColors.textPrimary,
++                    fontWeight: FontWeight.w700,
++                  ),
++        ),
++        const SizedBox(height: CinematicSpacing.xs),
++        Text(
++          _featured?.overview.isNotEmpty == true
++              ? _featured!.overview
++              : emotionText(
++                  context,
++                  'Retrouvez vos films et séries.',
++                  'Find your movies and series.',
++                ),
++          maxLines: 2,
++          overflow: TextOverflow.ellipsis,
++          style: AppTextStyles.bodyMedium.copyWith(
++            color: AppColors.textSecondary,
++          ),
++        ),
++      ],
++    ),
++  );
++
++  @override
++  Widget build(BuildContext context) => LayoutBuilder(
++    builder: (context, bounds) {
++      final wide = bounds.maxWidth >= 700 && bounds.maxWidth > bounds.maxHeight;
++      if (wide) {
++        return Stack(
++          fit: StackFit.expand,
++          children: <Widget>[
++            _scenery(),
++            Column(
++              crossAxisAlignment: CrossAxisAlignment.stretch,
++              children: <Widget>[
++                _brand(context),
++                const Spacer(),
++                _title(context, wide: true),
++                EmotionNavigation(shortcuts: widget.shortcuts),
++                const SizedBox(height: CinematicSpacing.l),
++              ],
++            ),
++          ],
++        );
++      }
++      // À 320 dp, les cinq raccourcis restent au-dessus du dock. Le défilement
++      // ne sert qu'aux très grandes polices ; aucun groupe n'est ajouté ici.
++      final heroHeight = (bounds.maxHeight - 190).clamp(220.0, 420.0);
++      return SingleChildScrollView(
++        key: const ValueKey<String>('emotion-cinema-home'),
++        child: Column(
++          children: <Widget>[
++            SizedBox(
++              height: heroHeight,
++              child: Stack(
++                fit: StackFit.expand,
++                children: <Widget>[
++                  _scenery(),
++                  Align(alignment: Alignment.topCenter, child: _brand(context)),
++                  Align(
++                    alignment: Alignment.bottomLeft,
++                    child: _title(context, wide: false),
++                  ),
++                ],
++              ),
++            ),
++            EmotionNavigation(shortcuts: widget.shortcuts),
++          ],
++        ),
++      );
++    },
++  );
++}
+diff --git a/test/emotion/cinema_home_layout_test.dart b/test/emotion/cinema_home_layout_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/cinema_home_layout_test.dart
+@@ -0,0 +1,68 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:google_fonts/google_fonts.dart';
++import 'package:tv_king/core/theme/app_theme.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_cinema_home.dart';
++
++void main() {
++  setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
++  for (final size in <Size>[
++    const Size(320, 740),
++    const Size(390, 844),
++    const Size(1280, 720),
++  ]) {
++    testWidgets(
++      'Accueil local ${size.width} : raccourcis sans groupes ni faux titre',
++      (tester) async {
++        await tester.binding.setSurfaceSize(size);
++        addTearDown(() => tester.binding.setSurfaceSize(null));
++        final opened = <int>[];
++        await tester.pumpWidget(
++          MaterialApp(
++            theme: AppTheme.emotion,
++            home: Scaffold(
++              body: SafeArea(
++                child: EmotionCinemaHome(
++                  onSettings: () {},
++                  shortcuts: [
++                    for (var i = 0; i < 5; i++)
++                      (
++                        label: <String>[
++                          'Direct',
++                          'Films',
++                          'Séries',
++                          'Sports',
++                          'Mes listes',
++                        ][i],
++                        icon: Icons.live_tv,
++                        run: () => opened.add(i),
++                      ),
++                  ],
++                ),
++              ),
++              bottomNavigationBar: SizedBox(height: size.width < 700 ? 82 : 0),
++            ),
++          ),
++        );
++        await tester.pump();
++        expect(find.text('Your cinema'), findsOneWidget);
++        expect(find.text('Le dernier phare'), findsNothing);
++        for (var i = 0; i < 5; i++) {
++          final button = find.byKey(ValueKey('emotion-menu:$i'));
++          expect(button.hitTestable(), findsOneWidget);
++          await tester.tap(button);
++        }
++        expect(opened, [0, 1, 2, 3, 4]);
++        final y0 = tester
++            .getTopLeft(find.byKey(const ValueKey('emotion-menu:0')))
++            .dy;
++        final y3 = tester
++            .getTopLeft(find.byKey(const ValueKey('emotion-menu:3')))
++            .dy;
++        expect(y3, size.width < 700 ? greaterThan(y0) : y0);
++        expect(tester.takeException(), isNull);
++        await tester.pumpWidget(const SizedBox());
++      },
++    );
++  }
++}
