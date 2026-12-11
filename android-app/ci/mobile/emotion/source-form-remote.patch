@@ -1,0 +1,256 @@
+diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/features/playlists/presentation/m3u_login_sheet.dart
+--- a/lib/features/playlists/presentation/m3u_login_sheet.dart
++++ b/lib/features/playlists/presentation/m3u_login_sheet.dart
+@@ -12,11 +12,15 @@
+ // =========================================================
+
+ import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
+
+ import '../../../core/i18n/l10n_extension.dart';
+ import '../../../core/theme/app_colors.dart';
+ import '../../../core/update/build_flags.dart';
+ import '../../../core/theme/app_text_styles.dart';
++import '../../../core/branding/emotion_brand.dart';
++import '../../../core/widgets/premium_press.dart';
++import '../../onboarding/data/device_class_repository.dart';
+ import '../data/import_progress.dart';
+ import '../data/playlist_repository.dart';
+ import '../data/source_link_utils.dart';
+@@ -228,43 +232,43 @@
+
+                 if (_mode == 'm3u') ...<Widget>[
+                   _label(context.l10n.loginUrlM3u),
+-                  TextField(
++                  _remoteField(TextField(
+                     controller: _urlCtrl,
+                     keyboardType: TextInputType.url,
+                     autocorrect: false,
+                     decoration: const InputDecoration(
+                       hintText: 'http://serveur.com/get.php?username=…',
+                     ),
+-                  ),
++                  )),
+                 ] else ...<Widget>[
+                   _label(context.l10n.loginServerXtream),
+-                  TextField(
++                  _remoteField(TextField(
+                     controller: _serverCtrl,
+                     keyboardType: TextInputType.url,
+                     autocorrect: false,
+                     decoration: const InputDecoration(
+                       hintText: 'http://serveur.com:8080',
+                     ),
+-                  ),
++                  )),
+                   const SizedBox(height: 12),
+                   _label(context.l10n.loginUsername),
+-                  TextField(controller: _userCtrl, autocorrect: false),
++                  _remoteField(TextField(controller: _userCtrl, autocorrect: false)),
+                   const SizedBox(height: 12),
+                   _label(context.l10n.loginPassword),
+-                  TextField(
++                  _remoteField(TextField(
+                     controller: _passCtrl,
+                     obscureText: true,
+                     autocorrect: false,
+-                  ),
++                  )),
+                 ],
+                 const SizedBox(height: 12),
+                 _label(context.l10n.loginNameOptional),
+-                TextField(
++                _remoteField(TextField(
+                   controller: _nameCtrl,
+                   decoration: InputDecoration(
+                     hintText: context.l10n.loginNameHint,
+                   ),
+-                ),
++                )),
+                 if (_error != null) ...<Widget>[
+                   const SizedBox(height: 16),
+                   Container(
+@@ -325,10 +329,34 @@
+     );
+   }
+
++  bool get _emotionTv =>
++      kEmotionBrand && DeviceClassRepository.instance.isTvFor(context);
++
++  // Après fermeture du clavier TV, Haut/Bas quittent le champ monoligne.
++  // Gauche/Droite restent affectées à l'édition du texte.
++  Widget _remoteField(TextField field) => !_emotionTv
++      ? field
++      : Shortcuts(
++          shortcuts: const <ShortcutActivator, Intent>{
++            SingleActivator(LogicalKeyboardKey.arrowDown): NextFocusIntent(),
++            SingleActivator(LogicalKeyboardKey.arrowUp): PreviousFocusIntent(),
++          },
++          child: field,
++        );
++
++  Widget _modeControl({required VoidCallback? onTap, required Widget child}) =>
++      _emotionTv
++          ? PremiumPress(
++              onTap: onTap,
++              borderRadius: BorderRadius.circular(10),
++              child: child,
++            )
++          : GestureDetector(onTap: onTap, child: child);
++
+   Widget _modeButton(String label, String value) {
+     final bool selected = _mode == value;
+     return Expanded(
+-      child: GestureDetector(
++      child: _modeControl(
+         onTap: _busy ? null : () => setState(() => _mode = value),
+         child: Container(
+           height: 44,
+diff --git a/test/emotion/source_form_remote_test.dart b/test/emotion/source_form_remote_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/source_form_remote_test.dart
+@@ -0,0 +1,143 @@
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:google_fonts/google_fonts.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:tv_king/core/branding/emotion_brand.dart';
++import 'package:tv_king/core/theme/app_theme.dart';
++import 'package:tv_king/features/onboarding/data/device_class_repository.dart';
++import 'package:tv_king/features/playlists/presentation/m3u_login_sheet.dart';
++import 'package:tv_king/l10n/generated/app_localizations.dart';
++
++// La vraie feuille, ses TextField, ses sélecteurs et sa validation sont utilisés.
++// Une URL file:// volontairement invalide vérifie le bouton sans importer ni
++// contacter de source. Aucune réplique du formulaire n'est construite ici.
++Future<void> _openForm(WidgetTester tester, DeviceClass device) async {
++  await DeviceClassRepository.instance.setChoice(device);
++  await tester.binding.setSurfaceSize(
++    device == DeviceClass.tv ? const Size(1920, 1080) : const Size(390, 844),
++  );
++  addTearDown(() => tester.binding.setSurfaceSize(null));
++  await tester.pumpWidget(
++    MaterialApp(
++      theme: AppTheme.emotion,
++      locale: const Locale('fr'),
++      localizationsDelegates: AppLocalizations.localizationsDelegates,
++      supportedLocales: AppLocalizations.supportedLocales,
++      home: Builder(
++        builder: (context) => Scaffold(
++          body: Center(
++            child: FilledButton(
++              onPressed: () => showM3uLoginSheet(context),
++              child: const Text('Ouvrir le formulaire'),
++            ),
++          ),
++        ),
++      ),
++    ),
++  );
++  await tester.tap(find.text('Ouvrir le formulaire'));
++  await tester.pumpAndSettle();
++  await tester.runAsync(
++    () => GoogleFonts.pendingFonts().timeout(const Duration(seconds: 5)),
++  );
++  await tester.pumpAndSettle();
++}
++
++EditableText _editor(WidgetTester tester, int index) =>
++    tester.widget<EditableText>(find.byType(EditableText).at(index));
++
++bool _hasFocus(WidgetTester tester, String label) =>
++    Focus.of(tester.element(find.text(label))).hasFocus;
++
++Future<void> _key(WidgetTester tester, LogicalKeyboardKey key) async {
++  await tester.sendKeyEvent(key);
++  await tester.pumpAndSettle();
++}
++
++void main() {
++  setUp(() {
++    GoogleFonts.config.allowRuntimeFetching = false;
++    SharedPreferences.setMockInitialValues(<String, Object>{});
++  });
++
++  testWidgets(
++    'TV : URL, nom puis chargement au D-pad ; édition gauche/droite conservée',
++    (tester) async {
++      await _openForm(tester, DeviceClass.tv);
++      await tester.enterText(
++        find.byType(TextField).first,
++        'file://fixture.invalid/list.m3u',
++      );
++      tester.testTextInput.hide();
++      await tester.pump();
++      final controller = _editor(tester, 0).controller;
++      final end = controller.selection.baseOffset;
++      await _key(tester, LogicalKeyboardKey.arrowLeft);
++      expect(controller.selection.baseOffset, end - 1);
++      await _key(tester, LogicalKeyboardKey.arrowRight);
++      expect(controller.selection.baseOffset, end);
++
++      await _key(tester, LogicalKeyboardKey.arrowDown);
++      expect(_editor(tester, 1).focusNode.hasFocus, isTrue);
++      await _key(tester, LogicalKeyboardKey.arrowUp);
++      expect(_editor(tester, 0).focusNode.hasFocus, isTrue);
++      await _key(tester, LogicalKeyboardKey.arrowDown);
++      await _key(tester, LogicalKeyboardKey.arrowDown);
++      expect(_hasFocus(tester, 'Charger mes chaînes'), isTrue);
++      await _key(tester, LogicalKeyboardKey.select);
++      expect(
++        find.text('URL invalide. Elle doit commencer par http:// ou https://'),
++        findsOneWidget,
++      );
++      expect(tester.takeException(), isNull);
++      await tester.pumpWidget(const SizedBox.shrink());
++    },
++    skip: !kEmotionBrand,
++  );
++
++  testWidgets(
++    'TV : les sélecteurs Xtream et M3U répondent au D-pad et Select',
++    (tester) async {
++      await _openForm(tester, DeviceClass.tv);
++      await tester.tap(find.byType(TextField).first);
++      tester.testTextInput.hide();
++      await tester.pump();
++      await _key(tester, LogicalKeyboardKey.arrowUp);
++      expect(_hasFocus(tester, 'Xtream'), isTrue);
++      await _key(tester, LogicalKeyboardKey.select);
++      expect(find.text('Serveur Xtream'), findsOneWidget);
++      expect(find.byType(TextField), findsNWidgets(4));
++      await _key(tester, LogicalKeyboardKey.arrowLeft);
++      expect(_hasFocus(tester, 'M3U'), isTrue);
++      await _key(tester, LogicalKeyboardKey.select);
++      expect(find.text('URL M3U'), findsOneWidget);
++      expect(find.byType(TextField), findsNWidgets(2));
++      expect(tester.takeException(), isNull);
++      await tester.pumpWidget(const SizedBox.shrink());
++    },
++    skip: !kEmotionBrand,
++  );
++
++  testWidgets(
++    'mobile : édition et sélection tactile du formulaire conservées',
++    (tester) async {
++      await _openForm(tester, DeviceClass.phone);
++      await tester.enterText(
++        find.byType(TextField).first,
++        'file://fixture.invalid/list.m3u',
++      );
++      tester.testTextInput.hide();
++      await tester.pump();
++      await _key(tester, LogicalKeyboardKey.arrowDown);
++      expect(_editor(tester, 0).focusNode.hasFocus, isTrue);
++      expect(_editor(tester, 1).focusNode.hasFocus, isFalse);
++      await tester.tap(find.text('Xtream'));
++      await tester.pumpAndSettle();
++      expect(find.byType(TextField), findsNWidgets(4));
++      expect(tester.takeException(), isNull);
++      await tester.pumpWidget(const SizedBox.shrink());
++    },
++    skip: !kEmotionBrand,
++  );
++}

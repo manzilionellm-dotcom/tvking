@@ -25,7 +25,8 @@ MENU = (
     ("Live", "Direct"),
     ("Movies", "Films"),
     ("TV Series", "Series", "Séries"),
-    ("Sports", "Sport"),
+    # « Sport » désigne le dock existant ; le raccourci fixe est « Sports ».
+    ("Sports",),
     ("My playlists", "Mes listes", "Mes playlists"),
 )
 LOCKED = ("App locked", "Application verrouillée", "Appli verrouillée")
@@ -163,9 +164,11 @@ class Smoke:
     def center(bounds):
         return ((bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2)
 
-    def capture(self, name):
+    def capture(self, name, include_xml=True):
         (self.out / f"{name}.png").write_bytes(
             self.adb("exec-out", "screencap", "-p", binary=True))
+        if not include_xml:
+            return None
         root, raw = self.tree()
         (self.out / f"{name}.xml").write_text(raw)
         return root
@@ -184,6 +187,24 @@ class Smoke:
             time.sleep(1.5)
         raise RuntimeError(f"Écran attendu absent ({'/'.join(labels)}), visible: {last}")
 
+    def catalogue_candidates(self, root, labels):
+        candidates = self.matching(root, labels)
+        if self.profile != "phone":
+            return candidates
+        # L'XML Flutter inclut parfois une carte recouverte par le dock.
+        # Un lecteur humain la fait défiler avant de toucher son centre ;
+        # ne pas cliquer le bouton du dock qui la recouvre à cet endroit.
+        nodes = [n for n in root.iter("node") if self.bounds(n)]
+        height = max((self.bounds(n)[3] for n in nodes), default=0)
+        dock_labels = ("Home", "Accueil", "Favorites", "Favoris", "Sport",
+                       "Search", "Rechercher", "Add", "Ajouter")
+        dock = [n for n in self.matching(root, dock_labels)
+                if n.get("clickable") == "true" and self.bounds(n)[1] > height * 0.65]
+        if len(dock) < 3:
+            return candidates
+        cutoff = min(self.bounds(n)[1] for n in dock) - 8
+        return [n for n in candidates if self.center(self.bounds(n))[1] < cutoff]
+
     def reveal_target(self, labels):
         # Recherche réservée au catalogue et aux détails média. Elle ne sert
         # jamais à prouver le démarrage, le menu fixe ou la sortie du verrou.
@@ -196,7 +217,7 @@ class Smoke:
         for attempt in range(len(controls) + 1):
             self.require_alive()
             root, _ = self.tree_for_labels(labels)
-            if self.matching(root, labels):
+            if self.catalogue_candidates(root, labels):
                 return root
             packages = {n.get("package") for n in root.iter("node")}
             if PACKAGE not in packages:
@@ -228,7 +249,8 @@ class Smoke:
 
     def select(self, labels, reveal=False):
         root = self.reveal_target(labels) if reveal else self.wait_labels(labels, timeout=12)
-        target = self.matching(root, labels)[0]
+        targets = self.catalogue_candidates(root, labels) if reveal else self.matching(root, labels)
+        target = targets[0]
         self.action_number += 1
         action = {"action": self.action_number, "labels": labels,
                   "target": self.node_text(target), "bounds": self.bounds(target),
@@ -512,8 +534,15 @@ class Smoke:
         self.case_pids = set()
         try:
             detail = fn()
-            self.capture(name)
+            # La lecture exige ses propres preuves (HTTP et images décodées).
+            # UIAutomator ne fournit pas toujours un arbre pendant la vidéo
+            # native ; son XML final n'est pas une preuve de décodage.
+            playback_proven = (name.startswith("07-playback-") and isinstance(detail, dict)
+                               and detail.get("proof") == "HTTP 200/206 et deux captures de mire colorée en mouvement")
+            self.capture(name, include_xml=not playback_proven)
             result.update(status="passed", detail=detail or "Contrôle UI satisfait")
+            if playback_proven:
+                result["accessibilityLimit"] = "Arbre UI non utilisé comme preuve pendant la vidéo native; contrôle HTTP, images et processus vivant conservé"
         except NotExecuted as unavailable:
             result.update(status="not_executed", reason=str(unavailable))
         except Exception as error:
@@ -653,7 +682,8 @@ class Smoke:
             ("Emotion QA Film",),
             ("Emotion QA Serie", "Emotion QA Serie S01E01"),
             ("Highlights", "À l’affiche", "My teams", "Mes équipes", "My matches", "Mes matchs"),
-            ("My source", "Ma source", "emotion-authorized.m3u"),
+            # La liste M3U sans nom saisi affiche son URL complète.
+            ("My source", "Ma source", PLAYLIST_URL),
         )
         if index <= 2:
             self.reveal_target(markers[index])
@@ -714,10 +744,12 @@ class Smoke:
         changed = sum(max(p) > 20 for p in ImageChops.difference(frame1, frame2).getdata()) / len(pixels)
         if colored < 0.12 or changed < 0.005:
             raise RuntimeError(f"Mire décodée/mobile non prouvée: couleur={colored:.4f}, changement={changed:.4f}")
-        return {"media": path, "newHttpRequests": count-before,
-                "coloredPixelFraction": round(colored, 4),
-                "changedPixelFraction": round(changed, 4),
-                "proof": "HTTP 200/206 et deux captures de mire colorée en mouvement"}
+        proof = {"media": path, "newHttpRequests": count-before,
+                 "coloredPixelFraction": round(colored, 4),
+                 "changedPixelFraction": round(changed, 4),
+                 "proof": "HTTP 200/206 et deux captures de mire colorée en mouvement"}
+        (self.out / f"playback-{kind}.json").write_text(json.dumps(proof, ensure_ascii=False, indent=2) + "\n")
+        return proof
 
     def pinned_menu(self):
         self.launch()

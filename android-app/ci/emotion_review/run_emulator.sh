@@ -5,7 +5,7 @@ set -euo pipefail
 apk="$(readlink -f "${1:?APK requis}")"
 out="$(mkdir -p "${2:?preuves requises}" && readlink -f "$2")"
 profile="${3:?phone ou tv requis}"
-expected_code="${EMOTION_EXPECTED_VERSION_CODE:-5}"
+expected_code="${EMOTION_EXPECTED_VERSION_CODE:-6}"
 [[ "$expected_code" =~ ^[0-9]+$ ]] || { echo "Code de version attendu non numérique" >&2; exit 2; }
 case "$profile" in
   phone) image='system-images;android-30;google_apis;x86_64'; device=pixel_2 ;;
