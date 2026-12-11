@@ -39,6 +39,11 @@ export function openFictiveDb(file, { seed = false } = {}) {
       VALUES ('cus_fictif', 'Client fictif', ${now}, ${now});
     INSERT OR IGNORE INTO devices (id, customer_id, mac, reseller_id, first_seen_at, last_seen_at)
       VALUES ('dev_fictif', 'cus_fictif', '${FICTIVE_MAC}', NULL, ${now}, ${now});
+    -- Copie locale uniquement : le serveur semé par la migration 007 reçoit une
+    -- adresse fictive pour que les captures n'affichent aucun DNS réel.
+    -- La migration et la base de production ne sont pas modifiées.
+    UPDATE default_servers SET url = 'https://dns-fictif.exemple.test'
+      WHERE id = 'srv_default_1';
   `);
   return sqlite;
 }
