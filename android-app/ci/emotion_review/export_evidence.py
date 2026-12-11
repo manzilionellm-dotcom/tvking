@@ -88,6 +88,8 @@ for pattern in ("channels-phone-landscape.png", "channels-layout-*-preview.png",
         image(path)
 for path in list(each("*-failure.png"))[:8]:
     image(path, width=960)
+for path in each("rotation-*.txt"):
+    emit(path.name, path.read_bytes())
 for name in ("report.json", "benchmark/benchmark.json"):
     path = out / name
     if path.is_file():

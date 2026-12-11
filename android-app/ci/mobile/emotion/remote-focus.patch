@@ -1,7 +1,49 @@
 diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/lib/features/emotion/presentation/emotion_channels_screen.dart
 --- a/lib/features/emotion/presentation/emotion_channels_screen.dart
 +++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
-@@ -1148,11 +1148,14 @@
+@@ -144,6 +144,8 @@
+   final _groupOffsets = <String, double>{};
+   final _groupSelections = <String, String?>{};
+   final _previewFocus = FocusNode(debugLabel: 'Emotion plein écran');
++  // Liste vide : action principale atteignable à la télécommande.
++  final _addFocus = FocusNode(debugLabel: 'Emotion ajouter une liste');
+   final _chainsFocus = FocusNode(debugLabel: 'Emotion menu Chaînes');
+   StreamSubscription<Set<String>>? _favoritesSubscription;
+   Set<String> _favoriteIds = <String>{};
+@@ -452,7 +454,12 @@
+           ),
+         );
+       }
+-      if (_tv) _focusChannel(_shownIndices[_channelId] ?? 0);
++      if (!_tv) return;
++      if (_shown.isEmpty) {
++        if (_addFocus.context != null) _addFocus.requestFocus();
++        return;
++      }
++      _focusChannel(_shownIndices[_channelId] ?? 0);
+     });
+   }
+ 
+@@ -604,6 +611,10 @@
+       final group = _groupNodes[_group];
+       if (index >= 0) {
+         _focusChannel(index);
++      } else if (_addFocus.context != null) {
++        // Aucune liste : l'action utile est « Ajouter une liste », pas un
++        // groupe vide dont la flèche Droite ne mène nulle part.
++        _addFocus.requestFocus();
+       } else if (group != null && group.context != null) {
+         group.requestFocus();
+       } else {
+@@ -662,6 +673,7 @@
+     _groupStripScroll.dispose();
+     _channelScroll.dispose();
+     _previewFocus.dispose();
++    _addFocus.dispose();
+     _chainsFocus.dispose();
+     super.dispose();
+   }
+@@ -1148,11 +1160,14 @@
            label: '${group.label} · ${group.channels.length}',
            selected: group.id == _group,
            dense: !_tv,
@@ -20,7 +62,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
            },
            onKey: (event) {
              if (event is KeyDownEvent &&
-@@ -1224,11 +1227,17 @@
+@@ -1224,11 +1239,17 @@
              label: 'Chaîne ${index + 1} · ${channel.cleanName}',
              selected: channel.sourceScopedId == _channelId,
              dense: !_tv,
@@ -43,7 +85,15 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
              },
              onFocused: () {
                if (_tv) _chooseChannel(channel, open: false);
-@@ -1610,7 +1619,8 @@
+@@ -1577,6 +1598,7 @@
+           ),
+           const SizedBox(height: CinematicSpacing.m),
+           FilledButton.icon(
++            focusNode: _addFocus,
+             onPressed: () => _openDestination(widget.onAdd),
+             icon: const Icon(Icons.playlist_add_rounded),
+             label: const Text('Ajouter une liste'),
+@@ -1610,7 +1632,8 @@
    final VoidCallback onPressed;
    final Widget child;
    final FocusNode? focusNode;
@@ -53,7 +103,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
    final VoidCallback? onFocused;
    final KeyEventResult Function(KeyEvent)? onKey;
    @override
-@@ -1623,7 +1633,7 @@
+@@ -1623,7 +1646,7 @@
    @override
    void initState() {
      super.initState();
@@ -62,7 +112,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
      _focus.addListener(_changed);
    }
  
-@@ -1646,7 +1656,7 @@
+@@ -1646,7 +1669,7 @@
  
    @override
    void dispose() {
@@ -74,7 +124,15 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
 diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_screen_test.dart
 --- a/test/emotion/channels_screen_test.dart
 +++ b/test/emotion/channels_screen_test.dart
-@@ -233,6 +233,53 @@
+@@ -12,6 +12,7 @@
+ import 'package:tv_king/features/channels/data/hidden_categories_store.dart';
+ import 'package:tv_king/features/channels/domain/channel.dart';
+ import 'package:tv_king/features/emotion/presentation/emotion_channels_screen.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_opening.dart';
+ import 'package:tv_king/features/onboarding/data/device_class_repository.dart';
+ import 'package:tv_king/features/security/data/parental_controls.dart';
+ import 'package:tv_king/features/tv/presentation/tv_live_preview.dart';
+@@ -233,6 +234,53 @@
      }
    });
  
@@ -127,4 +185,43 @@ diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_scre
 +
    testWidgets(
      'TV : flèches rapides sans flux, aperçu après 800 ms, arrêt hors écran',
+     (tester) async {
+@@ -484,6 +532,38 @@
+     expect(adds, 2);
+   });
+ 
++  testWidgets('TV sans liste : la télécommande atteint « Ajouter une liste »', (
++    tester,
++  ) async {
++    await _size(tester, DeviceClass.tv);
++    debugResetEmotionOpening();
++    addTearDown(debugResetEmotionOpening);
++    String? focused() => FocusManager.instance.primaryFocus?.debugLabel;
++    try {
++      await tester.pumpWidget(_host(channels: const <Channel>[]));
++      await _frames(tester);
++      // Chaînes est construit sous l'ouverture ; à sa fin, le focus va à
++      // l'action utile et non au groupe vide.
++      emotionOpeningDone.value = true;
++      await _frames(tester);
++      expect(focused(), 'Emotion ajouter une liste');
++      // Focus posé sur le groupe « Toutes les chaînes » (vide)…
++      final groupLabel = find
++          .descendant(of: _group('all'), matching: find.byType(Text))
++          .first;
++      Focus.of(tester.element(groupLabel)).requestFocus();
++      await _frames(tester, 3);
++      expect(focused(), startsWith('Toutes les chaînes'));
++      // … puis Droite : retour au bouton d'ajout, pas de flèche perdue.
++      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
++      await _frames(tester, 3);
++      expect(focused(), 'Emotion ajouter une liste');
++      expect(tester.takeException(), isNull);
++    } finally {
++      await tester.pumpWidget(const SizedBox());
++    }
++  });
++
+   testWidgets(
+     'un profil poussé par le panel retire immédiatement le groupe interdit',
      (tester) async {

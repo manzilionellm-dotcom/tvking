@@ -1006,18 +1006,32 @@ class Smoke:
                 "returnedChannel": label, "unchangedBounds": previous_bounds,
                 "sameProcess": pid}
 
+    def display_state(self):
+        """Surcharges wm actuelles (taille, densité) posées par run_emulator.sh."""
+        size = self.adb("shell", "wm", "size", check=False)
+        density = self.adb("shell", "wm", "density", check=False)
+        o_size = re.search(r"Override size:\s*(\d+x\d+)", size)
+        o_density = re.search(r"Override density:\s*(\d+)", density)
+        return (o_size.group(1) if o_size else None,
+                o_density.group(1) if o_density else None)
+
+    def restore_display(self, state):
+        size, density = state
+        self.adb("shell", "wm", "size", size or "reset", check=False)
+        self.adb("shell", "wm", "density", density or "reset", check=False)
+        time.sleep(1.0)
+
     def channels_layout(self, width_dp=None):
         if width_dp and self.profile == "phone":
+            state = self.display_state()
             physical = "640x1384" if width_dp == 320 else "780x1688"
             self.adb("shell", "wm", "size", physical)
             self.adb("shell", "wm", "density", "320")
             try:
                 return self._channels_layout(width_dp)
             finally:
-                # Les cas suivants retrouvent l'écran natif de l'AVD.
-                self.adb("shell", "wm", "size", "reset", check=False)
-                self.adb("shell", "wm", "density", "reset", check=False)
-                time.sleep(1.0)
+                # Les cas suivants retrouvent l'écran de référence du run.
+                self.restore_display(state)
         return self._channels_layout(width_dp)
 
     def _channels_layout(self, width_dp=None):
@@ -1078,26 +1092,62 @@ class Smoke:
         return {"bounds": boxes, "shares": shares, "display": sizes[-1] if sizes else None}
 
     def rotation(self):
-        """Rotation affichée (0 portrait naturel, 1 paysage) selon l'entrée."""
+        """Rotation de l'écran principal (0 portrait naturel, 1 paysage)."""
         out = self.adb("shell", "dumpsys", "input", check=False)
-        found = re.search(r"SurfaceOrientation:\s*(\d)", out)
+        found = (re.search(r"Viewport INTERNAL:[^\n]*?orientation=(\d)", out)
+                 or re.search(r"SurfaceOrientation:\s*(\d)", out))
         return int(found.group(1)) if found else None
 
-    def set_rotation(self, value, strict=True):
-        """Verrouille la rotation sans capteur et attend qu'elle soit appliquée."""
-        self.adb("shell", "settings", "put", "system", "accelerometer_rotation", "0", check=False)
-        self.adb("shell", "wm", "user-rotation", "lock", str(value), check=False)
-        self.adb("shell", "settings", "put", "system", "user_rotation", str(value), check=False)
-        deadline = time.monotonic() + 12
+    def rotation_diagnostic(self, name):
+        lines = []
+        for args in (("dumpsys", "window", "displays"), ("dumpsys", "activity", "top"),
+                     ("dumpsys", "input")):
+            out = self.adb("shell", *args, check=False)
+            lines += [f"{' '.join(args)}: {line.strip()}" for line in out.splitlines()
+                      if re.search(r"(?i)rotation|orientation", line)][:40]
+        for key in ("accelerometer_rotation", "user_rotation"):
+            lines.append(f"settings {key}: "
+                         + self.adb("shell", "settings", "get", "system", key, check=False).strip())
+        (self.out / f"rotation-{name}.txt").write_text("\n".join(lines) + "\n")
+        return lines
+
+    def wait_rotation(self, value, seconds=6.0):
+        deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             if self.rotation() == value:
                 time.sleep(0.8)
-                return value
+                return True
             time.sleep(0.5)
+        return False
+
+    def set_rotation(self, value, strict=True):
+        """Rotation réelle de l'AVD ; renvoie la méthode qui a fonctionné."""
+        # 1) Verrou de rotation Android (réglage utilisateur standard).
+        self.adb("shell", "settings", "put", "system", "accelerometer_rotation", "0", check=False)
+        self.adb("shell", "wm", "user-rotation", "lock", str(value), check=False)
+        self.adb("shell", "settings", "put", "system", "user_rotation", str(value), check=False)
+        if self.wait_rotation(value):
+            return "verrou de rotation Android"
+        # 2) Rotation physique de l'émulateur, rotation automatique activée.
+        self.adb("shell", "settings", "put", "system", "accelerometer_rotation", "1", check=False)
+        for _ in range(4):
+            self.adb("emu", "rotate", check=False)
+            self.emu_turns = (getattr(self, "emu_turns", 0) + 1) % 4
+            if self.wait_rotation(value, 4.0):
+                return "rotation de l'émulateur"
         if strict:
-            raise RuntimeError(f"Rotation {value} non appliquée par l'émulateur "
-                               f"(lue : {self.rotation()})")
-        return self.rotation()
+            raise RuntimeError(f"Rotation {value} non appliquée (lue : {self.rotation()})")
+        return None
+
+    def reset_rotation(self):
+        # Remet le capteur virtuel et le verrou dans leur état initial.
+        for _ in range((4 - getattr(self, "emu_turns", 0)) % 4):
+            self.adb("emu", "rotate", check=False)
+        self.emu_turns = 0
+        self.adb("shell", "settings", "put", "system", "accelerometer_rotation", "0", check=False)
+        self.adb("shell", "wm", "user-rotation", "lock", "0", check=False)
+        self.adb("shell", "settings", "put", "system", "user_rotation", "0", check=False)
+        self.wait_rotation(0, 6.0)
 
     def landscape(self, root):
         nodes = [self.bounds(node) for node in root.iter("node")]
@@ -1112,15 +1162,26 @@ class Smoke:
         """Téléphone en paysage : les trois panneaux dans un même cadre."""
         if self.profile != "phone":
             raise NotExecuted("Cas réservé au téléphone")
-        self.adb("shell", "wm", "size", "reset", check=False)
-        self.adb("shell", "wm", "density", "reset", check=False)
-        self.set_rotation(1)
+        state = self.display_state()
+        before = self.rotation_diagnostic("before")
+        method = self.set_rotation(1, strict=False)
+        if method is None:
+            # L'AVD n'a pas tourné : même géométrie qu'un téléphone tourné
+            # (844 × 390 dp) par un écran au format paysage. Déclaré tel quel ;
+            # une app verrouillée en portrait resterait en portrait ici aussi.
+            self.rotation_diagnostic("refused")
+            self.reset_rotation()
+            width, height = (state[0] or "780x1688").split("x")
+            self.adb("shell", "wm", "size", f"{max(int(width), int(height))}x{min(int(width), int(height))}")
+            self.adb("shell", "wm", "density", state[1] or "320")
+            time.sleep(1.0)
+            method = "écran au format paysage (rotation de l'AVD refusée)"
         try:
             self.launch()
             root = self.ready()
             if not self.landscape(root):
                 raise RuntimeError("Paysage : l'arbre UIAutomator reste en portrait "
-                                   f"(rotation {self.rotation()})")
+                                   f"(méthode : {method})")
             label = self.channels_list()
             self.select((label,), activate=True)
             preview_label = ("Aperçu vidéo de Emotion QA Direct",)
@@ -1142,9 +1203,11 @@ class Smoke:
                 raise RuntimeError("Paysage : le dock du bas reste affiché")
             return {"layout": "phone-landscape-three-panels", "panels": panels,
                     "group": group, "channel": row, "preview": preview,
-                    "displayPortraitPx": [width, height]}
+                    "displayPx": [width, height], "landscapeMethod": method,
+                    "rotationBefore": [line for line in before if "settings" in line]}
         finally:
-            self.set_rotation(0, strict=False)
+            self.reset_rotation()
+            self.restore_display(state)
 
     def launch_video(self, name, animated=True, clear=False):
         """Lancement filmé : ouverture animée (ou logo fixe) puis Chaînes."""
