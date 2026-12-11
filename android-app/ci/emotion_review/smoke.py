@@ -55,6 +55,7 @@ class Smoke:
         self.last_pid = ""
         self.case_pids = set()
         self.action_number = 0
+        self.accessibility_number = 0
         self.trace_touches = os.environ.get("EMOTION_QA_TOUCH_TRACE") == "1"
         self.touch_videos = []
         if self.adb("shell", "getprop", "ro.kernel.qemu").strip() != "1":
@@ -75,11 +76,12 @@ class Smoke:
         self.adb("shell", "input", "keyevent", key)
         time.sleep(0.35)
 
-    def tree(self):
+    def tree(self, compressed=True):
         last = ""
-        ui_path = "/sdcard/emotion-review-ui.xml"
+        ui_path = "/sdcard/emotion-review-ui.xml" if compressed else "/sdcard/emotion-review-ui-full.xml"
         for attempt in range(1, 4):
-            diagnostic = {"unixSeconds": round(time.time(), 3), "attempt": attempt}
+            diagnostic = {"unixSeconds": round(time.time(), 3), "attempt": attempt,
+                          "compressed": compressed}
             try:
                 # UIAutomator peut signaler une absence d'état stable sans
                 # échouer le processus. Supprimer l'ancien XML empêche de
@@ -87,7 +89,7 @@ class Smoke:
                 self.adb("shell", "rm", "-f", ui_path)
                 proc = subprocess.run(
                     ["adb", "-s", self.serial, "shell", "uiautomator",
-                     "dump", "--compressed", ui_path],
+                     "dump", *(["--compressed"] if compressed else []), ui_path],
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
                 message = proc.stdout.decode(errors="replace")
                 diagnostic.update(exitCode=proc.returncode, output=message[-1200:])
@@ -105,6 +107,35 @@ class Smoke:
                 with (self.out / "uiautomator-dumps.jsonl").open("a") as log:
                     log.write(json.dumps(diagnostic, ensure_ascii=False) + "\n")
         raise RuntimeError("Arbre accessible non lisible: " + last)
+
+    def tree_for_labels(self, labels):
+        root, raw = self.tree()
+        if self.matching(root, labels):
+            return root, raw
+        self.require_alive()
+        # Le XML compressé peut omettre des nœuds visibles. Comparer deux
+        # lectures fraîches et conserver la capture : ne pas remplacer la
+        # destination attendue par un simple texte de catalogue plus large.
+        self.accessibility_number += 1
+        prefix = f"accessibility-{self.accessibility_number:03d}"
+        (self.out / f"{prefix}-compressed.xml").write_text(raw)
+        if self.accessibility_number <= 20:
+            (self.out / f"{prefix}-before-full.png").write_bytes(
+                self.adb("exec-out", "screencap", "-p", binary=True))
+        full, full_raw = self.tree(compressed=False)
+        self.require_alive()
+        (self.out / f"{prefix}-full.xml").write_text(full_raw)
+        event = {"comparison": prefix, "labels": labels,
+                 "compressed": self.screen_signature(root),
+                 "uncompressed": self.screen_signature(full),
+                 "exactMatchInFull": bool(self.matching(full, labels)),
+                 "unixSeconds": round(time.time(), 3)}
+        with (self.out / "accessibility-comparisons.jsonl").open("a") as log:
+            log.write(json.dumps(event, ensure_ascii=False) + "\n")
+        print(json.dumps({"uiAccessibility": event}, ensure_ascii=False), flush=True)
+        # Le résultat non compressé doit satisfaire exactement les mêmes
+        # libellés et bornes que le résultat compressé pour être utilisable.
+        return full, full_raw
 
     @staticmethod
     def node_text(node):
@@ -143,7 +174,7 @@ class Smoke:
         deadline = time.monotonic() + timeout
         last = ""
         while time.monotonic() < deadline:
-            root, _ = self.tree()
+            root, _ = self.tree_for_labels(labels)
             self.require_alive()
             if self.matching(root, labels):
                 return root
@@ -153,8 +184,50 @@ class Smoke:
             time.sleep(1.5)
         raise RuntimeError(f"Écran attendu absent ({'/'.join(labels)}), visible: {last}")
 
-    def select(self, labels):
-        root = self.wait_labels(labels, timeout=12)
+    def reveal_target(self, labels):
+        # Recherche réservée au catalogue et aux détails média. Elle ne sert
+        # jamais à prouver le démarrage, le menu fixe ou la sortie du verrou.
+        controls = (["DOWN"] * 10 + ["UP"] * 4) if self.profile == "tv" else (["DOWN"] * 6 + ["UP"] * 2)
+        size = self.adb("shell", "wm", "size")
+        matches = re.findall(r"(\d+)x(\d+)", size)
+        if not matches:
+            raise RuntimeError("Dimensions du viewport indisponibles pour le catalogue")
+        width, height = map(int, matches[-1])
+        for attempt in range(len(controls) + 1):
+            self.require_alive()
+            root, _ = self.tree_for_labels(labels)
+            if self.matching(root, labels):
+                return root
+            packages = {n.get("package") for n in root.iter("node")}
+            if PACKAGE not in packages:
+                raise RuntimeError("Recherche catalogue : l'application a quitté le premier plan")
+            if attempt == len(controls):
+                break
+            direction = controls[attempt]
+            event = {"method": "catalogue-reveal", "labels": labels,
+                     "attempt": attempt + 1, "direction": direction,
+                     "screen": self.screen_signature(root),
+                     "unixSeconds": round(time.time(), 3)}
+            if self.profile == "phone":
+                # Zone centrale sous le menu fixe et au-dessus du dock.
+                x = width // 2
+                upper, lower = int(height * 0.42), int(height * 0.79)
+                start, end = (lower, upper) if direction == "DOWN" else (upper, lower)
+                event.update(control="swipe", coordinates=[x, start, x, end])
+            else:
+                event.update(control="dpad", key="KEYCODE_DPAD_" + direction)
+            with (self.out / "actions.jsonl").open("a") as log:
+                log.write(json.dumps(event, ensure_ascii=False) + "\n")
+            print(json.dumps({"uiSearch": event}, ensure_ascii=False), flush=True)
+            if self.profile == "phone":
+                self.adb("shell", "input", "swipe", str(x), str(start), str(x), str(end), "450")
+                time.sleep(0.6)
+            else:
+                self.key("KEYCODE_DPAD_" + direction)
+        raise RuntimeError("Cible catalogue absente après recherche bornée : " + "/".join(labels))
+
+    def select(self, labels, reveal=False):
+        root = self.reveal_target(labels) if reveal else self.wait_labels(labels, timeout=12)
         target = self.matching(root, labels)[0]
         self.action_number += 1
         action = {"action": self.action_number, "labels": labels,
@@ -192,7 +265,7 @@ class Smoke:
         last_direction = ""
         missing_count = 0
         for attempt in range(32):
-            root, _ = self.tree()
+            root, _ = self.tree_for_labels(labels)
             matches = self.matching(root, labels)
             self.require_alive()
             if not matches:
@@ -573,7 +646,7 @@ class Smoke:
         self.ready()
         self.select(MENU[index])
         if index == 0:
-            self.select(("Emotion QA Live",))
+            self.select(("Emotion QA Live",), reveal=True)
         # Ces éléments appartiennent aux destinations existantes, pas au menu.
         markers = (
             ("Emotion QA Direct",),
@@ -582,7 +655,10 @@ class Smoke:
             ("Highlights", "À l’affiche", "My teams", "Mes équipes", "My matches", "Mes matchs"),
             ("My source", "Ma source", "emotion-authorized.m3u"),
         )
-        self.wait_labels(markers[index], timeout=35)
+        if index <= 2:
+            self.reveal_target(markers[index])
+        else:
+            self.wait_labels(markers[index], timeout=35)
         return "Destination ouverte depuis son raccourci; liste locale conservée"
 
     def playback(self, kind):
@@ -595,7 +671,7 @@ class Smoke:
             self.launch()
             self.ready()
             self.select(MENU[0])
-            self.select(("Emotion QA Sports group",))
+            self.select(("Emotion QA Sports group",), reveal=True)
             self.wait_labels(("Emotion QA Sports",))
         else:
             self.destination(index)
@@ -603,15 +679,15 @@ class Smoke:
         log_path = self.out / "media-http.txt"
         before = len(requests.findall(log_path.read_text(errors="replace")))
         if kind == "direct":
-            self.select(("Emotion QA Direct",))
+            self.select(("Emotion QA Direct",), reveal=True)
         elif kind == "sports":
-            self.select(("Emotion QA Sports",))
+            self.select(("Emotion QA Sports",), reveal=True)
         elif kind == "film":
-            self.select(("Emotion QA Film",))
-            self.select(("Watch", "Regarder", "Resume", "Reprendre"))
+            self.select(("Emotion QA Film",), reveal=True)
+            self.select(("Watch", "Regarder", "Resume", "Reprendre"), reveal=True)
         else:
-            self.select(("Emotion QA Serie",))
-            self.select(("S01E01 · Emotion QA Serie S01E01",))
+            self.select(("Emotion QA Serie",), reveal=True)
+            self.select(("S01E01 · Emotion QA Serie S01E01",), reveal=True)
         deadline = time.monotonic() + 25
         while time.monotonic() < deadline:
             count = len(requests.findall(log_path.read_text(errors="replace")))

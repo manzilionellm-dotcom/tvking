@@ -67,6 +67,8 @@ jobs:
           git apply "$recipe/emotion/tv-navigation.patch"
           git apply --check "$recipe/emotion/cinema-remote.patch"
           git apply "$recipe/emotion/cinema-remote.patch"
+          git apply --check "$recipe/emotion/catalogue-semantics.patch"
+          git apply "$recipe/emotion/catalogue-semantics.patch"
           cp pubspec.lock "$RUNNER_TEMP/emotion-pubspec.lock"
           flutter create --no-pub --platforms=android --org com.manzilionellm.tvking --project-name tv_king .
           cp "$RUNNER_TEMP/emotion-pubspec.lock" pubspec.lock
