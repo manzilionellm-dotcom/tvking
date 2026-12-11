@@ -138,7 +138,7 @@ diff --git a/test/emotion/cinema_remote_navigation_test.dart b/test/emotion/cine
 new file mode 100644
 --- /dev/null
 +++ b/test/emotion/cinema_remote_navigation_test.dart
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,274 @@
 +import 'dart:convert';
 +import 'dart:io';
 +
@@ -253,6 +253,14 @@ new file mode 100644
 +  await tester.pumpAndSettle(const Duration(milliseconds: 100));
 +}
 +
++// Le catalogue normalise la casse des affiches. Le parcours de navigation
++// reconnaît le titre affiché sans imposer une typographie au modèle brut.
++Finder _catalogueTitle(String title) => find.byWidgetPredicate(
++  (widget) =>
++      widget is Text && widget.data?.toLowerCase() == title.toLowerCase(),
++  description: 'titre du catalogue : $title (casse indifférente)',
++);
++
 +// La fin d'une animation n'implique pas que SQLite ait terminé. On attend
 +// le catalogue réel, avec une borne de cinq secondes d'E/S, et on laisse
 +// toute erreur de rendu (notamment le squelette mobile) faire échouer le test.
@@ -260,7 +268,7 @@ new file mode 100644
 +  final Finder loading = find.byKey(
 +    const ValueKey<String>('emotion-cinema-loading'),
 +  );
-+  final Finder catalogue = find.text(title);
++  final Finder catalogue = _catalogueTitle(title);
 +  for (var attempt = 0; attempt < 100; attempt++) {
 +    await tester.runAsync(() async {
 +      await GoogleFonts.pendingFonts().timeout(const Duration(seconds: 5));
@@ -389,7 +397,7 @@ new file mode 100644
 +    await http.runWithClient(() async {
 +      await tester.pumpWidget(_host(0));
 +      await _waitForCatalogue(tester, 'Mire film 1');
-+      await tester.tap(find.text('Mire film 1').last);
++      await tester.tap(_catalogueTitle('Mire film 1').last);
 +      await _render(tester);
 +      expect(find.byType(MovieDetailScreen), findsOneWidget);
 +      expect(

@@ -86,7 +86,10 @@ fi
 adb -s "$serial" shell svc power stayon true
 adb -s "$serial" shell settings put global window_animation_scale 0
 adb -s "$serial" shell settings put global transition_animation_scale 0
-adb -s "$serial" shell settings put global animator_duration_scale 0
+# Garder les animations de l'app actives : le démarrage doit traverser
+# l'intro Emotion normale, pas uniquement le chemin de mouvement réduit.
+adb -s "$serial" shell settings put global animator_duration_scale 1
+adb -s "$serial" shell settings get global animator_duration_scale > "$out/animator-duration-scale.txt"
 if [[ "${EMOTION_QA_TOUCH_TRACE:-0}" == 1 ]]; then
   # Diagnostic visuel limité à l'AVD éphémère, jamais à un appareil client.
   adb -s "$serial" shell settings put system show_touches 1

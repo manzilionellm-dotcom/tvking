@@ -184,7 +184,7 @@ jobs:
           sudo chmod a+rw /dev/kvm
       - name: Démarrer, importer et vérifier les reprises sans modifier le panel
         env:
-          EMOTION_QA_TOUCH_TRACE: '1'
+          EMOTION_QA_TOUCH_TRACE: '0'
         run: bash android-app/ci/emotion_review/run_emulator.sh candidate/Emotion-TV-Test-2.apk evidence "${{ matrix.profile }}"
       - name: Conserver les preuves, y compris les erreurs
         if: always()
