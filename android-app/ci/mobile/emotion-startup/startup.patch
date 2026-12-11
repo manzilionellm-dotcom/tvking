@@ -1,0 +1,381 @@
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -32,6 +32,7 @@
+ import 'core/branding/brand_config.dart';
+ import 'core/branding/emotion_brand.dart';
+ import 'features/emotion/presentation/emotion_opening.dart';
++import 'features/emotion/presentation/emotion_startup_gate.dart';
+ import 'core/branding/brand_logo.dart';
+ import 'features/ads/data/startup_ad_repository.dart';
+ import 'features/ads/presentation/startup_ad_screen.dart';
+@@ -584,7 +585,12 @@
+           },
+ 
+           home: kEmotionBrand
+-              ? const EmotionOpening(child: _AppEntry())
++              ? EmotionOpening(
++                  child: EmotionStartupGate(
++                    readyBuilder: (bool lockEnabled) =>
++                        _AppEntry(emotionLockAtStart: lockEnabled),
++                  ),
++                )
+               : const _AppEntry(),
+         );
+       },
+@@ -602,7 +608,10 @@
+ /// tuto. Voir le commentaire dans build() (etape "1)") pour les
+ /// details.
+ class _AppEntry extends StatefulWidget {
+-  const _AppEntry();
++  const _AppEntry({this.emotionLockAtStart});
++
++  // Non-null only after the Emotion review gate has read the actual lock.
++  final bool? emotionLockAtStart;
+ 
+   @override
+   State<_AppEntry> createState() => _AppEntryState();
+@@ -760,15 +769,20 @@
+       (_) => _maybeCheckUpdate(),
+     );
+     _resolveAd();
+-    OnboardingState.instance.hasCompleted().then((bool done) {
++    if (widget.emotionLockAtStart != null) {
++      // The retired onboarding is not a prerequisite for the review build.
++      _onboardingDone = true;
++    } else {
++      OnboardingState.instance.hasCompleted().then((bool done) {
+       if (mounted) {
+         setState(() {
+           _onboardingDone = done;
+           // DevicePicker retire — la decision se fait via DeviceClass.auto
+           // (taille d'ecran). Plus de drapeau `_devicePicked`.
+-        });
+-      }
+-    });
++          });
++        }
++      });
++    }
+ 
+     // Verrouillage à l'ouverture = OPT-IN (désactivé par défaut). Sur une
+     // install fraîche, l'app s'ouvre SANS empreinte ni code — aucune
+@@ -778,16 +792,27 @@
+     // de forcer le verrou. Le LockScreen (empreinte + PIN de secours) reste
+     // disponible pour ceux qui activent l'option.
+     final FlavorConfig flavor = FlavorConfig.current;
+-    LockSettings.instance.isLockEnabled().then((bool enabled) {
+-      if (mounted) setState(() => _lockEnabled = enabled);
+-    });
++    final bool? initialLock = widget.emotionLockAtStart;
++    if (initialLock != null) {
++      _lockEnabled = initialLock;
++    } else {
++      LockSettings.instance.isLockEnabled().then((bool enabled) {
++        if (mounted) setState(() => _lockEnabled = enabled);
++      });
++    }
+     // Capacité d'auth de l'appareil, chargée en parallèle (réponse quasi
+     // immédiate — appel plugin local, zéro réseau). `isSupported()` ne throw
+     // jamais (wrapper) : `false` en cas d'erreur → sur box, comportement
+     // inchangé (pas de blocage).
+-    BiometricAuth.instance.isSupported().then((bool ok) {
+-      if (mounted) setState(() => _canAuthenticate = ok);
+-    });
++    if (initialLock == true) {
++      // On an ambiguous tablet/TV, an unavailable capability must not
++      // silently bypass the saved lock or leave a permanent logo.
++      unawaited(_checkEmotionAuthentication());
++    } else if (initialLock == null) {
++      BiometricAuth.instance.isSupported().then((bool ok) {
++        if (mounted) setState(() => _canAuthenticate = ok);
++      });
++    }
+ 
+     // Gate âge : uniquement Red Room. Sur The Few, on by-pass
+     // directement avec `true` pour ne pas bloquer le boot.
+@@ -802,6 +827,18 @@
+     }
+   }
+ 
++  Future<void> _checkEmotionAuthentication() async {
++    bool? supported;
++    try {
++      supported = await BiometricAuth.instance
++          .isSupported(strict: true)
++          .timeout(const Duration(milliseconds: 900));
++    } catch (_) {
++      // Keep requiring the existing lock screen when the capability is unknown.
++    }
++    if (mounted) setState(() => _canAuthenticate = supported ?? true);
++  }
++
+   @override
+   void didChangeAppLifecycleState(AppLifecycleState state) {
+     // Retour au premier plan : re-vérifie la MAJ in-app (l'admin a pu
+--- a/lib/features/security/data/biometric_auth.dart
++++ b/lib/features/security/data/biometric_auth.dart
+@@ -34,10 +34,11 @@
+   /// Le device supporte-t-il un capteur biométrique ou un PIN
+   /// système ? `false` sur les très vieux Android sans aucun
+   /// hardware d'auth.
+-  Future<bool> isSupported() async {
++  Future<bool> isSupported({bool strict = false}) async {
+     try {
+       return await _auth.isDeviceSupported();
+     } on PlatformException catch (e) {
++      if (strict) rethrow;
+       if (kDebugMode) debugPrint('[BioAuth] isSupported: ${e.message}');
+       return false;
+     }
+--- a/android_overlay/google_cast/MainActivity.kt
++++ b/android_overlay/google_cast/MainActivity.kt
+@@ -84,6 +84,24 @@
+ 
+         Log.i(TAG, "configureFlutterEngine — wiring MethodChannels")
+         val messenger = flutterEngine.dartExecutor.binaryMessenger
++        // Read only the same private legacy preference as shared_preferences.
++        // This review-only fallback does not write or disable the user lock.
++        if (packageName == "com.manzilionellm.tvking.emotionreview2") {
++            MethodChannel(messenger, "emotiontv/review-startup").setMethodCallHandler { call, result ->
++                if (call.method != "readLockOnOpen") {
++                    result.notImplemented()
++                } else {
++                    try {
++                        val prefs = applicationContext.getSharedPreferences(
++                            "FlutterSharedPreferences", android.content.Context.MODE_PRIVATE
++                        )
++                        result.success(prefs.getBoolean("flutter.security.lock_on_open", false))
++                    } catch (error: Exception) {
++                        result.error("lock_unavailable", "Could not read the lock setting", null)
++                    }
++                }
++            }
++        }
+ 
+         // Chaque channel est instancié dans son propre try/catch :
+         // si UN handler crash à l'init (ex. dépendance native manquante),
+--- a/lib/features/emotion/presentation/emotion_opening.dart
++++ b/lib/features/emotion/presentation/emotion_opening.dart
+@@ -1,3 +1,5 @@
++import 'dart:async';
++
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+ 
+@@ -22,6 +24,7 @@
+       )..addStatusListener((AnimationStatus status) {
+         if (status == AnimationStatus.completed) _finish();
+       });
++  Timer? _deadline;
+   bool _handled = false;
+   bool _visible = false;
+ 
+@@ -34,17 +37,23 @@
+     }
+     _handled = true;
+     _visible = !MediaQuery.disableAnimationsOf(context);
+-    if (_visible) _anim.forward();
++    if (_visible) {
++      _anim.forward();
++      // The UI can be resumed with a muted ticker (for example during a call).
++      _deadline = Timer(const Duration(milliseconds: 1600), _finish);
++    }
+   }
+ 
+   void _finish() {
+     if (!mounted || !_visible) return;
++    _deadline?.cancel();
+     _anim.stop();
+     setState(() => _visible = false);
+   }
+ 
+   @override
+   void dispose() {
++    _deadline?.cancel();
+     _anim.dispose();
+     super.dispose();
+   }
+--- /dev/null
++++ b/lib/features/emotion/presentation/emotion_startup_gate.dart
+@@ -0,0 +1,98 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++
++import '../../../core/branding/emotion_brand.dart';
++import '../../security/data/lock_settings.dart';
++
++const emotionStartupChannel = MethodChannel('emotiontv/review-startup');
++
++/// A slow or failed preferences plugin must not freeze the old splash, nor
++/// allow an unknown lock setting to be treated as disabled.
++class EmotionStartupGate extends StatefulWidget {
++  const EmotionStartupGate({
++    required this.readyBuilder,
++    this.readPrimary,
++    this.readFallback,
++    super.key,
++  });
++
++  final Widget Function(bool lockEnabled) readyBuilder;
++  final Future<bool> Function()? readPrimary;
++  final Future<bool?> Function()? readFallback;
++
++  @override
++  State<EmotionStartupGate> createState() => _EmotionStartupGateState();
++}
++
++class _EmotionStartupGateState extends State<EmotionStartupGate> {
++  bool? _lockEnabled;
++  bool _unavailable = false;
++
++  @override
++  void initState() {
++    super.initState();
++    unawaited(_readLock());
++  }
++
++  Future<void> _readLock() async {
++    bool? value;
++    try {
++      value = await (widget.readPrimary ?? LockSettings.instance.isLockEnabled)()
++          .timeout(const Duration(milliseconds: 750));
++    } catch (_) {
++      try {
++        value = await (widget.readFallback ??
++                () => emotionStartupChannel.invokeMethod<bool>('readLockOnOpen'))()
++            .timeout(const Duration(milliseconds: 750));
++      } catch (_) {
++        // A visible retry replaces the splash; no fail-open on the lock.
++      }
++    }
++    if (!mounted) return;
++    setState(() {
++      _lockEnabled = value;
++      _unavailable = value == null;
++    });
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final bool? lock = _lockEnabled;
++    if (lock != null) return widget.readyBuilder(lock);
++    if (!_unavailable) {
++      return const Scaffold(body: Center(child: CircularProgressIndicator()));
++    }
++    return Scaffold(
++      body: SafeArea(
++        child: Center(
++          child: Padding(
++            padding: const EdgeInsets.all(24),
++            child: Column(
++              mainAxisSize: MainAxisSize.min,
++              children: [
++                Text(
++                  emotionText(
++                    context,
++                    'Impossible de lire le réglage de verrouillage.',
++                    'Could not read the lock setting.',
++                  ),
++                  textAlign: TextAlign.center,
++                ),
++                const SizedBox(height: 16),
++                FilledButton(
++                  onPressed: () {
++                    setState(() => _unavailable = false);
++                    unawaited(_readLock());
++                  },
++                  child: Text(emotionText(context, 'Réessayer', 'Try again')),
++                ),
++              ],
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++}
+--- /dev/null
++++ b/test/emotion/startup_regression_test.dart
+@@ -0,0 +1,80 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_opening.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_startup_gate.dart';
++
++void main() {
++  testWidgets('a frozen plugin calls native fallback and reaches an unlocked home', (tester) async {
++    final messenger = tester.binding.defaultBinaryMessenger;
++    var nativeReads = 0;
++    messenger.setMockMethodCallHandler(emotionStartupChannel, (call) async {
++      expect(call.method, 'readLockOnOpen');
++      nativeReads++;
++      return false;
++    });
++    addTearDown(() => messenger.setMockMethodCallHandler(emotionStartupChannel, null));
++
++    await tester.pumpWidget(MaterialApp(
++      home: EmotionOpening(child: EmotionStartupGate(
++        readPrimary: () => Completer<bool>().future,
++        readyBuilder: (locked) => Text(locked ? 'Locked' : 'Home'),
++      )),
++    ));
++    await tester.pump(const Duration(milliseconds: 800));
++    await tester.pump(const Duration(milliseconds: 900));
++    await tester.pump();
++    expect(nativeReads, 1);
++    expect(find.text('Home'), findsOneWidget);
++    expect(find.bySemanticsLabel('Skip intro'), findsNothing);
++    expect(tester.takeException(), isNull);
++  });
++
++  testWidgets('saved lock is respected after a plugin error', (tester) async {
++    await tester.pumpWidget(MaterialApp(home: EmotionStartupGate(
++      readPrimary: () async => throw MissingPluginException('test'),
++      readFallback: () async => true,
++      readyBuilder: (locked) => Text(locked ? 'Locked' : 'Home'),
++    )));
++    await tester.pump();
++    expect(find.text('Locked'), findsOneWidget);
++    expect(find.text('Home'), findsNothing);
++    expect(tester.takeException(), isNull);
++  });
++
++  testWidgets('two stalled reads show retry without unlocking', (tester) async {
++    var fail = true;
++    await tester.pumpWidget(MaterialApp(home: EmotionStartupGate(
++      readPrimary: () => fail ? Completer<bool>().future : Future.value(true),
++      readFallback: () => Completer<bool?>().future,
++      readyBuilder: (locked) => Text(locked ? 'Locked' : 'Home'),
++    )));
++    await tester.pump(const Duration(milliseconds: 800));
++    await tester.pump(const Duration(milliseconds: 800));
++    await tester.pump();
++    expect(find.text('Try again'), findsOneWidget);
++    expect(find.text('Home'), findsNothing);
++    fail = false;
++    await tester.tap(find.text('Try again'));
++    await tester.pump();
++    await tester.pump();
++    expect(find.text('Locked'), findsOneWidget);
++    expect(tester.takeException(), isNull);
++  });
++
++  testWidgets('intro deadline clears it even when its ticker is muted', (tester) async {
++    await tester.pumpWidget(const MaterialApp(
++      home: TickerMode(
++        enabled: false,
++        child: EmotionOpening(child: Text('App ready')),
++      ),
++    ));
++    expect(find.bySemanticsLabel('Skip intro'), findsOneWidget);
++    await tester.pump(const Duration(milliseconds: 1700));
++    await tester.pump();
++    expect(find.bySemanticsLabel('Skip intro'), findsNothing);
++    expect(find.text('App ready'), findsOneWidget);
++  });
++}
