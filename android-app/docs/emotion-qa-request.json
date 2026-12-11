@@ -1,0 +1,14 @@
+{
+  "package": "com.manzilionellm.tvking.emotionreview3",
+  "versionCode": 7,
+  "artifactName": "Emotion-TV-Test-3-universal",
+  "apkRunId": "48788916760",
+  "sourceCommit": "efc04c3371d82b2a0801d51a6dde03427310f8a6",
+  "sha256": "910f3d5655b65da80b3cc82c3e02a3e63121f8568333d690057d30431a85d843",
+  "bytes": 199294348,
+  "profiles": [
+    "phone",
+    "tv"
+  ],
+  "reason": "Rejouer les parcours sur le même APK signé après correction du repérage des champs TV et du retour depuis un film. Aucune reconstruction ni publication."
+}
