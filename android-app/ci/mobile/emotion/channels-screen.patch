@@ -725,7 +725,7 @@ new file mode 100644
 +    kEmotionMark,
 +    width: CinematicSpacing.xl,
 +    height: CinematicSpacing.xl,
-+    errorBuilder: (_, _, _) => const Icon(Icons.live_tv_rounded),
++    errorBuilder: (_, __, ___) => const Icon(Icons.live_tv_rounded),
 +  );
 +
 +  Widget _accessStatus() => Center(
@@ -1468,7 +1468,7 @@ new file mode 100644
 +      await _size(tester, DeviceClass.phone);
 +      final played = <String>[];
 +      await tester.pumpWidget(
-+        _host(player: (_, channel, _) async => played.add(channel.id)),
++        _host(player: (_, channel, __) async => played.add(channel.id)),
 +      );
 +      await _frames(tester);
 +      expect(find.byType(TvLivePreview), findsNothing);
