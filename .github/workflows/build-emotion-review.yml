@@ -60,9 +60,12 @@ jobs:
           gradle_file=android/app/build.gradle.kts
           manifest=android/app/src/main/AndroidManifest.xml
           sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/' "$gradle_file"
-          sed -i '/<manifest /a\    <uses-permission android:name="android.permission.INTERNET"/>' "$manifest"
           sed -i 's|<application|<application android:usesCleartextTraffic="true" android:allowBackup="false"|' "$manifest"
           bash android_overlay/google_cast/apply_cast_patch.sh
+          # Match the existing Android notification recipe's Java 8 API support.
+          grep -F 'compileOptions {' "$gradle_file"
+          sed -i '/compileOptions {/a\        isCoreLibraryDesugaringEnabled = true' "$gradle_file"
+          printf '\n%s\n' 'dependencies { coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4") }' >> "$gradle_file"
           sed -i 's|android:name=".MainActivity"|android:name=".MainActivity" android:supportsPictureInPicture="true" android:resizeableActivity="true"|' "$manifest"
           python3 -m venv "$RUNNER_TEMP/emotion-audio"
           "$RUNNER_TEMP/emotion-audio/bin/python" -m pip install --only-binary=:all: numpy==2.4.0
