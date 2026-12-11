@@ -353,7 +353,7 @@
 +}
 --- /dev/null
 +++ b/test/emotion/startup_entry_regression_test.dart
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,180 @@
 +import 'dart:async';
 +
 +import 'package:flutter/material.dart';
@@ -366,6 +366,7 @@
 +import 'package:tv_king/core/flavor/flavor.dart';
 +import 'package:tv_king/features/onboarding/data/device_class_repository.dart';
 +import 'package:tv_king/features/security/presentation/lock_screen.dart';
++import 'package:tv_king/features/simple_home/presentation/simple_home_screen.dart';
 +import 'package:tv_king/l10n/generated/app_localizations.dart';
 +import 'package:tv_king/main.dart';
 +
@@ -432,6 +433,7 @@
 +        expect(supportReads, greaterThan(0));
 +
 +        // Le même verrou reste monté après la mise en arrière-plan.
++        final readsBeforeBackground = supportReads;
 +        tester.binding.handleAppLifecycleStateChanged(
 +          AppLifecycleState.inactive,
 +        );
@@ -445,9 +447,21 @@
 +        tester.binding.handleAppLifecycleStateChanged(
 +          AppLifecycleState.resumed,
 +        );
-+        await tester.pump();
-+        await tester.pump(const Duration(seconds: 1));
-+        await tester.pump();
++        // En paused, aucun frame ne monte la nouvelle route. À la reprise,
++        // le gate doit d'abord lire les préférences, puis monter la sonde.
++        // Avancer d'un seul bloc d'une seconde démarrait sa minuterie de
++        // 900 ms seulement à la fin de ce bloc : le test lisait le spinner.
++        // Chaque frame reste protégé et l'attente totale est bornée à 2 s.
++        for (var frame = 0; frame < 20; frame++) {
++          await tester.pump(const Duration(milliseconds: 100));
++          expect(find.byType(SimpleHomeScreen), findsNothing);
++          expect(authenticationCalls, 0);
++          if (supportReads > readsBeforeBackground &&
++              find.byType(LockScreen).evaluate().length == 1) {
++            break;
++          }
++        }
++        expect(supportReads, readsBeforeBackground + 1);
 +        expect(find.byType(LockScreen), findsOneWidget);
 +
 +        // Une tentative de code invalide ne donne jamais accès à l'accueil.
