@@ -52,6 +52,8 @@ class Smoke:
         self.serial, self.out, self.profile = serial, out, profile
         self.results = []
         self.component = ""
+        self.last_pid = ""
+        self.case_pids = set()
         self.action_number = 0
         self.trace_touches = os.environ.get("EMOTION_QA_TOUCH_TRACE") == "1"
         self.touch_videos = []
@@ -142,6 +144,7 @@ class Smoke:
         last = ""
         while time.monotonic() < deadline:
             root, _ = self.tree()
+            self.require_alive()
             if self.matching(root, labels):
                 return root
             last = " | ".join(self.node_text(n) for n in root.iter("node"))[-600:]
@@ -186,11 +189,33 @@ class Smoke:
         # Sur Android TV, l'activation doit réellement passer par D-pad + OK.
         # Aucune substitution silencieuse par un clic souris/tactile.
         history = set()
+        last_direction = ""
+        missing_count = 0
         for attempt in range(32):
             root, _ = self.tree()
             matches = self.matching(root, labels)
+            self.require_alive()
             if not matches:
-                raise RuntimeError("Le bouton visé a disparu pendant le parcours D-pad")
+                missing_count += 1
+                if missing_count == 1:
+                    (self.out / f"action-{self.action_number:03d}-target-lost.xml").write_bytes(
+                        ET.tostring(root, encoding="utf-8"))
+                    (self.out / f"action-{self.action_number:03d}-target-lost.png").write_bytes(
+                        self.adb("exec-out", "screencap", "-p", binary=True))
+                packages = {n.get("package") for n in root.iter("node")}
+                if PACKAGE not in packages:
+                    raise RuntimeError("D-pad: l'application n'est plus au premier plan")
+                if missing_count > 6:
+                    raise RuntimeError("D-pad: cible absente après 6 recherches bornées")
+                # Une cible peut quitter le viewport pendant le défilement.
+                # Revenir par les flèches seulement, sans activer un autre élément.
+                opposite = {"UP": "DOWN", "DOWN": "UP", "LEFT": "RIGHT", "RIGHT": "LEFT"}
+                direction = opposite.get(last_direction, "UP") if missing_count == 1 else (
+                    "UP" if missing_count <= 3 else "DOWN")
+                self.trace_direction(attempt, direction, root, None, None, missing=True)
+                self.key("KEYCODE_DPAD_" + direction)
+                last_direction = direction
+                continue
             target = matches[0]
             focused = [n for n in root.iter("node")
                        if n.get("focused") == "true" and self.bounds(n)]
@@ -218,18 +243,68 @@ class Smoke:
                                           "after": self.screen_signature(after)},
                                          ensure_ascii=False), flush=True)
                     return
-                cx, cy = self.center(self.bounds(current))
-                tx, ty = self.center(self.bounds(target))
-                direction = ("RIGHT" if tx > cx else "LEFT") if abs(tx-cx) > abs(ty-cy) \
-                    else ("DOWN" if ty > cy else "UP")
+                direction = self.dpad_direction(self.bounds(current), self.bounds(target))
                 state = (self.bounds(current), direction)
                 if state in history:
                     direction = ("DOWN", "RIGHT", "UP", "LEFT")[attempt % 4]
                 history.add(state)
             else:
                 direction = "DOWN" if attempt % 2 == 0 else "RIGHT"
+            self.trace_direction(attempt, direction, root, focused[-1] if focused else None, target)
             self.key("KEYCODE_DPAD_" + direction)
+            last_direction = direction
         raise RuntimeError("D-pad: focus non atteint pour " + "/".join(labels))
+
+    @staticmethod
+    def dpad_direction(current, target):
+        # Une commande pleine largeur sous le focus s'atteint par Bas, même
+        # si son centre est très éloigné horizontalement (capture TV réelle).
+        ax0, ay0, ax1, ay1 = current
+        bx0, by0, bx1, by1 = target
+        horizontal_overlap = max(ax0, bx0) < min(ax1, bx1)
+        vertical_overlap = max(ay0, by0) < min(ay1, by1)
+        if horizontal_overlap and ay1 <= by0:
+            return "DOWN"
+        if horizontal_overlap and by1 <= ay0:
+            return "UP"
+        if vertical_overlap and ax1 <= bx0:
+            return "RIGHT"
+        if vertical_overlap and bx1 <= ax0:
+            return "LEFT"
+        cx, cy = Smoke.center(current)
+        tx, ty = Smoke.center(target)
+        return ("RIGHT" if tx > cx else "LEFT") if abs(tx-cx) > abs(ty-cy) else (
+            "DOWN" if ty > cy else "UP")
+
+    def trace_direction(self, attempt, direction, root, focused, target, missing=False):
+        event = {"uiAction": self.action_number, "method": "dpad-direction",
+                 "attempt": attempt, "key": direction, "targetMissing": missing,
+                 "focusBounds": self.bounds(focused) if focused is not None else None,
+                 "targetBounds": self.bounds(target) if target is not None else None,
+                 "screen": self.screen_signature(root), "unixSeconds": round(time.time(), 3)}
+        with (self.out / "actions.jsonl").open("a") as log:
+            log.write(json.dumps(event, ensure_ascii=False) + "\n")
+        print(json.dumps(event, ensure_ascii=False), flush=True)
+
+    def require_alive(self):
+        pid = self.adb("shell", "pidof", PACKAGE, check=False).strip().split(" ")[0]
+        if not pid.isdigit():
+            raise RuntimeError("Le processus Android s'est arrêté (dernier PID " + (self.last_pid or "inconnu") + ")")
+        self.last_pid = pid
+        self.case_pids.add(pid)
+        return pid
+
+    def process_diagnostics(self, name):
+        # Les sorties système restent celles de cet AVD éphémère et de l'app.
+        # exit-info distingue notamment ANR, manque de mémoire et arrêt explicite.
+        info = self.adb("shell", "dumpsys", "activity", "exit-info", PACKAGE, check=False)
+        (self.out / f"{name}-exit-info.txt").write_text(info)
+        system = self.adb("logcat", "-d", "-b", "system", "-b", "events", "-v", "threadtime", check=False)
+        pids = self.case_pids | ({self.last_pid} if self.last_pid else set())
+        rows = [line for line in system.splitlines()
+                if "emotionreview" in line or any(re.search(r"\b" + pid + r"\b", line) for pid in pids)
+                or re.search(r"\b(?:lmkd|tombstoned)\b", line)]
+        (self.out / f"{name}-system-lifecycle.txt").write_text("\n".join(rows[-1000:]) + "\n")
 
     def start_touch_video(self):
         if not self.trace_touches:
@@ -274,6 +349,7 @@ class Smoke:
     def launch(self):
         self.adb("shell", "am", "force-stop", PACKAGE)
         self.adb("shell", "am", "start", "-W", "-n", self.component)
+        self.require_alive()
 
     def ready(self):
         # La liste vide donne l'ajout M3U ; le catalogue chargé donne le menu.
@@ -360,6 +436,7 @@ class Smoke:
     def case(self, name, fn):
         started = time.monotonic()
         result = {"case": name, "profile": self.profile}
+        self.case_pids = set()
         try:
             detail = fn()
             self.capture(name)
@@ -390,6 +467,16 @@ class Smoke:
                 result.update(status="failed", nativeError=native.group(0)[-600:])
         except Exception as log_error:
             result["logCollectionError"] = str(log_error)
+        if result["status"] == "passed":
+            try:
+                result["alivePid"] = self.require_alive()
+            except RuntimeError as stopped:
+                result.update(status="failed", error=str(stopped))
+        if result["status"] == "failed":
+            try:
+                self.process_diagnostics(name)
+            except Exception as diagnostic_error:
+                result["processDiagnosticError"] = str(diagnostic_error)
         result["seconds"] = round(time.monotonic() - started, 2)
         self.results.append(result)
         self.report()
@@ -398,9 +485,17 @@ class Smoke:
 
     def app_log(self):
         pid = self.adb("shell", "pidof", PACKAGE, check=False).strip().split(" ")[0]
-        if not pid.isdigit():
-            return "Processus arrêté : consulter le tampon crash Android.\n"
-        log = self.adb("logcat", "-d", "--pid=" + pid, "-v", "threadtime")
+        if pid.isdigit():
+            self.case_pids.add(pid)
+            self.last_pid = pid
+        pids = self.case_pids | ({self.last_pid} if self.last_pid else set())
+        if not pids:
+            return "Aucun PID démarré pour ce cas.\n"
+        # Ne pas perdre les dernières traces quand le processus vient de mourir.
+        log = "" if pid.isdigit() else "Processus arrêté; historique du dernier PID conservé.\n"
+        for saved in sorted(pids, key=int):
+            log += f"\n--- PID {saved} ---\n" + self.adb(
+                "logcat", "-d", "--pid=" + saved, "-v", "threadtime", check=False)
         log = re.sub(r"(?i)(authorization|token|secret|password)([=: ]+)\S+",
                      r"\1\2[redacted]", log)
         return re.sub(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b", "[device-id]", log)

@@ -5,6 +5,8 @@ set -euo pipefail
 apk="$(readlink -f "${1:?APK requis}")"
 out="$(mkdir -p "${2:?preuves requises}" && readlink -f "$2")"
 profile="${3:?phone ou tv requis}"
+expected_code="${EMOTION_EXPECTED_VERSION_CODE:-5}"
+[[ "$expected_code" =~ ^[0-9]+$ ]] || { echo "Code de version attendu non numérique" >&2; exit 2; }
 case "$profile" in
   phone) image='system-images;android-30;google_apis;x86_64'; device=pixel_2 ;;
   tv) image='system-images;android-36;android-tv;x86_64'; device=tv_1080p ;;
@@ -42,7 +44,7 @@ sdkmanager platform-tools emulator 'build-tools;36.0.0' "$image" \
   </dev/null > "$out/sdk-install.txt" 2>&1
 "$sdk/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" > "$out/signature.txt"
 "$sdk/build-tools/36.0.0/aapt2" dump badging "$apk" > "$out/badging.txt"
-grep -Fq "name='com.manzilionellm.tvking.emotionreview2' versionCode='5' versionName='0.4.0-emotion-test.2'" "$out/badging.txt"
+grep -Fq "name='com.manzilionellm.tvking.emotionreview2' versionCode='$expected_code' versionName='0.4.0-emotion-test.2'" "$out/badging.txt"
 grep -Fq "application-label:'Emotion TV (test 2)'" "$out/badging.txt"
 grep -Fq 'leanback-launchable-activity:' "$out/badging.txt"
 sha256sum "$apk" > "$out/apk-sha256.txt"
