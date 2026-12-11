@@ -1,4 +1,5 @@
 import { FormEvent, ReactNode, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { AppLayout } from '@/components/AppLayout';
 import { serversApi, type DefaultServer, ApiError } from '@/lib/api';
 
@@ -55,8 +56,8 @@ export function ServersPage({ onLogout }: { onLogout: () => void }) {
 
   return (
     <AppLayout
-      title="Serveurs"
-      subtitle="Serveurs proposés dans l'app (« Serveur 1, 2, 3… »). Le client choisit et saisit juste son code — l'URL reste cachée."
+      title="DNS / Serveurs"
+      subtitle="Adresses de serveurs proposées dans les applications compatibles. Ce réglage ne modifie pas le DNS de vos domaines."
       onLogout={onLogout}
       actions={
         <button
@@ -67,6 +68,9 @@ export function ServersPage({ onLogout }: { onLogout: () => void }) {
         </button>
       }
     >
+      <p className="mb-4 text-sm text-ink-secondary">
+        Pour associer une source à un utilisateur MAC, ouvre <Link className="text-accent-bright underline" to="/activate">Activer une box</Link> et choisis le serveur dans le formulaire.
+      </p>
       {err && (
         <div className="mb-4 rounded-lg border border-accent/30 bg-accent/10 px-4 py-3 text-sm">{err}</div>
       )}
