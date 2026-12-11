@@ -37,6 +37,30 @@ un revendeur, un client et une MAC fictifs. Pour chaque entrée : anonyme 401,
 revendeur 403 ou cloisonné, sauvegarde, relecture après fermeture/réouverture de la
 base, puis lecture de la route publique de l'app. Résultat local : **13/13**.
 
+### Résultat CI — workflow « Atlas — contrôles de revue (données fictives) »
+
+Run `48893039513` sur `904ba20` (12 décembre 2026, 00 h 06, heure de Stockholm) :
+
+- Worker : **29/29** tests Node (13 entrées + synthèse + 15 tests existants).
+- Panel : build Vite/TypeScript réussi, **50/50** tests Vitest.
+- Parcours Chromium (Playwright) sur le panel compilé servi avec ce Worker et la base
+  fictive : **22/22** contrôles. Les 12 écrans s'ouvrent pour le propriétaire ;
+  Configuration (longueur MAC 6, écran de connexion activé, titre et style Ambre)
+  est enregistrée puis relue après rechargement ; `/api/activation-appearance`
+  renvoie la valeur ; la liste Appareils affiche `••:00:00:A1` alors que la fiche
+  garde la MAC complète ; l'échéance d'une licence fictive est modifiée depuis
+  Activations, relue après rechargement et lue par l'app (`paid_until` de
+  `/api/status/:mac`) ; un revendeur ne voit ni Configuration, ni TMDB, ni DNS
+  (redirection et API 403).
+- 15 captures et `atlas-tour.json` sont copiés dans le journal du job (base64 vérifié
+  par SHA-256), en plus de l'artefact `atlas-fictive-evidence`.
+
+Correctif trouvé par ces captures : dans TMDB API → Carrousel cinéma, la durée, le
+format d'aperçu, le type et l'ID TMDB avaient un fond blanc et un texte clair
+illisible ; ils reprennent le fond sombre de la Configuration. Dans la base fictive,
+le serveur semé par la migration 007 reçoit une adresse `exemple.test` pour qu'aucun
+DNS réel n'apparaisse dans les captures (migration et production inchangées).
+
 Ce n'est **pas** la Preview Vercel : le projet Vercel du panel (`atlas-console-k7q2`)
 n'est pas accessible depuis le connecteur de cette session et aucun Worker de
 Preview (ni base D1 de test) n'existe sur le compte Cloudflare ; le seul Worker est
