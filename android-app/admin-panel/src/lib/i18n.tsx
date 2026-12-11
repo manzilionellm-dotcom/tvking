@@ -41,6 +41,7 @@ const STR: Record<string, Record<Lang, string>> = {
   'nav.ad': { fr: 'Pub vidéo', en: 'Video ad', ar: 'إعلان فيديو' },
   'nav.pricing': { fr: 'Tarifs', en: 'Pricing', ar: 'الأسعار' },
   'nav.reviews': { fr: 'Avis clients', en: 'Reviews', ar: 'آراء العملاء' },
+  'nav.tmdb': { fr: 'TMDB API', en: 'TMDB API', ar: 'TMDB API' },
   'nav.homeManager': { fr: 'Accueil', en: 'Home', ar: 'الرئيسية' },
   'nav.notifications': { fr: 'Annonces', en: 'Announcements', ar: 'الإعلانات' },
   'nav.resellers': { fr: 'Revendeurs', en: 'Resellers', ar: 'الموزّعون' },

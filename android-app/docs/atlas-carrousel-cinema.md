@@ -1,5 +1,5 @@
 # Atlas : carrousel cinéma et DNS
-Dans **Accueil → Carrousel cinéma TV**, ajoutez jusqu’à dix visuels horizontaux autorisés sur un serveur HTTPS, choisissez leur ordre, une durée entre 4 et 30 secondes et activez seulement après avoir vérifié l’aperçu. Chaque visuel peut avoir un titre, une ligne de détails et une note facultative. Ce n’est ni une liste ni un lien de lecture. À l’installation rien n’est activé. Si la connexion tombe, l’application conserve le dernier réglage connu ; une image indisponible laisse le fond habituel visible.
+Dans **Contenu affiché → TMDB API** (ou via le raccourci **Accueil**), ajoutez jusqu’à dix visuels horizontaux autorisés sur un serveur HTTPS, choisissez leur ordre, une durée entre 4 et 30 secondes et activez seulement après avoir vérifié l’aperçu. Chaque visuel peut avoir un titre, une ligne de détails et une note facultative. Ce n’est ni une liste ni un lien de lecture. À l’installation rien n’est activé. Si la connexion tombe, l’application conserve le dernier réglage connu ; une image indisponible laisse le fond habituel visible.
 
 Un seul réglage appartient au Worker partagé. Il faut que le panel et les builds TV utilisent le même Worker et la même base. Les builds installés avant l'intégration devront être mis à jour une fois. Le lecteur vidéo, les licences et les mécanismes de distribution ne changent pas.
 
@@ -31,7 +31,7 @@ Un seul réglage appartient au Worker partagé. Il faut que le panel et les buil
 | App Themes | Thème ; les options dépendent du client et de la plateforme. |
 | Login page | Configuration Atlas → titre, texte facultatif et style de l’écran d’activation TV ; désactivé par défaut. L’adaptateur client est inclus ici pour l’entrée Flutter TV qui affiche cet écran. |
 | Ads Settings | Publicité. |
-| TMDB API | Accueil → Carrousel cinéma TV. Import désactivé sans licence ni configuration serveur. |
+| TMDB API | Entrée dédiée Super Admin sous Contenu affiché ; aperçu et ordre conservés. Indicateur de configuration sans affichage du jeton, validation via un import. |
 | Remote update | Mise à jour forcée, et liens de livraison par application dans Applications. Aucun canal de distribution ni installation silencieuse ajouté. |
 | Configuration | Configuration Atlas, visible uniquement pour le rôle Super Admin. |
 

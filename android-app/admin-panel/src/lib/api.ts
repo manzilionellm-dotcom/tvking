@@ -978,6 +978,7 @@ export type CinemaSlide = {
 };
 export type CinemaSettings = { enabled: boolean; seconds: number; slides: CinemaSlide[] };
 export const homeCinemaApi = {
+  tmdbStatus: () => request<{ configured: boolean }>('/api/v1/home-cinema/tmdb-status'),
   get: () => request<CinemaSettings>('/api/v1/home-cinema'),
   save: (body: CinemaSettings) =>
     request<CinemaSettings>('/api/v1/home-cinema', { method: 'PUT', body }),

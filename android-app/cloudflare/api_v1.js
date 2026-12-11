@@ -72,7 +72,7 @@ const JSON_HEADERS = {
   'Cache-Control': 'no-store',
 };
 
-import { lookupCinema, parseCinema, readCinema, saveCinema } from './home_cinema.js';
+import { lookupCinema, parseCinema, readCinema, saveCinema, tmdbConfigured } from './home_cinema.js';
 import { parseAtlasSettings, readAtlasSettings, validExpiry, writeAtlasSettings } from './atlas_settings.js';
 
 function jsonResp(body, status = 200) {
@@ -716,6 +716,9 @@ async function apiV1Inner(request, env) {
   // Carrousel commun : seul le propriétaire peut administrer les visuels.
   if (parts[0] === 'home-cinema') {
     if (a.user.role !== 'super_admin') return errResp('forbidden', 'Owner only', 403);
+    if (parts.length === 2 && parts[1] === 'tmdb-status' && request.method === 'GET') {
+      return jsonResp({ configured: tmdbConfigured(env) });
+    }
     if (parts.length === 2 && parts[1] === 'tmdb' && request.method === 'GET') {
       const result = await lookupCinema(env, url.searchParams.get('id'), url.searchParams.get('kind'));
       return result.slide ? jsonResp(result.slide)

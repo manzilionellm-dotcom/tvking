@@ -15,6 +15,7 @@ import { ResellersPage } from '@/pages/ResellersPage';
 import { ActivatePage } from '@/pages/ActivatePage';
 import { NotificationsPage } from '@/pages/NotificationsPage';
 import { HomeManagerPage } from '@/pages/HomeManagerPage';
+import { TmdbSettingsPage } from '@/pages/TmdbSettingsPage';
 import { ControlCenterPage } from '@/pages/ControlCenterPage';
 import { ForceUpdatePage } from '@/pages/ForceUpdatePage';
 import { OnlinePage } from '@/pages/OnlinePage';
@@ -102,6 +103,9 @@ export default function App() {
       <Route path="/notifications" element={<NotificationsPage onLogout={handleLogout} />} />
       <Route path="/control-center" element={<ControlCenterPage onLogout={handleLogout} />} />
       <Route path="/home-manager" element={<HomeManagerPage onLogout={handleLogout} />} />
+      <Route path="/tmdb" element={getCurrentUser()?.role === 'super_admin'
+        ? <TmdbSettingsPage onLogout={handleLogout} />
+        : <Navigate to="/" replace />} />
       <Route path="/force-update" element={<ForceUpdatePage onLogout={handleLogout} />} />
       <Route path="/online" element={<OnlinePage onLogout={handleLogout} />} />
       <Route path="/featured" element={<FeaturedPage onLogout={handleLogout} />} />

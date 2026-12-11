@@ -12,6 +12,7 @@ export function HomeCinemaSettings({ onLogout }: { onLogout: () => void }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [tmdbId, setTmdbId] = useState('');
+  const [tmdbConfigured, setTmdbConfigured] = useState<boolean | null>(null);
   const [kind, setKind] = useState<'movie' | 'tv'>('movie');
 
   function fail(error: unknown) {
@@ -24,6 +25,13 @@ export function HomeCinemaSettings({ onLogout }: { onLogout: () => void }) {
     homeCinemaApi.get().then(setConfig).catch(fail).finally(() => setBusy(false));
   }
   useEffect(load, []);
+  useEffect(() => {
+    let current = true;
+    homeCinemaApi.tmdbStatus()
+      .then(({ configured }) => { if (current) setTmdbConfigured(configured === true); })
+      .catch(() => { if (current) setTmdbConfigured(null); });
+    return () => { current = false; };
+  }, []);
   function change(next: CinemaSettings) { setConfig(next); setDirty(true); setMessage(''); }
   if (!config) return <section className="mb-6">
     <h2 className="font-semibold">Carrousel cinéma TV</h2>
@@ -92,13 +100,18 @@ export function HomeCinemaSettings({ onLogout }: { onLogout: () => void }) {
           </>}
         </div>
       </div>
-      <details>
+      <details open>
         <summary>Importer une référence TMDB</summary>
+        <p role="status" className="my-1 text-sm">
+          {tmdbConfigured === true ? 'TMDB configuré côté serveur. Un import valide la connexion.'
+            : tmdbConfigured === false ? 'Import TMDB désactivé sur ce serveur.'
+            : 'État TMDB non vérifié.'}
+        </p>
         <p className="text-sm">Disponible seulement après autorisation commerciale, configuration serveur et ajout des crédits dans les applications.</p>
         <div className="my-2 flex flex-wrap items-end gap-2">
           <label>Type <select className={button} value={kind} onChange={(e) => setKind(e.target.value === 'tv' ? 'tv' : 'movie')}><option value="movie">Film</option><option value="tv">Série</option></select></label>
           <label>ID TMDB <input className={button + ' w-28'} value={tmdbId} inputMode="numeric" onChange={(e) => setTmdbId(e.target.value)} /></label>
-          <button type="button" disabled={!/^[1-9][0-9]{0,8}$/.test(tmdbId) || config.slides.length >= 10} className={button} onClick={async () => {
+          <button type="button" disabled={tmdbConfigured !== true || !/^[1-9][0-9]{0,8}$/.test(tmdbId) || config.slides.length >= 10} className={button} onClick={async () => {
             setBusy(true); setMessage('');
             try { append(await homeCinemaApi.tmdb(tmdbId, kind)); setTmdbId(''); }
             catch (error) { fail(error); } finally { setBusy(false); }

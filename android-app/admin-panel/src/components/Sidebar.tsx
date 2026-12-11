@@ -46,6 +46,7 @@ const OWNER_NAV: NavSection[] = [
     items: [
       { key: 'nav.controlCenter', to: '/control-center' },
       { key: 'nav.homeManager',   to: '/home-manager' },
+      { key: 'nav.tmdb',          to: '/tmdb', superOnly: true },
       { key: 'nav.featured',      to: '/featured' },
       { key: 'nav.theme',         to: '/theme' },
       { key: 'nav.ad',            to: '/ad' },

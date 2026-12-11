@@ -48,15 +48,30 @@ export async function saveCinema(db, cinema) {
     .bind(KEY, JSON.stringify(cinema)).run();
 }
 
+export function tmdbConfigured(env) {
+  return env.TMDB_COMMERCIAL_ENABLED === 'true' &&
+    typeof env.TMDB_READ_TOKEN === 'string' && env.TMDB_READ_TOKEN.trim().length > 0;
+}
+
 export async function lookupCinema(env, tmdbId, kind) {
-  if (env.TMDB_COMMERCIAL_ENABLED !== 'true' || !env.TMDB_READ_TOKEN) return { status: 503 };
+  if (!tmdbConfigured(env)) return { status: 503 };
   if (!/^[1-9]\d{0,8}$/.test(tmdbId ?? '') || !['movie', 'tv'].includes(kind)) return { status: 400 };
   try {
-    const response = await fetch(`https://api.themoviedb.org/3/${kind}/${tmdbId}?language=fr-FR`, {
+    const options = {
       headers: { Authorization: `Bearer ${env.TMDB_READ_TOKEN}`, Accept: 'application/json' },
       redirect: 'error', signal: AbortSignal.timeout(5000),
-    });
+    };
+    const [response, configuration] = await Promise.all([
+      fetch(`https://api.themoviedb.org/3/${kind}/${tmdbId}?language=fr-FR`, options),
+      fetch('https://api.themoviedb.org/3/configuration', options),
+    ]);
     if (!response.ok) return { status: response.status === 404 ? 404 : 502 };
+    if (!configuration.ok) return { status: 502 };
+    const { images } = await configuration.json();
+    if (images?.secure_base_url !== 'https://image.tmdb.org/t/p/' ||
+        !Array.isArray(images.backdrop_sizes)) return { status: 502 };
+    const size = ['w1280', 'w780', 'w300'].find(s => images.backdrop_sizes.includes(s));
+    if (!size) return { status: 502 };
     const movie = await response.json();
     if (!/^\/[A-Za-z0-9._-]+\.(?:jpeg|jpg|webp|png)$/i.test(movie.backdrop_path ?? '')) return { status: 404 };
     const details = [
@@ -66,7 +81,7 @@ export async function lookupCinema(env, tmdbId, kind) {
       'TMDB',
     ].filter(Boolean).join(' · ');
     const parsed = parseCinema({ enabled: true, seconds: 8, slides: [{
-      image: `https://image.tmdb.org/t/p/w1280${movie.backdrop_path}`,
+      image: `${images.secure_base_url}${size}${movie.backdrop_path}`,
       title: movie.title ?? movie.name ?? '', details,
       rating: movie.vote_count > 0 && typeof movie.vote_average === 'number' ? Math.round(movie.vote_average * 10) / 10 : null,
     }] });
