@@ -353,7 +353,7 @@
 +}
 --- /dev/null
 +++ b/test/emotion/startup_entry_regression_test.dart
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,166 @@
 +import 'dart:async';
 +
 +import 'package:flutter/material.dart';
@@ -496,9 +496,29 @@
 +}
 +
 +class _StalledPreferences extends SharedPreferencesStorePlatform {
++  final Map<String, Object> _values = <String, Object>{};
++
 +  @override
 +  Future<Map<String, Object>> getAll() =>
 +      Completer<Map<String, Object>>().future;
++
++  @override
++  Future<bool> clear() async {
++    _values.clear();
++    return true;
++  }
++
++  @override
++  Future<bool> remove(String key) async {
++    _values.remove(key);
++    return true;
++  }
++
++  @override
++  Future<bool> setValue(String valueType, String key, Object value) async {
++    _values[key] = value;
++    return true;
++  }
 +}
 --- /dev/null
 +++ b/test/emotion/resume_lock_route_test.dart

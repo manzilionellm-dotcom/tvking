@@ -143,7 +143,8 @@ class Smoke:
             if focused:
                 current = focused[-1]
                 if self.bounds(current) == self.bounds(target) or any(
-                    normal(v) in normal(self.node_text(current)) for v in labels
+                    normal(v) == normal(line.strip())
+                    for v in labels for line in self.node_text(current).splitlines()
                 ):
                     self.key("KEYCODE_DPAD_CENTER")
                     return
