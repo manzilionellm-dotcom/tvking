@@ -2,7 +2,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
 new file mode 100644
 --- /dev/null
 +++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
-@@ -0,0 +1,1619 @@
+@@ -0,0 +1,1624 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:math' as math;
@@ -732,13 +732,18 @@ new file mode 100644
 +                dense: !_tv,
 +                focusNode: i == 1 ? _chainsFocus : null,
 +                onPressed: destinations[i].action,
-+                child: Text(
-+                  destinations[i].label,
-+                  maxLines: 1,
-+                  overflow: TextOverflow.ellipsis,
-+                  style: _tv
-+                      ? AppTextStyles.headlineMedium
-+                      : AppTextStyles.bodyMedium,
++                // Écran étroit (320 dp) : le libellé rétrécit légèrement au
++                // lieu d'être tronqué (« Chaîn… »).
++                child: FittedBox(
++                  fit: BoxFit.scaleDown,
++                  child: Text(
++                    destinations[i].label,
++                    maxLines: 1,
++                    softWrap: false,
++                    style: _tv
++                        ? AppTextStyles.headlineMedium
++                        : AppTextStyles.bodyMedium,
++                  ),
 +                ),
 +              ),
 +            ),
