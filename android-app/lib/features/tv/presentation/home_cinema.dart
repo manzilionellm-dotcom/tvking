@@ -67,8 +67,9 @@ class _HomeCinemaState extends State<HomeCinema> with WidgetsBindingObserver {
           .timeout(const Duration(seconds: 5));
       if (!mounted ||
           response.statusCode != 200 ||
-          response.bodyBytes.length > 20000)
+          response.bodyBytes.length > 20000) {
         return;
+      }
       if (_apply(jsonDecode(response.body))) {
         await prefs.setString(_cacheKey, response.body);
       }
@@ -82,8 +83,9 @@ class _HomeCinemaState extends State<HomeCinema> with WidgetsBindingObserver {
         raw is! Map<String, dynamic> ||
         raw['enabled'] is! bool ||
         raw['slides'] is! List ||
-        raw['seconds'] is! int)
+        raw['seconds'] is! int) {
       return false;
+    }
     final seconds = raw['seconds'] as int;
     final rows = raw['slides'] as List;
     if (seconds < 4 || seconds > 30 || rows.length > 10) return false;
@@ -112,8 +114,9 @@ class _HomeCinemaState extends State<HomeCinema> with WidgetsBindingObserver {
         _slides.length < 2 ||
         MediaQuery.disableAnimationsOf(context) ||
         ModalRoute.isCurrentOf(context) == false ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed)
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       return;
+    }
     _timer = Timer.periodic(Duration(seconds: _seconds), (_) {
       if (mounted) setState(() => _index = (_index + 1) % _slides.length);
     });
@@ -235,16 +238,21 @@ class _Slide {
         title.length > 120 ||
         details.length > 160 ||
         (rating != null &&
-            (rating is! num || !rating.isFinite || rating < 0 || rating > 10)))
+            (rating is! num ||
+                !rating.isFinite ||
+                rating < 0 ||
+                rating > 10))) {
       return null;
+    }
     final uri = Uri.tryParse(image);
     if (uri == null ||
         uri.scheme != 'https' ||
         uri.host.isEmpty ||
         uri.userInfo.isNotEmpty ||
         uri.hasQuery ||
-        uri.hasFragment)
+        uri.hasFragment) {
       return null;
+    }
     return _Slide(image, title, details, rating as num?);
   }
 }
