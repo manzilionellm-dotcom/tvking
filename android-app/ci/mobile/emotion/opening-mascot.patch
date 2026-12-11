@@ -9,7 +9,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
  
  typedef EmotionChannelPlayer = Future<void> Function(
    BuildContext context,
-@@ -186,6 +187,7 @@
+@@ -188,6 +189,7 @@
      ParentalControls.instance.kidsMode.addListener(_revokeAccess);
      ProfilesRepository.instance.addListener(_revokeAccess);
      HiddenCategoriesStore.instance.addListener(_sourcesChanged);
@@ -17,7 +17,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
      _favoriteIds = Set<String>.of(FavoritesRepository.instance.current);
      _favoritesSubscription = FavoritesRepository.instance.favoritesStream
          .listen((ids) {
-@@ -587,6 +589,28 @@
+@@ -589,6 +591,28 @@
      WidgetsBinding.instance.ensureVisualUpdate();
    }
  
@@ -46,7 +46,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
    void _restoreChannelFocus() {
      WidgetsBinding.instance.addPostFrameCallback((_) {
        if (!mounted || !_tv || !widget.active || _covered) return;
-@@ -631,6 +655,7 @@
+@@ -633,6 +657,7 @@
      ParentalControls.instance.kidsMode.removeListener(_revokeAccess);
      ProfilesRepository.instance.removeListener(_revokeAccess);
      HiddenCategoriesStore.instance.removeListener(_sourcesChanged);

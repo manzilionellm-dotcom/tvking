@@ -2,7 +2,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
 new file mode 100644
 --- /dev/null
 +++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
-@@ -0,0 +1,1617 @@
+@@ -0,0 +1,1619 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:math' as math;
@@ -152,9 +152,11 @@ new file mode 100644
 +  Map<String, int> _shownIndices = const <String, int>{};
 +  String _group = _all;
 +  String? _channelId;
-+  // Portrait uniquement : l'utilisateur peut replier l'aperçu pour voir
-+  // plus de chaînes. Choisir une chaîne le rouvre.
-+  bool _previewHidden = false;
++  // Portrait uniquement : l'aperçu reste replié tant que l'utilisateur n'a
++  // pas touché une chaîne (aucune vidéo lancée d'office sur données mobiles)
++  // et il peut le replier ensuite pour voir plus de chaînes. Choisir une
++  // chaîne le rouvre. En paysage et sur TV, l'aperçu est toujours affiché.
++  bool _previewHidden = true;
 +  // _tv : télécommande (focus, flèches, OK). _wide : trois panneaux.
 +  // Les deux sont indépendants : un téléphone en paysage est _wide sans _tv.
 +  bool _tv = false;
@@ -326,7 +328,7 @@ new file mode 100644
 +    _touched = false;
 +    _group = _all;
 +    _channelId = null;
-+    _previewHidden = false;
++    _previewHidden = true;
 +    if (!mounted) return;
 +    setState(() {
 +      _ready = false;

@@ -774,7 +774,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
    @override
    State<EmotionChannelsScreen> createState() => _EmotionChannelsScreenState();
  }
-@@ -1461,7 +1468,71 @@
+@@ -1463,7 +1470,71 @@
      ),
    );
  
