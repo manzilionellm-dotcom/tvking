@@ -48,6 +48,7 @@ const STR: Record<string, Record<Lang, string>> = {
   'nav.customers': { fr: 'Clients', en: 'Customers', ar: 'العملاء' },
   'nav.devices': { fr: 'Appareils', en: 'Devices', ar: 'الأجهزة' },
   'nav.myDevices': { fr: 'Mes appareils', en: 'My devices', ar: 'أجهزتي' },
+  'nav.atlasSettings': { fr: 'Configuration Atlas', en: 'Atlas settings', ar: 'إعدادات أطلس' },
   'nav.apps': { fr: 'Applications', en: 'Apps', ar: 'التطبيقات' },
   'nav.servers': { fr: 'DNS / Serveurs', en: 'DNS / Servers', ar: 'DNS / الخوادم' },
   'nav.activations': { fr: 'Activations', en: 'Activations', ar: 'التفعيلات' },

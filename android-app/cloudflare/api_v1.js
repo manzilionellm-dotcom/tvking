@@ -73,6 +73,7 @@ const JSON_HEADERS = {
 };
 
 import { lookupCinema, parseCinema, readCinema, saveCinema } from './home_cinema.js';
+import { parseAtlasSettings, readAtlasSettings, validExpiry, writeAtlasSettings } from './atlas_settings.js';
 
 function jsonResp(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -697,6 +698,21 @@ async function apiV1Inner(request, env) {
     }
   }
 
+  if (parts[0] === 'atlas-settings' && parts.length === 1) {
+    if (a.user.role !== 'super_admin') return errResp('forbidden', 'Owner only', 403);
+    if (request.method === 'GET') return jsonResp(await readAtlasSettings(env.DB));
+    if (request.method === 'PUT') {
+      let settings;
+      try { settings = parseAtlasSettings(await request.json()); } catch { /* malformed JSON */ }
+      if (!settings) return errResp('invalid_atlas_settings', 'Réglages invalides.', 400);
+      const before = await readAtlasSettings(env.DB);
+      await writeAtlasSettings(env.DB, settings);
+      await logAudit(env, request, actor, 'atlas.settings', { type: 'app_config', id: 'atlas_settings.v1' }, before, settings);
+      return jsonResp(settings);
+    }
+    return errResp('method_not_allowed', 'Method not allowed', 405);
+  }
+
   // Carrousel commun : seul le propriétaire peut administrer les visuels.
   if (parts[0] === 'home-cinema') {
     if (a.user.role !== 'super_admin') return errResp('forbidden', 'Owner only', 403);
@@ -896,6 +912,28 @@ async function apiV1Inner(request, env) {
 
   // /licenses
   if (parts[0] === 'licenses') {
+    // Date précise : ne change ni l'état, ni le forfait, ni un accès à vie.
+    if (parts.length === 3 && parts[2] === 'expiration') {
+      if (a.user.role !== 'super_admin') return errResp('forbidden', 'Owner only', 403);
+      if (request.method !== 'PATCH') return errResp('method_not_allowed', 'Method not allowed', 405);
+      let body;
+      try { body = await request.json(); } catch { return errResp('bad_json', 'JSON invalide.', 400); }
+      const now = Date.now();
+      if (!validExpiry(body?.expires_at, now) || !Number.isSafeInteger(body?.expected_expires_at)) {
+        return errResp('invalid_expiration', 'Choisis une échéance future (10 ans maximum).', 400);
+      }
+      const id = parts[1];
+      const result = await env.DB.prepare(
+        "UPDATE licenses SET expires_at = ?, updated_at = ? WHERE id = ? AND status = 'active' AND expires_at = ? AND expires_at > ?"
+      ).bind(body.expires_at, now, id, body.expected_expires_at, now).run();
+      if (result.meta?.changes !== 1) {
+        return errResp('expiration_conflict', 'Licence non admissible ou déjà modifiée. Recharge la liste.', 409);
+      }
+      await logAudit(env, request, actor, 'license.expiration', { type: 'license', id },
+        { expires_at: body.expected_expires_at }, { expires_at: body.expires_at });
+      return jsonResp({ expires_at: body.expires_at });
+    }
+
     if (parts.length === 1) {
       if (request.method === 'GET') return handleLicensesList(request, env, a.user);
       if (request.method === 'POST') return handleLicensesCreate(request, env, actor);

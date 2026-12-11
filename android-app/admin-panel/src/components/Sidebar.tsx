@@ -12,7 +12,7 @@ import { useT } from '@/lib/i18n';
 
 // `cap` (optionnel) = capacité requise pour voir l'entrée (revendeur).
 // Sans `cap`, l'entrée est toujours visible. L'admin voit tout.
-type NavItem = { key: string; to: string; cap?: string };
+type NavItem = { key: string; to: string; cap?: string; superOnly?: boolean };
 // Une section = un titre traduit (`titleKey`) + ses entrées. Le menu est
 // REGROUPÉ par section pour séparer clairement l'ACTIVATION (abonnement,
 // appareils, revendeurs…) des CHAÎNES & SOURCES (serveurs IPTV) — demande
@@ -60,6 +60,7 @@ const OWNER_NAV: NavSection[] = [
       { key: 'nav.dashboard', to: '/' },
       { key: 'nav.online',    to: '/online' },
       { key: 'nav.apps',      to: '/apps' },
+      { key: 'nav.atlasSettings', to: '/atlas-settings', superOnly: true },
       { key: 'nav.history',   to: '/history' },
       { key: 'nav.account',   to: '/account' },
     ],
@@ -101,7 +102,7 @@ export function Sidebar({
   const sections = (owner ? OWNER_NAV : RESELLER_NAV)
     .map((sec) => ({
       ...sec,
-      items: sec.items.filter((it) => !it.cap || userCan(user, it.cap)),
+      items: sec.items.filter((it) => (!it.superOnly || user?.role === 'super_admin') && (!it.cap || userCan(user, it.cap))),
     }))
     .filter((sec) => sec.items.length > 0);
 

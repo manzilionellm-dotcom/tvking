@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import {
-  authApi, getToken, setToken, setCurrentUser,
+  authApi, getToken, getCurrentUser, setToken, setCurrentUser,
   ApiError,
 } from '@/lib/api';
 import { LoginPage } from '@/pages/LoginPage';
@@ -19,6 +19,7 @@ import { ControlCenterPage } from '@/pages/ControlCenterPage';
 import { ForceUpdatePage } from '@/pages/ForceUpdatePage';
 import { OnlinePage } from '@/pages/OnlinePage';
 import { FeaturedPage } from '@/pages/FeaturedPage';
+import { AtlasSettingsPage } from '@/pages/AtlasSettingsPage';
 import { ThemePage } from '@/pages/ThemePage';
 import { AdPage } from '@/pages/AdPage';
 import { TarifsPage } from '@/pages/TarifsPage';
@@ -104,6 +105,9 @@ export default function App() {
       <Route path="/force-update" element={<ForceUpdatePage onLogout={handleLogout} />} />
       <Route path="/online" element={<OnlinePage onLogout={handleLogout} />} />
       <Route path="/featured" element={<FeaturedPage onLogout={handleLogout} />} />
+      <Route path="/atlas-settings" element={getCurrentUser()?.role === 'super_admin'
+        ? <AtlasSettingsPage onLogout={handleLogout} />
+        : <Navigate to="/" replace />} />
       <Route path="/theme" element={<ThemePage onLogout={handleLogout} />} />
       <Route path="/ad" element={<AdPage onLogout={handleLogout} />} />
       <Route path="/tarifs" element={<TarifsPage onLogout={handleLogout} />} />

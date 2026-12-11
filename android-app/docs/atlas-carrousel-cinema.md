@@ -17,3 +17,22 @@ Un seul réglage appartient au Worker partagé. Il faut que le panel et les buil
 - `cd android-app && node --test cloudflare/home_cinema.test.mjs`
 - `cd android-app && node cloudflare/worker_security.smoke.mjs`
 - Avant tout déploiement, vérifier une édition TV de chaque build avec des images de test autorisées, des bascules ON/OFF et une navigation D-pad pendant la rotation.
+
+## Configuration Atlas : options du panneau de référence
+| Option | Où l’utiliser |
+| --- | --- |
+| DNS Settings | DNS / Serveurs ; création et visibilité via l’outil existant. |
+| MAC Users | Appareils ; depuis DNS / Serveurs, lien vers l’activation permettant de choisir une source pour un appareil. |
+| Activation Code | Activer une box, code intégral existant. |
+| Set Expiration | Activations → Modifier la date, uniquement pour une licence active, datée et pas encore arrivée à terme. Heure locale explicitée, confirmation et rejet d’une édition concurrente. |
+| Set Demo | Tarifs → durée d’essai existante. |
+| Set Notification | Notifications. |
+| Set MAC length | Configuration Atlas → longueur visible dans la liste Appareils du propriétaire. La fiche et les opérations conservent le code complet. |
+| App Themes | Thème ; les options dépendent du client et de la plateforme. |
+| Login page | Configuration Atlas → titre, texte facultatif et style de l’écran d’activation TV ; désactivé par défaut. L’adaptateur client est inclus ici pour l’entrée Flutter TV qui affiche cet écran. |
+| Ads Settings | Publicité. |
+| TMDB API | Accueil → Carrousel cinéma TV. Import désactivé sans licence ni configuration serveur. |
+| Remote update | Mise à jour forcée, et liens de livraison par application dans Applications. Aucun canal de distribution ni installation silencieuse ajouté. |
+| Configuration | Configuration Atlas, visible uniquement pour le rôle Super Admin. |
+
+L’outil ne change pas la longueur des identifiants stockés : ceux-ci sont des clés du parcours d’activation. Les raccourcis ne créent pas un deuxième système DNS, d’abonnement, de notification ni de distribution. L’API publique d’apparence ne livre que le texte et le style actifs, sans MAC ni réglage privé. Les versions qui n’utilisent pas l’écran d’activation Flutter actuel doivent recevoir leur propre adaptateur avant d’afficher ces réglages.

@@ -1,4 +1,5 @@
 import { FormEvent, ReactNode, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { AppLayout } from '@/components/AppLayout';
 import { serversApi, type DefaultServer, ApiError } from '@/lib/api';
 
@@ -67,6 +68,9 @@ export function ServersPage({ onLogout }: { onLogout: () => void }) {
         </button>
       }
     >
+      <p className="mb-4 text-sm text-ink-secondary">
+        Pour associer une source à un utilisateur MAC, ouvre <Link className="text-accent-bright underline" to="/activate">Activer une box</Link> et choisis le serveur dans le formulaire.
+      </p>
       {err && (
         <div className="mb-4 rounded-lg border border-accent/30 bg-accent/10 px-4 py-3 text-sm">{err}</div>
       )}

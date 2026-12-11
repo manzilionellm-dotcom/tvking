@@ -16,6 +16,7 @@ import '../../subscription/data/subscription_state.dart';
 import '../core/tv_focusable.dart';
 import '../core/tv_tokens.dart';
 import 'tv_add_source_screen.dart';
+import 'tv_activation_appearance.dart';
 import 'tv_components.dart';
 import 'tv_shell.dart';
 
@@ -31,10 +32,14 @@ class _TvActivationScreenState extends State<TvActivationScreen> {
   bool _busy = false;
   bool _copied = false;
   Timer? _poll;
+  TvActivationAppearance _appearance = const TvActivationAppearance();
 
   @override
   void initState() {
     super.initState();
+    TvActivationAppearance.load().then((TvActivationAppearance value) {
+      if (mounted) setState(() => _appearance = value);
+    });
     DeviceIdentity.instance.mac.then((String m) {
       if (mounted) setState(() => _mac = m);
     });
@@ -98,7 +103,23 @@ class _TvActivationScreenState extends State<TvActivationScreen> {
       children: <Widget>[
             const TvLogo(width: 240),
             const SizedBox(height: 26),
-            Text(context.l10n.tvActivationTagline,
+            if (_appearance.title.isNotEmpty) ...<Widget>[
+              Text(_appearance.title,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TvTokens.ui(27,
+                      weight: FontWeight.w700,
+                      color: _appearance.amber
+                          ? const Color(0xFFFFCF85)
+                          : TvTokens.text)),
+              const SizedBox(height: 8),
+            ],
+            Text(_appearance.subtitle.isEmpty
+                    ? context.l10n.tvActivationTagline
+                    : _appearance.subtitle,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
                 style: TvTokens.ui(19, color: TvTokens.muted)),
             const SizedBox(height: 22),

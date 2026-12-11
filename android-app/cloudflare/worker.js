@@ -56,6 +56,7 @@
 // Routee depuis le bas du fetch() en haut de la chaine de match.
 import { apiV1 } from './api_v1.js';
 import { readCinema } from './home_cinema.js';
+import { publicLogin, readAtlasSettings } from './atlas_settings.js';
 // Migration KV → D1 (cf. cloudflare/migrate_kv_to_d1.js) — exposee
 // via POST /admin/migrate-to-d1 et protegee par X-Admin-Secret.
 import { runMigration } from './migrate_kv_to_d1.js';
@@ -3582,6 +3583,11 @@ async function handleRequest(request, env, ctx) {
         return await handleClearAnnouncements(env);
       }
       return badRequest('only GET/POST/DELETE supported on /api/announcement');
+    }
+
+    if (segments[0] === 'api' && segments[1] === 'activation-appearance' && segments.length === 2) {
+      if (request.method !== 'GET') return badRequest('only GET supported on /api/activation-appearance');
+      return json(publicLogin(await readAtlasSettings(env.DB)));
     }
 
     if (segments[0] === 'api' && segments[1] === 'home-cinema' && segments.length === 2) {

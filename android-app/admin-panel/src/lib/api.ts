@@ -373,6 +373,10 @@ export interface License {
   app_name?: string;
 }
 export const licensesApi = {
+  setExpiration: (id: string, expires_at: number, expected_expires_at: number) =>
+    request<{ expires_at: number }>(`/api/v1/licenses/${encodeURIComponent(id)}/expiration`, {
+      method: 'PATCH', body: { expires_at, expected_expires_at },
+    }),
   list: () => request<{ items: License[] }>('/api/v1/licenses'),
   create: (payload: {
     customer_id: string;
@@ -980,4 +984,15 @@ export const homeCinemaApi = {
   tmdb: (id: string, kind: 'movie' | 'tv') => request<CinemaSlide>(
     '/api/v1/home-cinema/tmdb?' + new URLSearchParams({ id, kind }),
   ),
+};
+
+
+export interface AtlasSettings {
+  macVisible: 4 | 6 | 8 | 12;
+  login: { enabled: boolean; title: string; subtitle: string; look: 'classic' | 'amber' };
+}
+
+export const atlasSettingsApi = {
+  get: () => request<AtlasSettings>('/api/v1/atlas-settings'),
+  save: (body: AtlasSettings) => request<AtlasSettings>('/api/v1/atlas-settings', { method: 'PUT', body }),
 };
