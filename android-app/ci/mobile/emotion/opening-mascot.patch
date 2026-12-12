@@ -57,7 +57,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
 diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/features/emotion/presentation/emotion_opening.dart
 --- a/lib/features/emotion/presentation/emotion_opening.dart
 +++ b/lib/features/emotion/presentation/emotion_opening.dart
-@@ -1,59 +1,210 @@
+@@ -1,59 +1,221 @@
  import 'dart:async';
  
 +import 'package:connectivity_plus/connectivity_plus.dart';
@@ -164,7 +164,13 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
 +  @override
 +  void initState() {
 +    super.initState();
-+    _anim = AnimationController(vsync: this, duration: kEmotionOpeningDuration)
++    // `preserve` : le réglage système « animations désactivées » ne doit pas
++    // raccourcir à 5 % la durée du logo fixe, qui passe par ce contrôleur.
++    _anim = AnimationController(
++      vsync: this,
++      duration: kEmotionOpeningDuration,
++      animationBehavior: AnimationBehavior.preserve,
++    )
 +      ..addStatusListener((AnimationStatus status) {
 +        if (status == AnimationStatus.completed) _finish();
 +      });
@@ -234,6 +240,10 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
 +  }
 +
 +  /// Logo fixe pendant [kEmotionOpeningStill], puis Chaînes.
++  ///
++  /// La durée est comptée par le contrôleur, donc en images réellement
++  /// produites : sur un appareil lent, la première image peut mettre plus
++  /// de 450 ms à s'afficher, et un minuteur mural expirait avant elle.
 +  void _goStill() {
 +    _anim.stop();
 +    _stillTimer?.cancel();
@@ -241,7 +251,8 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
 +      _decided = true;
 +      _still = true;
 +    });
-+    _stillTimer = Timer(kEmotionOpeningStill, _finish);
++    _anim.duration = kEmotionOpeningStill;
++    unawaited(_anim.forward(from: 0));
 +  }
 +
 +  /// Hors ligne = aucune interface réseau. Réponse inconnue ou lente (plus
@@ -285,7 +296,7 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
      _anim.dispose();
      super.dispose();
    }
-@@ -62,6 +213,9 @@
+@@ -62,6 +224,9 @@
    Widget build(BuildContext context) => Stack(
      fit: StackFit.expand,
      children: <Widget>[
@@ -295,7 +306,7 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
        ExcludeFocus(
          excluding: _visible,
          child: ExcludeSemantics(excluding: _visible, child: widget.child),
-@@ -76,6 +230,7 @@
+@@ -76,6 +241,7 @@
                      LogicalKeyboardKey.enter,
                      LogicalKeyboardKey.select,
                      LogicalKeyboardKey.escape,
@@ -303,7 +314,7 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
                    }.contains(event.logicalKey)) {
                  _finish();
                  return KeyEventResult.handled;
-@@ -85,49 +240,296 @@
+@@ -85,49 +251,296 @@
              child: GestureDetector(
                onTap: _finish,
                behavior: HitTestBehavior.opaque,
