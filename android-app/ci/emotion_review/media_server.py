@@ -21,6 +21,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         path = urlsplit(self.path).path
         # Une vraie réponse HTTP, jamais une erreur injectée dans l'APK.
         # Le chemin est réservé à la source dédiée d'erreur d'aperçu.
+        # Indisponibilité locale bornée à la vérification de Réessayer.
+        if path == "/direct.ts" and (self.release_file.parent/"qa-withhold-direct").exists():
+            self.send_error(503, "QA source temporarily unavailable")
+            return
         if path == "/preview-unavailable.ts":
             self.send_error(404, "Authorized QA preview fixture unavailable")
             return
