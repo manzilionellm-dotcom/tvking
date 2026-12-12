@@ -37,6 +37,7 @@
     "emotion/consolidation/official-readiness.patch",
     "emotion/consolidation/device-atlas.patch",
     "emotion/consolidation/cast-guard.patch",
-    "emotion/consolidation/privacy-identity.patch"
+    "emotion/consolidation/privacy-identity.patch",
+    "emotion/consolidation/m3u-favorites-migration.patch"
   ]
 }

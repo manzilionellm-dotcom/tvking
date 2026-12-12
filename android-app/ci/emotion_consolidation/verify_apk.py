@@ -9,6 +9,42 @@ import subprocess
 import zipfile
 from pathlib import Path
 
+from native_alignment import verify_apk_native_alignment
+
+
+def verify_optional_hardware_features(badging: str) -> None:
+    """Exige les options matérielles de prepare_native.py dans l'APK assemblé."""
+    expected = (
+        'android.hardware.touchscreen',
+        'android.software.leanback',
+        'android.hardware.wifi',
+        'android.hardware.wifi.direct',
+        'android.hardware.faketouch',
+    )
+    # aapt2 indente les lignes placées sous « feature-group ». Ne pas les
+    # ignorer : un tactile ou Wi-Fi obligatoire peut masquer l'app sur TV.
+    declarations = re.findall(
+        r"^[ \t]*uses-feature(-not-required)?:[ \t]+name='([^']+)'",
+        badging,
+        re.M,
+    )
+    required = {name for optional, name in declarations if not optional}
+    optional = {name for optional, name in declarations if optional}
+    implied = set(re.findall(
+        r"^[ \t]*uses-implied-feature:[ \t]+name='([^']+)'",
+        badging,
+        re.M,
+    ))
+    for feature in expected:
+        if feature in required or feature in implied:
+            raise SystemExit('Fonction matérielle déclarée obligatoire : ' + feature)
+    missing = [feature for feature in expected if feature not in optional]
+    if missing:
+        # L'absence d'une ligne obligatoire ne prouve pas required=false.
+        # Vérifier chaque déclaration explicite après fusion du manifeste.
+        raise SystemExit('Fonctions explicitement optionnelles absentes : ' + ', '.join(missing))
+
+
 p = argparse.ArgumentParser()
 p.add_argument('--apk', type=Path, required=True)
 p.add_argument('--out', type=Path, required=True)
@@ -25,17 +61,29 @@ def command(*argv):
 badging = command(args.build_tools/'aapt2', 'dump', 'badging', args.apk)
 signature = command(args.build_tools/'apksigner', 'verify', '--verbose', '--print-certs', args.apk)
 alignment = command(args.build_tools/'zipalign', '-c', '-P', '16', '-v', '4', args.apk)
+# Garder le diagnostic réel même quand un contrôle arrête la recette.
+(args.out/'badging.txt').write_text(badging)
+(args.out/'signature.txt').write_text(signature)
+(args.out/'zipalign.txt').write_text(alignment)
+native_alignment = verify_apk_native_alignment(args.apk)
+(args.out/'native-16k-alignment.json').write_text(json.dumps(native_alignment, indent=2)+'\n')
+if not native_alignment['elf64Bit16kAlignment']:
+    raise SystemExit('Segments ELF 64 bits incompatibles avec les pages de 16 Ko ; voir native-16k-alignment.json')
 for expected in ["name='"+qa['package']+"' versionCode='"+str(qa['versionCode'])+"' versionName='"+qa['versionName']+"'",
-                 "application-label:'Emotion TV'", "sdkVersion:'24'", "targetSdkVersion:'36'",
-                 'leanback-launchable-activity:']:
+                 "application-label:'Emotion TV'", "targetSdkVersion:'36'"]:
     if expected not in badging:
-        raise SystemExit('Identité ou compatibilité du candidat interne incorrecte')
+        raise SystemExit('Identité ou compatibilité du candidat interne incorrecte : ' + expected)
+# Les versions récentes d'aapt2 nomment ce champ minSdkVersion ; les anciennes
+# utilisent sdkVersion. Dans les deux cas, vérifier la valeur complète.
+if not re.search(r"^(?:minSdkVersion|sdkVersion):'24'$", badging, re.M):
+    raise SystemExit('Niveau Android minimum différent de 24')
+for launcher in ('launchable-activity', 'leanback-launchable-activity'):
+    if not re.search(r"^"+launcher+r":[ \t]+name='[^']+'", badging, re.M):
+        raise SystemExit('Lanceur absent : ' + launcher)
 certificate = re.search(r'Signer #1 certificate SHA-256 digest: ([0-9a-f]{64})', signature)
 if not certificate or 'CN=Android Debug' not in signature:
     raise SystemExit('Signature interne inattendue ; aucune clé officielle ne doit être utilisée ici')
-for feature in ('android.hardware.touchscreen', 'android.software.leanback', 'android.hardware.wifi'):
-    if re.search(r"^uses-feature: name='"+re.escape(feature)+r"'", badging, re.M):
-        raise SystemExit('Fonction matérielle déclarée obligatoire : ' + feature)
+verify_optional_hardware_features(badging)
 with zipfile.ZipFile(args.apk) as archive:
     if archive.testzip():
         raise SystemExit('Archive APK altérée')
@@ -66,11 +114,11 @@ result = {'file': args.apk.name, 'bytes': args.apk.stat().st_size, 'sha256': dig
           'playIdentityVerified': False, 'playSubmissionPerformed': False,
           'recipeSha256': hashlib.sha256(recipe_path.read_bytes()).hexdigest(), 'patches': patches,
           'targetSdk': 36, 'minSdk': 24, 'abis': ['armeabi-v7a','arm64-v8a','x86_64'],
-          'zip16kAlignment': True, 'runtime16kPageSizeTested': False,
+          'zip16kAlignment': True, 'elf64Bit16kAlignment': True,
+          'native64BitLibrariesChecked': native_alignment['checked64BitLibraries'],
+          'nativeAlignmentCheckerSha256': native_alignment['checkerSha256'],
+          'runtime16kPageSizeTested': False,
           'secretScan': 'Known private key formats and synthetic fixture markers absent; not proof of all possible secrets'}
 (args.out/'build.json').write_text(json.dumps(result, indent=2)+'\n')
-(args.out/'badging.txt').write_text(badging)
-(args.out/'signature.txt').write_text(signature)
-(args.out/'zipalign.txt').write_text(alignment)
 (args.out/'SHA256SUMS.txt').write_text(digest+'  '+args.apk.name+'\n')
 print(json.dumps({key: result[key] for key in ('sha256','sourceCommit','package','versionName','official','distribution')}))

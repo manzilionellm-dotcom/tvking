@@ -1,5 +1,5 @@
 {
-  "recorded_at_utc": "2026-12-12T12:14:04.664395+00:00",
+  "recorded_at_utc": "2026-12-12T12:31:02.689962+00:00",
   "scope": "Local source and component verification only; not a signed build, physical device, remote Atlas or Cast receiver verification",
   "atlas_base_sha": "0610d5c82e043fdb63d1ad1652f52809115f2f43",
   "atlas_source_sha": "09c323eb3637dd80669624004466c94d08529488",
@@ -25,7 +25,9 @@
     },
     "native_source_preparation": {
       "passed": true,
-      "bridges_checked": 2
+      "bridges_checked": 2,
+      "lock_fallback_guards_checked": 2,
+      "unexpected_lock_guard_rejected_before_writes": true
     }
   },
   "cast_hardware_trials": 0,
@@ -33,9 +35,9 @@
   "files_sha256": {
     "device-atlas.patch": "e55c1ca81f5999d152c13d1183c80baec34f9725ca4b21bb56dc691ca0027412",
     "cast-guard.patch": "972311eb8a97c70496eefb571ef5b73c9c1a0df9e96b8690d166c761a0682375",
-    "prepare-native-consolidation.py": "6230291ad135430153f0ae6c0220879660c4be9ea067f1800dc945990f19af50",
+    "prepare-native-consolidation.py": "91ed3b02b8dcbcd276bcfbcb91f8fa32fc9b54ee3e9342851d3054d5bb3cf525",
     "GoogleCastApi.disabled.kt": "eaf11fd676b68b7faa1a6d6c164a30c708e8719179a2f41c292a3822afc0386b",
-    "verify_native_consolidation.py": "2cc077cf611abb3dc8037907a5922008cac45b77c6d0cb7c4c5ae83a0724545d",
+    "verify_native_consolidation.py": "67ba9bb593cf1deaaf4bbb132179e02a353d82a4ca376e9ee3cfde269c5b0d7c",
     "atlas-preview-delta.patch": "a3794b1858d819e16b0396828e7e031bae09d2f6a22550bb60ffa794824c8ae1"
   }
 }

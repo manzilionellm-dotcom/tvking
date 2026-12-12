@@ -87,7 +87,18 @@ Exécutées localement le 12 décembre 2026 sur le delta isolé exact :
 - Confidentialité/refus Cast et anciennes surfaces, tests Flutter : **6/6** réussis.
 - Préparation native sur une copie minimale d'un vrai arbre Android :
   Gradle et libellés identiques, deux bridges sans argument média/log/SDK,
-  marqueurs HLS/TS fictifs éliminés, canal Keystore présent.
+  marqueurs HLS/TS fictifs éliminés, canal Keystore présent. Le secours natif
+  de lecture du verrou est raccordé au package `emotionreview3` dans les deux
+  activités, au lieu du garde `emotionreview2` hérité. Un garde inattendu fait
+  échouer la préparation avant toute écriture ; ce refus est aussi testé.
+
+Le job Test 8 téléphone `150615390439`, au SHA
+`181565f518c33819b0ac3e17f3a2c5f312e4f961`, avait affiché l'erreur de lecture
+du verrou pendant le cas `08-lock-cold-background-back`. Le garde natif
+inadapté rendait effectivement le secours indisponible sur ce package.
+Le déclencheur initial de l'échec/délai de la lecture primaire reste inconnu.
+La vérification de préparation prouve le raccordement source corrigé ; elle
+ne remplace pas un nouvel essai du démarrage sur Android.
 
 Les six tests `test/emotion/cast_consolidation_privacy_test.dart` exercent
 les vrais points d'entrée Dart avec URL HLS et TS fictives, identifiant/mot

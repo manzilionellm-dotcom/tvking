@@ -19,13 +19,32 @@ base = [Path('android/app/build.gradle.kts'), Path('android/app/src/main/Android
 bridges = [Path('android_overlay/google_cast/GoogleCastApi.kt')]
 bridges += [p.relative_to(source) for p in (source / 'android/app/src/main/kotlin').rglob('GoogleCastApi.kt')]
 assert len(bridges) >= 2, 'Arbre natif assemblé requis.'
+activities = [Path('android_overlay/google_cast/MainActivity.kt')]
+activities += [p.relative_to(source) for p in (source / 'android/app/src/main/kotlin').rglob('MainActivity.kt')]
+assert len(activities) >= 2, 'Activités natives assemblées requises.'
+startup_old = (
+    '        if (packageName == "com.manzilionellm.tvking.emotionreview2") {\n'
+    '            MethodChannel(messenger, "emotiontv/review-startup").setMethodCallHandler { call, result ->'
+)
+startup_expected = startup_old.replace('emotionreview2', 'emotionreview3')
 marker = 'EMOTION_NATIVE_SYNTHETIC_9C41'
 with tempfile.TemporaryDirectory(prefix='emotion-native-guard-') as name:
     temp = Path(name)
-    for rel in base + bridges:
+    for rel in base + bridges + activities:
         dst = temp / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source / rel, dst)
+    # Une version inconnue du garde doit arrêter la préparation, avant que
+    # l'Atlas, le manifeste ou une autre activité ne soient écrits.
+    changed = temp / activities[-1]
+    known_source = changed.read_text()
+    assert known_source.count(startup_old) == 1
+    changed.write_text(known_source.replace(startup_old, startup_old.replace('emotionreview2', 'unexpected'), 1))
+    unchanged = {rel: (temp / rel).read_bytes() for rel in base + bridges + activities}
+    rejected = subprocess.run([sys.executable, str(script), str(temp)], capture_output=True, text=True)
+    assert rejected.returncode != 0 and 'Garde du secours de verrou différent' in rejected.stderr
+    assert all((temp / rel).read_bytes() == before for rel, before in unchanged.items())
+    changed.write_text(known_source)
     # Le témoin ressemble à une ancienne trace HLS/TS contenant un identifiant.
     for rel in bridges:
         with (temp / rel).open('a') as f:
@@ -36,6 +55,14 @@ with tempfile.TemporaryDirectory(prefix='emotion-native-guard-') as name:
     result = subprocess.run([sys.executable, str(script), str(temp)], check=True, capture_output=True, text=True)
     assert (temp / base[0]).read_bytes() == gradle_before
     assert re.findall(r'android:label="[^"]*"', (temp / base[1]).read_text()) == label_before
+    for rel in activities:
+        final = (temp / rel).read_text()
+        assert final.count(startup_expected) == 1 and startup_old not in final
+        assert final.count('"emotiontv/review-startup"') == 1
+        assert 'call.method != "readLockOnOpen"' in final
+        assert 'prefs.getBoolean("flutter.security.lock_on_open", false)' in final
+        original = (source / rel).read_text()
+        assert final == original.replace(startup_old, startup_expected, 1)
     for rel in bridges:
         final = (temp / rel).read_text()
         assert marker not in final and 'http://' not in final
@@ -53,4 +80,6 @@ with tempfile.TemporaryDirectory(prefix='emotion-native-guard-') as name:
         'native_bridges_without_media_arguments_or_logs': len(bridges),
         'synthetic_hls_ts_marker_removed': True,
         'secure_installation_channel_present': True,
+        'lock_fallback_guard_matches_review3': len(activities),
+        'unexpected_lock_guard_rejected_before_writes': True,
     }, ensure_ascii=False))

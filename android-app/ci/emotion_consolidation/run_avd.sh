@@ -65,7 +65,12 @@ else
 fi
 adb -s "$serial" shell input keyevent KEYCODE_WAKEUP
 adb -s "$serial" shell input keyevent KEYCODE_MENU
+preview_status=0
 python3 "$scripts/qa/consolidation_proof.py" --serial "$serial" --profile "$profile" \
   --candidate "$candidate/Emotion-TV-internal-candidate.apk" --build "$candidate/build.json" \
   --baseline "$baseline_apk" --source "$work/fixture/playlist-url.txt" \
-  --server-stats "$work/fixture/server-stats.json" --out "$out" --repetitions 20
+  --server-stats "$work/fixture/server-stats.json" --out "$out" --repetitions 20 || preview_status=$?
+application_status=0
+python3 "$scripts/qa/application_checks.py" --serial "$serial" --profile "$profile" \
+  --out "$out/application" --build "$candidate/build.json" || application_status=$?
+if [[ "$preview_status" != 0 || "$application_status" != 0 ]]; then exit 1; fi

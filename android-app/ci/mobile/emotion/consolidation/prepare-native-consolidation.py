@@ -12,6 +12,27 @@ root = Path(sys.argv[1]).resolve()
 gradle = root / 'android/app/build.gradle.kts'
 gradle_text = gradle.read_text()
 assert 'applicationId = "com.manzilionellm.tvking.emotionreview3"' in gradle_text, 'Package Emotion de revue attendu ; aucune identité Play n’est inventée.'
+
+# Le secours de lecture du verrou hérité est limité à review2. Sur review3,
+# un délai du plugin SharedPreferences le rendait donc injoignable. On ne
+# change que ce garde, dans les deux copies propres à cet assemblage Emotion.
+# Vérifier les points exacts AVANT toute écriture : aucune adaptation aveugle
+# si l'overlay historique ou le canal ont changé depuis la recette auditée.
+startup_anchor = (
+    '        if (packageName == "com.manzilionellm.tvking.emotionreview2") {\n'
+    '            MethodChannel(messenger, "emotiontv/review-startup").setMethodCallHandler { call, result ->'
+)
+startup_replacement = startup_anchor.replace('emotionreview2', 'emotionreview3')
+startup_paths = [root / 'android_overlay/google_cast/MainActivity.kt']
+startup_paths.extend((root / 'android/app/src/main/kotlin').rglob('MainActivity.kt'))
+assert len(startup_paths) >= 2, 'Appliquer l’overlay Android historique avant le secours de verrou.'
+startup_sources = []
+for path in startup_paths:
+    original = path.read_text()
+    assert original.count(startup_anchor) == 1, f'Garde du secours de verrou différent : {path.name}'
+    assert original.count('"emotiontv/review-startup"') == 1, f'Canal de verrou ambigu : {path.name}'
+    startup_sources.append((path, original.replace(startup_anchor, startup_replacement, 1)))
+
 plugin = root / 'packages/tvking_device/android/src/main/kotlin/com/manzilionellm/tvking_device/TvkingDevicePlugin.kt'
 source = plugin.read_text()
 if 'emotionAtlasChannel' in source:
@@ -88,6 +109,8 @@ source = source.replace(anchor, '''    /**
 
 ''' + anchor, 1)
 plugin.write_text(source)
+for path, prepared in startup_sources:
+    path.write_text(prepared)
 
 manifest = root / 'android/app/src/main/AndroidManifest.xml'
 text = manifest.read_text()
@@ -128,4 +151,4 @@ for path in paths:
     assert package, f'Package Kotlin introuvable : {path.name}'
     path.write_text(stub.replace('package emotion.consolidation.placeholder', 'package ' + package.group(1)))
 assert gradle.read_text() == gradle_text, 'La préparation ne doit pas changer Gradle.'
-print('Canal Atlas sécurisé et Cast indisponible appliqués ; identité et signature inchangées.')
+print('Secours de verrou review3, canal Atlas sécurisé et Cast indisponible appliqués ; identité et signature inchangées.')

@@ -153,6 +153,10 @@ def main():
         result['versions'][role] = record
         try:
             device.stop(); quiet()
+            record['serverAtStart'] = {
+                key: value for key, value in json.loads(args.server_stats.read_text()).items()
+                if key in ('opens', 'rejectedOverlap')
+            }
             device.install(apk)
             installed = device.shell('pm','path',PACKAGE).strip().splitlines()
             if len(installed) != 1 or not installed[0].startswith('package:'):
@@ -233,6 +237,10 @@ def main():
             snapshot(role+'-blocked')
         record['selectionSummary']=summarize(record['selection'])
         record['zappingSummary']=summarize(record['zapping'])
+        record['serverAtEnd'] = {
+            key: value for key, value in json.loads(args.server_stats.read_text()).items()
+            if key in ('opens', 'rejectedOverlap')
+        }
         persist()
     after=result['versions'].get('after',{})
     if after.get('setup') == 'passed':
@@ -308,16 +316,40 @@ def main():
                 return {'status':'passed' if all(c['shapeCorrect'] and c['motion']['status']=='success' for c in checks) else 'failed','checks':checks}
             case('portrait_landscape',rotate)
         def error_retry():
+            # Faire échouer puis rétablir LA MÊME URL : passer à une autre
+            # chaîne valide ne prouverait pas le fonctionnement de Réessayer.
             device.choose((device.channel('QA Idle'),),activate=False)
-            tree=device.wait(('Réessayer','Retry','Try again'),timeout=30)
-            truthful=not device.matches(tree,('En direct','Live'))
-            snapshot('error-retry')
-            device.choose(('Réessayer','Retry','Try again'))
-            device.choose((device.channel('QA Witness B'),),activate=False)
-            motion=observe_existing('QA Witness B','B','error-recovery')
-            return {'status':'passed' if truthful and motion['status']=='success' else 'failed','notFalseLive':truthful,'motion':motion}
+            quiet()
+            control = args.server_stats.parent/'control.json'
+            try:
+                write_json(control, {'offline': True})
+                device.choose((device.channel('QA Witness B'),),activate=False)
+                tree=device.wait(('Réessayer','Retry','Try again'),timeout=30)
+                truthful=not device.matches(tree,('En direct','Live'))
+                snapshot('error-retry')
+                write_json(control, {'offline': False})
+                device.choose(('Réessayer','Retry','Try again'))
+                motion=observe_existing('QA Witness B','B','error-recovery-same-stream')
+                tree=device.tree()
+                row=device.matches(tree,(device.channel('QA Witness B'),))
+                same=bool(row) and row[0].get('selected')=='true'
+                return {'status':'passed' if truthful and same and motion['status']=='success' else 'failed',
+                    'notFalseLive':truthful, 'sameSelectedChannel':same,
+                    'sourceRestoredWithoutChangingUrl':True, 'motion':motion}
+            finally:
+                write_json(control, {'offline': False})
         case('error_retry_recovery',error_retry)
     result['server']={k:v for k,v in json.loads(args.server_stats.read_text()).items() if k in ('maxActive','opens','rejectedOverlap')}
+    # maxActive=1 est une limite imposée par le serveur. Le compteur de
+    # requêtes refusées doit aussi être nul pour démontrer l'exclusivité.
+    start = after.get('serverAtStart', {}).get('rejectedOverlap')
+    if start is not None:
+        refused = result['server']['rejectedOverlap']-start
+        result['checks']['exclusive_stream_requests'] = {
+            'status':'passed' if refused == 0 else 'failed',
+            'candidateRejectedOverlap':refused,
+            'scope':'candidate setup, measurements and controls; baseline excluded; synthetic TS only',
+        }
     candidate_ok=after.get('selectionSummary',{}).get('successes')==args.repetitions and after.get('zappingSummary',{}).get('successes')==args.repetitions
     candidate_ok=candidate_ok and bool(result['checks']) and all(c.get('status')=='passed' for c in result['checks'].values())
     result['status']='passed_on_emulator_only' if candidate_ok else 'blocked'

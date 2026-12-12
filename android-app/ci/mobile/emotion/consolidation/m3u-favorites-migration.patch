@@ -1,0 +1,529 @@
+diff --git a/lib/features/playlists/data/playlist_repository.dart b/lib/features/playlists/data/playlist_repository.dart
+--- a/lib/features/playlists/data/playlist_repository.dart
++++ b/lib/features/playlists/data/playlist_repository.dart
+@@ -44,6 +44,8 @@
+ import '../../vod/data/vod_download_service.dart';
+ import '../../vod/domain/m3u_vod_classifier.dart';
+ import '../domain/playlist.dart';
++import 'emotion_m3u_favorites_migration.dart';
++import 'favorites_repository.dart';
+ import 'import_progress.dart';
+ import 'm3u_fetcher.dart';
+ import 'm3u_parser.dart';
+@@ -98,6 +100,18 @@
+ 
+   @visibleForTesting
+   Future<void> debugEmitCurrentState() => _emitCurrentState();
++
++  /// Même remplacement SQLite que le refresh M3U, sans serveur de test.
++  @visibleForTesting
++  Future<void> debugReplaceM3uChannels(
++    int playlistId,
++    List<Channel> channels,
++  ) async => _replaceChannels(
++    await PlaylistDatabase.instance.database,
++    playlistId,
++    channels,
++    preserveM3uFavorites: true,
++  );
+ 
+   // FILTRE FLAVOR (POINT UNIQUE) : sur un flavor `adultOnly` (ex. « Privé »),
+   // on ne laisse passer QUE les chaînes du genre Adulte. Comme tout l'UI
+@@ -1527,7 +1541,8 @@
+         // Remplace les chaînes existantes DANS UNE SEULE TRANSACTION : un
+         // lecteur de la base (Films, Séries, recherche) ne voit jamais une
+         // liste à moitié écrite, et un échec d'écriture conserve l'ancienne.
+-        await _replaceChannels(db, playlist.id!, parsed.channels);
++        await _replaceChannels(db, playlist.id!, parsed.channels,
++            preserveM3uFavorites: true);
+         await _updatePlaylistMetrics(
+           playlist.copyWith(
+             channelCount: parsed.channels.length,
+@@ -1669,16 +1684,34 @@
+   Future<void> _replaceChannels(
+     Database db,
+     int playlistId,
+-    List<Channel> channels,
+-  ) =>
+-      db.transaction((Transaction txn) async {
++    List<Channel> channels, {
++    bool preserveM3uFavorites = false,
++  }) async {
++    // Même garde que M3uParser._entryId, y compris dans un test sans PLAY_BUILD.
++    final bool migrate = const bool.fromEnvironment('EMOTION_BRAND') &&
++        preserveM3uFavorites;
++    await db.transaction((Transaction txn) async {
++      Future<void> replace() async {
+         await txn.delete(
+           'channels',
+           where: 'playlist_id = ?',
+           whereArgs: <Object>[playlistId],
+         );
+         await _insertChannels(channels, into: txn);
+-      });
++      }
++
++      if (migrate) {
++        await EmotionM3uFavoritesMigration.replace(txn, playlistId, replace);
++      } else {
++        await replace();
++      }
++    });
++    // Jamais depuis la transaction : un lecteur de la connexion principale
++    // attendrait son propre commit. Un rollback n'émet aucun nouvel état.
++    if (migrate) {
++      await FavoritesRepository.instance.reloadAfterChannelRefresh();
++    }
++  }
+ 
+   Future<void> _insertChannels(
+     List<Channel> channels, {
+diff --git a/lib/features/playlists/data/favorites_repository.dart b/lib/features/playlists/data/favorites_repository.dart
+--- a/lib/features/playlists/data/favorites_repository.dart
++++ b/lib/features/playlists/data/favorites_repository.dart
+@@ -18,6 +18,7 @@
+ 
+ import 'dart:async';
+ 
++import 'package:flutter/foundation.dart';
+ import 'package:sqflite/sqflite.dart';
+ 
+ import 'playlist_database.dart';
+@@ -42,6 +43,20 @@
+ 
+   /// Univers actif (les favoris affichés/ajoutés concernent CETTE portée).
+   String get scope => _scope;
++
++  /// Le refresh M3U Emotion a déjà commité chaînes ET favoris ensemble.
++  /// Si le cache n'a pas encore été chargé, initialize() lira les nouveaux
++  /// identifiants plus tard ; aucune création de table dans une transaction.
++  Future<void> reloadAfterChannelRefresh() async {
++    if (_initialized) await _reload();
++  }
++
++  @visibleForTesting
++  void debugReset() {
++    _initialized = false;
++    _scope = defaultScope;
++    _cache = <String>{};
++  }
+ 
+   Future<void> initialize() async {
+     if (_initialized) return;
+diff --git a/lib/features/playlists/data/emotion_m3u_favorites_migration.dart b/lib/features/playlists/data/emotion_m3u_favorites_migration.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/playlists/data/emotion_m3u_favorites_migration.dart
+@@ -0,0 +1,95 @@
++import 'package:sqflite/sqflite.dart';
++
++/// Conserve les favoris quand Emotion remplace l'ancien id M3U par l'id du
++/// tuple URL/nom/groupe. L'appelant garde TOUT dans sa transaction de refresh.
++/// Aucun identifiant EPG ne sert de correspondance et aucune URL n'est loguée.
++class EmotionM3uFavoritesMigration {
++  static Future<void> replace(
++    Transaction txn,
++    int playlistId,
++    Future<void> Function() replaceChannels,
++  ) async {
++    final tables = (await txn.rawQuery(
++      "SELECT name FROM sqlite_master WHERE type = 'table' "
++      "AND name IN ('favorites', 'favorites_scoped')",
++    ))
++        .map((row) => row['name'] as String)
++        .toSet();
++    if (tables.isEmpty) {
++      await replaceChannels();
++      return;
++    }
++    final predicates = <String>[
++      for (final table in tables)
++        'EXISTS (SELECT 1 FROM $table f WHERE f.channel_id = c.external_id)',
++    ];
++    // On ne copie que les anciennes entrées effectivement favorites. Un même
++    // ancien id peut représenter plusieurs variantes : chacune conserve son
++    // propre tuple, puis obtient son propre nouvel id. La migration de schéma
++    // v9 a déjà ajouté @p<source>. Un id encore non scopé reste intact : sa
++    // provenance ne peut pas être reconstruite lors de refresh successifs.
++    await txn.execute('''
++      CREATE TEMP TABLE emotion_m3u_favorite_entries AS
++      SELECT DISTINCT c.external_id AS old_id, c.stream_url, c.name, c.category
++      FROM channels c
++      WHERE c.playlist_id = ? AND (${predicates.join(' OR ')})
++        AND substr(c.external_id, -length('@p' || c.playlist_id))
++          = '@p' || c.playlist_id
++        AND NOT EXISTS (
++          SELECT 1 FROM channels other
++          WHERE other.external_id = c.external_id
++            AND other.playlist_id != c.playlist_id
++        )
++    ''', <Object>[playlistId]);
++    await txn.execute('''
++      CREATE INDEX emotion_m3u_favorite_tuple
++      ON emotion_m3u_favorite_entries(stream_url, name, category)
++    ''');
++
++    await replaceChannels();
++
++    // Égalités exactes, sur les valeurs stockées et dans la même source.
++    // Un changement de nom, groupe ou URL ne permet pas de choisir une chaîne
++    // à la place du client. L'ancien favori sans correspondance sera conservé.
++    await txn.execute('''
++      CREATE TEMP TABLE emotion_m3u_favorite_map AS
++      SELECT DISTINCT old.old_id, fresh.external_id AS new_id
++      FROM emotion_m3u_favorite_entries old JOIN channels fresh
++        ON fresh.playlist_id = ? AND fresh.stream_url = old.stream_url
++          AND fresh.name = old.name AND fresh.category = old.category
++      WHERE old.old_id != fresh.external_id
++    ''', <Object>[playlistId]);
++    for (final table in <String>['favorites', 'favorites_scoped']) {
++      if (!tables.contains(table)) continue;
++      final scoped = table == 'favorites_scoped';
++      await txn.execute('''
++        INSERT OR IGNORE INTO $table (${scoped ? 'scope, ' : ''}channel_id)
++        SELECT DISTINCT ${scoped ? 'f.scope, ' : ''}mapping.new_id
++        FROM $table f JOIN emotion_m3u_favorite_map mapping
++          ON mapping.old_id = f.channel_id
++      ''');
++      // Nettoyer un ancien id uniquement s'il n'est plus utilisé ET si toutes
++      // ses anciennes variantes ont une correspondance. Les favoris orphelins
++      // ou partiellement ambigus ne sont jamais supprimés silencieusement.
++      await txn.execute('''
++        DELETE FROM $table
++        WHERE channel_id IN (SELECT old_id FROM emotion_m3u_favorite_map)
++          AND NOT EXISTS (
++            SELECT 1 FROM channels c WHERE c.external_id = $table.channel_id
++          )
++          AND NOT EXISTS (
++            SELECT 1 FROM emotion_m3u_favorite_entries old
++            WHERE old.old_id = $table.channel_id AND NOT EXISTS (
++              SELECT 1 FROM channels fresh WHERE fresh.playlist_id = ?
++                AND fresh.stream_url = old.stream_url AND fresh.name = old.name
++                AND fresh.category = old.category
++            )
++          )
++      ''', <Object>[playlistId]);
++    }
++    await txn.execute('DROP TABLE emotion_m3u_favorite_map');
++    await txn.execute('DROP TABLE emotion_m3u_favorite_entries');
++    // Une exception avant ce point annule aussi ces tables temporaires, les
++    // chaînes et les deux tables de favoris : aucune demi-migration publiée.
++  }
++}
+diff --git a/test/emotion/m3u_favorites_migration_test.dart b/test/emotion/m3u_favorites_migration_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/m3u_favorites_migration_test.dart
+@@ -0,0 +1,312 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++import 'package:tv_king/features/channels/domain/channel.dart';
++import 'package:tv_king/features/playlists/data/favorites_repository.dart';
++import 'package:tv_king/features/playlists/data/m3u_parser.dart';
++import 'package:tv_king/features/playlists/data/playlist_database.dart';
++import 'package:tv_king/features/playlists/data/playlist_repository.dart';
++
++const emotion = bool.fromEnvironment('EMOTION_BRAND');
++const urlA = 'https://synthetic.invalid/variant-a.ts';
++const urlB = 'https://synthetic.invalid/variant-b.ts';
++const oldId = 'shared.synthetic@p1';
++
++String entry(String url,
++        {String name = 'Witness',
++        String group = 'Test',
++        String epg = 'shared.synthetic'}) =>
++    '#EXTINF:-1 tvg-id="$epg" group-title="$group",$name\n$url\n';
++
++List<Channel> parse(List<String> entries, {int source = 1}) =>
++    M3uParser.parse('#EXTM3U\n${entries.join()}', playlistId: source).channels;
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  sqfliteFfiInit();
++  final playlists = PlaylistRepository.instance;
++  final favorites = FavoritesRepository.instance;
++  late Database db;
++
++  setUp(() async {
++    SharedPreferences.setMockInitialValues(<String, Object>{
++      'synthetic_setting_untouched': 'cinema',
++    });
++    favorites.debugReset();
++    db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
++    await PlaylistDatabase.instance.debugCreate(db);
++    PlaylistDatabase.instance.debugUseDatabase(db);
++    for (final source in <int>[1, 2]) {
++      await db.insert('playlists', <String, Object?>{
++        'id': source,
++        'name': 'Synthetic $source',
++        'type': 'm3u',
++        'm3u_url': 'https://synthetic.invalid/$source.m3u',
++        'created_at': source,
++        'last_synced_at': 7,
++        'channel_count': 2,
++        'is_active': source == 1 ? 1 : 0,
++      });
++    }
++  });
++
++  tearDown(() async {
++    favorites.debugReset();
++    PlaylistDatabase.instance.debugUseDatabase(null);
++    await db.close();
++  });
++
++  Future<void> oldChannel(String url,
++      {String id = oldId,
++      int source = 1,
++      String name = 'Witness',
++      String group = 'Test'}) async {
++    await db.insert('channels', <String, Object?>{
++      'playlist_id': source,
++      'external_id': id,
++      'name': name,
++      'category': group,
++      'stream_url': url,
++      'epg_channel_id': 'shared.synthetic',
++    });
++  }
++
++  Future<void> oldFavorite(
++    String id, {
++    List<String> scopes = const <String>['default'],
++    bool legacy = true,
++  }) async {
++    await favorites.initialize();
++    if (legacy)
++      await db.insert('favorites', <String, Object?>{'channel_id': id},
++          conflictAlgorithm: ConflictAlgorithm.ignore);
++    for (final scope in scopes) {
++      await db.insert(
++          'favorites_scoped',
++          <String, Object?>{
++            'scope': scope,
++            'channel_id': id,
++          },
++          conflictAlgorithm: ConflictAlgorithm.ignore);
++    }
++    await favorites.reloadAfterChannelRefresh();
++  }
++
++  Future<Set<String>> ids(String table, {String? scope}) async =>
++      (await db.query(
++        table,
++        columns: <String>['channel_id'],
++        where: scope == null ? null : 'scope = ?',
++        whereArgs: scope == null ? null : <Object>[scope],
++      ))
++          .map((row) => row['channel_id'] as String)
++          .toSet();
++
++  if (!emotion) {
++    test('hors Emotion le remplacement conserve le comportement historique',
++        () async {
++      await oldChannel(urlA);
++      await oldFavorite(oldId);
++      final channels = parse(<String>[entry(urlA)]);
++      await playlists.debugReplaceM3uChannels(1, channels);
++      expect(await ids('favorites'), <String>{oldId});
++      expect(await ids('favorites_scoped'), <String>{oldId});
++      expect((await db.query('channels')).single['external_id'], oldId);
++    });
++    return;
++  }
++
++  test(
++      'refresh migre les deux tables, tous les scopes et le cache après commit',
++      () async {
++    await oldChannel(urlA);
++    await oldFavorite(oldId, scopes: <String>['default', 'seven']);
++    final oldPlaylists = await db.query('playlists', orderBy: 'id');
++    final channels = parse(<String>[entry(urlA, epg: 'changed.synthetic')]);
++    final newId = channels.single.sourceScopedId;
++    expect(newId, isNot(oldId));
++    expect(favorites.current, <String>{oldId});
++    final notification = favorites.favoritesStream.first;
++    await playlists.debugReplaceM3uChannels(1, channels);
++    expect(await notification, <String>{newId});
++    expect(favorites.current, <String>{newId});
++    expect(await ids('favorites'), <String>{newId});
++    for (final scope in <String>['default', 'seven']) {
++      expect(await ids('favorites_scoped', scope: scope), <String>{newId});
++    }
++    expect((await db.query('channels')).single['external_id'], newId);
++    expect(await db.query('playlists', orderBy: 'id'), oldPlaylists);
++    expect(
++        (await SharedPreferences.getInstance())
++            .getString('synthetic_setting_untouched'),
++        'cinema');
++  });
++
++  test(
++      'collision EPG : préserver les variantes déjà favorites, aucune autre source',
++      () async {
++    await oldChannel(urlA, name: 'Witness HD');
++    await oldChannel(urlB, name: 'Witness HEVC');
++    await oldChannel(urlA,
++        name: 'Witness HD', source: 2, id: 'shared.synthetic@p2');
++    await oldFavorite(oldId, scopes: <String>['default', 'seven']);
++    await oldFavorite('shared.synthetic@p2', scopes: <String>['seven']);
++    final otherSource = await db.query('channels', where: 'playlist_id = 2');
++    final channels = parse(<String>[
++      entry(urlB, name: 'Witness HEVC'),
++      entry(urlA, name: 'Witness HD'),
++      entry('https://synthetic.invalid/new-variant.ts', name: 'Witness SD'),
++    ]);
++    final kept = channels.take(2).map((c) => c.sourceScopedId).toSet();
++    await playlists.debugReplaceM3uChannels(1, channels);
++    expect(favorites.current, kept);
++    expect(await ids('favorites_scoped', scope: 'seven'),
++        <String>{...kept, 'shared.synthetic@p2'});
++    expect(await ids('favorites'), <String>{...kept, 'shared.synthetic@p2'});
++    expect(favorites.isFavorite(channels.last.sourceScopedId), isFalse);
++    expect(await db.query('channels', where: 'playlist_id = 2'), otherSource);
++
++    // Retirer une variante après migration ne doit pas la faire ressusciter
++    // lors du refresh suivant, même si les deux variantes ont le même EPG.
++    await favorites.toggle(channels.first.sourceScopedId);
++    await playlists.debugReplaceM3uChannels(1, channels.reversed.toList());
++    expect(favorites.current, <String>{channels[1].sourceScopedId});
++  });
++
++  test('anciens ids par index : le réordonnancement garde le bon favori',
++      () async {
++    await oldChannel(urlA, id: 'm3u-1-0@p1');
++    await oldChannel(urlB, id: 'm3u-1-1@p1');
++    await oldFavorite('m3u-1-1@p1');
++    final channels = parse(<String>[entry(urlB), entry(urlA)]);
++    await playlists.debugReplaceM3uChannels(1, channels);
++    expect(favorites.current, <String>{channels.first.sourceScopedId});
++    expect(favorites.isFavorite(channels.last.sourceScopedId), isFalse);
++  });
++
++  for (final changed in <String>['url', 'name', 'group']) {
++    test('tuple $changed modifié : garder le favori orphelin sans deviner',
++        () async {
++      await oldChannel(urlA);
++      await oldFavorite(oldId);
++      final channels = parse(<String>[
++        entry(
++          changed == 'url' ? '$urlA?variant=other' : urlA,
++          name: changed == 'name' ? 'Other witness' : 'Witness',
++          group: changed == 'group' ? 'Other group' : 'Test',
++        )
++      ]);
++      await playlists.debugReplaceM3uChannels(1, channels);
++      expect(favorites.current, <String>{oldId});
++      expect(await ids('favorites'), <String>{oldId});
++      expect(favorites.isFavorite(channels.single.sourceScopedId), isFalse);
++    });
++  }
++
++  test(
++      'favori partagé : une variante absente ne supprime pas sa trace historique',
++      () async {
++    await oldChannel(urlA);
++    await oldChannel(urlB);
++    await oldFavorite(oldId);
++    final channels = parse(<String>[entry(urlA)]);
++    await playlists.debugReplaceM3uChannels(1, channels);
++    expect(favorites.current, <String>{oldId, channels.single.sourceScopedId});
++    expect(await ids('favorites'),
++        <String>{oldId, channels.single.sourceScopedId});
++  });
++
++  test('ancien id non scopé ambigu entre sources : aucune attribution inventée',
++      () async {
++    const ambiguous = 'unscoped.synthetic';
++    await oldChannel(urlA, id: ambiguous);
++    await oldChannel(urlA, id: ambiguous, source: 2);
++    await oldFavorite(ambiguous);
++    final channels = parse(<String>[entry(urlA)]);
++    await playlists.debugReplaceM3uChannels(1, channels);
++    expect(favorites.current, <String>{ambiguous});
++    expect(await ids('favorites'), <String>{ambiguous});
++    expect(
++        (await db.query('channels', where: 'playlist_id = 2'))
++            .single['external_id'],
++        ambiguous);
++    // Après le premier refresh, l'id ambigu ne figure plus que dans la source
++    // 2. Cela ne lui invente pas une provenance : le second refresh ne le
++    // rattache pas non plus à cette autre source.
++    await playlists.debugReplaceM3uChannels(
++        2, parse(<String>[entry(urlA)], source: 2));
++    expect(favorites.current, <String>{ambiguous});
++    expect(await ids('favorites'), <String>{ambiguous});
++  });
++
++  test('échec SQLite après remplacement : chaînes, favoris et cache restaurés',
++      () async {
++    await oldChannel(urlA);
++    await oldChannel(urlB);
++    await oldFavorite(oldId, scopes: <String>['default', 'seven']);
++    final before = <String, Object?>{
++      for (final table in <String>[
++        'channels',
++        'playlists',
++        'favorites',
++        'favorites_scoped'
++      ])
++        table: await db.query(table),
++    };
++    final events = <Set<String>>[];
++    final subscription = favorites.favoritesStream.listen(events.add);
++    // La table historique est déjà migrée lorsque cette écriture échoue.
++    // Ce trigger réel vérifie le rollback SQLite, pas un faux repository.
++    await db.execute('''
++      CREATE TRIGGER reject_favorite_migration BEFORE INSERT ON favorites_scoped
++      WHEN NEW.channel_id LIKE 'm3u-entry-v1-%'
++      BEGIN SELECT RAISE(ABORT, 'synthetic_favorite_write_failure'); END
++    ''');
++    final channels = parse(<String>[entry(urlA), entry(urlB)]);
++    try {
++      await expectLater(playlists.debugReplaceM3uChannels(1, channels),
++          throwsA(isA<DatabaseException>()));
++      for (final table in before.keys) {
++        expect(await db.query(table), before[table]);
++      }
++      expect(favorites.current, <String>{oldId});
++      await Future<void>.delayed(Duration.zero);
++      expect(events, isEmpty);
++      expect(
++          await db.rawQuery("SELECT name FROM sqlite_temp_master "
++              "WHERE name LIKE 'emotion_m3u_favorite_%'"),
++          isEmpty);
++
++      await db.execute('DROP TRIGGER reject_favorite_migration');
++      await playlists.debugReplaceM3uChannels(1, channels);
++      expect(favorites.current, channels.map((c) => c.sourceScopedId).toSet());
++    } finally {
++      await subscription.cancel();
++    }
++  });
++
++  test('ancienne table seule : migration avant initialisation du cache',
++      () async {
++    await oldChannel(urlA);
++    await db.execute('CREATE TABLE favorites (channel_id TEXT PRIMARY KEY)');
++    await db.insert('favorites', <String, Object?>{'channel_id': oldId});
++    final channels = parse(<String>[entry(urlA)]);
++    await playlists.debugReplaceM3uChannels(1, channels);
++    expect(await ids('favorites'), <String>{channels.single.sourceScopedId});
++    await favorites.initialize();
++    expect(favorites.current, <String>{channels.single.sourceScopedId});
++  });
++
++  test('aucun favori initialisé : refresh sans créer de données de favoris',
++      () async {
++    await oldChannel(urlA);
++    final channels = parse(<String>[entry(urlA)]);
++    await playlists.debugReplaceM3uChannels(1, channels);
++    expect((await db.query('channels')).single['external_id'],
++        channels.single.sourceScopedId);
++    expect(
++        await db.rawQuery("SELECT name FROM sqlite_master "
++            "WHERE type = 'table' AND name LIKE 'favorites%'"),
++        isEmpty);
++  });
++}

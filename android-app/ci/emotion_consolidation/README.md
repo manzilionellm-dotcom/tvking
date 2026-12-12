@@ -24,9 +24,14 @@ n'est utilisé. Aucun déploiement ne fait partie de ce workflow.
 ## Preuves
 
 `verify_apk.py` vérifie les octets, les deux lanceurs, les ABI, le niveau Android,
-la signature interne, l'alignement ZIP et l'absence de formats de clé privée
+la signature interne, l'alignement ZIP, les segments ELF 64 bits LOAD/RELRO
+et l'absence de formats de clé privée
 ou marqueurs synthétiques connus. Il conserve le SHA du commit, les SHA des
 patches et le SHA-256 de l'APK dans `build.json`.
+
+Le rapport `native-16k-alignment.json` conserve les empreintes des bibliothèques
+et leurs segments. Une conformité statique ne remplace pas l'exécution sur un
+système à pages de 16 Ko ; `runtime16kPageSizeTested` reste explicitement faux.
 
 La matrice téléphone API 30 / TV API 36 utilise KVM et des mires originales
 FFmpeg, avec un serveur limité à une connexion. La référence Test 7 est
@@ -52,6 +57,23 @@ et un nouvel orchestrateur `consolidation_proof.py`. Aucun script de
 distribution publique n'est repris. Le contenu MP4 lui-même est contrôlé :
 un enregistrement noir ne devient pas une preuve par la seule présence
 de captures PNG en mouvement ou d'une durée vidéo non nulle.
+
+Le contrôle de Réessayer rétablit la même source temporairement indisponible,
+sans sélectionner une autre chaîne. Les refus de connexion simultanée sont
+comptés séparément pour le candidat et bloquent son résultat positif ; la seule
+limite serveur `maxActive=1` ne peut pas prouver l'exclusivité du lecteur.
+
+Après l'aperçu, `application_checks.py` utilise la même installation vérifiée
+par son SHA-256 : favoris, recherche, Accueil cinéma, états vides Films/Séries,
+listes et favori après arrêt forcé/relance. Il conserve ses erreurs et ses
+captures même si le protocole d'aperçu a échoué. Ces contrôles sur trois chaînes
+ne prouvent ni un gros import, ni une lecture VOD, ni une mise à jour Play.
+
+Le refresh M3U migre les favoris dans la même transaction que les chaînes,
+par source et tuple URL/nom/groupe exact. Les correspondances incertaines
+restent en base sans affectation arbitraire. Le secours natif de lecture du
+verrou est enregistré pour le package réellement assemblé, après contrôle
+strict du garde historique. Aucun autre package n'est modifié.
 
 ## Atlas et Cast
 

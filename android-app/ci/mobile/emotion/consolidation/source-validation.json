@@ -1,8 +1,8 @@
 {
   "scope": "clean assembled Flutter unit/widget suite, not Android device execution",
-  "testsPassed": 184,
+  "testsPassed": 195,
   "testCommand": "flutter --no-version-check test --no-pub --concurrency=1 --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true test/emotion test/free_play",
-  "logSha256": "dc06a14acbfcdc5d9fb1884b79057d39956a7db103ab5657ed78d81f06df3397",
+  "logSha256": "4f9656390d5bfe59bebf760b4035b32c81596af4bd73d87c0b3b9c6ef048660c",
   "emotionBase": "543e1aa483c528f6837bb50272f222bfe0b90ba7",
   "patches": {
     "emotion-startup/startup.patch": "71d1c06933d4cf4d2c1b3b434aa5b31cf170700bf491f0e51875e510eaed73fe",
@@ -28,7 +28,16 @@
     "emotion/consolidation/official-readiness.patch": "f08d2155f1126038baa68c348bf8e231c4676d2fea0440150a9bd9a51b7ccc30",
     "emotion/consolidation/device-atlas.patch": "e55c1ca81f5999d152c13d1183c80baec34f9725ca4b21bb56dc691ca0027412",
     "emotion/consolidation/cast-guard.patch": "972311eb8a97c70496eefb571ef5b73c9c1a0df9e96b8690d166c761a0682375",
-    "emotion/consolidation/privacy-identity.patch": "399a6c97006165a3895cd9f623f6f6c292106c08380919b057ba46b3439a28c2"
+    "emotion/consolidation/privacy-identity.patch": "399a6c97006165a3895cd9f623f6f6c292106c08380919b057ba46b3439a28c2",
+    "emotion/consolidation/m3u-favorites-migration.patch": "d5280665b418f3abd4b772b94de81def5b724f3b0908e34beef638bf88a73efe"
   },
-  "officialReleaseAllowed": false
+  "officialReleaseAllowed": false,
+  "testsFailed": 0,
+  "recordedAtUtc": "2026-12-12T12:36:55.183327+00:00",
+  "migrationLegacyFlavorRegression": {
+    "passed": 1,
+    "failed": 0,
+    "scope": "non-Emotion M3U favorites refresh behavior unchanged",
+    "logSha256": "6f3a0b6d1e3bdc3ab9266870a82a71b81484e252f39777c17810d06ddb1634f1"
+  }
 }
