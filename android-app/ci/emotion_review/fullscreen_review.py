@@ -256,6 +256,9 @@ def main():
     if mode=='stress':
         from fullscreen_stress import run
         return run(sys.modules[__name__])
+    if mode=='tvdiagnostic':
+        from fullscreen_diagnostic import run
+        return run(sys.modules[__name__])
     if mode=='wakecheck':
         # Comparaison sur AVD frais. Même geste, même délai et même contrôle
         # d'image. La sonde d'état ci-dessous intervient après le verdict.
