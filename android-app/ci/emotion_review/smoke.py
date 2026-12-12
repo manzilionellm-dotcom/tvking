@@ -95,6 +95,7 @@ class Smoke:
         self.accessibility_number = 0
         self.trace_touches = os.environ.get("EMOTION_QA_TOUCH_TRACE") == "1"
         self.touch_videos = []
+        self.demo_ready = False
         if self.adb("shell", "getprop", "ro.kernel.qemu").strip() != "1":
             raise RuntimeError("L'appareil n'est pas un émulateur")
         self.root_shell = self.adb("shell", "id", "-u").strip() == "0"
@@ -372,7 +373,11 @@ class Smoke:
                 self.key("KEYCODE_DPAD_" + direction)
         raise RuntimeError("Cible catalogue absente après recherche bornée : " + "/".join(labels))
 
-    def select(self, labels, reveal=False, activate=True):
+    def select(self, labels, reveal=False, activate=True, timed=False):
+        # Pour une mesure, démarrer à l'envoi réel du geste. L'acquisition du
+        # focus TV et l'attente de stabilisation ne font pas partie du geste.
+        if timed and not activate:
+            raise ValueError("Mesure sans activation")
         root = self.reveal_target(labels) if reveal else self.wait_labels(labels, timeout=12)
         targets = self.catalogue_candidates(root, labels) if reveal else self.matching(root, labels)
         target = targets[0]
@@ -406,7 +411,10 @@ class Smoke:
                     ET.tostring(root, encoding="utf-8"))
             if labels == ADD:
                 self.start_touch_video()
+            tapped = time.monotonic()
             self.adb("shell", "input", "tap", str(x), str(y))
+            if timed:
+                return tapped
             time.sleep(0.6)
             if labels == ADD:
                 after = self.capture(f"action-{self.action_number:03d}-after-add")
@@ -465,6 +473,12 @@ class Smoke:
                     if labels == ADD:
                         self.start_touch_video()
                     if activate:
+                        if timed:
+                            # Un seul OK. Une seconde tentative rendrait
+                            # impossible l'attribution du début du chargement.
+                            tapped = time.monotonic()
+                            self.adb("shell", "input", "keyevent", "KEYCODE_DPAD_CENTER")
+                            return tapped
                         self.key("KEYCODE_DPAD_CENTER")
                         if self.profile == "tv" and attempt == 0:
                             # Fenêtre encore en « mode tactile » (aucune touche
@@ -977,43 +991,87 @@ class Smoke:
                 return count
         raise RuntimeError("Requêtes média encore automatiques après erreur : attribution au clic Réessayer impossible")
 
-    def prove_media(self, path, before, prefix, bounds=None, fullscreen=True):
-        from PIL import Image, ImageChops
+    @staticmethod
+    def media_sample(raw, bounds, fullscreen):
+        """Mesurer la mire, jamais le titre ou la roue de chargement."""
+        from PIL import Image
+        image = Image.open(io.BytesIO(raw)).convert("RGB")
+        w, h = image.size
+        area = bounds or (w//5, h//3, 4*w//5, 2*h//3)
+        if not (0 <= area[0] < area[2] <= w and 0 <= area[1] < area[3] <= h):
+            raise RuntimeError("Cadre d'aperçu hors de la capture")
+        frame = image.crop(area).resize((160, 90))
+        colored = [max(p)-min(p) > 85 and max(p) > 100 for p in frame.getdata()]
+        fraction = sum(colored) / len(colored)
+        # L'aperçu de droite occupe parfois 47 % du centre de l'écran.
+        # Exiger la mire de CHAQUE côté élimine ce faux plein écran.
+        left = sum(on for i, on in enumerate(colored) if i % 160 < 80) / (len(colored) / 2)
+        right = 2 * fraction - left
+        valid = min(left, right) >= 0.40 if fullscreen else fraction >= 0.12
+        return frame, colored, fraction, valid
 
-        deadline = time.monotonic() + 25
+    @staticmethod
+    def media_motion(first, second):
+        from PIL import ImageChops
+        diff = ImageChops.difference(first[0], second[0])
+        # Une transition du noir à la première mire, ou l'animation d'une
+        # commande blanche, ne prouve pas à elle seule une vidéo en mouvement.
+        return sum(a and b and max(p) > 20 for a, b, p in
+                   zip(first[1], second[1], diff.getdata())) / len(first[1])
+
+    def prove_media(self, path, before, prefix, bounds=None, fullscreen=True):
+        started = time.monotonic()
+        deadline = started + 25
+        pid = self.require_alive()
         while time.monotonic() < deadline:
             count = self.media_count(path)
-            self.require_alive()
             if count > before:
                 break
             time.sleep(0.5)
+            if self.require_alive() != pid:
+                raise RuntimeError("Processus remplacé avant la première requête vidéo")
         else:
             raise RuntimeError("Aucune requête HTTP 200/206 du lecteur vers " + path)
-        time.sleep(3)
-        first = self.adb("exec-out", "screencap", "-p", binary=True)
-        time.sleep(2)
-        second = self.adb("exec-out", "screencap", "-p", binary=True)
-        (self.out / f"{prefix}-1.png").write_bytes(first)
-        (self.out / f"{prefix}-2.png").write_bytes(second)
 
-        def middle(raw):
-            image = Image.open(io.BytesIO(raw)).convert("RGB")
-            w, h = image.size
-            area = bounds or (w//5, h//3, 4*w//5, 2*h//3)
-            if not (0 <= area[0] < area[2] <= w and 0 <= area[1] < area[3] <= h):
-                raise RuntimeError("Cadre d'aperçu hors de la capture")
-            return image.crop(area).resize((160, 90))
+        # Deux clichés à temps fixe passaient parfois tous les deux pendant
+        # le chargement. Attendre la mire, puis exiger une seconde vue animée
+        # deux secondes plus tard. Le délai de collecte reste borné.
+        start_http = time.monotonic()
+        first = None
+        samples = []
+        changed = 0.0
+        try:
+            while time.monotonic() - start_http < 25:
+                if self.require_alive() != pid:
+                    raise RuntimeError("Processus remplacé pendant la preuve vidéo")
+                raw = self.adb("exec-out", "screencap", "-p", binary=True)
+                at = round(time.monotonic() - start_http, 3)
+                frame = self.media_sample(raw, bounds, fullscreen)
+                samples.append({"afterHttpObservationSeconds": at,
+                                "color": round(frame[2], 4), "mire": frame[3]})
+                if not frame[3]:
+                    first = None
+                    (self.out / f"{prefix}-loading.png").write_bytes(raw)
+                    time.sleep(0.4)
+                    continue
+                if first is not None:
+                    changed = self.media_motion(first, frame)
+                    samples[-1]["motion"] = round(changed, 4)
+                    (self.out / f"{prefix}-2.png").write_bytes(raw)
+                    if changed >= 0.005:
+                        break
+                first = frame
+                (self.out / f"{prefix}-1.png").write_bytes(raw)
+                time.sleep(2)
+            else:
+                raise RuntimeError(f"Deux images de mire en mouvement non prouvées en 25 s "
+                                   f"({len(samples)} prises, changement={changed:.4f})")
+        finally:
+            (self.out / f"{prefix}-observations.json").write_text(json.dumps(samples, indent=2) + "\n")
 
-        frame1, frame2 = middle(first), middle(second)
-        pixels = list(frame2.getdata())
-        colored = sum(max(p)-min(p) > 85 and max(p) > 100 for p in pixels) / len(pixels)
-        changed = sum(max(p) > 20 for p in ImageChops.difference(frame1, frame2).getdata()) / len(pixels)
-        # Une petite vignette à droite ne suffit pas à prouver le plein écran.
-        minimum_color = 0.40 if fullscreen else 0.12
-        if colored < minimum_color or changed < 0.005:
-            raise RuntimeError(f"Mire décodée/mobile non prouvée: couleur={colored:.4f}, changement={changed:.4f}")
-        proof = {"media": path, "newHttpRequests": count-before,
-                 "coloredPixelFraction": round(colored, 4),
+        proof = {"media": path, "newHttpRequests": self.media_count(path)-before,
+                 "firstColoredPixelFraction": round(first[2], 4),
+                 "coloredPixelFraction": round(frame[2], 4),
                  "changedPixelFraction": round(changed, 4),
                  "videoBounds": bounds, "scope": "fullscreen" if fullscreen else "preview",
                  "alivePid": self.require_alive(),
@@ -1440,9 +1498,9 @@ class Smoke:
         info["kind"] = "émulateur Android (AVD), pas un appareil physique"
         return info
 
-    def timed_launch(self):
+    def timed_launch(self, minimum=1):
         """Lancement à froid mesuré SUR L'APPAREIL : première image Flutter,
-        puis Chaînes utilisable (liste locale lue ET logo retiré). Les durées
+        puis première ligne utilisable et liste complète. Les durées
         ADB/UIAutomator ne sont pas comptées."""
         self.adb("shell", "am", "force-stop", self.package)
         self.adb("logcat", "-c", check=False)
@@ -1450,13 +1508,25 @@ class Smoke:
         started = float(raw) if re.fullmatch(r"\d+\.\d+", raw) else None
         self.adb("shell", "am", "start", "-W", "-n", self.component)
         root = self.ready()
+        # Le premier écran peut ne contenir qu'une page. Attendre la liste
+        # complète avant de relever les marqueurs, sans confondre l'instant
+        # de ce contrôle avec celui de la première chaîne utilisable.
+        groups = self.group_nodes(root)
+        first_count = groups[0][2] if groups else 0
+        deadline = time.monotonic() + 30
+        while (not groups or groups[0][2] < minimum) and time.monotonic() < deadline:
+            time.sleep(.3)
+            self.require_alive()
+            root, _ = self.tree(compressed=False)
+            groups = self.group_nodes(root)
         if started is None:
             # Repli : horodatage système du lancement de l'activité.
             system = self.adb("logcat", "-d", "-v", "epoch", "-s", "ActivityTaskManager:I", check=False)
             for line in system.splitlines():
                 if "START u0" in line and self.package in line:
                     started = float(line.split()[0])
-        log = self.adb("logcat", "-d", "-v", "epoch", "-s", "flutter:I", check=False)
+        log = self.adb("logcat", "-d", "--pid=" + self.require_alive(), "-v", "epoch",
+                       "-s", "flutter:I", check=False)
         marks = {}
         for line in log.splitlines():
             match = TIMING.match(line)
@@ -1469,12 +1539,21 @@ class Smoke:
             return round((marks[key][0] - started) * 1000)
 
         loaded, closed = ms("local_list_loaded"), ms("overlay_closed")
-        usable = [value for value in (loaded, closed) if value is not None]
+        # Essai 8 : repli historique sur les deux signaux indispensables.
+        # Une fermeture du logo sans liste ne suffit jamais à elle seule.
+        legacy = max(loaded, closed) if None not in (loaded, closed) else None
+        usable = ms("channels_usable")
         return root, {
             "firstFrameMs": ms("first_frame"),
+            "firstObservedChannels": first_count,
+            "localPageReadyMs": ms("local_page_ready"),
             "localListLoadedMs": loaded,
             "logoClosedMs": closed,
-            "channelsUsableMs": max(usable) if usable else None,
+            "legacyChannelsEstimateMs": legacy,
+            "channelsUsableMarkerMs": usable,
+            "channelsUsableMs": usable if usable is not None else legacy,
+            "channelsUsableSource": ("channels_usable" if usable is not None else
+                                     "legacy_estimate" if legacy is not None else None),
             "markers": {key: value[1] for key, value in marks.items()},
             "measuredOn": "horloge de l'appareil (logcat), depuis la demande de lancement",
         }
@@ -1570,6 +1649,61 @@ class Smoke:
             raise RuntimeError("Fond en mouvement malgré « Réduire les animations »")
         return {"backgroundMeanDiff4s": still}
 
+    @staticmethod
+    def connection_logo(png):
+        """Le fond uni n'est pas le logo. Chercher aussi la télévision
+        orange et le sourire turquoise au centre de l'image."""
+        from PIL import Image
+        image = Image.open(io.BytesIO(png)).convert("RGB")
+        image.thumbnail((320, 320))
+        w, h = image.size
+        pixels = list(image.crop((w//3, h//3, 2*w//3, 2*h//3)).getdata())
+        orange = sum(r > 170 and 45 <= g <= 185 and b < 100 and r-g > 40
+                     for r, g, b in pixels)
+        cyan = sum(r < 125 and g > 130 and b > 110 for r, g, b in pixels)
+        return orange > len(pixels) * .01 and cyan > len(pixels) * .005
+
+    def observe_connection(self, tapped, details):
+        # Les bornes de chaque capture incluent ADB et la compression PNG.
+        # L'arrivée du PNG est une borne haute, pas l'instant précis de rendu.
+        samples = details["logoObservations"] = []
+        first, best_fraction = None, -1.0
+        while time.monotonic() - tapped < 4:
+            start = time.monotonic() - tapped
+            shot = self.adb("exec-out", "screencap", "-p", binary=True)
+            end = time.monotonic() - tapped
+            night = self.night_fraction(shot)
+            visible = night >= .35 and self.connection_logo(shot)
+            samples.append({"fromSeconds": round(start, 3), "toSeconds": round(end, 3),
+                            "night": night, "logo": visible})
+            if visible:
+                if first is None:
+                    first = end
+                if night > best_fraction:
+                    best_fraction = night
+                    (self.out / "connexion-logo.png").write_bytes(shot)
+            elif first is not None:
+                details["firstAbsentAfterLogoSeconds"] = round(end, 3)
+                break
+            time.sleep(.08)
+        details["logoCaptureAfterSeconds"] = round(first, 3) if first is not None else None
+        details["logoProvenWithin1800ms"] = first is not None and first <= 1.8
+
+    @staticmethod
+    def connection_errors(details):
+        errors = []
+        if not details["logoProvenWithin1800ms"]:
+            errors.append("Logo non prouvé dans les 1,8 s après la commande")
+        # Mesure interne indépendante de la cadence des captures et de la
+        # fermeture du formulaire, qui peut temporairement masquer le logo.
+        closed = details["overlayClosedMs"]
+        if closed is None or closed > 2000:
+            errors.append(f"Retrait du voile en 2 s non prouvé (marqueur {closed} ms)")
+        for name in ("connexion-progression", "connexion-progression-2"):
+            if details[f"{name}NightFraction"] > .35:
+                errors.append(f"Voile encore présent sur {name}")
+        return errors
+
     def first_slow_add_video(self):
         """Nouvelle liste LENTE (3 000 chaînes servies à ~60 Ko/s) : logo
         centré au plus 2 s, progression réelle, puis Chaînes dès que la liste
@@ -1590,35 +1724,20 @@ class Smoke:
                 self.activate_source_field(fields[0], "demo-url")
                 self.adb("shell", "input", "text", DEMO_URL)
                 self.key("KEYCODE_BACK")
-                self.select(("Load my channels", "Charger mes chaînes"))
-                tapped = time.monotonic()
-                # Captures d'écran directes : UIAutomator attend un écran « au
-                # repos » et, pendant l'import (compteur, barre), une lecture
-                # peut dépasser 20 s ; l'essai 8 manquait ainsi la progression.
-                # Le formulaire se referme en fondu au-dessus du logo : plusieurs
-                # captures rapides jusqu'à 1,8 s, la plus nette est gardée.
-                best, best_fraction, best_at = None, -1.0, None
-                while time.monotonic() - tapped < 1.8:
-                    logo = self.adb("exec-out", "screencap", "-p", binary=True)
-                    fraction = self.night_fraction(logo)
-                    if fraction > best_fraction:
-                        best, best_fraction = logo, fraction
-                        best_at = round(time.monotonic() - tapped, 2)
-                    if fraction >= 0.6:
-                        break
-                (self.out / "connexion-logo.png").write_bytes(best)
-                details["logoCaptureAfterSeconds"] = best_at
-                details["logoNightFraction"] = best_fraction
-                if best_fraction < 0.35:
-                    raise RuntimeError("Logo centré absent juste après « Charger mes chaînes »")
+                tapped = self.select(("Load my channels", "Charger mes chaînes"), timed=True)
+                self.observe_connection(tapped, details)
+                # Même en cas de retard ou de preuve manquante, filmer aussi
+                # la progression et la liste finale avant de rendre le verdict.
                 for name, at in (("connexion-progression", 4.0), ("connexion-progression-2", 11.0)):
                     time.sleep(max(0.0, at - (time.monotonic() - tapped)))
                     shot = self.adb("exec-out", "screencap", "-p", binary=True)
                     (self.out / f"{name}.png").write_bytes(shot)
                     details[f"{name}AfterSeconds"] = round(time.monotonic() - tapped, 2)
                     details[f"{name}NightFraction"] = self.night_fraction(shot)
-                    if details[f"{name}NightFraction"] > 0.35:
-                        raise RuntimeError(f"Le logo couvre encore l'app à {at:.0f} s (au plus 2 s attendu)")
+                pid = self.require_alive()
+                log = self.adb("logcat", "-d", "--pid=" + pid, "-s", "flutter:I", check=False)
+                closes = re.findall(r"EMOTION_TIMING overlay_closed mode=connect ms=(\d+)", log)
+                details["overlayClosedMs"] = int(closes[-1]) if closes else None
                 steps = IMPORT_DOWNLOADING + ("Analyzing channels…", "Analyse des chaînes…",
                                               "Saving playlist…", "Enregistrement de la liste…")
                 try:
@@ -1642,14 +1761,20 @@ class Smoke:
                     time.sleep(1)
                 details["channelsUsableAfterSeconds"] = round(time.monotonic() - tapped, 2)
                 details["channelsCount"] = groups[0][2]
+                self.demo_ready = True
                 if details["channelsUsableAfterSeconds"] < 15:
                     raise RuntimeError("Import trop rapide pour prouver une connexion lente")
                 time.sleep(2)
             finally:
                 details["video"] = self.stop_recording(handle)
+                (self.out / "connexion-observations.json").write_text(
+                    json.dumps(details, ensure_ascii=False, indent=2) + "\n")
             self.capture("connexion-chaines")
             if "THROTTLED_SOURCE_COMPLETED" not in (self.out / "media-http.txt").read_text(errors="replace"):
                 raise RuntimeError("Le serveur local ne prouve pas la connexion lente")
+            errors = self.connection_errors(details)
+            if errors:
+                raise RuntimeError(" / ".join(errors))
             details["note"] = "Durées vues depuis l'hôte (ADB/UIAutomator inclus) ; la vidéo est la preuve visuelle."
             return details
         finally:
@@ -1665,10 +1790,10 @@ class Smoke:
             if video:
                 self.adb("shell", "am", "force-stop", self.package)
                 handle = self.start_recording(video, limit=40)
-            root, timing = self.timed_launch()
+            root, timing = self.timed_launch(minimum)
             groups = self.group_nodes(root)
             if not groups or groups[0][2] < minimum:
-                raise RuntimeError("La liste enregistrée n'est pas affichée tout de suite")
+                raise RuntimeError("La liste enregistrée n'est pas affichée entièrement")
             if self.matching(root, SLOGAN):
                 raise RuntimeError("Le logo couvre encore Chaînes alors que la liste est prête")
             timing.update(online=online, channels=groups[0][2], device=self.device_info())
@@ -2029,8 +2154,10 @@ class Smoke:
         # liste enregistrée (en ligne filmé, hors ligne mesuré).
         self.case("10-mes-listes-vide-fond", self.lists_welcome)
         self.case("10b-mes-listes-animations-reduites", self.lists_reduced_motion)
-        demo = self.case("11-nouvelle-liste-lente-video", self.first_slow_add_video)
-        if demo:
+        self.case("11-nouvelle-liste-lente-video", self.first_slow_add_video)
+        # Un échec du logo ne supprime pas les mesures de redémarrage si
+        # les 3 000 chaînes ont réellement été vues dans la liste.
+        if self.demo_ready:
             self.case("11b-demarrage-grande-liste-en-ligne-video", lambda: self.saved_list_start(
                 True, video="parcours-demarrage-liste-enregistree", minimum=3000))
             self.case("11c-demarrage-grande-liste-hors-ligne",
