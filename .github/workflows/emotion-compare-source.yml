@@ -1,0 +1,33 @@
+name: Emotion TV — contrôle de la référence Android sans installation
+on:
+  push:
+    branches: [test/emotion-eight-video-qa-20261212]
+    paths: ['.github/workflows/emotion-compare-source.yml']
+permissions: {}
+jobs:
+  inspect:
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Examiner la distribution Android de l’éditeur sans exécution
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          trap 'rm -f candidate.apk cert.txt manifest.txt' EXIT
+          # Refuser tout changement de domaine, toute page HTML ou erreur TLS.
+          curl -q --proto '=https' --tlsv1.2 -fsS --max-time 100 --max-filesize 300000000 \
+            -w '%{http_code}' -o candidate.apk 'https://iboproapp.com/ibopro.apk' > response.txt
+          echo "HTTP $(cat response.txt)"
+          test "$(cat response.txt)" = 200
+          test "$(head -c 2 candidate.apk)" = PK
+          sha256sum candidate.apk
+          bt="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1 | xargs dirname)"
+          "$bt/aapt" dump badging candidate.apk > manifest.txt 2>/dev/null
+          grep -oE "^package: name='[A-Za-z0-9._]+' versionCode='[0-9]+' versionName='[A-Za-z0-9._-]+'" manifest.txt
+          grep -Fq "package: name='com.ibpro.player' " manifest.txt || exit 3
+          "$bt/apksigner" verify --verbose --print-certs candidate.apk > cert.txt 2>/dev/null
+          grep -E '^Verified using v[0-9.]+ scheme|^Signer #[0-9]+ certificate SHA-256 digest: [0-9a-f]{64}$' cert.txt
+          grep -oE "^uses-permission[^:]*: name='[A-Za-z0-9._]+'" manifest.txt
+          grep -E "^(native-code|sdkVersion|targetSdkVersion): [a-zA-Z0-9' _-]+$" manifest.txt || true
