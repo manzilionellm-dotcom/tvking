@@ -5,7 +5,7 @@ index 3c9bac1..94ef74e 100644
 @@ -29,6 +29,10 @@ import '../data/emotion_import_session.dart';
  import 'emotion_import_banner.dart' show emotionImportBannerAction;
  import 'emotion_opening.dart';
- 
+
 +/// Créé par main pour le seul démarrage du processus. Le signal est rendu
 +/// par Chaînes après application des règles d'accès du profil actif.
 +Completer<void>? emotionFirstChannelPaint;
@@ -23,7 +23,7 @@ index 3c9bac1..94ef74e 100644
      this.favoritesInitializer,
 @@ -78,6 +83,7 @@ class EmotionChannelsScreen extends StatefulWidget {
    });
- 
+
    final List<Channel> channels;
 +  final bool partial;
    final VoidCallback onHome;
@@ -105,7 +105,7 @@ index 3c9bac1..94ef74e 100644
          (_group == _adult && !_adultUnlocked))
        _group = _all;
 @@ -517,6 +550,7 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
- 
+
    Future<void> _openPlayer(Channel channel) async {
      if (_opening || !_allowed(channel)) return;
 +    _touched = true;
@@ -123,7 +123,7 @@ index 3c9bac1..94ef74e 100644
 @@ -653,6 +688,27 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
      WidgetsBinding.instance.ensureVisualUpdate();
    }
- 
+
 +  // Distinguer quatre instants : première image Flutter, page en mémoire,
 +  // ligne rendue, puis action possible sans voile (avec focus sur la TV).
 +  // Ni la présence d'un flux réseau ni sa première image ne sont inférées.
@@ -169,7 +169,7 @@ index 3c9bac1..94ef74e 100644
        ),
 @@ -1354,6 +1413,7 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
    );
- 
+
    Widget _channelList() {
 +    if (widget.partial && _shown.isEmpty) return _loadingLocal();
      if (_shown.isEmpty)
@@ -198,7 +198,7 @@ index 1fdf917..433860b 100644
 @@ -92,6 +93,26 @@ class PlaylistRepository {
    // Toute nouvelle lecture ou suppression invalide le calcul précédent.
    int _emitRevision = 0;
- 
+
 +  // Une fenêtre de lecture locale, réservée à l'écran Chaînes au démarrage.
 +  // Aucun import, favori, index ou abonné de channelsStream ne doit prendre
 +  // ces quelques lignes pour le catalogue complet. Aucun stockage dupliqué.
@@ -224,13 +224,13 @@ index 1fdf917..433860b 100644
    void Function()? debugMetadataPreparationStarted;
 @@ -120,7 +141,9 @@ class PlaylistRepository {
    List<Channel> get currentChannels => _applyFlavorFilter(_channelsCache);
- 
+
    /// Snapshot synchrone des playlists actuellement chargées.
 -  List<Playlist> get currentPlaylists => _playlistsCache;
 +  // Le lecteur doit pouvoir vérifier la limite de connexions Xtream dès
 +  // la première ligne jouable. Cette liste de sources est déjà complète.
 +  List<Playlist> get currentPlaylists => _startupSources ?? _playlistsCache;
- 
+
    /// TESTS UNIQUEMENT : injecte le cache mémoire des playlists. Les
    /// tests d'intégration du lecteur (cascade sur le chemin réel) n'ont
 @@ -173,7 +196,7 @@ class PlaylistRepository {
@@ -240,12 +240,12 @@ index 1fdf917..433860b 100644
 -    await _emitCurrentState();
 +    await _emitCurrentState(startup: kEmotionBrand && _channelsCache.isEmpty);
    }
- 
+
    /// Construit une [Playlist] depuis une ligne SQLite en DÉCHIFFRANT le mot de
 @@ -195,7 +218,11 @@ class PlaylistRepository {
    //  LECTURE
    // ============================================================
- 
+
 -  Future<List<Channel>> getAllChannels() async {
 +  Future<List<Channel>> getAllChannels() => _readCatalog();
 +
@@ -253,7 +253,7 @@ index 1fdf917..433860b 100644
 +    void Function(List<Channel>)? onFirstPage,
 +  }) async {
      final Database db = await PlaylistDatabase.instance.database;
- 
+
      // Les sources cochées composent UN catalogue. Aucune source active
 @@ -209,7 +236,10 @@ class PlaylistRepository {
      // planter/redémarrer les petites box. On lit désormais par tranches
@@ -264,7 +264,7 @@ index 1fdf917..433860b 100644
 +      db,
 +      onFirstPage: onFirstPage,
 +    );
- 
+
      // Filtre adultOnly du flavor Red Room. On le pose ICI (point
      // unique de lecture) pour que TOUS les consommateurs (home,
 @@ -239,8 +269,12 @@ class PlaylistRepository {
@@ -334,7 +334,7 @@ index 1fdf917..433860b 100644
      }
 @@ -1333,7 +1387,7 @@ class PlaylistRepository {
    // ============================================================
- 
+
    Future<void> deletePlaylist(int playlistId, {bool rememberDeletion = true}) async {
 -    ++_emitRevision;
 +    _nextRevision();
@@ -352,7 +352,7 @@ index 1fdf917..433860b 100644
      await db.transaction((Transaction tx) async {
 @@ -1637,7 +1691,7 @@ class PlaylistRepository {
    }
- 
+
    Future<void> _deletePlaylist(int id, {bool rememberDeletion = false}) async {
 -    ++_emitRevision;
 +    _nextRevision();
@@ -362,7 +362,7 @@ index 1fdf917..433860b 100644
 @@ -1727,11 +1781,30 @@ class PlaylistRepository {
      if (count == 0) throw const PlaylistDeletedException();
    }
- 
+
 -  Future<void> _emitCurrentState() async {
 -    final int revision = ++_emitRevision;
 +  Future<void> _emitCurrentState({bool startup = false}) async {
@@ -399,7 +399,7 @@ index 37d8846..64ab2e3 100644
 --- a/lib/features/simple_home/presentation/simple_home_screen.dart
 +++ b/lib/features/simple_home/presentation/simple_home_screen.dart
 @@ -148,7 +148,7 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen> {
- 
+
    // Les deux vues restent montées : revenir du cinéma conserve exactement
    // la catégorie, la ligne, les défilements et les nœuds de focus du Direct.
 -  Widget _emotionShell(List<Channel> channels) {
@@ -495,7 +495,7 @@ index a3f8fae..943c514 100644
 @@ -488,6 +490,75 @@ void main() {
      );
    }
- 
+
 +  for (final move in <bool>[false, true]) {
 +    testWidgets('page locale TV puis liste complète, navigation : $move', (
 +      tester,
