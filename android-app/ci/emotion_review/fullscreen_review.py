@@ -256,6 +256,9 @@ def main():
     if mode=='stress':
         from fullscreen_stress import run
         return run(sys.modules[__name__])
+    if mode=='additional':
+        from fullscreen_mobile_tv import run
+        return run(sys.modules[__name__])
     if mode=='tvdiagnostic':
         from fullscreen_diagnostic import run
         return run(sys.modules[__name__])
