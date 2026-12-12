@@ -6,12 +6,13 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
    static const _adult = 'adult';
  
 -  /// Style des lignes : lisible à 3 m sur TV, plus serré au toucher.
-+  /// Style des lignes : même corps qu'à 3 m sur TV et au toucher, texte
-+  /// principal (et non secondaire) et graisse moyenne, comme les listes de
-+  /// la capture de référence ; la hauteur reste celle des « lignes serrées ».
-   TextStyle get _rowStyle =>
+-  TextStyle get _rowStyle =>
 -      _tv ? AppTextStyles.bodyLarge : AppTextStyles.bodyMedium;
-+      AppTextStyles.bodyLarge.copyWith(fontWeight: FontWeight.w500, height: 1.25);
++  /// Style des lignes : lisible à 3 m sur TV, corps courant au toucher pour
++  /// garder des noms entiers dans les panneaux étroits du paysage. Graisse
++  /// moyenne ; la couleur (texte principal ou ambre) est posée par ligne.
++  TextStyle get _rowStyle => (_tv ? AppTextStyles.bodyLarge : AppTextStyles.bodyMedium)
++      .copyWith(fontWeight: FontWeight.w500, height: 1.25);
  
    /// Hauteur FIXE d'une ligne (itemExtent) : elle permet de sauter
    /// directement à la ligne N sans mesurer les précédentes, même avec des
