@@ -430,6 +430,24 @@ class Smoke:
                         self.start_touch_video()
                     if activate:
                         self.key("KEYCODE_DPAD_CENTER")
+                        if self.profile == "tv" and attempt == 0:
+                            # Fenêtre encore en « mode tactile » (aucune touche
+                            # reçue depuis le lancement) : Android consomme la
+                            # première touche de navigation pour en sortir et
+                            # ne la transmet pas. Si l'écran n'a pas bougé et
+                            # que la cible garde le focus, un second OK est
+                            # le premier réellement reçu par l'app.
+                            time.sleep(1.2)
+                            again, _ = self.tree()
+                            still = [n for n in again.iter("node")
+                                     if n.get("focused") == "true" and self.bounds(n)]
+                            if (self.screen_signature(again) == self.screen_signature(root)
+                                    and still and self.bounds(still[-1]) == self.bounds(current)):
+                                print(json.dumps({"uiAction": action["action"],
+                                                  "method": "dpad-center-repeat",
+                                                  "reason": "sortie du mode tactile Android"},
+                                                 ensure_ascii=False), flush=True)
+                                self.key("KEYCODE_DPAD_CENTER")
                     if labels == ADD and activate:
                         after = self.capture(f"action-{self.action_number:03d}-after-add")
                         print(json.dumps({"uiAction": action["action"],
@@ -1092,11 +1110,20 @@ class Smoke:
         return {"bounds": boxes, "shares": shares, "display": sizes[-1] if sizes else None}
 
     def rotation(self):
-        """Rotation de l'écran principal (0 portrait naturel, 1 paysage)."""
-        out = self.adb("shell", "dumpsys", "input", check=False)
-        found = (re.search(r"Viewport INTERNAL:[^\n]*?orientation=(\d)", out)
-                 or re.search(r"SurfaceOrientation:\s*(\d)", out))
-        return int(found.group(1)) if found else None
+        """Rotation de l'écran principal (0 portrait naturel, 1 paysage).
+
+        Lue dans le gestionnaire de fenêtres : sur cet AVD, les viewports de
+        `dumpsys input` ne sont pas rattachés à l'écran (displayId=-1) et
+        restent à 0 même après une rotation réelle.
+        """
+        out = self.adb("shell", "dumpsys", "window", "displays", check=False)
+        found = (re.search(r"\bmRotation=(\d)\b", out)
+                 or re.search(r"\bmCurRotation=(\d)\b", out)
+                 or re.search(r"mCurrentRotation=ROTATION_(\d+)", out))
+        if not found:
+            return None
+        value = int(found.group(1))
+        return value // 90 if value >= 90 else value
 
     def rotation_diagnostic(self, name):
         lines = []
@@ -1158,32 +1185,59 @@ class Smoke:
         height = max(b[3] for b in nodes) - min(b[1] for b in nodes)
         return width > height
 
+    def wait_landscape(self, timeout=15):
+        """Chaînes redessiné en paysage dans l'arbre UIAutomator, ou None."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                root, _ = self.tree(compressed=False)
+            except Exception:
+                root = None
+            if root is not None and self.landscape(root) and self.matching(root, CHANNELS):
+                return root
+            time.sleep(1.0)
+        return None
+
     def channels_phone_landscape(self):
         """Téléphone en paysage : les trois panneaux dans un même cadre."""
         if self.profile != "phone":
             raise NotExecuted("Cas réservé au téléphone")
         state = self.display_state()
         before = self.rotation_diagnostic("before")
-        method = self.set_rotation(1, strict=False)
-        if method is None:
-            # L'AVD n'a pas tourné : même géométrie qu'un téléphone tourné
-            # (844 × 390 dp) par un écran au format paysage. Déclaré tel quel ;
-            # une app verrouillée en portrait resterait en portrait ici aussi.
-            self.rotation_diagnostic("refused")
-            self.reset_rotation()
-            width, height = (state[0] or "780x1688").split("x")
-            self.adb("shell", "wm", "size", f"{max(int(width), int(height))}x{min(int(width), int(height))}")
-            self.adb("shell", "wm", "density", state[1] or "320")
-            time.sleep(1.0)
-            method = "écran au format paysage (rotation de l'AVD refusée)"
         try:
-            self.launch()
-            root = self.ready()
+            # Comme un utilisateur : Chaînes est déjà ouvert (cas précédent) et
+            # le téléphone tourne, sans relancer l'app (pas de lanceur portrait
+            # intercalé pendant un redémarrage).
+            self.require_alive()
+            root = None
+            method = self.set_rotation(1, strict=False)
+            if method:
+                root = self.wait_landscape()
+            if root is None:
+                # L'AVD n'a pas tourné l'app : même géométrie qu'un téléphone
+                # tourné (844 × 390 dp) par un écran au format paysage, déclaré
+                # tel quel. Une app verrouillée en portrait y resterait portrait.
+                self.rotation_diagnostic("refused")
+                self.reset_rotation()
+                width, height = (state[0] or "780x1688").split("x")
+                self.adb("shell", "wm", "size",
+                         f"{max(int(width), int(height))}x{min(int(width), int(height))}")
+                self.adb("shell", "wm", "density", state[1] or "320")
+                time.sleep(1.0)
+                method = "écran au format paysage (rotation de l'AVD sans effet sur l'app)"
+                self.launch()
+                root = self.ready()
             if not self.landscape(root):
                 raise RuntimeError("Paysage : l'arbre UIAutomator reste en portrait "
                                    f"(méthode : {method})")
             label = self.channels_list()
-            self.select((label,), activate=True)
+            root = self.wait_labels((label,))
+            rows = self.matching(root, (label,))
+            # Au toucher, un appui sur la ligne DÉJÀ choisie ouvre le plein
+            # écran (comportement voulu). En paysage, l'aperçu de la chaîne
+            # mémorisée est déjà visible : ne choisir que si elle ne l'est pas.
+            if not rows or rows[0].get("selected") != "true":
+                self.select((label,), activate=True)
             preview_label = ("Aperçu vidéo de Emotion QA Direct",)
             root = self.wait_labels(preview_label, timeout=30)
             # Une seule lecture UIAutomator = un seul état affiché : les trois

@@ -24,7 +24,35 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
      });
    }
  
-@@ -604,6 +611,10 @@
+@@ -565,6 +572,27 @@
+     }
+   }
+ 
++  /// Focus du groupe [index], monté au besoin par un défilement direct.
++  void _focusGroup(int index) {
++    if (!_tv || !widget.active || index < 0 || index >= _groups.length) return;
++    final id = _groups[index].id;
++    final visibleNode = _groupNodes[id];
++    if (visibleNode?.context != null) {
++      visibleNode!.requestFocus();
++      return;
++    }
++    if (_groupScroll.hasClients) {
++      _groupScroll.jumpTo(
++        (index * _rowExtent).clamp(0.0, _groupScroll.position.maxScrollExtent),
++      );
++    }
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (!mounted || !widget.active) return;
++      _groupNodes[id]?.requestFocus();
++    });
++    WidgetsBinding.instance.ensureVisualUpdate();
++  }
++
+   void _focusChannel(int index) {
+     if (!_tv || !widget.active || index < 0 || index >= _shown.length) return;
+     final id = _shown[index].sourceScopedId;
+@@ -604,6 +632,10 @@
        final group = _groupNodes[_group];
        if (index >= 0) {
          _focusChannel(index);
@@ -35,7 +63,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
        } else if (group != null && group.context != null) {
          group.requestFocus();
        } else {
-@@ -662,6 +673,7 @@
+@@ -662,6 +694,7 @@
      _groupStripScroll.dispose();
      _channelScroll.dispose();
      _previewFocus.dispose();
@@ -43,7 +71,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
      _chainsFocus.dispose();
      super.dispose();
    }
-@@ -1148,11 +1160,14 @@
+@@ -1148,11 +1181,14 @@
            label: '${group.label} · ${group.channels.length}',
            selected: group.id == _group,
            dense: !_tv,
@@ -62,7 +90,32 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
            },
            onKey: (event) {
              if (event is KeyDownEvent &&
-@@ -1224,11 +1239,17 @@
+@@ -1160,6 +1196,24 @@
+               unawaited(_chooseGroup(group));
+               return KeyEventResult.handled;
+             }
++            // Télécommande : Haut/Bas parcourent les groupes ligne à ligne,
++            // comme dans la liste des chaînes, au lieu de dépendre de la
++            // recherche géométrique du focus (parfois sans effet ici).
++            if (!_tv || (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
++              return KeyEventResult.ignored;
++            }
++            if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
++              _focusGroup(index + 1);
++              return KeyEventResult.handled;
++            }
++            if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
++              if (index == 0) {
++                _chainsFocus.requestFocus();
++              } else {
++                _focusGroup(index - 1);
++              }
++              return KeyEventResult.handled;
++            }
+             return KeyEventResult.ignored;
+           },
+           onPressed: () => unawaited(_chooseGroup(group)),
+@@ -1224,11 +1278,17 @@
              label: 'Chaîne ${index + 1} · ${channel.cleanName}',
              selected: channel.sourceScopedId == _channelId,
              dense: !_tv,
@@ -85,7 +138,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
              },
              onFocused: () {
                if (_tv) _chooseChannel(channel, open: false);
-@@ -1577,6 +1598,7 @@
+@@ -1577,6 +1637,7 @@
            ),
            const SizedBox(height: CinematicSpacing.m),
            FilledButton.icon(
@@ -93,7 +146,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
              onPressed: () => _openDestination(widget.onAdd),
              icon: const Icon(Icons.playlist_add_rounded),
              label: const Text('Ajouter une liste'),
-@@ -1610,7 +1632,8 @@
+@@ -1610,7 +1671,8 @@
    final VoidCallback onPressed;
    final Widget child;
    final FocusNode? focusNode;
@@ -103,7 +156,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
    final VoidCallback? onFocused;
    final KeyEventResult Function(KeyEvent)? onKey;
    @override
-@@ -1623,7 +1646,7 @@
+@@ -1623,7 +1685,7 @@
    @override
    void initState() {
      super.initState();
@@ -112,7 +165,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
      _focus.addListener(_changed);
    }
  
-@@ -1646,7 +1669,7 @@
+@@ -1646,7 +1708,7 @@
  
    @override
    void dispose() {
@@ -186,10 +239,46 @@ diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_scre
    testWidgets(
      'TV : flèches rapides sans flux, aperçu après 800 ms, arrêt hors écran',
      (tester) async {
-@@ -484,6 +532,38 @@
+@@ -484,6 +532,74 @@
      expect(adds, 2);
    });
  
++  testWidgets('TV : Haut/Bas parcourent les groupes ligne à ligne', (
++    tester,
++  ) async {
++    await _size(tester, DeviceClass.tv);
++    String? focused() => FocusManager.instance.primaryFocus?.debugLabel;
++    try {
++      await tester.pumpWidget(_host());
++      await _frames(tester);
++      final allLabel = find
++          .descendant(of: _group('all'), matching: find.byType(Text))
++          .first;
++      Focus.of(tester.element(allLabel)).requestFocus();
++      await _frames(tester, 3);
++      expect(focused(), startsWith('Toutes les chaînes'));
++      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
++      await _frames(tester, 3);
++      expect(focused(), startsWith('Favoris'));
++      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
++      await _frames(tester, 3);
++      expect(focused(), startsWith('Information'));
++      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
++      await _frames(tester, 3);
++      expect(focused(), startsWith('Favoris'));
++      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
++      await _frames(tester, 3);
++      expect(focused(), startsWith('Toutes les chaînes'));
++      // Premier groupe : Haut remonte à l'onglet Chaînes.
++      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
++      await _frames(tester, 3);
++      expect(focused(), 'Emotion menu Chaînes');
++      expect(tester.takeException(), isNull);
++    } finally {
++      await tester.pumpWidget(const SizedBox());
++    }
++  });
++
 +  testWidgets('TV sans liste : la télécommande atteint « Ajouter une liste »', (
 +    tester,
 +  ) async {
