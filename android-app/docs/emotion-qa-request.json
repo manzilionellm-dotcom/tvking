@@ -1,14 +1,13 @@
 {
   "package": "com.manzilionellm.tvking.emotionreview3",
-  "versionCode": 8,
-  "artifactName": "Emotion-TV-Test-4-universal",
-  "apkRunId": "48908087945",
-  "sourceCommit": "19c173fa8ed0b5ab50da56c6bfffa1d18147b067",
-  "sha256": "afdbda83cc8fd5eb50b4a239b4a10022aac5e327488013e16fe9ca6c2dd0a9cd",
-  "bytes": 199188374,
+  "versionCode": 11,
+  "artifactName": "Emotion-TV-Test-7-universal",
+  "apkRunId": "48946893023",
+  "sourceCommit": "441e53b37a3d7ba71e26f814af13c2bb584003e5",
+  "sha256": "6a2b73677762cec43e97325cfb2bbe4360aeeaa58c0a05202a6a500719131208",
   "profiles": [
     "phone",
     "tv"
   ],
-  "reason": "Rejouer les parcours sur l'APK exact livré par lien privé (essai 4). Le job TV du build a atteint la limite de 45 min et ses résultats ont été perdus ; délai porté à 80 min. Aucune reconstruction ni publication."
+  "reason": "Rejouer les parcours sur l'APK exact de l'essai 7, sans reconstruction : le parcours téléphone touchait une chaîne déjà choisie en paysage (plein écran ouvert par erreur). Aucune publication."
 }

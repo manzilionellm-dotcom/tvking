@@ -368,6 +368,14 @@ class Smoke:
                   "unixSeconds": round(time.time(), 3), "profile": self.profile}
         if self.profile == "phone":
             x, y = self.center(self.bounds(target))
+            if not activate and target.get("selected") == "true":
+                # Paysage (comme IBO Pro Player) : la chaîne déjà choisie a son
+                # aperçu à l'écran ; un second appui ouvrirait le plein écran.
+                # « Choisir sans activer » ne touche donc pas une ligne choisie.
+                action.update(method="already-selected", coordinates=[x, y])
+                with (self.out / "actions.jsonl").open("a") as log:
+                    log.write(json.dumps(action, ensure_ascii=False) + "\n")
+                return
             action.update(method="tap", coordinates=[x, y])
             with (self.out / "actions.jsonl").open("a") as log:
                 log.write(json.dumps(action, ensure_ascii=False) + "\n")
