@@ -17,8 +17,12 @@ def collect(s, video, frame):
 
     candidates = [x.strip() for x in read('--list').splitlines() if s.package in x]
     layers = [x for x in candidates if 'SurfaceView' in x and not x.startswith('Background')]
-    valid = [x for x in layers if re.fullmatch(r'[A-Za-z0-9._ /()#:\[\]-]+', x)]
+    valid = [x for x in layers if re.fullmatch(r'[A-Za-z0-9._ /()@#:\[\]-]+', x)]
     times = [set() for _ in valid]
+    # Mesurer également les compteurs par surface, sans conserver de nom
+    # de fenêtre ou de couche de l'AVD. Les Android récents ont un @ dans
+    # le nom de la couche, d'où l'autorisation explicite ci-dessus.
+    read('--timestats', '-clear', '-enable')
     start = time.monotonic()
     polls = []
     while time.monotonic()-start < 65:
@@ -33,11 +37,25 @@ def collect(s, video, frame):
                     times[i].add(actual)
         polls.append(round(1000*(time.monotonic()-start)))
         time.sleep(1.0)
+    summary = read('--timestats', '-dump')
+    read('--timestats', '-disable')
+    aggregates = []
+    for layer in re.split(r'layerName\s*=\s*', summary)[1:]:
+        label = layer.splitlines()[0] if layer else ''
+        if s.package not in label or 'SurfaceView' not in label:
+            continue
+        numbers = {k:float(v) for k,v in re.findall(
+            r'\b(totalFrames|averageFPS|droppedFrames|lateAcquireFrames)\s*=\s*([0-9.]+)', layer)}
+        section = re.search(r'presentToPresent histogram[^\n]*\n((?:\s*\d+ms=\d+)+)', layer)
+        if section:
+            numbers['presentMs'] = {k:int(v) for k,v in re.findall(
+                r'(\d+)ms=(\d+)', section[1]) if int(v)}
+        aggregates.append(numbers)
     # Le premier sondage peut comprendre le début de la transition.
     # Retenir seulement la partie centrale de la fenêtre lors de l'analyse.
     snapshot = s.adb('exec-out', 'screencap', '-p', binary=True)
     (s.out/f'surface-{video}-after.png').write_bytes(snapshot)
-    return dict(pollsMs=polls, matchingLayers=len(layers),
+    return dict(aggregates=aggregates, pollsMs=polls, matchingLayers=len(layers),
                 presentationNs=[sorted(t) for t in times],
                 markerBefore=marker(frame, None), markerAfter=marker(snapshot, None))
 
