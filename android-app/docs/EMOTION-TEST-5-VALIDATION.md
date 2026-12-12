@@ -36,10 +36,26 @@ relu ; variable de source temporaire vidée après la livraison.
 
 - Téléphone (run `48919718547`) : **28/28**, dont la rotation réelle en paysage (verrou de rotation
   Android ; parts 0,22 / 0,27 / 0,51 dans une même lecture UIAutomator).
-- TV : build précédent `d9f4643` (même apparence ; seule la taille du texte au toucher diffère) :
-  21 réussis, 1 échec de preuve d'image (`07-playback-episode`, capture sans couleur pendant la
-  lecture, intermittent sur cet émulateur), 3 non exécutables (image TV sans root). Passage TV du
-  build exact : voir la PR #305.
+- TV (même run, job `150458484779`) : **22/22** + 3 non exécutables (image TV de production sans
+  root : coupure réseau non prouvable, verrou et stockage non injectables). Trois panneaux
+  0,22 / 0,27 / 0,51 sur 1920×1080, aperçu vidéo réel, retour du plein écran sur la même chaîne,
+  lecture Direct / Film / Épisode / Sports prouvée par HTTP 200/206 et mire en mouvement.
+  (Le build intermédiaire `d9f4643` avait eu un échec intermittent de preuve d'image sur
+  `07-playback-episode`, réussi ici.)
+
+## Mesures (émulateurs GitHub, pas de matériel physique)
+
+| | Téléphone | TV |
+|---|---|---|
+| Démarrage à froid, médiane de 3 (référence 37fdf33) | 4,96 s (17,73 s) | 4,68 s (26,17 s) |
+| Import 4 entrées (référence) | 2,27 s (5,31 s) | 3,39 s (5,95 s) |
+| Import 5 000 entrées (la référence échoue) | 8,67 s | 12,75 s |
+| Import 25 000 entrées | 34,06 s | 41,49 s |
+
+La vitesse des émulateurs varie beaucoup d'un run à l'autre (la référence inchangée met 9 à 23 s à
+démarrer sur téléphone selon le run). Sur l'ensemble des runs de cette PR avec le même import en
+arrière-plan, 25 000 entrées prennent 18,5 à 35,2 s sur téléphone et 30,4 à 50,0 s sur TV ; l'essai 5
+est dans cette plage. L'essai 5 ne touche pas au code d'import.
 
 ## Reste à faire pour coller à la capture
 
