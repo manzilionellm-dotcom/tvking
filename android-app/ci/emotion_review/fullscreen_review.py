@@ -256,6 +256,28 @@ def main():
     if mode=='stress':
         from fullscreen_stress import run
         return run(sys.modules[__name__])
+    if mode=='wakecheck':
+        # Comparaison sur AVD frais. Même geste, même délai et même contrôle
+        # d'image. La sonde d'état ci-dessous intervient après le verdict.
+        for i in range(1,4):
+            trial(i,'sleep')
+            row=data['trials'][-1]
+            state=s.adb('shell','dumpsys','window','windows',check=False)
+            row['foreground']=any(s.package in l and 'mCurrentFocus=' in l for l in state.splitlines())
+            power=s.adb('shell','dumpsys','power',check=False)
+            row['awake']='mWakefulness=Awake' in power
+            if 'selected' not in row:
+                row['extraRowRead']=same_row(row)
+            raw=screen()
+            _, image=measure(raw,area)
+            row['extraImage']=image
+            row['extraAtMs']=ms()
+            (proof/('%02d-after-probe.png'%i)).write_bytes(raw)
+            save()
+            if not (row.get('backOk') or row.get('extraRowRead')):
+                break
+        save('done')
+        return len(data['trials'])==3 and all(r['passed'] for r in data['trials'])
     if mode=='remaining':
         first=int(os.environ['EMOTION_FIRST_TRIAL'])
         assert 2 <= first <= 10
