@@ -15,6 +15,12 @@
     .install{border-left:3px solid #eab45f;padding:4px 18px;margin:26px 0}
     code{font-size:.82rem;overflow-wrap:anywhere}dl{display:grid;grid-template-columns:100px 1fr;gap:8px 14px}dt{color:#c4b8a5}dd{margin:0;min-width:0}
     @media(max-width:400px){main{padding:28px 18px}dl{grid-template-columns:1fr;gap:2px}dd{margin-bottom:10px}}
+    figure{margin:24px 0}figcaption{margin-bottom:8px}video{display:block;width:100%;height:auto;background:#000;border-radius:8px}
+    video:focus-visible,summary:focus-visible{outline:3px solid white;outline-offset:5px}
+    .small{font-size:.88rem}.table-wrap{overflow-x:auto;margin:20px 0}table{width:100%;border-collapse:collapse;font-size:.86rem}
+    caption{text-align:left;font-size:1rem;font-weight:700;margin-bottom:8px}th,td{text-align:left;vertical-align:top;padding:9px 7px;border-bottom:1px solid #4b4236;overflow-wrap:anywhere}
+    th:first-child{width:46%}thead th{color:#c4b8a5}tbody th{font-weight:500}.pending{color:#c4b8a5}
+    ul{padding-left:22px}li{margin:7px 0}details{margin-top:16px}summary{cursor:pointer;color:#f2c37c}
   </style>
 </head>
 <body><main>
@@ -23,20 +29,107 @@
   <p>Correctifs de l’aperçu en direct, de l’identification des variantes M3U et du retour à la chaîne après le plein écran.</p>
   <p><a class="download" href="/Emotion-TV-Test-9.apk" download>Télécharger l’APK · 200 Mo</a></p>
   <p class="muted">Fichier APK direct. Android 7 ou plus récent. Téléphone et Android TV, architectures ARM et x86_64.</p>
+  <p class="small"><a href="/">La version consolidée 14 reste disponible à l’accueil.</a> Le benchmark et les vidéos ci-dessous portent exclusivement sur Test 9, code 13, identifié par son empreinte. Ils ne valident pas la version 14.</p>
+
   <section class="install" aria-labelledby="installation">
     <h2 id="installation">Installation depuis un ancien test</h2>
-    <p>La signature de Test 9 diffère de celle de Test 7. Conservez votre liste et vos réglages avant de désinstaller l’ancien test : la désinstallation efface ses données locales. Installez ensuite cet APK et ajoutez votre liste autorisée.</p>
+    <p>Ces builds de test ont des signatures différentes. Test 9 ne remplace pas directement Test 7 par une mise à jour Android. Conservez votre liste et vos réglages avant toute désinstallation : celle-ci efface les données locales. Installez ensuite l’APK choisi et ajoutez votre liste autorisée.</p>
+    <p class="small">Les essais de favoris sur une installation neuve ne valident pas la migration des favoris de votre ancienne installation.</p>
   </section>
-  <h2>État de validation</h2>
-  <p>Compilation et signature vérifiées ; 140 tests automatisés réussis. Le benchmark Android est séparé de ces tests. Aucun gain chiffré de fluidité n’est annoncé sur cette page. La lecture de France 2 avec une liste personnelle reste à confirmer.</p>
-  <p>L’application ne fournit aucune chaîne ni aucun abonnement. Cette version utilise une signature de test.</p>
-  <h2>Preuves du banc</h2><p><a href="/evidence/index.json">Résultats et captures des essais sur mires synthétiques</a>. Ces qualifications ne constituent pas encore le benchmark complet.</p><h2>Identifier le fichier</h2>
-  <dl>
-    <dt>Version</dt><dd>0.4.0-emotion-test.9 · code 13</dd>
-    <dt>Taille</dt><dd>200 356 364 octets</dd>
-    <dt>Commit</dt><dd><code>009ca4098ef934e8729afa4f97b8fa02772faa99</code></dd>
-    <dt>SHA-256</dt><dd><code>de6c7ee4ef7d340e6ec255281e38f943bb38fc36a2f1dfd25d2d402e0102dd4b</code></dd>
-  </dl>
-  <p><a href="/release.json">Métadonnées du fichier</a> · <a href="/sha256.txt">Empreinte SHA-256</a></p>
+
+  <section aria-labelledby="validation">
+    <h2 id="validation">État de validation</h2>
+    <p>Compilation et signature vérifiées ; <strong>140 tests automatisés réussis</strong>. Sur chaque émulateur, Test 9 réussit <strong>20/20 démarrages à froid et 20/20 zappings chauds</strong> sur les mires locales. <strong>France 2, TF1 et France 3 avec la liste personnelle restent non validées.</strong> Aucun gain de latence ou de fluidité n’est établi.</p>
+    <p class="small muted">Le banc utilise des mires synthétiques locales et des émulateurs. Il ne reproduit ni le réseau du fournisseur ni la fluidité d’une vraie TV. Test 9 conserve aussi le travail amont Test 8 ; la comparaison globale ne mesure pas l’effet isolé du seul correctif d’aperçu.</p>
+    <p class="small">L’application ne fournit aucune chaîne ni aucun abonnement. Cette version utilise une signature Android Debug.</p>
+  </section>
+
+  <section aria-labelledby="videos">
+    <h2 id="videos">Parcours sur émulateurs</h2>
+    <p class="small">Deux clips natifs vérifiés : sélection → vraie vidéo dans l’aperçu → plein écran volontaire → retour. Ces démonstrations sont enregistrées séparément des mesures.</p>
+    <figure>
+      <figcaption id="video-phone-title"><strong>Mobile Android · émulateur en paysage</strong></figcaption>
+      <video controls playsinline preload="none" aria-labelledby="video-phone-title" aria-describedby="video-phone-note">
+        <source src="/evidence/run-48971736812/phone/demo/demo-phone.mp4" type="video/mp4">
+        Votre navigateur ne lit pas cette vidéo. <a href="/evidence/run-48971736812/phone/demo/demo-phone.mp4">Télécharger le clip mobile</a>.
+      </video>
+      <p class="small muted" id="video-phone-note">Mire synthétique locale. Capture sans audio enregistré : ce clip ne vérifie pas le son de l’application. <span>Clip natif vérifié, 49,5 secondes.</span></p>
+      <p class="small"><a href="/evidence/run-48971736812/phone/demo/demo-phone.mp4" download>Télécharger le clip mobile</a></p>
+    </figure>
+    <figure>
+      <figcaption id="video-tv-title"><strong>Android TV · émulateur, D-pad et bouton OK</strong></figcaption>
+      <video controls playsinline preload="none" aria-labelledby="video-tv-title" aria-describedby="video-tv-note">
+        <source src="/evidence/run-48971736812/tv/demo/demo-tv.mp4" type="video/mp4">
+        Votre navigateur ne lit pas cette vidéo. <a href="/evidence/run-48971736812/tv/demo/demo-tv.mp4">Télécharger le clip Android TV</a>.
+      </video>
+      <p class="small muted" id="video-tv-note">Mire synthétique locale. Capture sans audio enregistré : ce clip ne vérifie pas le son de l’application. <span>Clip natif vérifié, 39,9 secondes.</span></p>
+      <p class="small"><a href="/evidence/run-48971736812/tv/demo/demo-tv.mp4" download>Télécharger le clip Android TV</a></p>
+    </figure>
+  </section>
+
+  <section aria-labelledby="mesures">
+    <h2 id="mesures">Comparatif Test 7 / Test 9</h2>
+    <p class="small" id="measurement-note"><strong>Résultats recalculés depuis les observations brutes.</strong> Une donnée absente n’est pas zéro. Les temps de première image issus des captures sont des bornes supérieures incluant ADB et la capture, pas des événements natifs exacts. Les échecs et délais dépassés restent distincts des latences réussies.</p>
+    <div class="table-wrap">
+      <table aria-describedby="measurement-note">
+        <caption>Mobile · Android en paysage</caption>
+        <thead><tr><th scope="col">Mesure</th><th scope="col">Test 7 · code 11</th><th scope="col">Test 9 · code 13</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Froid : succès / essais admissibles ; délais dépassés</th><td>0/20 ; 20 délais dépassés (seuil 20 s)</td><td>20/20 ; aucun délai dépassé</td></tr>
+          <tr><th scope="row">Première image à froid : médiane / p95 (s)</th><td>Non calculable : aucune réussite</td><td>2,20 / 2,35</td></tr>
+          <tr><th scope="row">Zap chaud : succès / essais admissibles ; délais dépassés</th><td>Aucun zap exécuté : ancre sans vidéo ; 19 cas sautés</td><td>20/20 ; aucun délai dépassé</td></tr>
+          <tr><th scope="row">Première image du zap : médiane / p95 (s)</th><td>Non calculable</td><td>2,27 / 2,49</td></tr>
+          <tr><th scope="row">10 min : alertes de mouvement / durée ; reprise après coupure</th><td>Aucune alerte ; reprise non chronométrable</td><td>1 alerte de faible mouvement (2,59 s), interruption réelle incertaine ; reprise non chronométrable</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="table-wrap">
+      <table aria-describedby="measurement-note">
+        <caption>Android TV · D-pad et OK</caption>
+        <thead><tr><th scope="col">Mesure</th><th scope="col">Test 7 · code 11</th><th scope="col">Test 9 · code 13</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Froid : succès / essais admissibles ; délais dépassés</th><td>0/20 ; 20 délais dépassés (seuil 20 s)</td><td>20/20 ; aucun délai dépassé</td></tr>
+          <tr><th scope="row">Première image à froid : médiane / p95 (s)</th><td>Non calculable : aucune réussite</td><td>3,26 / 3,79</td></tr>
+          <tr><th scope="row">Zap chaud : succès / essais admissibles ; délais dépassés</th><td>Aucun zap exécuté : ancre sans vidéo ; 19 cas sautés</td><td>20/20 ; aucun délai dépassé</td></tr>
+          <tr><th scope="row">Première image du zap : médiane / p95 (s)</th><td>Non calculable</td><td>3,41 / 3,81</td></tr>
+          <tr><th scope="row">10 min : alertes de mouvement / durée ; reprise après coupure</th><td>8 alertes (26,13 s cumulées) ; reprise non chronométrable</td><td>8 alertes (19,72 s cumulées) ; reprise non chronométrable</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="small muted">Les alertes de faible mouvement ne prouvent pas des interruptions du décodeur : aucune amélioration de fluidité n’est établie. Le premier son et la latence de reprise restent non mesurés. Le trajet audio Android vers la capture n’est pas qualifié, y compris avec mpv ; aucune panne sonore n’est attribuée à Emotion sur cette base. Les statistiques de fenêtre ne mesurent pas les images perdues du décodeur vidéo.</p>
+    <p class="small">Complément de zapping rapide : <strong>3/3 rafales TV de 19 commandes</strong>, avec bonne vidéo finale, sélection et focus. Le complément mobile est bloqué avant l’application par le contrôle réseau ; aucune rafale vidéo mobile n’y est qualifiée. Ces résultats restent séparés des séries ci-dessus.</p>
+  </section>
+
+  <section aria-labelledby="dossier">
+    <h2 id="dossier">Rapport et données</h2>
+    <p class="small muted">Versions, appareils, effectifs, échecs, données brutes et limites sont conservés dans le dossier. Les preuves utilisent uniquement des mires synthétiques locales.</p>
+    <ul>
+      <li><a href="/Emotion-TV-Test-9-benchmark.pdf">Rapport PDF</a> · <a href="/decision.md">Rapport Markdown</a></li>
+      <li><a href="/benchmark/phone-trials-anonymized.csv" download>Données brutes anonymisées mobile · CSV</a></li>
+      <li><a href="/benchmark/tv-trials-anonymized.csv" download>Données brutes anonymisées Android TV · CSV</a></li>
+      <li><a href="/benchmark/benchmark-recomputed.json">Recalcul indépendant · JSON</a></li>
+      <li><a href="/evidence/run-48971736812/index.json">Preuves QA4 · session 48971736812</a></li>
+      <li><a href="/evidence/run-48974202183/index.json">Zapping rapide complémentaire · session 48974202183</a></li>
+      <li><a href="/evidence/run-48983130592/index.json">Contrôle audio complémentaire · session 48983130592</a></li>
+    </ul>
+    <p class="small"><a href="/evidence/run-48968629722/index.json">Historique QA3</a> · Les sessions restent séparées et ne sont pas cumulées dans les effectifs.</p>
+  </section>
+
+  <section aria-labelledby="identite">
+    <h2 id="identite">Identifier le fichier</h2>
+    <dl>
+      <dt>Version</dt><dd>0.4.0-emotion-test.9 · code 13</dd>
+      <dt>Package</dt><dd><code>com.manzilionellm.tvking.emotionreview3</code></dd>
+      <dt>Taille</dt><dd>200 356 364 octets</dd>
+      <dt>Commit</dt><dd><code>009ca4098ef934e8729afa4f97b8fa02772faa99</code></dd>
+      <dt>SHA-256</dt><dd><code>de6c7ee4ef7d340e6ec255281e38f943bb38fc36a2f1dfd25d2d402e0102dd4b</code></dd>
+    </dl>
+    <p><a href="/live-test9/release.json">Métadonnées du fichier</a> · <a href="/live-test9/sha256.txt">Empreinte SHA-256</a></p>
+    <details>
+      <summary>Empreintes des certificats Test 7 et Test 9</summary>
+      <p class="small">SHA-256 du certificat Test 9 — signature Android Debug :<br><code>e20223135a077ce325ed808dda45b5238352b0afc0c3c79a05d532f06d4c5a85</code></p>
+      <p class="small">SHA-256 du certificat Test 7 :<br><code>a591281f69b9b6e171f9af529e62e6607a4c1109122ce823e05b49b5039db2db</code></p>
+    </details>
+  </section>
 </main></body>
 </html>

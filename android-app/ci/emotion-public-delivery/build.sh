@@ -41,11 +41,38 @@ fs.writeFileSync('out/release.json', JSON.stringify({
   validation: {
     automatedFlutterTestsPassed: 140,
     privateFrance2Playback: 'not_verified',
-    measuredPerformanceClaim: null
+    measuredPerformanceClaim: null,
+    syntheticBenchmark: {
+      runId: '48971736812',
+      evidenceIndex: '/evidence/run-48971736812/index.json',
+      independentlyRecomputedData: '/benchmark/benchmark-recomputed.json',
+      decision: '/decision.md',
+      physicalDeviceTested: false
+    }
   }
 }, null, 2) + '\n');
 JS
 printf '%s  Emotion-TV-Test-9.apk\n' "$apk_sha" > out/sha256.txt
-cp index.html out/index.html
+mkdir -p out/live-test9
+cp index.html out/live-test9/index.html
+mv out/release.json out/live-test9/release.json
+mv out/sha256.txt out/live-test9/sha256.txt
 
 python3 evidence.py
+# Recalcul indépendant à partir des données effectivement publiées, sans
+# modifier les mesures ni charger le code de calcul du banc Android.
+python3 recompute_benchmark.py \
+  --input out/evidence/run-48971736812 \
+  --out out/benchmark \
+  --config benchmark-config.json \
+  --qa-run-id 48971736812
+# Ces deux fichiers de décision sont joints au déploiement après revue.
+# Le Markdown provient du rapport Git ; le PDF utilise le même contenu.
+cp decision.md out/decision.md
+cp Emotion-TV-Test-9-benchmark.pdf out/Emotion-TV-Test-9-benchmark.pdf
+cp source-access-check.json out/source-access-check.json
+cp rapid-independent-audit.json out/benchmark/rapid-independent-audit.json
+cp audio-independent-audit.json out/benchmark/audio-independent-audit.json
+# Une livraison consolidée a été publiée pendant le benchmark. Conserver son
+# APK, ses métadonnées et son accueil ; Test9 garde un espace identifié séparé.
+python3 preserve_consolidation_14.py

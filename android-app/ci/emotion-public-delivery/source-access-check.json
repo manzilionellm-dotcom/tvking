@@ -1,0 +1,12 @@
+{
+  "checked_at_stockholm": "2026-12-12T14:09:46.308274+01:00",
+  "request_mode": "single local request; no playback; no redirects followed",
+  "url_or_credentials_exported": false,
+  "playlist_received": false,
+  "http_status": 884,
+  "response_bytes": 0,
+  "error_type": "HTTPError",
+  "envoy_header_seen": true,
+  "request_seconds": 8.979,
+  "source_failure_origin": "INCERTAIN"
+}

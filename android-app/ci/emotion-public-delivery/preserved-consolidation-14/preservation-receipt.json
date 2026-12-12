@@ -1,0 +1,21 @@
+{
+  "deployment_id": "dpl_6PeVyFLMs21GAQa8SmpR4zPmRuux",
+  "downloaded_without_credentials": true,
+  "files": [
+    {
+      "file": "index.html",
+      "bytes": 1072,
+      "sha256": "86638cc96e010252cd5c2b4ef1e51488cc06b86882c46023f7d6340f1f0099ce"
+    },
+    {
+      "file": "release.json",
+      "bytes": 3976,
+      "sha256": "30826b22ddbc9fd2e4ff03890f68624fc902132a454b5442e2e62b002b0e22ed"
+    },
+    {
+      "file": "sha256.txt",
+      "bytes": 95,
+      "sha256": "1e8f63867a7100f97287746698b3a93fcf27af84c88173529b304c8e8b815b34"
+    }
+  ]
+}
