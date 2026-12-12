@@ -256,6 +256,21 @@ def main():
     if mode=='stress':
         from fullscreen_stress import run
         return run(sys.modules[__name__])
+    if mode=='remaining':
+        first=int(os.environ['EMOTION_FIRST_TRIAL'])
+        assert 2 <= first <= 10
+        for i in range(first,11):
+            trial(i)
+            row=data['trials'][-1]
+            # Une capture ADB tardive reste un échec du contrôle chronométré.
+            # Vérifier quand même la ligne après le film avant de poursuivre.
+            if 'selected' not in row:
+                row['extraRowRead']=same_row(row)
+                save()
+            if not (row.get('backOk') or row.get('extraRowRead')):
+                break
+        save('done')
+        return len(data['trials'])==11-first and all(r['passed'] for r in data['trials'])
     n=1 if mode=='baseline' else 10
     for i in range(1,n+1):
         trial(i)
