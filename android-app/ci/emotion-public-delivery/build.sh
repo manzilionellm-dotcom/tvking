@@ -47,3 +47,5 @@ fs.writeFileSync('out/release.json', JSON.stringify({
 JS
 printf '%s  Emotion-TV-Test-9.apk\n' "$apk_sha" > out/sha256.txt
 cp index.html out/index.html
+
+python3 evidence.py

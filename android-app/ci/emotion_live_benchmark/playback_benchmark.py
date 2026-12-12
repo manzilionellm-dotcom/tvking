@@ -144,6 +144,12 @@ class Device:
         if profile == "tv" and "android.software.leanback" not in self.shell("pm", "list", "features"):
             raise QAError("android_tv_image_required")
         self.activity = None
+        self.evidence_dir = None
+        self.import_preparation = []
+        self.preparation_history = []
+        self._dismiss_fallback_apks = set()
+        self._installed_apk_key = None
+        self.last_navigation = None
 
     def adb(self, *args, timeout=30, check=True, input_bytes=None):
         try:
@@ -218,12 +224,29 @@ class Device:
         cx, cy = self.center(current)
         tx, ty = self.center(target)
         overlap_x = max(current[0], target[0]) < min(current[2], target[2])
-        if overlap_x:
-            return "DOWN" if ty > cy else "UP"
-        return "RIGHT" if tx > cx else "LEFT"
+        overlap_y = max(current[1], target[1]) < min(current[3], target[3])
+        if overlap_x and current[3] <= target[1]:
+            return "DOWN"
+        if overlap_x and target[3] <= current[1]:
+            return "UP"
+        if overlap_y and current[2] <= target[0]:
+            return "RIGHT"
+        if overlap_y and target[2] <= current[0]:
+            return "LEFT"
+        return ("RIGHT" if tx > cx else "LEFT") if abs(tx-cx) > abs(ty-cy) else ("DOWN" if ty > cy else "UP")
+
+    def semantic_signature(self, tree):
+        # In-memory comparison only, never export the UI tree or field text.
+        return tuple((self.text(n), n.get("bounds"), n.get("focused"), n.get("selected"))
+                     for n in tree.iter("node") if self.bounds(n))
 
     def choose(self, labels, activate=True):
-        for attempt in range(25):
+        wanted = set(map(norm, labels))
+        history = set()
+        trace = []
+        self.last_navigation = {"method": "touch" if self.profile == "phone" else "dpad",
+                                "status": "in_progress", "directions": trace}
+        for attempt in range(32):
             tree = self.wait(labels, timeout=12)
             target = self.matches(tree, labels)[0]
             if self.profile == "phone":
@@ -233,14 +256,120 @@ class Device:
                 time.sleep(.4)
                 return tree
             focused = [n for n in tree.iter("node") if n.get("focused") == "true" and self.bounds(n)]
-            if focused and self.bounds(focused[-1]) == self.bounds(target):
+            current = focused[-1] if focused else None
+            same_label = current is not None and bool(wanted.intersection(norm(v.strip()) for v in self.text(current).splitlines()))
+            if current is not None and (self.bounds(current) == self.bounds(target) or same_label):
+                self.last_navigation.update(status="focused", semantic_focus_match=same_label)
                 if activate:
                     self.key("KEYCODE_DPAD_CENTER")
-                    time.sleep(.4)
+                    time.sleep(1.2 if attempt == 0 else .4)
+                    if attempt == 0:
+                        again = self.tree()
+                        still = [n for n in again.iter("node") if n.get("focused") == "true" and self.bounds(n)]
+                        if (still and self.bounds(still[-1]) == self.bounds(current)
+                                and self.semantic_signature(again) == self.semantic_signature(tree)):
+                            # Same safeguard as the immutable Test7 smoke:
+                            # Android can consume the first OK to leave touch mode.
+                            self.key("KEYCODE_DPAD_CENTER")
+                            self.last_navigation["unchanged_ui_ok_repeated"] = True
                 return tree
-            direction = self.direction(self.bounds(focused[-1]), self.bounds(target)) if focused else "DOWN"
+            direction = self.direction(self.bounds(current), self.bounds(target)) if current is not None else ("DOWN" if attempt % 2 == 0 else "RIGHT")
+            state = (tuple(self.bounds(current)) if current is not None else None, direction)
+            cycle = state in history
+            if cycle:
+                direction = ("DOWN", "RIGHT", "UP", "LEFT")[attempt % 4]
+            history.add(state)
+            trace.append({"key": direction, "cycle_escape": cycle,
+                          "focus_bounds": self.bounds(current) if current is not None else None,
+                          "target_bounds": self.bounds(target)})
             self.key("KEYCODE_DPAD_" + direction)
+        self.last_navigation["status"] = "bounded_path_exhausted"
         raise QAError("dpad_target_unreachable")
+
+    def dismiss_import_banner(self, labels):
+        """Setup only: preserve the old TV D-pad limitation, then close it.
+
+        Channel selection, fullscreen and Back never use this fallback.
+        A repeated import of the exact same APK reuses the already observed
+        setup limitation instead of repeating 32 trapped directions.
+        """
+        cached = self._installed_apk_key in self._dismiss_fallback_apks
+        preparation_start = time.monotonic()
+        event = {"operation": "dismiss_import_banner", "profile": self.profile,
+                 "outside_playback_timing": True, "cached_same_apk_limitation": cached}
+        try:
+            if not cached:
+                try:
+                    self.choose(labels)
+                    event.update(method="touch" if self.profile == "phone" else "dpad",
+                                 dpad_path_status="passed" if self.profile == "tv" else "not_applicable")
+                    deadline = time.monotonic()+8
+                    while time.monotonic() < deadline:
+                        if not self.matches(self.tree(), labels):
+                            break
+                    else:
+                        raise QAError("import_close_action_did_not_dismiss")
+                    event["banner_dismissed"] = True
+                    return
+                except QAError as error:
+                    if self.profile != "tv" or str(error) != "dpad_target_unreachable":
+                        raise
+                    event["failed_dpad_navigation"] = self.last_navigation
+            tree = self.tree()
+            matches = self.matches(tree, labels)
+            if not matches:
+                raise QAError("import_close_disappeared_before_setup_fallback")
+            event.update(method="setup_touch_fallback", dpad_path_status="failed_bounded_path",
+                         interpretation="TV import-banner D-pad path failed; touch closes preparation banner only. D-pad-only import is not validated.")
+            if self.evidence_dir is not None:
+                filename = f"import-close-dpad-blocked-{len(self.preparation_history)+1:03d}.png"
+                raw, _, _ = self.screenshot()
+                (self.evidence_dir / filename).write_bytes(raw)
+                event["blocked_screenshot"] = filename
+            self.tap(*self.center(self.bounds(matches[0])))
+            deadline = time.monotonic()+8
+            while time.monotonic() < deadline:
+                if not self.matches(self.tree(), labels):
+                    break
+            else:
+                raise QAError("import_close_setup_touch_did_not_dismiss")
+            event["banner_dismissed"] = True
+            self._dismiss_fallback_apks.add(self._installed_apk_key)
+            # The failed path may have scrolled the group column. Move to
+            # its top through actual keys before searching the witness group;
+            # otherwise RIGHT on the last group can select the wrong source.
+            self.choose(("Chaînes", "Channels"), activate=False)
+            tree = self.tree()
+            total_label = r"(?:toutes les chaines|all channels)\s*·\s*\d+"
+            if not any(re.fullmatch(total_label, norm(line)) for node in tree.iter("node")
+                       if self.bounds(node) for line in self.text(node).splitlines()):
+                # The menu keeps its own focus while the virtual group list
+                # can remain scrolled. Enter a visible group with keys, then
+                # walk UP until the total is actually exposed again.
+                groups = [(self.bounds(node)[1], line) for node in tree.iter("node")
+                          if self.bounds(node) for line in self.text(node).splitlines()
+                          if re.fullmatch(r"(?:emotion witness|qa variants|qa group \d+)\s*·\s*\d+", norm(line))]
+                if not groups:
+                    raise QAError("import_group_focus_anchor_unavailable")
+                self.choose((min(groups)[1],), activate=False)
+                for _ in range(20):
+                    tree = self.tree()
+                    if any(re.fullmatch(total_label, norm(line)) for node in tree.iter("node")
+                           if self.bounds(node) for line in self.text(node).splitlines()):
+                        break
+                    self.key("KEYCODE_DPAD_UP")
+                else:
+                    raise QAError("import_group_total_not_revealed_with_dpad")
+            event["focus_restored_with_dpad"] = True
+        except QAError as error:
+            event["failure"] = str(error)
+            raise
+        finally:
+            event["preparation_observed_ms"] = round((time.monotonic()-preparation_start)*1000, 3)
+            self.import_preparation.append(event)
+            self.preparation_history.append(event)
+            if self.evidence_dir is not None:
+                write_json(self.evidence_dir / "import-preparation-events.json", self.preparation_history)
 
     def channel(self, name):
         tree = self.tree()
@@ -336,8 +465,10 @@ class Device:
         if b"Success" not in data:
             raise QAError("apk_install_failed")
         self.activity = None
+        self._installed_apk_key = str(apk.resolve())
 
     def import_source(self, source_file, group_name="Emotion Witness", expected_count=3, ready_channel="QA Witness B"):
+        self.import_preparation = []
         source = source_file.read_text().strip()
         address = urlsplit(source)
         if address.hostname not in ("127.0.0.1", "localhost"):
@@ -375,8 +506,15 @@ class Device:
             tree = self.tree()
             later = self.matches(tree, ("Later", "Plus tard", "Not now", "Pas maintenant"))
             close = self.matches(tree, ("Close", "Fermer"))
-            if later or close:
-                self.choose((self.text((later or close)[0]).splitlines()[0],))
+            if later:
+                self.choose((self.text(later[0]).splitlines()[0],))
+                continue
+            if close:
+                self.dismiss_import_banner((self.text(close[0]).splitlines()[0],))
+                # Import finished before its Close banner. UIAutomator and
+                # a bounded D-pad recovery can consume the original import
+                # deadline; witness-group navigation receives its own budget.
+                end = time.monotonic()+60
                 continue
             try:
                 self.group(group_name, expected_count, ready_channel)
@@ -410,6 +548,7 @@ class Benchmark:
         self.plan, self.out = plan, out
         out.mkdir(parents=True, exist_ok=True)
         self.device = Device(plan["serial"], plan["profile"])
+        self.device.evidence_dir = out
         self.source = Path(plan["playlist_url_file"])
         self.stats = Path(plan["server_stats_file"])
         self.control = Path(plan["server_control_file"])
@@ -433,7 +572,7 @@ class Benchmark:
             "network": "localhost through adb reverse; no provider/network throughput comparison",
             "versions": [{k: v for k, v in x.items() if k != "apk"} for x in self.versions.values()],
             "method": "Identical unmodified APKs; external ADB tap/D-pad + PNG screenshot observation",
-            "controls": "Channel selection, fullscreen and back use touch on phone, D-pad/OK/Back on TV. Source form setup uses an ADB field tap and text injection on both profiles; it does not prove D-pad-only source entry.",
+            "controls": "Channel selection, fullscreen and back use touch on phone, D-pad/OK/Back on TV. Source form setup uses an ADB field tap and text injection on both profiles. A bounded failed D-pad path to the import Close banner permits an explicitly recorded setup-only tap and D-pad focus restoration. This does not prove D-pad-only import.",
             "firstImage": "First matching witness image, confirmed moving in a later image; reported as observed upper bound",
             "timingLimits": "Includes ADB injection and capture latency. No UIAutomator polling inside timed playback windows.",
             "audio": "Preview is muted. First sound is not measured by this image observer; a separate calibrated host-PCM qualification, if available, uses the voluntary fullscreen command as its origin.",
@@ -629,7 +768,8 @@ class Benchmark:
                 self.device.install(Path(self.versions[version]["apk"]))
                 self.device.import_source(self.source)
                 imported = self.device.wait_catalogue_count(self.state().get("catalogueChannels"))
-                imported.update(version=version, block=block_number)
+                imported.update(version=version, block=block_number,
+                                preparation=self.device.import_preparation)
                 with (self.out / "imports.jsonl").open("a") as f:
                     f.write(json.dumps(imported)+"\n")
                 if not imported["entire_catalogue_count_verified"]:
@@ -738,7 +878,7 @@ class Benchmark:
             report = {"version": version, "profile": self.plan["profile"],
                       "requested_seconds": duration, "readiness": readiness,
                       "playback_mode": "fullscreen", "recovery_mode": "automatic_no_user_action",
-                      "method": "External moving witness observation; decoder buffer events and dropped frames unavailable"}
+                      "method": "External moving witness observation; decoder buffer events and dropped-frame counters not extracted from these unchanged APKs"}
             if readiness["status"] != "success":
                 report["status"] = "not_executed_no_initial_video"
                 reports.append(report)
@@ -803,8 +943,34 @@ class Benchmark:
                     interruption.update(end_observed_seconds=None,
                                         observed_duration_seconds=None, ongoing_at_end=True)
                     interruptions.append(interruption)
-                report.update(status="completed", observed_seconds=time.monotonic()-origin,
+                observed_seconds = time.monotonic()-origin
+                stable_end = min(outage_at, outage_started if outage_started is not None else observed_seconds)
+                stable_interruptions = []
+                for item in interruptions:
+                    start = item["start_observed_seconds"]
+                    end = item.get("end_observed_seconds")
+                    if start < stable_end:
+                        clipped_end = min(end if end is not None else observed_seconds, stable_end)
+                        stable_interruptions.append({
+                            "start_observed_seconds": start,
+                            "end_observed_seconds_within_window": clipped_end,
+                            "observed_duration_seconds_within_window": max(0, clipped_end-start),
+                            "continues_beyond_window": end is None or end > stable_end,
+                            "kind": item["kind"]})
+                report.update(status="completed", observed_seconds=observed_seconds,
                               observation_count=len(samples), interruptions=interruptions,
+                              pre_controlled_outage_window={
+                                  "start_seconds": 0, "end_seconds": stable_end,
+                                  "requested_seconds": outage_at,
+                                  "complete": stable_end >= outage_at,
+                                  "deliberate_network_interruption": False,
+                                  "observation_count": sum(s["t_seconds"] <= stable_end for s in samples),
+                                  "observed_interruptions": stable_interruptions,
+                                  "observed_interruption_total_seconds": sum(
+                                      x["observed_duration_seconds_within_window"] for x in stable_interruptions),
+                                  "interpretation": "Only this pre-outage window describes the requested steady-source ten minutes; screenshot sampling may miss brief interruptions."},
+                              post_restore_window={"start_seconds": outage_restored,
+                                                   "end_seconds": observed_seconds},
                               controlled_source_outage={"start_seconds": outage_started,
                                   "restored_seconds": outage_restored,
                                   "visible_interruption_observed": saw_interruption_during_outage,

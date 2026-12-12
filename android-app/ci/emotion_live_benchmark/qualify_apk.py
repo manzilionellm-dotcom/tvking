@@ -64,6 +64,7 @@ def main():
                 raise QAError("android_boot_timeout")
         stage("device_configuration")
         device = Device(args.serial, args.profile)
+        device.evidence_dir = args.out
         device.shell("svc", "power", "stayon", "true")
         device.shell("settings", "put", "global", "window_animation_scale", "0")
         device.shell("settings", "put", "global", "transition_animation_scale", "0")
@@ -82,6 +83,7 @@ def main():
         device.install(args.apk)
         stage("importing_synthetic_source")
         device.import_source(args.source_file)
+        result["import_preparation"] = device.import_preparation
         screenshot("01-import-completed")
         result["import_complete"] = True
         result["import_count"] = device.wait_catalogue_count(args.expected_catalogue_count)
@@ -140,6 +142,8 @@ def main():
         result.update(status="harness_error", failure=type(error).__name__)
         print(json.dumps({"qualification_status": "harness_error", "stage": result["stage"], "failure": type(error).__name__}), flush=True)
     finally:
+        if device is not None:
+            result["import_preparation"] = device.import_preparation
         write_json(args.out / "qualification.json", result)
         if device is not None:
             device.stop()

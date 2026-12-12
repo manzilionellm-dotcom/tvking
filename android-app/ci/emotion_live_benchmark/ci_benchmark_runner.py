@@ -272,16 +272,33 @@ class Runner:
             self.stage(role+"-qualification", "qualify_apk.py", [*base, "--apk", self.apk[role],
                 "--expected-sha", self.config[role]["apk_sha256"], "--expected-catalogue-count", "603",
                 "--out", self.out/(role+"-qualification")], 600)
+        candidate = read(self.out/"candidate-qualification/qualification.json", {})
+        if candidate.get("status") == "pass":
+            # Preserve the requested clip even if the immutable baseline or
+            # independent reference later blocks comparative timing series.
+            # The clip is its own functional evidence, never a benchmark row.
+            self.stop_players()
+            try:
+                self.stage("demo", "playback_benchmark.py", ["--plan", self.plan,
+                    "--out", self.out/"demo", "--demo-only"], 600)
+            finally:
+                self.stop_players()
+            self.result["application_checks"] = {
+                "candidate_demo": read(self.out/"demo/demo-proof.json", {}).get("verdict", "not_executed"),
+                "candidate_fullscreen_return": "not_executed", "variants": "not_executed"}
+            self.persist()
         self.stop_players()
         self.stage("independent-reference", "qualify_reference.py", [*base, "--apk", self.args.reference_apk,
             "--stats-file", self.fixture/"server-stats.json", "--out", self.out/"reference"], 300)
         reference = read(self.out/"reference/reference-result.json", {})
-        candidate = read(self.out/"candidate-qualification/qualification.json", {})
         baseline = read(self.out/"baseline-qualification/qualification.json", {})
         self.result["qualifications"] = {"baseline": baseline.get("status"), "candidate": candidate.get("status"),
             "baseline_preview": baseline.get("preview", {}).get("status"),
             "baseline_fullscreen": baseline.get("fullscreen", {}).get("status"),
             "reference_video": reference.get("video", {}).get("status")}
+        self.result["independent_reference_verdict"] = "pass" if reference.get("video", {}).get("status") == "success" else "fail"
+        self.result["independent_reference_limit"] = (None if self.result["independent_reference_verdict"] == "pass" else
+            "Independent reference not qualified. The synthetic moving witness was proven in Emotion; A/B observations remain useful, but independent-player comparison and its causal conclusion remain unvalidated.")
         self.persist()
         if candidate.get("status") != "pass":
             raise Stop("candidate_journey_not_qualified_series_not_executed")
@@ -293,10 +310,11 @@ class Runner:
                 or baseline.get("preview_selection_verified") is not True
                 or baseline.get("preview", {}).get("status") not in ("success", "timeout")):
             raise Stop("baseline_import_or_selection_unqualified_series_not_executed")
-        if reference.get("video", {}).get("status") != "success":
-            raise Stop("independent_reference_video_unqualified_series_not_executed")
-        for name, flag, timeout in [("startup", None, 6000), ("soak", "--soak-only", 1800),
-                                   ("ui", "--ui-only", 2700), ("demo", "--demo-only", 600)]:
+        # A failed independent-player check remains a failed final verdict.
+        # It does not erase useful A/B trials after both imports/selections
+        # and the candidate's actual moving-video journey were qualified.
+        for name, flag, timeout in [("startup", None, 6000), ("soak", "--soak-only", 2100),
+                                   ("ui", "--ui-only", 2700)]:
             self.stop_players()
             arguments = ["--plan", self.plan, "--out", self.out/name]
             if flag:
@@ -318,6 +336,10 @@ class Runner:
             value == "pass" for value in self.result["application_checks"].values()) else "not_all_checks_passed")
         if self.result["candidate_regression_verdict"] != "pass":
             self.result["status"] = "execution_complete_with_candidate_check_failure"
+        if self.result["independent_reference_verdict"] != "pass":
+            self.result["status"] = ("execution_complete_with_reference_failure"
+                if self.result["candidate_regression_verdict"] == "pass"
+                else "execution_complete_with_candidate_and_reference_failure")
         if any(x["returncode"] != 0 for x in self.stages if "returncode" in x):
             self.result["status"] = "execution_incomplete"
         self.persist()
@@ -387,9 +409,14 @@ class Runner:
             lines.append("| "+check+" | "+str(self.result.get("application_checks", {}).get(check, "not_executed"))+" |")
         lines += ["", "The three candidate checks must pass for the job to succeed. Expected Test7 failures do not fail this gate.",
             "This gate is not a blanket performance verdict: startup sample sizes/failures, UI, soak and audio retain their separate evidence and limits."]
+        lines += ["", "## Independent reference", "",
+            "Verdict: `"+self.result.get("independent_reference_verdict", "not_executed")+"`.",
+            "An unqualified mpv reference keeps the final job non-green. It does not discard qualified synthetic A/B observations; the independent-player comparison remains incomplete."]
+        if self.result.get("independent_reference_limit"):
+            lines += ["", self.result["independent_reference_limit"]]
         lines += ["", "Eligible cold timings exclude a source opened before selection. Failed warm anchors are separate from timed zaps.",
             "Interrupted/failed stages remain visible in run-status.json. Missing metrics are unknown, never zero.",
-            "Video decoder drops are unavailable. Android gfxinfo covers window rendering only. Sub-screenshot interruptions can be missed.",
+            "Video decoder drop counters were not extracted from these unchanged APKs. Android gfxinfo covers window rendering only. Sub-screenshot interruptions can be missed.",
             "Audio, if qualified, is a separate single-sample host-PCM observation per build at voluntary fullscreen; no audio speed gain is claimed.",
             "TCP proxy qualification does not prove UDP isolation. No France2/TF1/France3, HD or HEVC validation is implied.", ""]
         (self.out/"decision.md").write_text("\n".join(lines))

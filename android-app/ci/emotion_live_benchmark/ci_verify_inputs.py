@@ -57,7 +57,11 @@ def load_config(path):
     if reference.get("apk_sha256") != REFERENCE_SHA or reference.get("release_asset_url") != REFERENCE_URL:
         raise InputError("official_reference_identity_changed")
     measurements = config.get("measurements", {})
-    if measurements.get("repetitions") != 20 or measurements.get("soak_seconds") != 600:
+    # Dix minutes sans coupure imposée, puis une fenêtre distincte pour
+    # observer l'interruption de vingt secondes et la reprise automatique.
+    if (measurements.get("repetitions") != 20 or measurements.get("soak_seconds") != 720
+            or measurements.get("outage_at_seconds") != 600
+            or measurements.get("outage_seconds") != 20):
         raise InputError("required_measurement_counts_changed")
     return config
 

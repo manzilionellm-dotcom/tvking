@@ -1,14 +1,12 @@
 # Banc CI distinct : Test 7 exact / Test 9
 
-## Portée et copie proposée
+## Portée
 
-Le propriétaire du dépôt copie les fichiers de `ci-bundle-files.txt` vers
-`android-app/ci/emotion_live_benchmark/`, `ci-config.proposed.json` vers
-`android-app/ci/emotion_live_benchmark/ci-config.json` et
-`benchmark-emotion-live.proposed.yml` vers
+Le banc se trouve dans `android-app/ci/emotion_live_benchmark/`, avec sa
+configuration `ci-config.json` et le workflow
 `.github/workflows/benchmark-emotion-live.yml`. Aucun fichier de média,
-résultat local, URL d'entrée, APK ou ancien démon ne fait partie de cette
-copie. Le présent agent ne pousse rien et ne lance aucune action.
+URL d'entrée privée ou APK n'est enregistré dans Git. Le corpus est généré
+sur chaque runner ; les deux APK sont téléchargés par leurs identités figées.
 
 Le workflow se déclenche sur un push de la branche dédiée et de ces seuls
 nouveaux chemins. Il ne redéclenche pas le build existant. Les identités
@@ -73,11 +71,25 @@ sur son aperçu ou son plein écran : ces échecs ne suppriment pas ses essais
 froids. Son import doit être vérifié et une vraie sélection observée, même
 si celle-ci atteint le délai sans vidéo. Le soak plein écran qualifie sa
 propre image initiale et reste non exécuté si celle-ci manque.
-Le Test 9 doit réussir la séquence entière. mpv doit
-afficher la même mire B avec la même URL locale, sur le même AVD. Les
+Le Test 9 doit réussir la séquence entière. Le contrôle indépendant demande
+à mpv d'afficher la même mire B avec la même URL locale, sur le même AVD. Les
 lecteurs précédents sont arrêtés et le serveur doit constater zéro flux
-actif avant chaque changement de lecteur. Une qualification bloquée donne
-des preuves et arrête les longues séries, sans fabriquer vingt résultats.
+actif avant chaque changement de lecteur. Une qualification du candidat ou
+de la sélection de référence Test 7 bloquée donne des preuves et arrête les
+longues séries, sans fabriquer vingt résultats. Si seul mpv reste non qualifié,
+les mesures avant/après Emotion peuvent continuer sur cette source déjà
+observée animée dans Emotion. L'échec du lecteur indépendant reste explicite,
+rend la conclusion avec ce lecteur incomplète et conserve une sortie CI non
+nulle ; il ne devient jamais une validation du lecteur de référence.
+
+La saisie de la source est une préparation par champ tactile et injection
+ADB, déjà distincte du scénario TV mesuré. Sur Test 7 TV, le parcours D-pad
+de fermeture du bandeau d'import peut rester piégé dans les groupes. Après
+une tentative bornée, le banc peut fermer uniquement ce bandeau par un tap
+de préparation ; il conserve alors le code d'échec et le contournement dans
+les preuves. Ce résultat ne valide pas un import entièrement à la télécommande.
+Le focus TV est réacquis avant les essais. Les sélections de chaîne, l'action
+plein écran et le retour du scénario TV restent au D-pad/OK/Retour, sans tap.
 
 ## Mesures et régressions
 
@@ -98,13 +110,17 @@ p95 nearest-rank et n portent sur les démarrages réussis éligibles ;
 timeouts, préparations ratées, froids préchauffés et erreurs de banc sont
 comptés séparément. Les données brutes JSONL et CSV sont anonymes.
 
-Une lecture plein écran de dix minutes par APK contient une coupure
-contrôlée de vingt secondes. Chaque seconde environ, une capture vérifie
+Une lecture plein écran de douze minutes par APK commence par dix minutes
+sans coupure imposée. Ensuite, le serveur témoin est coupé vingt secondes,
+puis rétabli pour observer la reprise dans le temps restant. Le rapport
+sépare les 600 premières secondes de cette épreuve de reprise. Chaque
+seconde environ, plus le coût de capture, une capture vérifie
 la présence et le mouvement. Les interruptions très courtes peuvent être
 manquées ; leur durée n'est pas un événement du moteur. Une reprise n'est
 chiffrée que si l'interruption correspond à cette coupure, était absente
 avant elle et restait ouverte à la restauration. Les pertes d'images du
-décodeur restent inconnues.
+décodeur ne sont pas extraites par ce banc des APK inchangés. Cette absence
+de mesure ne signifie pas que tout appareil Android est incapable de les exposer.
 
 Le contrôle UI mesure séparément les changements visibles de sélection,
 le défilement de groupes/chaînes, le maintien du focus et les compteurs
@@ -117,7 +133,8 @@ même nom et le même tvg-id. Elle n'est utilisée qu'après arrêt du premier
 lecteur. Les scénarios TS/HLS à en-têtes retardés préparés localement restent
 hors de ce wrapper minimal et doivent être déclarés non exécutés.
 
-Une courte vidéo par plateforme utilise uniquement la mire diffusable :
+Une courte vidéo par plateforme est enregistrée après la qualification du
+candidat, avant les longues séries. Elle utilise uniquement la mire diffusable :
 sélection → aperçu → plein écran → retour. Elle ne contient pas le son et
 ne prouve pas sa lecture. Le banc ne passe pas `-no-audio` à l'émulateur.
 Après les séries, PulseAudio est calibré avec un signal connu et un contrôle
@@ -140,9 +157,9 @@ les preuves synthétiques sont publiques.
 Test 9 hérite aussi des changements upstream entre les versions. Une
 différence mesurée compare donc deux builds complets ; elle ne permet pas
 d'attribuer chaque milliseconde au seul correctif d'aperçu. Une qualification
-ou une série n'ayant pas eu lieu reste explicitement absente. Aucun résultat
-local de ce banc CI n'existe à sa préparation : seuls les contrats hôte et
-la syntaxe des scripts ont été vérifiés.
+ou une série n'ayant pas eu lieu reste explicitement absente. Seules les
+données effectivement produites par un run identifié peuvent servir de
+résultat ; la validation syntaxique du banc ne prouve aucune lecture.
 
 Après chaque sélection chronométrée, un contrôle hors de la fenêtre de
 mesure vérifie réellement la sélection de B et le focus TV. Sans cette
