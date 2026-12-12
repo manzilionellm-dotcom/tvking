@@ -305,15 +305,26 @@ class Smoke:
         cutoff = min(self.bounds(n)[1] for n in dock) - 8
         return [n for n in candidates if self.center(self.bounds(n))[1] < cutoff]
 
+    def screen_size(self, root=None):
+        """Largeur × hauteur de l'écran tel qu'il est AFFICHÉ (pixels).
+
+        Emotion TV se verrouille en paysage : sur l'AVD téléphone (panneau
+        portrait), « wm size » répond toujours 780x1688 alors que l'écran
+        affiché fait 1688 de large. On lit donc l'arbre UIAutomator.
+        """
+        if root is None:
+            root, _ = self.tree()
+        boxes = [self.bounds(node) for node in root.iter("node")]
+        boxes = [b for b in boxes if b]
+        if not boxes:
+            raise RuntimeError("Dimensions de l'écran affiché indisponibles")
+        return max(b[2] for b in boxes), max(b[3] for b in boxes)
+
     def reveal_target(self, labels):
         # Recherche réservée au catalogue et aux détails média. Elle ne sert
         # jamais à prouver le démarrage, le menu fixe ou la sortie du verrou.
         controls = (["DOWN"] * 10 + ["UP"] * 4) if self.profile == "tv" else (["DOWN"] * 6 + ["UP"] * 2)
-        size = self.adb("shell", "wm", "size")
-        matches = re.findall(r"(\d+)x(\d+)", size)
-        if not matches:
-            raise RuntimeError("Dimensions du viewport indisponibles pour le catalogue")
-        width, height = map(int, matches[-1])
+        width, height = self.screen_size()
         for attempt in range(len(controls) + 1):
             self.require_alive()
             root, _ = self.tree_for_labels(labels)
@@ -1015,7 +1026,11 @@ class Smoke:
         # même écran, en portrait comme sur TV (plus d'étapes internes).
         root = self.wait_labels((label,), timeout=35)
         if self.profile == "phone" and not self.matching(root, preview_label):
-            raise RuntimeError("Retour plein écran : aperçu portrait non restitué")
+            raise RuntimeError("Retour plein écran : aperçu non restitué")
+        if not self.landscape(root):
+            # Le lecteur rendait « portrait seul » en sortant : Emotion doit
+            # rester en paysage après une chaîne regardée en plein écran.
+            raise RuntimeError("Retour plein écran : l'app est repassée en portrait")
         row = self.matching(root, (label,))[0]
         if self.require_alive() != pid:
             raise RuntimeError("Le processus a changé au retour du plein écran")
@@ -1072,25 +1087,16 @@ class Smoke:
         root = self.wait_labels(("Aperçu vidéo de Emotion QA Direct",), timeout=30)
         self.capture(prefix + "-preview")
         preview = self.bounds(self.matching(root, ("Aperçu vidéo de Emotion QA Direct",))[0])
-        if self.profile == "tv":
-            group = self.bounds(self.group_nodes(root)[0][0])
-            row = self.bounds(self.matching(root, (label,))[0])
-            if not (self.center(group)[0] < self.center(row)[0] < self.center(preview)[0]):
-                raise RuntimeError("TV : groupes, chaînes et aperçu ne sont pas disposés en trois colonnes")
-            return {"groups": group, "channel": row, "preview": preview,
-                    "layout": "three-columns", "panels": self.panel_shares(root)}
-        # Portrait : sélecteur compact, aperçu et liste dans le MÊME arbre.
-        groups = self.group_nodes(root)
-        rows = self.matching(root, (label,))
-        if not groups or not rows:
-            raise RuntimeError("Portrait : sélecteur de groupe ou liste absent à côté de l'aperçu")
-        group, row = self.bounds(groups[0][0]), self.bounds(rows[0])
-        if not (group[3] <= preview[1] + 4 and preview[3] <= row[1] + 4):
-            raise RuntimeError("Portrait : ordre attendu sélecteur → aperçu → liste non respecté")
-        if not self.matching(root, ALL_GROUPS):
-            raise RuntimeError("Portrait : accès « Tous les groupes » absent")
-        return {"widthDp": width_dp, "group": group, "channel": row,
-                "preview": preview, "layout": "portrait-single-screen"}
+        # TV et téléphone (toujours en paysage, comme IBO Pro Player) : trois
+        # colonnes dans la même lecture de l'écran.
+        if not self.landscape(root):
+            raise RuntimeError("L'écran affiché n'est pas en paysage")
+        group = self.bounds(self.group_nodes(root)[0][0])
+        row = self.bounds(self.matching(root, (label,))[0])
+        if not (self.center(group)[0] < self.center(row)[0] < self.center(preview)[0]):
+            raise RuntimeError("Groupes, chaînes et aperçu ne sont pas disposés en trois colonnes")
+        return {"widthDp": width_dp, "groups": group, "channel": row, "preview": preview,
+                "layout": "three-columns", "panels": self.panel_shares(root)}
 
     def panel_shares(self, root):
         """Bornes des trois panneaux dans un même arbre et parts de largeur."""
@@ -1200,6 +1206,37 @@ class Smoke:
                 return root
             time.sleep(1.0)
         return None
+
+    def phone_landscape_locked(self):
+        """Comme IBO Pro Player : paysage même si l'utilisateur a verrouillé
+        la rotation en PORTRAIT, sans dock du bas, trois panneaux."""
+        if self.profile != "phone":
+            raise NotExecuted("Cas réservé au téléphone")
+        try:
+            self.adb("shell", "settings", "put", "system", "accelerometer_rotation", "0", check=False)
+            self.adb("shell", "wm", "user-rotation", "lock", "0", check=False)
+            self.adb("shell", "settings", "put", "system", "user_rotation", "0", check=False)
+            self.launch()
+            root = self.ready()
+            if not self.landscape(root):
+                raise RuntimeError("Rotation verrouillée en portrait : l'app ne s'affiche pas en paysage")
+            label = self.channels_list()
+            root = self.wait_labels((label,))
+            rows = self.matching(root, (label,))
+            if not rows or rows[0].get("selected") != "true":
+                self.select((label,), activate=True)
+            preview_label = ("Aperçu vidéo de Emotion QA Direct",)
+            root = self.wait_labels(preview_label, timeout=30)
+            panels = self.panel_shares(root)
+            if self.matching(root, ("Home", "Favorites", "Favoris", "Sport", "Add", "Ajouter")):
+                raise RuntimeError("Paysage : le dock du bas reste affiché")
+            width, height = self.screen_size(root)
+            self.capture("channels-phone-landscape")
+            return {"layout": "phone-landscape-locked", "panels": panels,
+                    "displayedPx": [width, height], "userRotation": 0,
+                    "rotationRead": self.rotation()}
+        finally:
+            self.reset_rotation()
 
     def channels_phone_landscape(self):
         """Téléphone en paysage : les trois panneaux dans un même cadre."""
@@ -1358,7 +1395,9 @@ class Smoke:
                 raise RuntimeError("Une destination du menu n'est pas visible")
             before.append(self.bounds(nodes[0]))
         if self.profile == "phone":
-            self.adb("shell", "input", "swipe", "390", "1350", "390", "650", "450")
+            width, height = self.screen_size(root)
+            self.adb("shell", "input", "swipe", str(width // 2), str(int(height * .8)),
+                     str(width // 2), str(int(height * .4)), "450")
         else:
             for _ in range(7):
                 self.key("KEYCODE_DPAD_DOWN")
@@ -1447,11 +1486,7 @@ class Smoke:
         if via_lists:
             self.select(MENU[0])
         root = self.ready()
-        if self.profile == "phone":
-            # Portrait : la bande de groupes défile ; la liste complète est
-            # derrière « Tous les groupes », comme pour un utilisateur.
-            self.select(ALL_GROUPS)
-            root = self.wait_labels(("Emotion QA Preview · 2",), timeout=20)
+        # Paysage (téléphone comme TV) : la colonne des groupes est visible.
         groups = self.group_nodes(root, "Emotion QA Preview")
         if not groups or groups[0][2] != 2:
             raise RuntimeError("La source dédiée n'expose pas son groupe exact de deux chaînes")
@@ -1573,7 +1608,7 @@ class Smoke:
             self.case("04e-launch-video-reduced", lambda: self.launch_video(
                 "launch-loaded-reduced", animated=False))
             if self.profile == "phone":
-                self.case("04f-channels-phone-landscape", self.channels_phone_landscape)
+                self.case("04f-phone-landscape-locked", self.phone_landscape_locked)
             self.case("04g-home-refresh", self.home_refresh)
             for index, name in enumerate(("direct", "films", "series", "sports", "playlists")):
                 self.case(f"05-{index}-{name}", lambda i=index: self.destination(i))

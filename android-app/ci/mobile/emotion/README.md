@@ -7,10 +7,10 @@ Aucun merge, AAB, Play Store, panel ou domaine de production n'est publié par c
 
 ## Identité du nouvel essai
 
-- Nom : **Emotion TV (test 6)** ; version `0.4.0-emotion-test.6`, code 10.
+- Nom : **Emotion TV (test 7)** ; version `0.4.0-emotion-test.7`, code 11.
 - Package : `com.manzilionellm.tvking.emotionreview3` (même scope Atlas que l'essai 3),
   distinct de 7 MOTION et des essais 1/2. La signature de test change à chaque build CI :
-  désinstaller l'essai précédent (3, 4 ou 5) avant d'installer l'essai 6.
+  désinstaller l'essai précédent (3 à 6) avant d'installer l'essai 7.
 - APK universel ARMv7, ARM64 et x86_64, Android 7+, lanceurs téléphone et Leanback.
 - Signature de test créée dans le job CI ; aucune clé de production.
 - La signature, l'identité, les trois architectures, le SHA-256 et la taille sont vérifiés dans le workflow.
@@ -44,6 +44,11 @@ Après préparation production-video, `prepare_novatube_video.py` et `free/prepa
    TV) avec Réglages et Actualiser à droite, grille de 3 colonnes en portrait ; Actualiser re-télécharge les listes
    actives via la session d'import partagée ; le bandeau garde la taille téléchargée (plus de « 0.0 Mo ») ; le bouton
    de rattrapage s'appelle « Rattraper ».
+   `landscape-featured.patch` : comme IBO Pro Player (décision du propriétaire, 12/12/2026) — paysage seul sur
+   téléphone (manifeste `sensorLandscape` + `app_orientations.dart`, y compris en sortant du lecteur) ; fond et fiche
+   d'un film de la liste de l'utilisateur (Xtream `get_vod_info` : image, date, genre, durée, note sur 10) sur
+   l'Accueil et derrière Chaînes ; RAM lue par l'activité (`getMemoryInfo`), donc plus de liste coupée à 25 000 ;
+   télécommande posée sur la première tuile en revenant à l'Accueil ; toucher l'aperçu ouvre le plein écran.
 9. `prepare-native-review.py` : correctif de préflight GPU à la demande pour le seul package review3 ; préparation du lanceur TV ;
    fond de lancement natif sombre (couleur du canevas, sans icône système sur Android 12+) pour éviter tout flash blanc.
    Puis `prepare-release-rules.py` protège les JNI et modèles nécessaires au lecteur.

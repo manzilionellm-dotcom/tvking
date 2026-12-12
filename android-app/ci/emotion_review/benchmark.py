@@ -22,7 +22,9 @@ from smoke import ADD, BASELINE_PACKAGE, CHANNELS, HOME_ENTRY, LOCKED, LOCK_ERRO
 def fixtures(directory):
     small = (directory / "emotion-authorized.m3u").read_bytes()
     files = [("small-4", "benchmark-small-4.m3u", small, 4)]
-    for count in (5000, 25000):
+    # 30 000 : au-delà de l'ancien plafond (25 000) que l'app appliquait
+    # quand la RAM du téléphone n'était pas lue — vu sur un vrai téléphone.
+    for count in (5000, 25000, 30000):
         lines = ["#EXTM3U"]
         for index in range(count):
             name = "Emotion QA Direct" if index == 0 else f"Emotion ZBench {index:05d}"
@@ -46,7 +48,7 @@ class Benchmark:
         self.sources = fixtures(media_dir)
         self.clients = {}
         for label, package, entry in (("baseline5", BASELINE_PACKAGE, "legacy"),
-                                      ("candidate10", PACKAGE, "channels")):
+                                      ("candidate11", PACKAGE, "channels")):
             destination = out / label
             destination.mkdir(exist_ok=True)
             client = Smoke(serial, destination, profile, package=package, entry=entry)
@@ -195,7 +197,7 @@ class Benchmark:
             fatal = re.search(r"(?im)^.*(?:Unhandled Exception|FATAL EXCEPTION|NoSuchMethodError|Missing type parameter|A RenderFlex overflowed).*$", log)
             if fatal:
                 result.update(status="failed", runtimeError=fatal.group(0)[-600:])
-            if label == "candidate10" and source is None and "ai.preflight.begin" in log:
+            if label == "candidate11" and source is None and "ai.preflight.begin" in log:
                 result.update(status="failed", runtimeError="Préflight GPU exécuté sur un démarrage sans liste")
         except Exception as error:
             result["logCollectionError"] = str(error)
@@ -207,7 +209,8 @@ class Benchmark:
 
     def report(self):
         summary = []
-        for scenario in ("cold-empty", "import-small-4", "import-large-5000", "import-large-25000"):
+        for scenario in ("cold-empty", "import-small-4", "import-large-5000", "import-large-25000",
+                         "import-large-30000"):
             for label in self.clients:
                 rows = [r for r in self.results if r["scenario"] == scenario and r["version"] == label]
                 good = [r["observedUsableMs"] for r in rows if r["status"] == "passed"]
@@ -219,8 +222,9 @@ class Benchmark:
                 "baselinePackage": BASELINE_PACKAGE, "candidatePackage": PACKAGE,
                 "baselineSha256": "88230d1368cafc9f0321b3e4e086456b4d5c6fb5cf5e67ad48caf3d1b492372a",
                 "fixtures": self.sources, "startupRepetitions": 3, "importRepetitions": 1,
-                "comparisonComplete": len(self.results) == 11 and all(r["status"] == "passed" for r in self.results),
+                "comparisonComplete": len(self.results) == 12 and all(r["status"] == "passed" for r in self.results),
                 "note25000": "25 000 entrées : candidat seul ; le témoin (essai 2) échoue déjà à 5 000 en 150 s.",
+                "note30000": "30 000 entrées : candidat seul ; prouve que la liste n'est plus coupée à 25 000 (RAM lue par l'activité).",
                 "protocol": [
                     "Deux APK simultanés, même AVD/image/CPU/RAM/densité ; ordre alterné entre versions.",
                     "Force-stop des deux apps et pm clear du seul paquet de test mesuré avant chaque condition.",
@@ -237,20 +241,20 @@ class Benchmark:
 
     def run(self):
         for repetition in range(1, 4):
-            order = ("baseline5", "candidate10") if repetition % 2 else ("candidate10", "baseline5")
+            order = ("baseline5", "candidate11") if repetition % 2 else ("candidate11", "baseline5")
             for label in order:
                 self.measure(label, "cold-empty", repetition)
         for index, source in enumerate(self.sources):
-            order = ("baseline5", "candidate10") if index % 2 == 0 else ("candidate10", "baseline5")
+            order = ("baseline5", "candidate11") if index % 2 == 0 else ("candidate11", "baseline5")
             if source["entries"] > 5000:
                 # Le témoin n'a jamais rendu 5 000 entrées utilisables en
                 # 150 s : 25 000 ne mesurerait que son délai d'abandon.
-                order = ("candidate10",)
+                order = ("candidate11",)
             for label in order:
                 self.measure(label, "import-" + source["name"], 1, source)
         for client in self.clients.values():
             client.adb("shell", "am", "force-stop", client.package)
-        self.clients["candidate10"].adb("shell", "pm", "clear", PACKAGE)
+        self.clients["candidate11"].adb("shell", "pm", "clear", PACKAGE)
         self.report()
         # Une comparaison historique incomplète ne supprime pas le smoke du
         # candidat : son statut exact reste dans benchmark.json.

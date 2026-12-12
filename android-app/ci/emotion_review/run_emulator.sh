@@ -5,7 +5,7 @@ set -euo pipefail
 apk="$(readlink -f "${1:?APK requis}")"
 out="$(mkdir -p "${2:?preuves requises}" && readlink -f "$2")"
 profile="${3:?phone ou tv requis}"
-expected_code="${EMOTION_EXPECTED_VERSION_CODE:-10}"
+expected_code="${EMOTION_EXPECTED_VERSION_CODE:-11}"
 candidate_package=com.manzilionellm.tvking.emotionreview3
 baseline_package=com.manzilionellm.tvking.emotionreview2
 [[ "$expected_code" =~ ^[0-9]+$ ]] || { echo "Code de version attendu non numérique" >&2; exit 2; }
@@ -49,8 +49,8 @@ sdkmanager platform-tools emulator 'build-tools;36.0.0' "$image" \
   </dev/null > "$out/sdk-install.txt" 2>&1
 "$sdk/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" > "$out/signature.txt"
 "$sdk/build-tools/36.0.0/aapt2" dump badging "$apk" > "$out/badging.txt"
-grep -Fq "name='$candidate_package' versionCode='$expected_code' versionName='0.4.0-emotion-test.6'" "$out/badging.txt"
-grep -Fq "application-label:'Emotion TV (test 6)'" "$out/badging.txt"
+grep -Fq "name='$candidate_package' versionCode='$expected_code' versionName='0.4.0-emotion-test.7'" "$out/badging.txt"
+grep -Fq "application-label:'Emotion TV (test 7)'" "$out/badging.txt"
 grep -Fq 'leanback-launchable-activity:' "$out/badging.txt"
 sha256sum "$apk" > "$out/apk-sha256.txt"
 printf 'no\n' | avdmanager create avd --force --name emotion_review \

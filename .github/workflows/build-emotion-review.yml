@@ -89,6 +89,8 @@ jobs:
           git apply "$recipe/emotion/channels-look.patch"
           git apply --check "$recipe/emotion/home-tiles.patch"
           git apply "$recipe/emotion/home-tiles.patch"
+          git apply --check "$recipe/emotion/landscape-featured.patch"
+          git apply "$recipe/emotion/landscape-featured.patch"
           cp pubspec.lock "$RUNNER_TEMP/emotion-pubspec.lock"
           flutter create --no-pub --platforms=android --org com.manzilionellm.tvking --project-name tv_king .
           cp "$RUNNER_TEMP/emotion-pubspec.lock" pubspec.lock
@@ -101,14 +103,15 @@ jobs:
           grep -F 'compileOptions {' "$gradle_file"
           sed -i '/compileOptions {/a\        isCoreLibraryDesugaringEnabled = true' "$gradle_file"
           printf '\n%s\n' 'dependencies { coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4") }' >> "$gradle_file"
-          sed -i 's|android:name=".MainActivity"|android:name=".MainActivity" android:supportsPictureInPicture="true" android:resizeableActivity="true"|' "$manifest"
+          sed -i 's|android:name=".MainActivity"|android:name=".MainActivity" android:supportsPictureInPicture="true" android:resizeableActivity="true" android:screenOrientation="sensorLandscape"|' "$manifest"
+          grep -F 'android:screenOrientation="sensorLandscape"' "$manifest"
           python3 -m venv "$RUNNER_TEMP/emotion-audio"
           "$RUNNER_TEMP/emotion-audio/bin/python" -m pip install --only-binary=:all: numpy==2.4.0
           "$RUNNER_TEMP/emotion-audio/bin/python" "$recipe/prepare_notifications.py"
           python3 "$recipe/prepare_play.py"
           python3 "$recipe/emotion/prepare-native-review.py" "$PWD"
           sed -i 's/applicationId = "com.manzilionellm.tvking"/applicationId = "com.manzilionellm.tvking.emotionreview3"/' "$gradle_file"
-          sed -i 's/android:label="Emotion TV"/android:label="Emotion TV (test 6)"/' "$manifest"
+          sed -i 's/android:label="Emotion TV"/android:label="Emotion TV (test 7)"/' "$manifest"
           grep -F 'applicationId = "com.manzilionellm.tvking.emotionreview3"' "$gradle_file"
           grep -F 'signingConfigs.getByName("debug")' "$gradle_file"
           python3 "$recipe/emotion/prepare-release-rules.py" "$PWD"
@@ -116,15 +119,15 @@ jobs:
           flutter gen-l10n
           dart run flutter_launcher_icons -f emotion_launcher_review.yaml
           flutter test --no-pub --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true test/emotion test/free_play
-          flutter build apk --no-pub --release --no-tree-shake-icons --target-platform android-arm,android-arm64,android-x64 --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true --build-name=0.4.0-emotion-test.6 --build-number=10
+          flutter build apk --no-pub --release --no-tree-shake-icons --target-platform android-arm,android-arm64,android-x64 --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true --build-name=0.4.0-emotion-test.7 --build-number=11
           apk=build/app/outputs/flutter-apk/app-release.apk
           bt="$ANDROID_HOME/build-tools/36.0.0"
-          deliverable="$RUNNER_TEMP/Emotion-TV-Test-6"
+          deliverable="$RUNNER_TEMP/Emotion-TV-Test-7"
           mkdir -p "$deliverable"
           "$bt/apksigner" verify --verbose --print-certs "$apk" | tee "$deliverable/signature.txt"
           "$bt/aapt2" dump badging "$apk" > "$deliverable/badging.txt"
-          grep -F "name='com.manzilionellm.tvking.emotionreview3' versionCode='10' versionName='0.4.0-emotion-test.6'" "$deliverable/badging.txt"
-          grep -F "application-label:'Emotion TV (test 6)'" "$deliverable/badging.txt"
+          grep -F "name='com.manzilionellm.tvking.emotionreview3' versionCode='11' versionName='0.4.0-emotion-test.7'" "$deliverable/badging.txt"
+          grep -F "application-label:'Emotion TV (test 7)'" "$deliverable/badging.txt"
           grep -F 'leanback-launchable-activity:' "$deliverable/badging.txt"
           unzip -tq "$apk"
           python3 - "$apk" <<'PY'
@@ -138,19 +141,19 @@ jobs:
               # Aucune illustration générée ne doit revenir dans l'APK.
               assert not any(name.endswith(('emotion-lighthouse.webp', 'emotion-night-background.webp')) for name in files)
           PY
-          cp "$apk" "$deliverable/Emotion-TV-Test-6.apk"
-          (cd "$deliverable" && sha256sum Emotion-TV-Test-6.apk > SHA256SUMS.txt)
+          cp "$apk" "$deliverable/Emotion-TV-Test-7.apk"
+          (cd "$deliverable" && sha256sum Emotion-TV-Test-7.apk > SHA256SUMS.txt)
           cat "$deliverable/SHA256SUMS.txt"
           python3 - "$deliverable" <<'PY'
           import hashlib, json, os, pathlib, sys
           out = pathlib.Path(sys.argv[1])
-          apk = out / 'Emotion-TV-Test-6.apk'
+          apk = out / 'Emotion-TV-Test-7.apk'
           result = {
               'file': apk.name, 'bytes': apk.stat().st_size,
               'sha256': hashlib.file_digest(apk.open('rb'), 'sha256').hexdigest(),
               'package': 'com.manzilionellm.tvking.emotionreview3',
-              'versionName': '0.4.0-emotion-test.6', 'versionCode': 10,
-              'label': 'Emotion TV (test 6)',
+              'versionName': '0.4.0-emotion-test.7', 'versionCode': 11,
+              'label': 'Emotion TV (test 7)',
               'abis': ['armeabi-v7a', 'arm64-v8a', 'x86_64'],
               'sourceCommit': os.environ['GITHUB_SHA'],
               'runId': os.environ['GITHUB_RUN_ID'],
@@ -165,8 +168,8 @@ jobs:
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Emotion-TV-Test-6-universal
-          path: ${{ runner.temp }}/Emotion-TV-Test-6/
+          name: Emotion-TV-Test-7-universal
+          path: ${{ runner.temp }}/Emotion-TV-Test-7/
           retention-days: 7
           if-no-files-found: error
   smoke:
@@ -187,7 +190,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: Emotion-TV-Test-6-universal
+          name: Emotion-TV-Test-7-universal
           path: candidate
       - name: Récupérer le témoin exact déjà livré pour la comparaison
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -215,12 +218,12 @@ jobs:
         env:
           EMOTION_QA_TOUCH_TRACE: '0'
           EMOTION_BASELINE_APK: baseline/Emotion-TV-Test-2.apk
-        run: bash android-app/ci/emotion_review/run_emulator.sh candidate/Emotion-TV-Test-6.apk evidence "${{ matrix.profile }}"
+        run: bash android-app/ci/emotion_review/run_emulator.sh candidate/Emotion-TV-Test-7.apk evidence "${{ matrix.profile }}"
       - name: Conserver les preuves, y compris les erreurs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Emotion-TV-Test-6-emulator-${{ matrix.profile }}
+          name: Emotion-TV-Test-7-emulator-${{ matrix.profile }}
           path: evidence/
           retention-days: 7
           if-no-files-found: warn
