@@ -41,7 +41,9 @@ PY
   echo "$status" > "$out/exit-code.txt"
   # Copie bornée des vidéos et captures clés dans le journal du job, même en
   # cas d'échec : un relecteur sans accès aux artefacts peut les vérifier.
-  /usr/bin/python3 "$scripts/export_evidence.py" "$out" "$profile" || true
+  if [[ "${EMOTION_HD_QA:-0}" != 1 ]]; then
+    /usr/bin/python3 "$scripts/export_evidence.py" "$out" "$profile" || true
+  fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -106,6 +108,12 @@ if [[ "${EMOTION_QA_TOUCH_TRACE:-0}" == 1 ]]; then
 fi
 adb -s "$serial" shell input keyevent KEYCODE_WAKEUP
 adb -s "$serial" shell input keyevent KEYCODE_MENU
+if [[ "${EMOTION_HD_QA:-0}" == 1 ]]; then
+  # L'émulateur est jetable et vient de démarrer avec -wipe-data.
+  if adb -s "$serial" shell pm path "$candidate_package" | grep -q '^package:'; then
+    adb -s "$serial" uninstall "$candidate_package" >/dev/null
+  fi
+fi
 adb -s "$serial" install --no-streaming "$apk" > "$out/install.txt" 2>&1
 grep -q Success "$out/install.txt"
 installed="$(adb -s "$serial" shell pm path "$candidate_package" | tr -d '\r' | sed -n 's/^package://p')"
@@ -130,10 +138,21 @@ if [[ -n "${EMOTION_BASELINE_APK:-}" ]]; then
 fi
 media="$RUNNER_TEMP/emotion-media-$profile"
 bash "$scripts/make_test_media.sh" "$media"
+if [[ "${EMOTION_HD_QA:-0}" == 1 ]]; then
+  bash "$scripts/hd_media.sh" "$media"
+  cp "$media"/{direct,sports}.json "$out/"
+fi
 python3 -u "$scripts/media_server.py" --directory "$media" --release-file "$out/slow-source-release" \
   > "$out/media-http.txt" 2>&1 &
 media_pid=$!
 adb -s "$serial" reverse tcp:18472 tcp:18472
+if [[ "${EMOTION_HD_QA:-0}" == 1 ]]; then
+  /usr/bin/python3 "$scripts/hd_video.py" "$serial" "$out" "$profile" >"$RUNNER_TEMP/qa-ui.txt" 2>&1 || {
+    grep -E '^  File .+line [0-9]+, in [a-zA-Z_]+$' "$RUNNER_TEMP/qa-ui.txt" | sed -E 's#^.*[/]##' | tail -6
+    exit 1
+  }
+  exit 0
+fi
 if [[ -n "${EMOTION_BASELINE_APK:-}" ]]; then
   benchmark_status=0
   /usr/bin/python3 "$scripts/benchmark.py" --serial "$serial" --out "$out/benchmark" \
