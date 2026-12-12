@@ -74,38 +74,25 @@ if not any(node.get(f"{{{ns}}}name") == "android.intent.category.LEANBACK_LAUNCH
         f"{{{ns}}}name": "android.intent.category.LEANBACK_LAUNCHER",
     })
 
-# Le logo approuvé est copié intact. La ressource Android compose le fond
-# opaque et ce logo à son rapport d'origine : 160×90 dp, donc 320×180 px
-# à la densité xhdpi du lanceur TV. Aucune nouvelle image de marque.
+# Bannière du lanceur Android TV, préparée À PART de l'icône du téléphone :
+# 320 × 180 px (160 × 90 dp en xhdpi), logo fourni + nom sur bleu nuit,
+# sans slogan. Fichier `tv-banner.png` produit par make_logo_assets.py.
 res = root / "android/app/src/main/res"
-(res / "drawable-nodpi").mkdir(parents=True, exist_ok=True)
-(res / "drawable").mkdir(parents=True, exist_ok=True)
-shutil.copyfile(assets / "wordmark.png", res / "drawable-nodpi/emotion_tv_wordmark.png")
-(res / "drawable/emotion_tv_banner.xml").write_text(
-    '<?xml version="1.0" encoding="utf-8"?>\n'
-    '<layer-list xmlns:android="http://schemas.android.com/apk/res/android">\n'
-    '  <item><shape android:shape="rectangle">\n'
-    '    <size android:width="160dp" android:height="90dp" />\n'
-    '    <solid android:color="#17111C" />\n'
-    '  </shape></item>\n'
-    '  <item android:gravity="center" android:width="140dp"\n'
-    '      android:height="45.5dp" android:drawable="@drawable/emotion_tv_wordmark" />\n'
-    '</layer-list>\n',
-    encoding="utf-8",
-)
+(res / "drawable-xhdpi").mkdir(parents=True, exist_ok=True)
+shutil.copyfile(assets / "tv-banner.png", res / "drawable-xhdpi/emotion_tv_banner.png")
 app.set(f"{{{ns}}}banner", "@drawable/emotion_tv_banner")
 tree.write(manifest, encoding="unicode")
 
 # Lancement SANS FLASH : le modèle `flutter create` démarre sur un fond
-# blanc (thème clair) avant la première image Flutter. On le remplace par la
-# couleur du canevas Emotion, identique au fond de l'ouverture animée : on
-# passe du lanceur à la mascotte sans aucun éclair lumineux. Sur Android 12+,
-# l'écran système de démarrage prend la même couleur, sans icône, pour que
-# la mascotte n'apparaisse qu'une fois (dans l'animation).
+# blanc (thème clair) avant la première image Flutter. On le remplace par le
+# bleu nuit uni de l'ouverture (kEmotionNight) : on passe du lanceur au logo
+# centré sans aucun éclair. Sur Android 12+, l'écran système de démarrage
+# prend la même couleur, sans icône, pour que le logo n'apparaisse qu'une
+# fois (au centre, avec son slogan).
 (res / "values").mkdir(parents=True, exist_ok=True)
 (res / "values/emotion_launch.xml").write_text(
     '<?xml version="1.0" encoding="utf-8"?>\n'
-    '<resources><color name="emotion_launch">#17111C</color></resources>\n',
+    '<resources><color name="emotion_launch">#0E1840</color></resources>\n',
     encoding="utf-8",
 )
 launch_drawable = (
@@ -146,7 +133,7 @@ for folder, splash in (("values", False), ("values-night", False),
     '  android: true\n'
     '  ios: false\n'
     '  image_path: assets/emotion/launcher.png\n'
-    '  adaptive_icon_background: "#17111C"\n'
+    '  adaptive_icon_background: "#0E1840"\n'
     '  adaptive_icon_foreground: assets/emotion/mark.png\n'
     '  adaptive_icon_foreground_inset: 10\n',
     encoding="utf-8",

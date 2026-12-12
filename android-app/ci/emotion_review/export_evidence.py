@@ -23,7 +23,7 @@ from pathlib import Path
 
 out = Path(sys.argv[1])
 profile = sys.argv[2]
-budget = int(sys.argv[3]) if len(sys.argv) > 3 else 5_000_000
+budget = int(sys.argv[3]) if len(sys.argv) > 3 else 11_000_000
 spent = 0
 
 
@@ -79,6 +79,14 @@ def each(pattern):
             yield path
 
 
+# Essai 8 : les parcours filmés d'abord (preuves demandées), puis les captures.
+for path in each("parcours-*.mp4"):
+    video(path)
+for pattern in ("connexion-*.png", "mes-listes-*.png", "ajouter-une-liste*.png",
+                "import-echec*.png", "import-reprise.png", "chaines-apercu-en-direct.png",
+                "preview-error-before-retry.png", "10-*.png", "11-*.png"):
+    for path in each(pattern):
+        image(path)
 for path in each("launch-*.mp4"):
     video(path)
 for pattern in ("channels-phone-landscape.png", "channels-layout-*-preview.png",

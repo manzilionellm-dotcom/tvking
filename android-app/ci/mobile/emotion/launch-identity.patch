@@ -1,0 +1,3746 @@
+diff --git a/lib/core/branding/emotion_brand.dart b/lib/core/branding/emotion_brand.dart
+--- a/lib/core/branding/emotion_brand.dart
++++ b/lib/core/branding/emotion_brand.dart
+@@ -19,9 +19,15 @@
+   EmotionPreferences._();
+   static final EmotionPreferences instance = EmotionPreferences._();
+   static const _motionKey = 'emotion_cinema_motion_v1';
++  static const _decorKey = 'emotion_lists_decor_v1';
+   bool _animated = true;
+   bool get animated => _animated;
+ 
++  /// Fond de « Mes listes » et « Ajouter une liste » : `lanternes` (défaut),
++  /// `baie` ou `serre`. Choix local de l'appareil, jamais envoyé.
++  String _decor = 'lanternes';
++  String get decor => _decor;
++
+   Future<void> load() async {
+     try {
+       // Un choix de mouvement ne doit pas figer le démarrage avant runApp.
+@@ -30,11 +36,22 @@
+         const Duration(milliseconds: 750),
+       );
+       _animated = ready.getBool(_motionKey) ?? true;
++      _decor = ready.getString(_decorKey) ?? 'lanternes';
+     } catch (_) {
+       // The preference must never delay or prevent access to the app.
+     }
+   }
+ 
++  Future<void> setDecor(String value) async {
++    _decor = value;
++    notifyListeners();
++    try {
++      await (await SharedPreferences.getInstance()).setString(_decorKey, value);
++    } catch (_) {
++      // Le choix reste valable pour la session en cours.
++    }
++  }
++
+   Future<void> setAnimated(bool value) async {
+     _animated = value;
+     notifyListeners();
+diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/lib/features/emotion/presentation/emotion_channels_screen.dart
+--- a/lib/features/emotion/presentation/emotion_channels_screen.dart
++++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
+@@ -26,7 +26,6 @@
+ import '../../tv/presentation/tv_live_preview.dart';
+ import '../../vod/domain/content_partition.dart';
+ import '../data/emotion_import_session.dart';
+-import 'emotion_backdrop.dart';
+ import 'emotion_opening.dart';
+ 
+ typedef EmotionChannelPlayer = Future<void> Function(
+@@ -164,6 +163,11 @@
+   // et il peut le replier ensuite pour voir plus de chaînes. Choisir une
+   // chaîne le rouvre. En paysage et sur TV, l'aperçu est toujours affiché.
+   bool _previewHidden = true;
++
++  /// État réel de l'aperçu : « En direct » et l'indicateur ▶ n'apparaissent
++  /// que quand la vidéo joue VRAIMENT (annoncé par l'aperçu lui-même).
++  TvPreviewPresentation _presentation = TvPreviewPresentation.idle;
++  bool get _previewPlaying => _presentation == TvPreviewPresentation.playing;
+   // _tv : télécommande (focus, flèches, OK). _wide : trois panneaux.
+   // Les deux sont indépendants : un téléphone en paysage est _wide sans _tv.
+   bool _tv = false;
+@@ -194,6 +198,7 @@
+     ProfilesRepository.instance.addListener(_revokeAccess);
+     HiddenCategoriesStore.instance.addListener(_sourcesChanged);
+     emotionOpeningDone.addListener(_focusAfterOpening);
++    emotionChannelsFocusRequests.addListener(_focusAfterOpening);
+     _favoriteIds = Set<String>.of(FavoritesRepository.instance.current);
+     _favoritesSubscription = FavoritesRepository.instance.favoritesStream
+         .listen((ids) {
+@@ -692,6 +697,7 @@
+     ProfilesRepository.instance.removeListener(_revokeAccess);
+     HiddenCategoriesStore.instance.removeListener(_sourcesChanged);
+     emotionOpeningDone.removeListener(_focusAfterOpening);
++    emotionChannelsFocusRequests.removeListener(_focusAfterOpening);
+     _groupScroll.dispose();
+     _groupStripScroll.dispose();
+     _channelScroll.dispose();
+@@ -715,16 +721,23 @@
+       return ExcludeFocus(
+         excluding: !widget.active,
+         child: Material(
+-          color: palette.canvas,
++          color: kEmotionChannelsNight,
+           child: Stack(
+             fit: StackFit.expand,
+             children: <Widget>[
+-              // Le fond reste DERRIÈRE l'interface : il ne reçoit ni focus
+-              // ni toucher, et la vidéo de l'aperçu est peinte au-dessus.
+-              const ExcludeSemantics(child: EmotionBackdrop()),
+-              // Voile commun : la transparence des panneaux laisse deviner
+-              // le fond sans nuire à la lecture des lignes.
+-              ColoredBox(color: palette.canvas.withValues(alpha: 0.42)),
++              // Fond FIXE bleu nuit, dégradé très discret : ni film, ni flou,
++              // ni animation derrière les listes. Les fonds cinéma restent
++              // sur l'Accueil, Films et Séries.
++              const DecoratedBox(
++                key: ValueKey<String>('emotion-channels-night'),
++                decoration: BoxDecoration(
++                  gradient: LinearGradient(
++                    begin: Alignment.topCenter,
++                    end: Alignment.bottomCenter,
++                    colors: <Color>[kEmotionChannelsNightTop, kEmotionChannelsNight],
++                  ),
++                ),
++              ),
+               Padding(
+                 padding: EdgeInsets.all(
+                   _tv
+@@ -979,7 +992,7 @@
+         child: _panel(
+           key: const ValueKey<String>('emotion-channels-preview'),
+           semanticsLabel: 'Panneau de l’aperçu',
+-          title: 'En direct',
++          title: _previewPlaying ? 'En direct' : '',
+           action: _selected != null && _allowed(_selected!)
+               ? IconButton(
+                   key: const ValueKey<String>('emotion-channel-fullscreen'),
+@@ -1177,10 +1190,9 @@
+     final panel = Container(
+       key: key,
+       decoration: BoxDecoration(
+-        // Plus transparents : le fond (affiche TMDB quand Atlas la fournit)
+-        // se devine derrière les listes, comme sur la référence.
+-        color: palette.elevated.withValues(alpha: 0.45),
+-        border: Border.all(color: palette.border),
++        // Opaques : sur le bleu nuit fixe, les listes se lisent d'abord.
++        color: kEmotionChannelsPanel,
++        border: Border.all(color: kEmotionChannelsPanelBorder),
+         borderRadius: BorderRadius.circular(CinematicSpacing.radiusM),
+       ),
+       clipBehavior: Clip.antiAlias,
+@@ -1366,18 +1378,38 @@
+             onPressed: () => _chooseChannel(channel, open: true),
+             child: Row(
+               children: <Widget>[
++                // Colonnes FIXES : numéros (chiffres à chasse fixe, alignés à
++                // droite), indicateur ▶, logo, nom — tout s'aligne.
+                 SizedBox(
+-                  width: _tv ? CinematicSpacing.xxl : CinematicSpacing.xl,
++                  width: _tv ? CinematicSpacing.xl : CinematicSpacing.l,
+                   child: Text(
+                     '${index + 1}',
++                    textAlign: TextAlign.right,
+                     style: _rowStyle.copyWith(
+                       color: AppColors.lumiere(context).textSecondary,
++                      fontFeatures: const <FontFeature>[
++                        FontFeature.tabularFigures(),
++                      ],
+                     ),
+                   ),
+                 ),
+                 SizedBox(
+-                  width: _tv ? CinematicSpacing.xl : CinematicSpacing.l,
+-                  height: _tv ? CinematicSpacing.xl : CinematicSpacing.l,
++                  key: channel.sourceScopedId == _channelId && _previewPlaying
++                      ? const ValueKey<String>('emotion-channel-playing')
++                      : null,
++                  width: _tv ? CinematicSpacing.l : CinematicSpacing.m + 2,
++                  // ▶ : la chaîne qui joue réellement dans l'aperçu. Le
++                  // contour ambre, lui, montre la ligne sous la télécommande.
++                  child: channel.sourceScopedId == _channelId && _previewPlaying
++                      ? Icon(
++                          Icons.play_arrow_rounded,
++                          size: _tv ? CinematicSpacing.m + 4 : CinematicSpacing.m,
++                          color: AppColors.lumiere(context).accentEmber,
++                        )
++                      : null,
++                ),
++                SizedBox.square(
++                  dimension: _tv ? CinematicSpacing.xl : CinematicSpacing.l,
+                   child: FittedBox(
+                     child: ChannelLogo(
+                       channel: channel,
+@@ -1392,9 +1424,10 @@
+                     maxLines: 1,
+                     overflow: TextOverflow.ellipsis,
+                     style: _rowStyle.copyWith(
+-                      color: channel.sourceScopedId == _channelId
+-                          ? AppColors.lumiere(context).accentEmber
+-                          : AppColors.lumiere(context).textPrimary,
++                      color: AppColors.lumiere(context).textPrimary,
++                      fontWeight: channel.sourceScopedId == _channelId
++                          ? FontWeight.w700
++                          : null,
+                     ),
+                   ),
+                 ),
+@@ -1443,6 +1476,21 @@
+               debounce: Duration(milliseconds: _tv ? 800 : 250),
+               resolver: widget.previewResolver,
+               showFailureActions: true,
++              // Le nom s'affiche UNE fois, sous la vidéo ; le logo de la
++              // chaîne n'est qu'une image d'attente.
++              showName: false,
++              loadingLabel: emotionText(context, 'Connexion…', 'Connecting…'),
++              failureTitle: emotionText(
++                context,
++                'Lecture indisponible',
++                'Playback unavailable',
++              ),
++              showChooseAnother: false,
++              onPresentation: (TvPreviewPresentation state) {
++                if (mounted && state != _presentation) {
++                  setState(() => _presentation = state);
++                }
++              },
+               onChooseAnother: () {
+                 if (_tv) {
+                   _focusChannel(_shownIndices[_channelId] ?? 0);
+@@ -1462,10 +1510,12 @@
+     SizedBox(height: _tv ? CinematicSpacing.m : CinematicSpacing.xs),
+     Text(
+       channel.cleanName,
++      key: const ValueKey<String>('emotion-channel-full-name'),
+       style: _tv
+           ? AppTextStyles.headlineLarge
+           : AppTextStyles.bodyLarge.copyWith(fontWeight: FontWeight.w700),
+-      maxLines: 1,
++      // Nom ENTIER ici, même s'il est coupé dans la liste.
++      maxLines: 3,
+       overflow: TextOverflow.ellipsis,
+     ),
+     if (channel.currentProgram?.isNotEmpty ?? false)
+@@ -1653,12 +1703,40 @@
+   Widget _empty() {
+     final task = widget.importSession ?? EmotionImportSession.instance;
+     return ListenableBuilder(
+-      listenable: task,
+-      builder: (context, _) =>
+-          task.running ? _importing(task) : _addListPrompt(),
++      listenable: Listenable.merge(<Listenable>[task, emotionLocalListLoaded]),
++      builder: (context, _) {
++        if (task.running) return _importing(task);
++        // Liste enregistrée encore en lecture (grosse liste, appareil lent) :
++        // on ne propose pas d'en ajouter une, elle arrive.
++        if (!emotionLocalListLoaded.value) return _loadingLocal();
++        return _addListPrompt();
++      },
+     );
+   }
+ 
++  Widget _loadingLocal() => Center(
++    key: const ValueKey<String>('emotion-channels-loading-local'),
++    child: Column(
++      mainAxisSize: MainAxisSize.min,
++      children: <Widget>[
++        const SizedBox.square(
++          dimension: 28,
++          child: CircularProgressIndicator(strokeWidth: 2.4),
++        ),
++        const SizedBox(height: CinematicSpacing.s),
++        Text(
++          emotionText(
++            context,
++            'Chargement de vos chaînes…',
++            'Loading your channels…',
++          ),
++          textAlign: TextAlign.center,
++          style: AppTextStyles.bodyMedium,
++        ),
++      ],
++    ),
++  );
++
+   Widget _importing(EmotionImportSession task) => Center(
+     child: SingleChildScrollView(
+       padding: const EdgeInsets.all(CinematicSpacing.m),
+@@ -1732,6 +1810,14 @@
+   );
+ }
+ 
++/// Bleu nuit FIXE de Chaînes (#0B1220) et son dégradé très discret.
++const Color kEmotionChannelsNight = Color(0xFF0B1220);
++const Color kEmotionChannelsNightTop = Color(0xFF101A2E);
++
++/// Panneaux opaques (listes et lecteur) sur ce bleu nuit.
++const Color kEmotionChannelsPanel = Color(0xF2121B2E);
++const Color kEmotionChannelsPanelBorder = Color(0x24FFFFFF);
++
+ /// Apparence d'un choix : pastille (puces du portrait), ligne plate avec
+ /// filet (listes de groupes et de chaînes) ou onglet texte (barre du haut).
+ enum _EmotionChoiceLook { pill, row, tab }
+@@ -1838,11 +1924,12 @@
+         backgroundColor: WidgetStateProperty.resolveWith((states) {
+           final focused = states.contains(WidgetState.focused);
+           if (flat) {
+-            // Lignes et onglets plats : rien au repos, voile ambre léger
+-            // sur le choix courant, ambre franc sous la télécommande.
+-            if (focused) return palette.accentEmber.withValues(alpha: 0.28);
++            // Lignes et onglets plats : rien au repos, voile clair discret
++            // sur le choix courant ; sous la télécommande, un voile ambre
++            // léger ACCOMPAGNE le contour ambre épais (voir `side`).
++            if (focused) return palette.accentEmber.withValues(alpha: 0.14);
+             if (row && widget.selected) {
+-              return palette.accentEmber.withValues(alpha: 0.10);
++              return palette.textPrimary.withValues(alpha: 0.07);
+             }
+             return clear;
+           }
+@@ -1855,8 +1942,10 @@
+         side: WidgetStateProperty.resolveWith((states) {
+           final focused = states.contains(WidgetState.focused);
+           if (flat) {
++            // Contour ambre bien visible : c'est LA ligne de la télécommande
++            // (la chaîne qui joue, elle, porte le petit ▶).
+             return focused
+-                ? BorderSide(color: palette.emberGlow, width: 2)
++                ? BorderSide(color: palette.accentEmber, width: 3)
+                 : BorderSide.none;
+           }
+           return BorderSide(
+diff --git a/lib/features/emotion/presentation/emotion_decor.dart b/lib/features/emotion/presentation/emotion_decor.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/emotion/presentation/emotion_decor.dart
+@@ -0,0 +1,275 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++
++import '../../../core/branding/emotion_brand.dart';
++import 'emotion_logo.dart';
++
++// =========================================================
++//  Fond décoratif de « Mes listes » et « Ajouter une liste »
++// =========================================================
++//  Trois illustrations fournies par le propriétaire (12/12/2026), sans
++//  texte ni marque : « Chemin des lanternes » par défaut, « Baie
++//  tranquille » et « Petite serre » en thèmes alternatifs (choix local,
++//  dans Réglages ; le panel Atlas n'a pas de réglage de fond par écran).
++//
++//  - image bord à bord, voile bleu nuit pour la lisibilité, accent
++//    lumineux au milieu en bas, voile plus dense derrière les champs
++//    (`EmotionVeilPanel`) ;
++//  - mouvement presque imperceptible : zoom de 1 à 1,015 en 14 s, aller-
++//    retour ;
++//  - figé dès que le clavier s'ouvre ou qu'un champ est en saisie, quand
++//    l'app passe en arrière-plan, ou si les animations sont réduites :
++//    jamais de mouvement ni de changement d'image pendant la saisie ;
++//  - décor pur : jamais de focus, jamais de toucher, jamais lu par les
++//    lecteurs d'écran ; il ne bloque pas la télécommande ;
++//  - hors ligne : les images sont DANS l'APK. Si l'une ne se décode pas,
++//    un dégradé bleu nuit local la remplace : l'écran reste utilisable.
++// =========================================================
++
++enum EmotionDecorScene { lanternes, baie, serre }
++
++const EmotionDecorScene kEmotionDecorDefault = EmotionDecorScene.lanternes;
++
++extension EmotionDecorSceneInfo on EmotionDecorScene {
++  String get asset => switch (this) {
++    EmotionDecorScene.lanternes =>
++      'assets/emotion/decor-chemin-des-lanternes.webp',
++    EmotionDecorScene.baie => 'assets/emotion/decor-baie-tranquille.webp',
++    EmotionDecorScene.serre => 'assets/emotion/decor-petite-serre.webp',
++  };
++
++  String get label => switch (this) {
++    EmotionDecorScene.lanternes => 'Chemin des lanternes',
++    EmotionDecorScene.baie => 'Baie tranquille',
++    EmotionDecorScene.serre => 'Petite serre',
++  };
++}
++
++/// Thème choisi dans Réglages (repli sur le défaut si la valeur est inconnue).
++EmotionDecorScene emotionDecorChoice() {
++  final name = EmotionPreferences.instance.decor;
++  for (final scene in EmotionDecorScene.values) {
++    if (scene.name == name) return scene;
++  }
++  return kEmotionDecorDefault;
++}
++
++/// Durée d'un aller du mouvement (zoom 1 → 1,015).
++const Duration kEmotionDecorDrift = Duration(seconds: 14);
++const double kEmotionDecorZoom = .015;
++
++/// Voiles bleu nuit (même famille que le fond du démarrage).
++const Color _kVeilTop = Color(0x8C060A20);
++const Color _kVeilMiddle = Color(0x59060A20);
++const Color _kVeilBottom = Color(0xB3060A20);
++const Color _kWarmAccent = Color(0x38FFB45F);
++const Color _kPanel = Color(0xDB081030);
++const Color _kPanelBorder = Color(0x1FFFFFFF);
++
++class EmotionDecorBackdrop extends StatefulWidget {
++  const EmotionDecorBackdrop({super.key, this.scene});
++
++  /// `null` : le thème choisi dans Réglages.
++  final EmotionDecorScene? scene;
++
++  /// TESTS UNIQUEMENT : fige le mouvement (sinon `pumpAndSettle` attendrait
++  /// la fin d'une boucle infinie). `false` par défaut : produit inchangé.
++  @visibleForTesting
++  static bool debugFreezeMotion = false;
++
++  @override
++  State<EmotionDecorBackdrop> createState() => _EmotionDecorBackdropState();
++}
++
++class _EmotionDecorBackdropState extends State<EmotionDecorBackdrop>
++    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
++  late final AnimationController _drift;
++  bool _resumed = true;
++  bool _typing = false;
++  bool _keyboard = false;
++  bool _reduced = false;
++
++  @override
++  void initState() {
++    super.initState();
++    _drift = AnimationController(vsync: this, duration: kEmotionDecorDrift);
++    WidgetsBinding.instance.addObserver(this);
++    FocusManager.instance.addListener(_onFocus);
++    EmotionPreferences.instance.addListener(_onPreferences);
++    final state = WidgetsBinding.instance.lifecycleState;
++    _resumed = state == null || state == AppLifecycleState.resumed;
++    _typing = _isTyping();
++  }
++
++  /// Saisie en cours : le focus est dans un champ de texte.
++  static bool _isTyping() {
++    final context = FocusManager.instance.primaryFocus?.context;
++    if (context == null || !context.mounted) return false;
++    return context.widget is EditableText ||
++        context.findAncestorWidgetOfExactType<EditableText>() != null;
++  }
++
++  bool get _shouldMove =>
++      !EmotionDecorBackdrop.debugFreezeMotion &&
++      _resumed &&
++      !_typing &&
++      !_keyboard &&
++      !_reduced;
++
++  /// Démarre ou fige le mouvement. Figer garde la valeur courante : aucun
++  /// saut d'image quand le clavier s'ouvre.
++  void _apply() {
++    if (!mounted) return;
++    if (_shouldMove) {
++      if (!_drift.isAnimating) unawaited(_drift.repeat(reverse: true));
++    } else if (_drift.isAnimating) {
++      _drift.stop();
++    }
++  }
++
++  void _onFocus() {
++    final typing = _isTyping();
++    if (typing == _typing) return;
++    _typing = typing;
++    _apply();
++  }
++
++  void _onPreferences() {
++    if (mounted) setState(() {});
++  }
++
++  @override
++  void didChangeAppLifecycleState(AppLifecycleState state) {
++    _resumed = state == AppLifecycleState.resumed;
++    _apply();
++  }
++
++  @override
++  void dispose() {
++    WidgetsBinding.instance.removeObserver(this);
++    FocusManager.instance.removeListener(_onFocus);
++    EmotionPreferences.instance.removeListener(_onPreferences);
++    _drift.dispose();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final reduced =
++        MediaQuery.disableAnimationsOf(context) ||
++        !EmotionPreferences.instance.animated;
++    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
++    if (reduced != _reduced || keyboard != _keyboard || !_drift.isAnimating) {
++      _reduced = reduced;
++      _keyboard = keyboard;
++      WidgetsBinding.instance.addPostFrameCallback((_) => _apply());
++    }
++    final scene = widget.scene ?? emotionDecorChoice();
++    final size = MediaQuery.sizeOf(context);
++    final ratio = MediaQuery.devicePixelRatioOf(context);
++    // Décodé à la taille de l'écran (borné à la taille source) : un fond
++    // 1080p ne réserve jamais plus de mémoire que nécessaire.
++    final cacheWidth = (size.longestSide * ratio).clamp(480.0, 1672.0).round();
++    return ExcludeFocus(
++      child: ExcludeSemantics(
++        child: IgnorePointer(
++          child: Stack(
++            fit: StackFit.expand,
++            children: <Widget>[
++              const _DecorFallback(),
++              ClipRect(
++                child: AnimatedBuilder(
++                  animation: _drift,
++                  builder: (context, child) => Transform.scale(
++                    scale:
++                        1 +
++                        kEmotionDecorZoom *
++                            Curves.easeInOutSine.transform(_drift.value),
++                    child: child,
++                  ),
++                  child: Image.asset(
++                    scene.asset,
++                    key: ValueKey<String>('emotion-decor-${scene.name}'),
++                    fit: BoxFit.cover,
++                    cacheWidth: cacheWidth,
++                    gaplessPlayback: true,
++                    filterQuality: FilterQuality.medium,
++                    errorBuilder: (context, error, stack) =>
++                        const _DecorFallback(),
++                  ),
++                ),
++              ),
++              const _DecorVeil(),
++            ],
++          ),
++        ),
++      ),
++    );
++  }
++}
++
++/// Voile bleu nuit (lisibilité) + accent lumineux chaud au milieu en bas.
++class _DecorVeil extends StatelessWidget {
++  const _DecorVeil();
++
++  @override
++  Widget build(BuildContext context) => const DecoratedBox(
++    decoration: BoxDecoration(
++      gradient: LinearGradient(
++        begin: Alignment.topCenter,
++        end: Alignment.bottomCenter,
++        colors: <Color>[_kVeilTop, _kVeilMiddle, _kVeilBottom],
++        stops: <double>[0, .45, 1],
++      ),
++    ),
++    child: DecoratedBox(
++      decoration: BoxDecoration(
++        gradient: RadialGradient(
++          center: Alignment(0, 1.15),
++          radius: .8,
++          colors: <Color>[_kWarmAccent, Color(0x00FFB45F)],
++        ),
++      ),
++    ),
++  );
++}
++
++/// Fond local de secours : bleu nuit + même accent, sans aucune image.
++class _DecorFallback extends StatelessWidget {
++  const _DecorFallback();
++
++  @override
++  Widget build(BuildContext context) => const DecoratedBox(
++    key: ValueKey<String>('emotion-decor-fallback'),
++    decoration: BoxDecoration(
++      gradient: LinearGradient(
++        begin: Alignment.topCenter,
++        end: Alignment.bottomCenter,
++        colors: <Color>[kEmotionNight, Color(0xFF070B22)],
++      ),
++    ),
++  );
++}
++
++/// Voile bleu nuit plus dense derrière les champs et les listes.
++class EmotionVeilPanel extends StatelessWidget {
++  const EmotionVeilPanel({
++    super.key,
++    required this.child,
++    this.padding = const EdgeInsets.all(20),
++  });
++
++  final Widget child;
++  final EdgeInsetsGeometry padding;
++
++  @override
++  Widget build(BuildContext context) => DecoratedBox(
++    decoration: BoxDecoration(
++      color: _kPanel,
++      borderRadius: BorderRadius.circular(20),
++      border: Border.all(color: _kPanelBorder),
++    ),
++    child: Padding(padding: padding, child: child),
++  );
++}
+diff --git a/lib/features/emotion/presentation/emotion_import_banner.dart b/lib/features/emotion/presentation/emotion_import_banner.dart
+--- a/lib/features/emotion/presentation/emotion_import_banner.dart
++++ b/lib/features/emotion/presentation/emotion_import_banner.dart
+@@ -43,6 +43,37 @@
+   return parts.join(' · ');
+ }
+ 
++/// Libellé de la VRAIE étape d'un import (bandeau et écran de connexion).
++String emotionImportStepLabel(BuildContext context, ImportPhase phase) =>
++    switch (phase) {
++      ImportPhase.connecting => emotionText(
++        context,
++        'Connexion à la source…',
++        'Connecting to source…',
++      ),
++      ImportPhase.downloading => emotionText(
++        context,
++        'Téléchargement de la liste…',
++        'Downloading playlist…',
++      ),
++      ImportPhase.analyzing => emotionText(
++        context,
++        'Analyse des chaînes…',
++        'Analyzing channels…',
++      ),
++      ImportPhase.saving => emotionText(
++        context,
++        'Enregistrement de la liste…',
++        'Saving playlist…',
++      ),
++      ImportPhase.done => emotionText(context, 'Liste prête', 'Playlist ready'),
++      ImportPhase.failed => emotionText(
++        context,
++        'Échec de l’import',
++        'Import failed',
++      ),
++    };
++
+ /// Le menu reste au-dessus de ce bandeau compact. Pas de route modale : on
+ /// peut parcourir Accueil/Chaînes et les listes déjà actives pendant l'import.
+ class EmotionImportBanner extends StatelessWidget {
+@@ -61,38 +92,7 @@
+       builder: (context, _) {
+         if (!task.visible) return const SizedBox.shrink();
+         final palette = AppColors.lumiere(context);
+-        final label = switch (task.progress.phase) {
+-          ImportPhase.connecting => emotionText(
+-            context,
+-            'Connexion à la source…',
+-            'Connecting to source…',
+-          ),
+-          ImportPhase.downloading => emotionText(
+-            context,
+-            'Téléchargement de la liste…',
+-            'Downloading playlist…',
+-          ),
+-          ImportPhase.analyzing => emotionText(
+-            context,
+-            'Analyse des chaînes…',
+-            'Analyzing channels…',
+-          ),
+-          ImportPhase.saving => emotionText(
+-            context,
+-            'Enregistrement de la liste…',
+-            'Saving playlist…',
+-          ),
+-          ImportPhase.done => emotionText(
+-            context,
+-            'Liste prête',
+-            'Playlist ready',
+-          ),
+-          ImportPhase.failed => emotionText(
+-            context,
+-            'Échec de l’import',
+-            'Import failed',
+-          ),
+-        };
++        final label = emotionImportStepLabel(context, task.progress.phase);
+         final detail = task.failure == null
+             ? emotionImportDetail(context, task.progress, task.elapsed)
+             : switch (task.failure) {
+@@ -143,12 +143,9 @@
+                 ),
+                 if (task.running) ...<Widget>[
+                   const SizedBox(height: CinematicSpacing.micro),
+-                  LinearProgressIndicator(
+-                    value: task.progress.phase == ImportPhase.downloading
+-                        ? task.progress.downloadFraction
+-                        : null,
+-                    color: palette.accentEmber,
+-                  ),
++                  // Barre indéterminée : l'étape et le nombre de chaînes
++                  // affichés au-dessus sont réels ; aucun pourcentage.
++                  LinearProgressIndicator(color: palette.accentEmber),
+                 ] else
+                   Wrap(
+                     spacing: CinematicSpacing.xs,
+@@ -166,10 +163,12 @@
+                             onChooseAnother();
+                           },
+                           child: Text(
++                            // Rouvre le formulaire avec le lien saisi, gardé
++                            // en mémoire seulement (jamais écrit ni journalisé).
+                             emotionText(
+                               context,
+-                              'Changer de liste',
+-                              'Choose another playlist',
++                              'Modifier le lien',
++                              'Edit the link',
+                             ),
+                           ),
+                         ),
+diff --git a/lib/features/emotion/presentation/emotion_logo.dart b/lib/features/emotion/presentation/emotion_logo.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/emotion/presentation/emotion_logo.dart
+@@ -0,0 +1,228 @@
++import 'dart:math' as math;
++
++import 'package:flutter/material.dart';
++
++import '../../../core/branding/emotion_brand.dart';
++
++// =========================================================
++//  Logo Emotion TV (fourni par le propriétaire le 12/12/2026)
++// =========================================================
++//  Télé rétro orange, sourire turquoise qui finit en bouton Lecture.
++//  `mark.png` est le PNG fourni, recadré dans le repère 512 × 512 de
++//  l'ancien logo (même emprise) : rien n'est redessiné ni étiré.
++//
++//  Geste de l'ouverture : une lueur turquoise suit le sourire jusqu'au
++//  triangle Lecture, qui s'allume une seule fois. La lueur n'ajoute aucun
++//  dessin : elle éclaire la ligne d'origine (calque `logo-pulse.png`,
++//  découpé dans le même PNG) et pose un halo doux autour.
++// =========================================================
++
++/// Bleu nuit uni du démarrage. Même valeur que le fond natif Android
++/// (`emotion_launch`) : du lanceur au logo, aucun saut de couleur.
++const Color kEmotionNight = Color(0xFF0E1840);
++
++/// Slogan affiché sous le logo au démarrage, jamais dans l'icône.
++const String kEmotionSlogan = 'Press Play. Feel at Home.';
++
++/// Sous-titre de « Mes listes » et « Ajouter une liste ».
++const String kEmotionListsTagline = 'Your TV. Your Playlists.';
++
++/// La ligne turquoise seule, découpée dans le logo fourni (repère 512).
++const String kEmotionLogoPulse = 'assets/emotion/logo-pulse.png';
++
++/// Turquoise de la ligne, pour le halo de la lueur.
++const Color kEmotionTurquoise = Color(0xFF2FF5C8);
++
++/// Ligne médiane du sourire, du départ à gauche à la pointe du triangle
++/// Lecture : 64 points également espacés, mesurés sur le logo (repère 512).
++const List<Offset> kEmotionSmilePath = <Offset>[
++  Offset(95.8, 307.3), Offset(102.4, 305.7), Offset(109.0, 305.3), Offset(115.8, 305.2),
++  Offset(122.5, 305.1), Offset(129.1, 304.3), Offset(135.6, 302.5), Offset(140.2, 298.0),
++  Offset(142.7, 291.7), Offset(145.1, 285.4), Offset(147.4, 279.1), Offset(149.7, 272.8),
++  Offset(153.7, 267.7), Offset(159.8, 265.1), Offset(165.7, 268.0), Offset(168.2, 274.1),
++  Offset(169.7, 280.6), Offset(171.3, 287.2), Offset(172.9, 293.7), Offset(174.8, 300.1),
++  Offset(177.1, 306.4), Offset(179.8, 312.6), Offset(183.0, 318.5), Offset(186.6, 324.2),
++  Offset(190.5, 329.6), Offset(194.8, 334.8), Offset(199.4, 339.7), Offset(204.3, 344.2),
++  Offset(209.5, 348.5), Offset(215.1, 352.3), Offset(220.9, 355.6), Offset(226.9, 358.5),
++  Offset(233.2, 360.9), Offset(239.7, 362.7), Offset(246.3, 363.9), Offset(252.9, 364.7),
++  Offset(259.6, 365.1), Offset(266.3, 364.7), Offset(273.0, 363.9), Offset(279.6, 362.6),
++  Offset(286.1, 360.8), Offset(292.4, 358.5), Offset(298.4, 355.7), Offset(304.3, 352.4),
++  Offset(309.9, 348.8), Offset(315.3, 344.7), Offset(320.3, 340.2), Offset(325.0, 335.4),
++  Offset(329.4, 330.4), Offset(333.5, 325.0), Offset(337.2, 319.4), Offset(340.7, 313.7),
++  Offset(343.9, 307.8), Offset(347.4, 302.1), Offset(351.2, 296.6), Offset(354.6, 290.8),
++  Offset(357.5, 284.7), Offset(360.9, 279.0), Offset(367.4, 278.3), Offset(374.1, 278.5),
++  Offset(380.9, 278.5), Offset(387.6, 278.5), Offset(394.3, 278.6), Offset(401.0, 278.6),
++];
++
++/// Centre et rayon du triangle Lecture (repère 512), mesurés sur le logo.
++const Offset kEmotionPlayCenter = Offset(363.1, 278.3);
++const double kEmotionPlayRadius = 33.9;
++
++/// Décalage vertical du dessin dans son cadre 512 : le logo occupe
++/// y 77,5 → 451,1. Pour un logo « exactement au centre », on remonte le
++/// cadre de cet écart (fraction du côté).
++const double kEmotionMarkCenterShift = (77.5 + 451.1) / 2 / 512 - .5;
++
++/// Position (repère 512) de la lueur à `t` (0 → départ, 1 → pointe).
++Offset emotionSmilePoint(double t) {
++  const points = kEmotionSmilePath;
++  final x = t.clamp(0.0, 1.0) * (points.length - 1);
++  final i = math.min(x.floor(), points.length - 2);
++  return Offset.lerp(points[i], points[i + 1], x - i)!;
++}
++
++/// Le logo fourni, avec la lueur du sourire (`travel` 0 → 1, `null` =
++/// éteinte) et la lumière du triangle Lecture (`play` 0 → 1). À
++/// `travel == null` et `play == 0`, rendu identique au PNG d'origine.
++class EmotionLogo extends StatelessWidget {
++  const EmotionLogo({
++    super.key,
++    required this.side,
++    this.travel,
++    this.play = 0,
++  });
++
++  final double side;
++  final double? travel;
++  final double play;
++
++  @override
++  Widget build(BuildContext context) {
++    final scale = side / 512;
++    final glow = travel;
++    return SizedBox.square(
++      dimension: side,
++      child: Stack(
++        fit: StackFit.expand,
++        children: <Widget>[
++          Image.asset(
++            kEmotionMark,
++            fit: BoxFit.contain,
++            gaplessPlayback: true,
++            filterQuality: FilterQuality.medium,
++          ),
++          if (glow != null && glow > 0 && glow < 1)
++            _SmileLight(
++              key: const ValueKey<String>('emotion-smile-glow'),
++              center: emotionSmilePoint(glow) * scale,
++              radius: 44 * scale,
++              // Entre doucement, s'efface en arrivant sur le triangle.
++              strength: math.sin(math.pi * glow).clamp(0.0, 1.0) * .4 + .6,
++            ),
++          if (play > 0)
++            _SmileLight(
++              key: const ValueKey<String>('emotion-play-light'),
++              center: kEmotionPlayCenter * scale,
++              radius: kEmotionPlayRadius * 1.35 * scale,
++              strength: play,
++            ),
++        ],
++      ),
++    );
++  }
++}
++
++/// Éclaire la ligne d'origine autour de `center`, sans rien dessiner
++/// hors de sa forme, et pose un halo turquoise doux par-dessus.
++class _SmileLight extends StatelessWidget {
++  const _SmileLight({
++    super.key,
++    required this.center,
++    required this.radius,
++    required this.strength,
++  });
++
++  final Offset center;
++  final double radius;
++  final double strength;
++
++  @override
++  Widget build(BuildContext context) {
++    final level = strength.clamp(0.0, 1.0);
++    return Stack(
++      fit: StackFit.expand,
++      children: <Widget>[
++        ShaderMask(
++          blendMode: BlendMode.dstIn,
++          shaderCallback: (Rect bounds) {
++            final shortest = bounds.shortestSide <= 0 ? 1.0 : bounds.shortestSide;
++            final width = bounds.width <= 0 ? 1.0 : bounds.width;
++            final height = bounds.height <= 0 ? 1.0 : bounds.height;
++            return RadialGradient(
++              center: Alignment(
++                center.dx / width * 2 - 1,
++                center.dy / height * 2 - 1,
++              ),
++              radius: radius / shortest,
++              colors: <Color>[
++                Colors.white.withValues(alpha: level),
++                Colors.white.withValues(alpha: level * .55),
++                Colors.white.withValues(alpha: 0),
++              ],
++              stops: const <double>[0, .5, 1],
++            ).createShader(bounds);
++          },
++          // La ligne d'origine, éclaircie vers le blanc menthe.
++          child: ColorFiltered(
++            colorFilter: const ColorFilter.matrix(<double>[
++              .45, 0, 0, 0, 140, //
++              0, .45, 0, 0, 140, //
++              0, 0, .45, 0, 140, //
++              0, 0, 0, 1, 0, //
++            ]),
++            child: Image.asset(
++              kEmotionLogoPulse,
++              fit: BoxFit.contain,
++              gaplessPlayback: true,
++              filterQuality: FilterQuality.medium,
++            ),
++          ),
++        ),
++        CustomPaint(
++          painter: _HaloPainter(
++            center: center,
++            radius: radius * 2.2,
++            alpha: .38 * level,
++          ),
++        ),
++      ],
++    );
++  }
++}
++
++class _HaloPainter extends CustomPainter {
++  const _HaloPainter({
++    required this.center,
++    required this.radius,
++    required this.alpha,
++  });
++
++  final Offset center;
++  final double radius;
++  final double alpha;
++
++  @override
++  void paint(Canvas canvas, Size size) {
++    if (alpha <= 0 || radius <= 0) return;
++    final rect = Rect.fromCircle(center: center, radius: radius);
++    canvas.drawCircle(
++      center,
++      radius,
++      Paint()
++        // Lumière ajoutée, jamais un aplat qui masquerait le logo.
++        ..blendMode = BlendMode.plus
++        ..shader = RadialGradient(
++          colors: <Color>[
++            kEmotionTurquoise.withValues(alpha: alpha),
++            kEmotionTurquoise.withValues(alpha: alpha * .3),
++            kEmotionTurquoise.withValues(alpha: 0),
++          ],
++          stops: const <double>[0, .38, 1],
++        ).createShader(rect),
++    );
++  }
++
++  @override
++  bool shouldRepaint(_HaloPainter old) =>
++      old.center != center || old.radius != radius || old.alpha != alpha;
++}
+diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/features/emotion/presentation/emotion_opening.dart
+--- a/lib/features/emotion/presentation/emotion_opening.dart
++++ b/lib/features/emotion/presentation/emotion_opening.dart
+@@ -1,546 +1,492 @@
+ import 'dart:async';
+ 
+-import 'package:connectivity_plus/connectivity_plus.dart';
++import 'package:flutter/foundation.dart';
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
++import 'package:intl/intl.dart' show NumberFormat;
+ 
+ import '../../../core/branding/emotion_brand.dart';
+ import '../../../core/theme/app_colors.dart';
++import '../../../core/theme/app_text_styles.dart';
++import '../../playlists/data/playlist_repository.dart';
++import '../data/emotion_import_session.dart';
++import 'emotion_import_banner.dart' show emotionImportStepLabel;
++import 'emotion_logo.dart';
+ 
+ // =========================================================
+-//  Ouverture Emotion TV : la mascotte se réveille, puis Chaînes.
++//  Ouverture Emotion TV : logo centré, puis Chaînes dès qu'il est prêt.
+ // =========================================================
+-//  Chronologie (≈ 2 s, sans son ni flash) :
+-//    0,00 → 0,56 s  apparition : la mascotte grandit avec un léger rebond ;
+-//    0,70 → 1,00 s  clin d'œil : l'œil droit se ferme puis se rouvre ;
+-//    0,96 → 1,52 s  les antennes s'allument doucement en ambre, le nom
+-//                   « Emotion TV » apparaît dessous ;
+-//    1,64 → 2,00 s  transition : le voile s'efface et révèle Chaînes, déjà
+-//                   construit dessous (l'app se charge EN PARALLÈLE).
++//  Fond bleu nuit uni, logo fourni exactement au centre, slogan dessous :
++//  « Press Play. Feel at Home. ».
+ //
+-//  Sans réseau, ou si le mouvement est réduit (réglage système d'Android ou
+-//  choix « mouvement » d'Emotion), on affiche brièvement le logo FIXE puis
+-//  Chaînes. Un minuteur de sécurité retire toujours le voile : jamais de
+-//  blocage sur le logo, même si l'horloge des animations est suspendue.
+-//  L'ouverture ne se rejoue qu'à un nouveau démarrage du processus : ni au
+-//  retour du plein écran, ni à un retour d'arrière-plan.
++//  Geste signature (≈ 1,5 s, sans son, sans flash, sans particule) :
++//    0,00 → 0,12 s  le logo apparaît sur le bleu du lanceur ;
++//    0,20 → 1,05 s  une lueur turquoise suit le sourire jusqu'au triangle ;
++//    1,00 → 1,50 s  le triangle Lecture s'allume UNE fois ;
++//    puis fondu (240 ms) vers Chaînes.
+ //
+-//  Le clin d'œil n'invente aucun dessin : trois calques dérivés du logo
+-//  (même repère 512 × 512, voir ci/mobile/emotion/assets/PROVENANCE.md)
+-//  se superposent exactement à `mark.png`.
++//  Règles :
++//    - JAMAIS de durée minimale : dès que la liste locale est lue, Chaînes
++//      s'ouvre (si elle est déjà lue avant la première image, le logo
++//      n'apparaît même pas) ;
++//    - durée maximale 2 s, fondu compris ;
++//    - un toucher, OK ou Retour passe l'introduction ;
++//    - « Réduire les animations » : logo fixe, Chaînes sans attendre ;
++//    - pas de reprise au retour d'arrière-plan ni du plein écran (une seule
++//      ouverture par processus).
++//
++//  Le même écran sert à la connexion d'une liste perso quand aucune liste
++//  n'est encore utilisable : logo centré + indicateur discret de la vraie
++//  étape, au plus 2 s, puis la progression NON BLOQUANTE du bandeau prend
++//  le relais et Chaînes s'ouvre dès que la liste est enregistrée.
+ // =========================================================
+ 
+-/// Œil droit d'origine, seul (il s'écrase verticalement pendant le clin).
+-const String kEmotionEyeRight = 'assets/emotion/mark-eye-right.png';
++/// Passe à `true` une seule fois par processus, quand l'ouverture s'efface.
++/// Chaînes s'y abonne pour rendre le focus télécommande à la bonne ligne.
++final ValueNotifier<bool> emotionOpeningDone = ValueNotifier<bool>(false);
+ 
+-/// Écran de la mascotte sous cet œil (son propre dégradé, sans l'œil).
+-const String kEmotionEyeCover = 'assets/emotion/mark-eye-cover.png';
++/// Première lecture LOCALE des listes enregistrées (base de l'appareil),
++/// fournie par main.dart. `null` : rien à attendre, Chaînes s'ouvre aussitôt.
++Future<void>? emotionStartupLoad;
+ 
+-/// Œil fermé, tracé avec l'encre de la mascotte.
+-const String kEmotionEyeClosed = 'assets/emotion/mark-eye-closed.png';
++/// Faux tant que la première lecture locale n'est pas terminée. Chaînes
++/// affiche alors « Chargement de vos chaînes… » au lieu d'inviter à ajouter
++/// une liste qui existe peut-être déjà.
++final ValueNotifier<bool> emotionLocalListLoaded = ValueNotifier<bool>(true);
+ 
+-/// Passe à `true` une seule fois par processus, à la fin de l'ouverture.
+-/// Chaînes s'y abonne pour rendre le focus télécommande à la bonne ligne.
+-final ValueNotifier<bool> emotionOpeningDone = ValueNotifier<bool>(false);
++/// Demandes d'écran de connexion (lien perso validé sans liste utilisable).
++final ValueNotifier<int> emotionConnectRequests = ValueNotifier<int>(0);
++
++/// Demandes d'affichage de Chaînes (l'accueil bascule sur l'onglet Chaînes).
++final ValueNotifier<int> emotionShowChannelsRequests = ValueNotifier<int>(0);
+ 
+-/// Réinitialise le signal entre deux tests (aucun usage en production).
++/// Demandes de focus télécommande sur Chaînes après un écran couvrant.
++final ValueNotifier<int> emotionChannelsFocusRequests = ValueNotifier<int>(0);
++
++/// Réinitialise les signaux entre deux tests (aucun usage en production).
+ @visibleForTesting
+-void debugResetEmotionOpening() => emotionOpeningDone.value = false;
++void debugResetEmotionOpening() {
++  emotionOpeningDone.value = false;
++  emotionStartupLoad = null;
++  emotionLocalListLoaded.value = true;
++}
+ 
+-/// Durée totale de l'animation complète.
+-const Duration kEmotionOpeningDuration = Duration(milliseconds: 2000);
++/// Durée maximale de l'ouverture, fondu compris.
++const Duration kEmotionOpeningMax = Duration(milliseconds: 2000);
+ 
+-/// Durée du logo fixe (hors ligne ou mouvement réduit).
+-const Duration kEmotionOpeningStill = Duration(milliseconds: 450);
++/// Longueur du geste signature (lueur + triangle).
++const Duration kEmotionIntroLength = Duration(milliseconds: 1500);
+ 
+-/// Filet de sécurité : au-delà, le voile disparaît quoi qu'il arrive.
+-const Duration kEmotionOpeningDeadline = Duration(milliseconds: 3000);
++/// Fondu vers Chaînes.
++const Duration kEmotionOpeningFade = Duration(milliseconds: 240);
+ 
+-// Repère du logo (pixels de mark.png, 512 × 512), mesuré sur l'image.
+-const double _kMarkSize = 512;
+-const Offset _kLeftBall = Offset(168.86, 87.32);
+-const Offset _kRightBall = Offset(354.47, 88.6);
+-const double _kBallRadius = 12.5;
+-const Offset _kRightEye = Offset(321, 259.5);
++/// Durée maximale du logo plein écran pendant une connexion.
++const Duration kEmotionConnectBlocking = Duration(milliseconds: 2000);
++
++enum _OpeningMode { none, startup, connect }
+ 
+ class EmotionOpening extends StatefulWidget {
+-  const EmotionOpening({required this.child, this.online, super.key});
++  const EmotionOpening({
++    required this.child,
++    this.ready,
++    this.session,
++    super.key,
++  });
+ 
+   final Widget child;
+ 
+-  /// Tests uniquement : remplace la lecture de la connectivité Android.
++  /// Tests uniquement : remplace [emotionStartupLoad].
+   @visibleForTesting
+-  final Future<bool> Function()? online;
++  final Future<void>? ready;
++
++  /// Tests uniquement : remplace la session d'import partagée.
++  @visibleForTesting
++  final EmotionImportSession? session;
+ 
+   @override
+   State<EmotionOpening> createState() => _EmotionOpeningState();
+ }
+ 
+ class _EmotionOpeningState extends State<EmotionOpening>
+-    with SingleTickerProviderStateMixin {
+-  // Créé dès initState (et non à la demande) : le libérer au démontage ne
+-  // doit jamais fabriquer un ticker sur un élément déjà désactivé.
+-  late final AnimationController _anim;
+-  Timer? _deadline;
+-  Timer? _stillTimer;
+-  bool _handled = false;
+-  // Le voile couvre l'app tant que l'ouverture n'est pas finie.
++    with TickerProviderStateMixin {
++  // Créés dès initState (et non à la demande) : les libérer au démontage
++  // ne doit jamais fabriquer un ticker sur un élément déjà désactivé.
++  late final AnimationController _intro;
++  late final AnimationController _fade;
++  _OpeningMode _mode = _OpeningMode.none;
+   bool _visible = false;
+-  // Rien n'est peint avant de savoir quel mode afficher (≤ 150 ms) : le fond
+-  // natif sombre, de la même couleur, reste visible pendant ce court instant.
+-  bool _decided = false;
+-  bool _still = false;
++  bool _closing = false;
++  bool _painted = false;
++  bool _reduced = false;
++  Timer? _limit;
++  Timer? _fadeTimer;
++  late int _connectSeen;
++  final Stopwatch _clock = Stopwatch();
++
++  EmotionImportSession get _session =>
++      widget.session ?? EmotionImportSession.instance;
+ 
+   @override
+   void initState() {
+     super.initState();
+-    // `preserve` : le réglage système « animations désactivées » ne doit pas
+-    // raccourcir à 5 % la durée du logo fixe, qui passe par ce contrôleur.
+-    _anim = AnimationController(
++    // `preserve` : le réglage système « animations désactivées » ne doit
++    // pas réduire ces durées à 5 % ; le mode réduit est géré à part.
++    _intro = AnimationController(
+       vsync: this,
+-      duration: kEmotionOpeningDuration,
++      duration: kEmotionIntroLength,
+       animationBehavior: AnimationBehavior.preserve,
+-    )
+-      ..addStatusListener((AnimationStatus status) {
+-        if (status == AnimationStatus.completed) _finish();
++    );
++    _fade = AnimationController(
++      vsync: this,
++      duration: kEmotionOpeningFade,
++      animationBehavior: AnimationBehavior.preserve,
++    )..addStatusListener((AnimationStatus status) {
++        if (status == AnimationStatus.completed) _finalize();
+       });
++    _connectSeen = emotionConnectRequests.value;
++    emotionConnectRequests.addListener(_onConnectRequest);
++    _session.addListener(_onSession);
++    // Déjà jouée dans ce processus (widget reconstruit) : pas de répétition.
++    if (!emotionOpeningDone.value) _startStartup();
+   }
+ 
+-  @override
+-  void didChangeDependencies() {
+-    super.didChangeDependencies();
+-    if (_handled) {
+-      // Android transmet souvent le réglage « animations désactivées » APRÈS
+-      // la première image. Le mouvement réduit arrête aussitôt l'animation
+-      // et montre le logo fixe bref, au lieu de couper l'ouverture.
+-      if (_visible && !_still && MediaQuery.disableAnimationsOf(context)) {
+-        _goStill();
+-      }
+-      return;
+-    }
+-    _handled = true;
+-    // Déjà jouée dans ce processus (widget reconstruit) : pas de répétition.
+-    if (emotionOpeningDone.value) return;
++  void _startStartup() {
++    _mode = _OpeningMode.startup;
+     _visible = true;
+-    _deadline = Timer(kEmotionOpeningDeadline, _finish);
+-    unawaited(_decide());
++    _clock
++      ..reset()
++      ..start();
++    // Durée maximale : le fondu doit être fini à 2 s.
++    _limit = Timer(kEmotionOpeningMax - kEmotionOpeningFade, _dismiss);
++    final ready = widget.ready ?? emotionStartupLoad;
++    if (ready == null) {
++      // Rien à attendre : Chaînes s'ouvre aussitôt, sans logo.
++      scheduleMicrotask(_dismiss);
++    } else {
++      ready.then<void>(
++        (_) => _dismiss(),
++        onError: (Object _) => _dismiss(),
++      );
++    }
+   }
+ 
+-  Future<void> _decide() async {
++  @override
++  void didChangeDependencies() {
++    super.didChangeDependencies();
+     final reduced =
+         MediaQuery.disableAnimationsOf(context) ||
+         !EmotionPreferences.instance.animated;
+-    // Les images sont décodées AVANT la première image animée : sinon les
+-    // premières frames montreraient un carré vide. Borné à 300 ms.
+-    final images = Future.wait<void>(<Future<void>>[
+-      for (final asset in <String>[
+-        kEmotionMark,
+-        if (!reduced) ...<String>[
+-          kEmotionEyeRight,
+-          kEmotionEyeCover,
+-          kEmotionEyeClosed,
+-        ],
+-      ])
+-        // Une image illisible ne fait qu'afficher moins de détails :
+-        // l'erreur est ignorée ici, jamais propagée au démarrage.
+-        precacheImage(AssetImage(asset), context, onError: (_, __) {}),
+-    ]).timeout(const Duration(milliseconds: 300), onTimeout: () => <void>[]);
+-    final online = reduced ? Future<bool>.value(true) : _isOnline();
+-    bool connected = true;
+-    try {
+-      await images;
+-      connected = await online;
+-    } catch (_) {
+-      // Une image ou la connectivité illisible ne doit jamais bloquer.
++    if (reduced != _reduced) {
++      _reduced = reduced;
++      // Android transmet souvent ce réglage APRÈS la première image : le
++      // geste s'arrête net et le logo reste fixe.
++      if (_reduced) _intro.stop();
+     }
+-    // Déjà passé au logo fixe pendant le décodage : rien à relancer.
+-    if (!mounted || !_visible || _still) return;
+-    if (reduced || !connected || MediaQuery.disableAnimationsOf(context)) {
+-      _goStill();
+-      return;
++    if (_visible && !_closing) {
++      // Décodage lancé tout de suite : le logo arrive avec sa lueur.
++      precacheImage(const AssetImage(kEmotionMark), context, onError: (_, __) {});
++      precacheImage(
++        const AssetImage(kEmotionLogoPulse),
++        context,
++        onError: (_, __) {},
++      );
++      if (!_reduced && !_intro.isAnimating && _intro.value == 0) {
++        unawaited(_intro.forward());
++      }
+     }
+-    setState(() => _decided = true);
+-    unawaited(_anim.forward());
+   }
+ 
+-  /// Logo fixe pendant [kEmotionOpeningStill], puis Chaînes.
+-  ///
+-  /// La durée est comptée par le contrôleur, donc en images réellement
+-  /// produites : sur un appareil lent, la première image peut mettre plus
+-  /// de 450 ms à s'afficher, et un minuteur mural expirait avant elle.
+-  void _goStill() {
+-    _anim.stop();
+-    _stillTimer?.cancel();
++  /// Lien perso validé alors qu'aucune liste n'est utilisable : logo centré
++  /// le temps de la connexion (au plus 2 s), puis progression non bloquante.
++  void _onConnectRequest() {
++    if (emotionConnectRequests.value == _connectSeen) return;
++    _connectSeen = emotionConnectRequests.value;
++    if (!mounted) return;
++    _limit?.cancel();
++    _fadeTimer?.cancel();
++    _fade.value = 0;
+     setState(() {
+-      _decided = true;
+-      _still = true;
++      _mode = _OpeningMode.connect;
++      _visible = true;
++      _closing = false;
++      _painted = false;
+     });
+-    _anim.duration = kEmotionOpeningStill;
+-    unawaited(_anim.forward(from: 0));
++    _clock
++      ..reset()
++      ..start();
++    _limit = Timer(kEmotionConnectBlocking, _dismiss);
++    if (!_reduced) unawaited(_intro.forward(from: 0));
++    // Import déjà fini (liste minuscule) : Chaînes tout de suite.
++    if (!_session.running) scheduleMicrotask(_dismiss);
+   }
+ 
+-  /// Hors ligne = aucune interface réseau. Réponse inconnue ou lente (plus
+-  /// de 150 ms) : on suppose en ligne, l'animation n'attend pas davantage.
+-  Future<bool> _isOnline() async {
+-    try {
+-      if (widget.online != null) {
+-        return await widget.online!().timeout(
+-          const Duration(milliseconds: 150),
+-          onTimeout: () => true,
+-        );
+-      }
+-      final result = await Connectivity().checkConnectivity().timeout(
+-        const Duration(milliseconds: 150),
+-        onTimeout: () => const <ConnectivityResult>[ConnectivityResult.other],
+-      );
+-      return result.any((r) => r != ConnectivityResult.none);
+-    } catch (_) {
+-      return true;
++  void _onSession() {
++    if (_mode == _OpeningMode.connect && _visible && !_session.running) {
++      _dismiss();
++    }
++  }
++
++  /// Retire le logo : fondu bref s'il a été vu, sinon instantané.
++  void _dismiss() {
++    if (!mounted || !_visible || _closing) return;
++    _closing = true;
++    _limit?.cancel();
++    _intro.stop();
++    if (!_painted || _reduced) {
++      _finalize();
++      return;
+     }
++    unawaited(_fade.forward(from: 0));
++    // Filet : même horloge d'animations suspendue, le voile disparaît.
++    _fadeTimer = Timer(
++      kEmotionOpeningFade + const Duration(milliseconds: 80),
++      _finalize,
++    );
+   }
+ 
+-  void _finish() {
+-    _deadline?.cancel();
+-    _stillTimer?.cancel();
++  void _finalize() {
++    _fadeTimer?.cancel();
++    _limit?.cancel();
+     if (!mounted || !_visible) return;
+-    _anim.stop();
+-    setState(() => _visible = false);
+-    // Après la frame qui retire le voile : Chaînes peut reprendre le focus.
++    final mode = _mode;
++    setState(() {
++      _visible = false;
++      _closing = false;
++      _mode = _OpeningMode.none;
++    });
++    _fade.value = 0;
++    // Marqueur lu par les tests sur émulateur. Aucun lien, aucun nom.
++    debugPrint(
++      'EMOTION_TIMING overlay_closed mode=${mode.name} '
++      'ms=${_clock.elapsedMilliseconds} '
++      'channels=${PlaylistRepository.instance.currentChannels.length}',
++    );
+     WidgetsBinding.instance.addPostFrameCallback((_) {
+-      emotionOpeningDone.value = true;
++      if (!emotionOpeningDone.value) {
++        // Après la frame qui retire le voile : Chaînes reprend le focus.
++        emotionOpeningDone.value = true;
++      } else {
++        emotionChannelsFocusRequests.value++;
++      }
+     });
+     WidgetsBinding.instance.ensureVisualUpdate();
+   }
+ 
+   @override
+   void dispose() {
+-    _deadline?.cancel();
+-    _stillTimer?.cancel();
+-    _anim.dispose();
++    _limit?.cancel();
++    _fadeTimer?.cancel();
++    emotionConnectRequests.removeListener(_onConnectRequest);
++    _session.removeListener(_onSession);
++    _intro.dispose();
++    _fade.dispose();
+     super.dispose();
+   }
+ 
+   @override
+-  Widget build(BuildContext context) => Stack(
+-    fit: StackFit.expand,
+-    children: <Widget>[
+-      // L'app est construite DESSOUS dès la première frame : son démarrage
+-      // (verrou, listes, Chaînes) avance pendant l'animation. Elle ne reçoit
+-      // ni focus ni lecture d'écran tant que le voile est là.
+-      ExcludeFocus(
+-        excluding: _visible,
+-        child: ExcludeSemantics(excluding: _visible, child: widget.child),
+-      ),
+-      if (_visible)
+-        Positioned.fill(
+-          child: Focus(
+-            autofocus: true,
+-            onKeyEvent: (_, KeyEvent event) {
+-              if (event is KeyDownEvent &&
+-                  <LogicalKeyboardKey>{
+-                    LogicalKeyboardKey.enter,
+-                    LogicalKeyboardKey.select,
+-                    LogicalKeyboardKey.escape,
+-                    LogicalKeyboardKey.goBack,
+-                  }.contains(event.logicalKey)) {
+-                _finish();
+-                return KeyEventResult.handled;
+-              }
+-              return KeyEventResult.ignored;
+-            },
+-            child: GestureDetector(
+-              onTap: _finish,
+-              behavior: HitTestBehavior.opaque,
+-              // Un seul libellé pour les lecteurs d'écran : la mascotte et le
+-              // nom sont décoratifs, le voile entier est le bouton « Passer ».
+-              child: Semantics(
+-                button: true,
+-                excludeSemantics: true,
+-                label: emotionText(
+-                  context,
+-                  'Passer l’introduction',
+-                  'Skip intro',
+-                ),
+-                child: AnimatedBuilder(
+-                  animation: _anim,
+-                  builder: (context, _) => _frame(context),
+-                ),
+-              ),
++  Widget build(BuildContext context) {
++    if (_visible && !_painted) {
++      WidgetsBinding.instance.addPostFrameCallback((_) => _painted = true);
++    }
++    return Stack(
++      fit: StackFit.expand,
++      children: <Widget>[
++        // L'app est construite DESSOUS dès la première frame : son démarrage
++        // (verrou, listes, Chaînes) avance pendant le logo. Elle ne reçoit
++        // ni focus ni lecture d'écran tant que le logo est là.
++        ExcludeFocus(
++          excluding: _visible,
++          child: ExcludeSemantics(excluding: _visible, child: widget.child),
++        ),
++        if (_visible) Positioned.fill(child: _overlay(context)),
++      ],
++    );
++  }
++
++  Widget _overlay(BuildContext context) {
++    final connect = _mode == _OpeningMode.connect;
++    return PopScope<Object?>(
++      // Retour pendant le logo : on le passe, on ne quitte pas l'app.
++      canPop: false,
++      onPopInvokedWithResult: (bool didPop, Object? _) {
++        if (!didPop) _dismiss();
++      },
++      child: Focus(
++        autofocus: true,
++        onKeyEvent: (_, KeyEvent event) {
++          if (event is KeyDownEvent &&
++              <LogicalKeyboardKey>{
++                LogicalKeyboardKey.enter,
++                LogicalKeyboardKey.select,
++                LogicalKeyboardKey.numpadEnter,
++                LogicalKeyboardKey.escape,
++                LogicalKeyboardKey.goBack,
++              }.contains(event.logicalKey)) {
++            _dismiss();
++            return KeyEventResult.handled;
++          }
++          return KeyEventResult.ignored;
++        },
++        child: GestureDetector(
++          onTap: _dismiss,
++          behavior: HitTestBehavior.opaque,
++          // Un seul libellé pour les lecteurs d'écran : le logo est
++          // décoratif, l'écran entier est le bouton qui le passe.
++          child: Semantics(
++            button: true,
++            excludeSemantics: true,
++            label: connect
++                ? emotionText(
++                    context,
++                    'Continuer pendant l’import',
++                    'Continue while importing',
++                  )
++                : emotionText(context, 'Passer l’introduction', 'Skip intro'),
++            child: AnimatedBuilder(
++              animation: Listenable.merge(<Listenable>[
++                _intro,
++                _fade,
++                _session,
++              ]),
++              builder: (context, _) => _frame(context),
+             ),
+           ),
+         ),
+-    ],
+-  );
++      ),
++    );
++  }
++
++  static double _span(double t, double a, double b) =>
++      ((t - a) / (b - a)).clamp(0.0, 1.0);
+ 
+   Widget _frame(BuildContext context) {
+-    final palette = AppColors.lumiere(context);
+-    if (!_decided) {
+-      return ColoredBox(
+-        key: const ValueKey<String>('emotion-opening-pending'),
+-        color: palette.canvas,
+-      );
++    final seconds =
++        _intro.value * kEmotionIntroLength.inMilliseconds / 1000;
++    final still = _reduced;
++    final logoIn = still ? 1.0 : Curves.easeOut.transform(_span(seconds, 0, .12));
++    final sloganIn =
++        still ? 1.0 : Curves.easeOut.transform(_span(seconds, .10, .40));
++    double? travel;
++    if (!still && seconds > .20 && seconds < 1.05) {
++      travel = Curves.easeInOutSine.transform(_span(seconds, .20, 1.05));
++    }
++    var play = 0.0;
++    if (!still) {
++      play = seconds < 1.18
++          ? Curves.easeOut.transform(_span(seconds, 1.00, 1.18))
++          : 1 - Curves.easeInOut.transform(_span(seconds, 1.18, 1.50));
+     }
+-    final t = _still ? 0.0 : _anim.value;
+-    final timeline = _EmotionOpeningTimeline(t, still: _still);
++    final fade = Curves.easeInOutCubic.transform(_fade.value);
++    final palette = AppColors.lumiere(context);
+     return Opacity(
+-      opacity: timeline.veil,
++      opacity: 1 - fade,
+       child: ColoredBox(
+         key: ValueKey<String>(
+-          _still ? 'emotion-opening-still' : 'emotion-opening-animated',
++          still ? 'emotion-opening-still' : 'emotion-opening-animated',
+         ),
+-        color: palette.canvas,
+-        child: SafeArea(
+-          child: LayoutBuilder(
+-            builder: (context, bounds) {
+-              // Taille de la mascotte : 42 % du plus petit côté, bornée
+-              // (≈ 164 dp sur un téléphone, 300 dp sur une TV 720p).
+-              final side = (bounds.biggest.shortestSide * .42).clamp(
+-                140.0,
+-                300.0,
+-              );
+-              // Styles du thème (bâtis sur AppTextStyles dans AppTheme) :
+-              // l'ouverture ne déclenche aucun chargement de police à part.
+-              final text = Theme.of(context).textTheme;
+-              final nameStyle =
+-                  (side >= 240 ? text.displayLarge! : text.headlineLarge!)
+-                      .copyWith(fontWeight: FontWeight.w800);
+-              return Center(
+-                child: Transform.translate(
+-                  offset: Offset(0, -side * (.12 + .05 * timeline.exit)),
+-                  child: Column(
+-                    mainAxisSize: MainAxisSize.min,
+-                    children: <Widget>[
+-                      Opacity(
+-                        opacity: timeline.fadeIn,
+-                        child: Transform.scale(
+-                          scale: timeline.scale,
+-                          child: EmotionMascot(
+-                            side: side,
+-                            wink: timeline.wink,
+-                            glow: timeline.glow,
+-                          ),
+-                        ),
++        color: kEmotionNight,
++        child: LayoutBuilder(
++          builder: (context, bounds) {
++            // Logo : 46 % du petit côté, borné (≈ 165 dp sur un téléphone
++            // en paysage, 250 dp sur une TV 1080p).
++            final side = (bounds.biggest.shortestSide * .46).clamp(
++              120.0,
++              340.0,
++            );
++            final center = Offset(bounds.maxWidth / 2, bounds.maxHeight / 2);
++            // Le dessin n'est pas centré dans son cadre 512 : on corrige
++            // pour que le LOGO lui-même soit exactement au centre.
++            final top = center.dy - side / 2 - kEmotionMarkCenterShift * side;
++            // Bas du dessin : y 451/512 du cadre.
++            final sloganTop = top + side * (451.1 / 512) + side * .07;
++            final text = Theme.of(context).textTheme;
++            final sloganStyle = (side >= 220 ? text.titleLarge : text.titleMedium)!
++                .copyWith(
++                  color: palette.textPrimary,
++                  fontWeight: FontWeight.w600,
++                  letterSpacing: .4,
++                );
++            return Stack(
++              children: <Widget>[
++                Positioned(
++                  left: center.dx - side / 2,
++                  top: top,
++                  width: side,
++                  height: side,
++                  child: Opacity(
++                    opacity: logoIn,
++                    child: Transform.scale(
++                      scale: (.97 + .03 * logoIn) * (1 + .03 * fade),
++                      child: EmotionLogo(
++                        side: side,
++                        travel: travel,
++                        play: play,
+                       ),
+-                      SizedBox(height: side * .06),
+-                      Opacity(
+-                        opacity: timeline.name,
+-                        child: Transform.translate(
+-                          offset: Offset(0, (1 - timeline.name) * side * .05),
+-                          child: Text.rich(
+-                            TextSpan(
+-                              children: <InlineSpan>[
+-                                TextSpan(
+-                                  text: 'Emotion ',
+-                                  style: nameStyle.copyWith(
+-                                    color: palette.textPrimary,
+-                                  ),
+-                                ),
+-                                TextSpan(
+-                                  text: 'TV',
+-                                  style: nameStyle.copyWith(
+-                                    color: palette.accentEmber,
+-                                  ),
+-                                ),
+-                              ],
+-                            ),
+-                            semanticsLabel: kEmotionName,
+-                          ),
++                    ),
++                  ),
++                ),
++                Positioned(
++                  left: 0,
++                  right: 0,
++                  top: sloganTop,
++                  child: Opacity(
++                    opacity: sloganIn,
++                    child: Column(
++                      mainAxisSize: MainAxisSize.min,
++                      children: <Widget>[
++                        Text(
++                          kEmotionSlogan,
++                          key: const ValueKey<String>('emotion-slogan'),
++                          textAlign: TextAlign.center,
++                          style: sloganStyle,
+                         ),
+-                      ),
+-                    ],
++                        if (_mode == _OpeningMode.connect) ...<Widget>[
++                          const SizedBox(height: 14),
++                          _connectIndicator(context),
++                        ],
++                      ],
++                    ),
+                   ),
+                 ),
+-              );
+-            },
+-          ),
++              ],
++            );
++          },
+         ),
+       ),
+     );
+   }
+-}
+-
+-/// Valeurs de chaque instant de l'ouverture, toutes calculées depuis `t`
+-/// (0 → 1). Mode fixe : logo entier, immobile, sans clin ni lumière.
+-class _EmotionOpeningTimeline {
+-  _EmotionOpeningTimeline(this.t, {required this.still});
+-
+-  final double t;
+-  final bool still;
+-
+-  static double _span(double t, double a, double b) =>
+-      ((t - a) / (b - a)).clamp(0.0, 1.0);
+-
+-  /// Apparition avec léger rebond : 72 % → 100 % de la taille.
+-  double get scale {
+-    if (still) return 1;
+-    final grow = .72 + .28 * Curves.easeOutBack.transform(_span(t, 0, .28));
+-    return grow * (1 - .08 * exit);
+-  }
+-
+-  double get fadeIn => still ? 1 : Curves.easeOut.transform(_span(t, 0, .16));
+-
+-  /// Fermeture 90 ms, œil fermé 110 ms, réouverture 100 ms.
+-  double get wink {
+-    if (still || t < .35 || t > .5) return 0;
+-    if (t < .395) return Curves.easeInOut.transform(_span(t, .35, .395));
+-    if (t < .45) return 1;
+-    return 1 - Curves.easeInOut.transform(_span(t, .45, .5));
+-  }
+-
+-  /// Les antennes s'allument doucement (0 → 1 en 560 ms).
+-  double get glow =>
+-      still ? 0 : Curves.easeInOut.transform(_span(t, .48, .76));
+-
+-  double get name => still ? 1 : Curves.easeOut.transform(_span(t, .5, .7));
+-
+-  /// Sortie vers Chaînes : le voile s'efface sur les 360 dernières ms.
+-  double get exit =>
+-      still ? 0 : Curves.easeInOutCubic.transform(_span(t, .82, 1));
+-
+-  double get veil => 1 - exit;
+-}
+ 
+-/// La mascotte Emotion, avec clin d'œil (`wink` 0 → 1) et antennes
+-/// allumées (`glow` 0 → 1). À 0 / 0, rendu identique au logo `mark.png`.
+-class EmotionMascot extends StatelessWidget {
+-  const EmotionMascot({
+-    super.key,
+-    required this.side,
+-    this.wink = 0,
+-    this.glow = 0,
+-  });
+-
+-  final double side;
+-  final double wink;
+-  final double glow;
+-
+-  @override
+-  Widget build(BuildContext context) {
++  /// Indicateur discret de la connexion : la VRAIE étape et le VRAI nombre
++  /// de chaînes trouvées, jamais un pourcentage inventé.
++  Widget _connectIndicator(BuildContext context) {
+     final palette = AppColors.lumiere(context);
+-    final closed = ((wink - .65) / .35).clamp(0.0, 1.0);
+-    return SizedBox.square(
+-      dimension: side,
+-      child: Stack(
+-        fit: StackFit.expand,
+-        children: <Widget>[
+-          // Halo SOUS le logo : la lumière déborde autour des boules sans
+-          // jamais recouvrir le contour sombre des antennes.
+-          if (glow > 0)
+-            CustomPaint(
+-              key: const ValueKey<String>('emotion-opening-glow'),
+-              painter: _AntennaPainter(
+-                level: glow,
+-                warm: palette.accentEmber,
+-                light: palette.emberGlow,
+-                halo: true,
+-              ),
+-            ),
+-          Image.asset(
+-            kEmotionMark,
+-            fit: BoxFit.contain,
+-            gaplessPlayback: true,
++    final progress = _session.progress;
++    final step = emotionImportStepLabel(context, progress.phase);
++    final french = Localizations.maybeLocaleOf(context)?.languageCode == 'fr';
++    final count = progress.channelsFound;
++    final detail = count > 0
++        ? '$step · ${NumberFormat.decimalPattern(french ? 'fr' : 'en').format(count)} '
++              '${emotionText(context, 'chaînes trouvées', 'channels found')}'
++        : step;
++    return Column(
++      mainAxisSize: MainAxisSize.min,
++      children: <Widget>[
++        SizedBox(
++          width: 120,
++          child: LinearProgressIndicator(
++            minHeight: 2,
++            color: kEmotionTurquoise,
++            backgroundColor: palette.textPrimary.withValues(alpha: .12),
+           ),
+-          if (wink > 0) ...<Widget>[
+-            Image.asset(
+-              kEmotionEyeCover,
+-              fit: BoxFit.contain,
+-              gaplessPlayback: true,
+-            ),
+-            Transform(
+-              key: const ValueKey<String>('emotion-opening-wink'),
+-              alignment: FractionalOffset(
+-                _kRightEye.dx / _kMarkSize,
+-                _kRightEye.dy / _kMarkSize,
+-              ),
+-              transform: Matrix4.diagonal3Values(1, 1 - .9 * wink, 1),
+-              child: Image.asset(
+-                kEmotionEyeRight,
+-                fit: BoxFit.contain,
+-                gaplessPlayback: true,
+-              ),
+-            ),
+-            if (closed > 0)
+-              Opacity(
+-                key: const ValueKey<String>('emotion-opening-eye-closed'),
+-                opacity: closed,
+-                child: Image.asset(
+-                  kEmotionEyeClosed,
+-                  fit: BoxFit.contain,
+-                  gaplessPlayback: true,
+-                ),
+-              ),
+-          ],
+-          // Boules allumées AU-DESSUS du logo : du blanc chaud au centre vers
+-          // l'ambre au bord.
+-          if (glow > 0)
+-            CustomPaint(
+-              painter: _AntennaPainter(
+-                level: glow,
+-                warm: palette.accentEmber,
+-                light: palette.emberGlow,
+-                halo: false,
+-              ),
+-            ),
+-        ],
+-      ),
++        ),
++        const SizedBox(height: 10),
++        Text(
++          detail,
++          key: const ValueKey<String>('emotion-connect-step'),
++          textAlign: TextAlign.center,
++          style: AppTextStyles.bodySmall.copyWith(color: palette.textSecondary),
++        ),
++      ],
+     );
+   }
+ }
+-
+-class _AntennaPainter extends CustomPainter {
+-  _AntennaPainter({
+-    required this.level,
+-    required this.warm,
+-    required this.light,
+-    required this.halo,
+-  });
+-
+-  final double level;
+-  final Color warm;
+-  final Color light;
+-  final bool halo;
+-
+-  @override
+-  void paint(Canvas canvas, Size size) {
+-    final k = size.width / _kMarkSize;
+-    for (final ball in <Offset>[_kLeftBall, _kRightBall]) {
+-      final center = ball * k;
+-      if (halo) {
+-        final radius = _kBallRadius * 4.5 * k;
+-        canvas.drawCircle(
+-          center,
+-          radius,
+-          Paint()
+-            ..shader = RadialGradient(
+-              colors: <Color>[
+-                warm.withValues(alpha: .7 * level),
+-                warm.withValues(alpha: .26 * level),
+-                warm.withValues(alpha: 0),
+-              ],
+-              stops: const <double>[0, .45, 1],
+-            ).createShader(Rect.fromCircle(center: center, radius: radius)),
+-        );
+-      } else {
+-        final radius = _kBallRadius * .92 * k;
+-        canvas.drawCircle(
+-          center,
+-          radius,
+-          Paint()
+-            ..shader = RadialGradient(
+-              colors: <Color>[
+-                light.withValues(alpha: .95 * level),
+-                warm.withValues(alpha: .95 * level),
+-              ],
+-            ).createShader(Rect.fromCircle(center: center, radius: radius)),
+-        );
+-      }
+-    }
+-  }
+-
+-  @override
+-  bool shouldRepaint(_AntennaPainter old) =>
+-      old.level != level ||
+-      old.warm != warm ||
+-      old.light != light ||
+-      old.halo != halo;
+-}
+diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/features/playlists/presentation/m3u_login_sheet.dart
+--- a/lib/features/playlists/presentation/m3u_login_sheet.dart
++++ b/lib/features/playlists/presentation/m3u_login_sheet.dart
+@@ -16,6 +16,9 @@
+ import 'package:flutter/material.dart';
+ 
+ import '../../emotion/data/emotion_import_session.dart';
++import '../../emotion/presentation/emotion_decor.dart';
++import '../../emotion/presentation/emotion_logo.dart';
++import '../../emotion/presentation/emotion_opening.dart';
+ 
+ import '../../../core/i18n/l10n_extension.dart';
+ import '../../../core/theme/app_colors.dart';
+@@ -50,6 +53,19 @@
+     );
+     return Future<void>.value();
+   }
++  if (kEmotionBrand) {
++    // « Ajouter une liste » : page plein écran, fond décoratif derrière le
++    // formulaire (voile dense derrière les champs). Même formulaire, même
++    // import qu'avant.
++    return Navigator.of(context).push<void>(
++      MaterialPageRoute<void>(
++        settings: const RouteSettings(name: 'emotion-add-list'),
++        builder: (_) => _EmotionAddListPage(
++          xtream: xtream || (_lastDraft?.mode == 'xtream'),
++        ),
++      ),
++    );
++  }
+   return showModalBottomSheet<void>(
+     context: context,
+     backgroundColor: Colors.transparent,
+@@ -59,11 +75,74 @@
+   );
+ }
+ 
++/// Dernière saisie d'une source perso dont l'import n'a pas abouti. Gardée
++/// EN MÉMOIRE seulement (jamais écrite sur l'appareil, jamais journalisée)
++/// pour que « Modifier le lien » rouvre le formulaire déjà rempli.
++class _SourceDraft {
++  const _SourceDraft({
++    required this.mode,
++    required this.url,
++    required this.server,
++    required this.user,
++    required this.pass,
++    required this.name,
++  });
++
++  final String mode;
++  final String url;
++  final String server;
++  final String user;
++  final String pass;
++  final String name;
++}
++
++_SourceDraft? _lastDraft;
++
++/// Tests uniquement : oublie la saisie gardée en mémoire.
++@visibleForTesting
++void debugForgetEmotionSourceDraft() => _lastDraft = null;
++
++/// Page « Ajouter une liste » d'Emotion TV.
++class _EmotionAddListPage extends StatelessWidget {
++  const _EmotionAddListPage({required this.xtream});
++
++  final bool xtream;
++
++  @override
++  Widget build(BuildContext context) => Stack(
++    fit: StackFit.expand,
++    children: <Widget>[
++      const EmotionDecorBackdrop(),
++      Scaffold(
++        backgroundColor: Colors.transparent,
++        resizeToAvoidBottomInset: true,
++        body: SafeArea(
++          child: Center(
++            child: SingleChildScrollView(
++              padding: const EdgeInsets.all(16),
++              child: ConstrainedBox(
++                constraints: const BoxConstraints(maxWidth: 620),
++                child: EmotionVeilPanel(
++                  child: _M3uLoginSheet(xtream: xtream, page: true),
++                ),
++              ),
++            ),
++          ),
++        ),
++      ),
++    ],
++  );
++}
++
+ class _M3uLoginSheet extends StatefulWidget {
+-  const _M3uLoginSheet({required this.xtream});
++  const _M3uLoginSheet({required this.xtream, this.page = false});
+ 
+   final bool xtream;
+ 
++  /// Emotion : rendu dans la page « Ajouter une liste » (pas de poignée de
++  /// feuille, en-tête avec le sous-titre).
++  final bool page;
++
+   @override
+   State<_M3uLoginSheet> createState() => _M3uLoginSheetState();
+ }
+@@ -82,6 +161,20 @@
+   bool _busy = false;
+   String? _error;
+ 
++  @override
++  void initState() {
++    super.initState();
++    final draft = kEmotionBrand ? _lastDraft : null;
++    if (draft != null) {
++      _mode = draft.mode;
++      _urlCtrl.text = draft.url;
++      _serverCtrl.text = draft.server;
++      _userCtrl.text = draft.user;
++      _passCtrl.text = draft.pass;
++      _nameCtrl.text = draft.name;
++    }
++  }
++
+   @override
+   void dispose() {
+     _urlCtrl.dispose();
+@@ -166,15 +259,43 @@
+         );
+         return;
+       }
++      // Saisie gardée EN MÉMOIRE seulement : en cas d'échec, « Modifier le
++      // lien » rouvre ce formulaire déjà rempli. Rien n'est écrit ni
++      // journalisé (ni lien, ni identifiant).
++      _lastDraft = _SourceDraft(
++        mode: _mode,
++        url: _urlCtrl.text,
++        server: _serverCtrl.text,
++        user: _userCtrl.text,
++        pass: _passCtrl.text,
++        name: _nameCtrl.text,
++      );
++      // Une liste est déjà utilisable : elle reste affichée tout de suite,
++      // la nouvelle s'importe en arrière-plan (bandeau non bloquant).
++      final hadChannels =
++          PlaylistRepository.instance.currentChannels.isNotEmpty;
++      final navigator = Navigator.of(context);
+       // Les champs ont été copiés en variables locales par _submit. La
+-      // fermeture de la feuille ne coupe ni la tâche ni sa transaction.
++      // fermeture du formulaire ne coupe ni la tâche ni sa transaction.
+       final future = runImportWithProgress<Playlist>(
+         context,
+         title: 'IMPORT DE TA SOURCE',
+         task: task,
+       );
+-      Navigator.of(context).pop();
+-      await future;
++      // Retour direct à Chaînes, qui s'ouvrira sur la liste dès qu'elle
++      // sera enregistrée (sans attendre EPG, logos ni fonds cinéma).
++      navigator.popUntil((Route<dynamic> route) => route.isFirst);
++      emotionShowChannelsRequests.value++;
++      if (!hadChannels) {
++        emotionConnectRequests.value++;
++      } else {
++        // Télécommande : le focus revient sur Chaînes (liste déjà affichée).
++        WidgetsBinding.instance.addPostFrameCallback(
++          (_) => emotionChannelsFocusRequests.value++,
++        );
++      }
++      final outcome = await future;
++      if (outcome.ok) _lastDraft = null;
+       return;
+     }
+     setState(() {
+@@ -229,6 +350,7 @@
+ 
+   @override
+   Widget build(BuildContext context) {
++    if (widget.page) return _emotionPageForm(context);
+     final double bottomInset = MediaQuery.of(context).viewInsets.bottom;
+     return Padding(
+       padding: EdgeInsets.only(bottom: bottomInset),
+@@ -272,123 +394,164 @@
+                   Text(context.l10n.freeSourceBackup),
+                 ],
+                 const SizedBox(height: 14),
+-                // ----- Sélecteur M3U / Xtream -----
+-                Row(
+-                  children: <Widget>[
+-                    _modeButton('M3U', 'm3u'),
+-                    const SizedBox(width: 10),
+-                    _modeButton('Xtream', 'xtream'),
+-                  ],
+-                ),
+-                const SizedBox(height: 16),
++                ..._formBody(context),
++              ],
++            ),
++          ),
++        ),
++      ),
++    );
++  }
+ 
+-                if (_mode == 'm3u') ...<Widget>[
+-                  _label(context.l10n.loginUrlM3u),
+-                  _sourceField(
+-                    controller: _urlCtrl,
+-                    keyboardType: TextInputType.url,
+-                    autocorrect: false,
+-                    decoration: const InputDecoration(
+-                      hintText: 'http://serveur.com/get.php?username=…',
+-                    ),
+-                  ),
+-                ] else ...<Widget>[
+-                  _label(context.l10n.loginServerXtream),
+-                  _sourceField(
+-                    controller: _serverCtrl,
+-                    keyboardType: TextInputType.url,
+-                    autocorrect: false,
+-                    decoration: const InputDecoration(
+-                      hintText: 'http://serveur.com:8080',
+-                    ),
+-                  ),
+-                  const SizedBox(height: 12),
+-                  _label(context.l10n.loginUsername),
+-                  _sourceField(controller: _userCtrl, autocorrect: false),
+-                  const SizedBox(height: 12),
+-                  _label(context.l10n.loginPassword),
+-                  _sourceField(
+-                    controller: _passCtrl,
+-                    obscureText: true,
+-                    autocorrect: false,
+-                  ),
+-                ],
+-                const SizedBox(height: 12),
+-                _label(context.l10n.loginNameOptional),
+-                _sourceField(
+-                  controller: _nameCtrl,
+-                  decoration: InputDecoration(
+-                    hintText: context.l10n.loginNameHint,
+-                  ),
+-                ),
+-                if (_error != null) ...<Widget>[
+-                  const SizedBox(height: 16),
+-                  Container(
+-                    padding: const EdgeInsets.all(12),
+-                    decoration: BoxDecoration(
+-                      color: AppColors.live.withValues(alpha: 0.12),
+-                      borderRadius: BorderRadius.circular(10),
+-                      border: Border.all(
+-                        color: AppColors.live.withValues(alpha: 0.4),
+-                      ),
+-                    ),
+-                    child: Row(
+-                      crossAxisAlignment: CrossAxisAlignment.start,
+-                      children: <Widget>[
+-                        Icon(
+-                          Icons.error_outline_rounded,
+-                          color: AppColors.live,
+-                          size: 18,
+-                        ),
+-                        const SizedBox(width: 8),
+-                        Expanded(
+-                          child: Text(
+-                            _error!,
+-                            style: AppTextStyles.bodyMedium.copyWith(
+-                              fontSize: 12,
+-                            ),
+-                          ),
+-                        ),
+-                      ],
+-                    ),
+-                  ),
+-                ],
+-                const SizedBox(height: 20),
+-                SizedBox(
+-                  width: double.infinity,
+-                  height: 52,
+-                  child: FilledButton.icon(
+-                    onPressed: _busy ? null : _submit,
+-                    icon: _busy
+-                        ? const SizedBox(
+-                            width: 16,
+-                            height: 16,
+-                            child: CircularProgressIndicator(strokeWidth: 2),
+-                          )
+-                        : const Icon(Icons.check_rounded, size: 20),
+-                    label: Text(
+-                      _busy
+-                          ? context.l10n.loginVerifying
+-                          : context.l10n.loginLoadChannels,
+-                    ),
+-                  ),
+-                ),
+-                const SizedBox(height: 8),
+-                SizedBox(
+-                  width: double.infinity,
+-                  child: TextButton(
+-                    onPressed: _busy ? null : () => Navigator.of(context).pop(),
+-                    child: Text(context.l10n.buttonCancel),
++  /// Champs, erreur et boutons : identiques dans la feuille et la page.
++  List<Widget> _formBody(BuildContext context) => <Widget>[
++      // ----- Sélecteur M3U / Xtream -----
++      Row(
++        children: <Widget>[
++          _modeButton(_m3uLabel(context), 'm3u'),
++          const SizedBox(width: 10),
++          _modeButton(_xtreamLabel(context), 'xtream'),
++        ],
++      ),
++      const SizedBox(height: 16),
++
++      if (_mode == 'm3u') ...<Widget>[
++        _label(context.l10n.loginUrlM3u),
++        _sourceField(
++          controller: _urlCtrl,
++          keyboardType: TextInputType.url,
++          autocorrect: false,
++          decoration: const InputDecoration(
++            hintText: 'http://serveur.com/get.php?username=…',
++          ),
++        ),
++      ] else ...<Widget>[
++        _label(context.l10n.loginServerXtream),
++        _sourceField(
++          controller: _serverCtrl,
++          keyboardType: TextInputType.url,
++          autocorrect: false,
++          decoration: const InputDecoration(
++            hintText: 'http://serveur.com:8080',
++          ),
++        ),
++        const SizedBox(height: 12),
++        _label(context.l10n.loginUsername),
++        _sourceField(controller: _userCtrl, autocorrect: false),
++        const SizedBox(height: 12),
++        _label(context.l10n.loginPassword),
++        _sourceField(
++          controller: _passCtrl,
++          obscureText: true,
++          autocorrect: false,
++        ),
++      ],
++      const SizedBox(height: 12),
++      _label(context.l10n.loginNameOptional),
++      _sourceField(
++        controller: _nameCtrl,
++        decoration: InputDecoration(
++          hintText: context.l10n.loginNameHint,
++        ),
++      ),
++      if (_error != null) ...<Widget>[
++        const SizedBox(height: 16),
++        Container(
++          padding: const EdgeInsets.all(12),
++          decoration: BoxDecoration(
++            color: AppColors.live.withValues(alpha: 0.12),
++            borderRadius: BorderRadius.circular(10),
++            border: Border.all(
++              color: AppColors.live.withValues(alpha: 0.4),
++            ),
++          ),
++          child: Row(
++            crossAxisAlignment: CrossAxisAlignment.start,
++            children: <Widget>[
++              Icon(
++                Icons.error_outline_rounded,
++                color: AppColors.live,
++                size: 18,
++              ),
++              const SizedBox(width: 8),
++              Expanded(
++                child: Text(
++                  _error!,
++                  style: AppTextStyles.bodyMedium.copyWith(
++                    fontSize: 12,
+                   ),
+                 ),
+-              ],
+-            ),
++              ),
++            ],
+           ),
+         ),
++      ],
++      const SizedBox(height: 20),
++      SizedBox(
++        width: double.infinity,
++        height: 52,
++        child: FilledButton.icon(
++          onPressed: _busy ? null : _submit,
++          icon: _busy
++              ? const SizedBox(
++                  width: 16,
++                  height: 16,
++                  child: CircularProgressIndicator(strokeWidth: 2),
++                )
++              : const Icon(Icons.check_rounded, size: 20),
++          label: Text(
++            _busy
++                ? context.l10n.loginVerifying
++                : context.l10n.loginLoadChannels,
++          ),
++        ),
++      ),
++      const SizedBox(height: 8),
++      SizedBox(
++        width: double.infinity,
++        child: TextButton(
++          onPressed: _busy ? null : () => Navigator.of(context).pop(),
++          child: Text(context.l10n.buttonCancel),
++        ),
+       ),
++  ];
++
++  /// Page « Ajouter une liste » d'Emotion : titre, sous-titre de marque,
++  /// puis le même formulaire et le même import qu'avant.
++  Widget _emotionPageForm(BuildContext context) {
++    final palette = AppColors.lumiere(context);
++    return Column(
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      mainAxisSize: MainAxisSize.min,
++      children: <Widget>[
++        Text(
++          emotionText(context, 'Ajouter une liste', 'Add a playlist'),
++          style: AppTextStyles.headlineLarge.copyWith(
++            color: palette.textPrimary,
++          ),
++        ),
++        const SizedBox(height: 4),
++        Text(
++          kEmotionListsTagline,
++          key: const ValueKey<String>('emotion-lists-tagline'),
++          style: AppTextStyles.bodyMedium.copyWith(
++            color: palette.textSecondary,
++          ),
++        ),
++        const SizedBox(height: 18),
++        ..._formBody(context),
++      ],
+     );
+   }
+ 
++  String _m3uLabel(BuildContext context) => kEmotionBrand
++      ? emotionText(context, 'Lien M3U', 'M3U link')
++      : 'M3U';
++
++  String _xtreamLabel(BuildContext context) => kEmotionBrand
++      ? emotionText(context, 'Identifiants Xtream', 'Xtream login')
++      : 'Xtream';
++
+   bool get _emotionTv =>
+       kEmotionBrand && DeviceClassRepository.instance.isTvFor(context);
+ 
+diff --git a/lib/features/playlists/presentation/playlists_screen.dart b/lib/features/playlists/presentation/playlists_screen.dart
+--- a/lib/features/playlists/presentation/playlists_screen.dart
++++ b/lib/features/playlists/presentation/playlists_screen.dart
+@@ -17,6 +17,7 @@
+ import 'package:flutter/material.dart';
+ 
+ import '../../../core/app/device_memory.dart';
++import '../../../core/branding/emotion_brand.dart';
+ import '../../../core/i18n/l10n_extension.dart';
+ import '../../../core/theme/app_colors.dart';
+ import '../../../core/theme/app_text_styles.dart';
+@@ -25,12 +26,17 @@
+ import '../domain/playlist.dart';
+ import '../../channels/presentation/widgets/source_choice_sheet.dart';
+ import 'source_calibration_sheet.dart';
++import 'm3u_login_sheet.dart';
++import '../../emotion/presentation/emotion_decor.dart';
++import '../../emotion/presentation/emotion_logo.dart';
++import '../../onboarding/data/device_class_repository.dart';
+ 
+ class PlaylistsScreen extends StatelessWidget {
+   const PlaylistsScreen({super.key});
+ 
+   @override
+   Widget build(BuildContext context) {
++    if (kEmotionBrand) return const _EmotionPlaylistsScreen();
+     return Scaffold(
+       backgroundColor: AppColors.background,
+       appBar: AppBar(
+@@ -121,6 +127,173 @@
+   }
+ }
+ 
++/// « Mes listes » d'Emotion TV : fond décoratif (Chemin des lanternes par
++/// défaut), voile dense derrière le contenu, sous-titre de marque. Après
++/// ajout, les listes et leurs actions sont EXACTEMENT celles d'avant.
++class _EmotionPlaylistsScreen extends StatelessWidget {
++  const _EmotionPlaylistsScreen();
++
++  @override
++  Widget build(BuildContext context) {
++    final palette = AppColors.lumiere(context);
++    return Stack(
++      fit: StackFit.expand,
++      children: <Widget>[
++        const EmotionDecorBackdrop(),
++        Scaffold(
++          backgroundColor: Colors.transparent,
++          appBar: AppBar(
++            backgroundColor: Colors.transparent,
++            surfaceTintColor: Colors.transparent,
++            elevation: 0,
++            title: Column(
++              crossAxisAlignment: CrossAxisAlignment.start,
++              mainAxisSize: MainAxisSize.min,
++              children: <Widget>[
++                Text(emotionText(context, 'Mes listes', 'My playlists')),
++                Text(
++                  kEmotionListsTagline,
++                  key: const ValueKey<String>('emotion-lists-tagline'),
++                  style: AppTextStyles.bodySmall.copyWith(
++                    color: palette.textSecondary,
++                  ),
++                ),
++              ],
++            ),
++            actions: <Widget>[
++              IconButton(
++                icon: const Icon(Icons.add_rounded),
++                tooltip: emotionText(context, 'Ajouter une liste', 'Add a playlist'),
++                onPressed: () => showM3uLoginSheet(context),
++              ),
++            ],
++          ),
++          body: StreamBuilder<List<Playlist>>(
++            stream: PlaylistRepository.instance.playlistsStream,
++            initialData: PlaylistRepository.instance.currentPlaylists,
++            builder: (BuildContext context, AsyncSnapshot<List<Playlist>> snap) {
++              final List<Playlist> playlists = snap.data ?? <Playlist>[];
++              if (playlists.isEmpty) return const _EmotionWelcome();
++              return Align(
++                alignment: Alignment.topCenter,
++                child: Padding(
++                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
++                  child: ConstrainedBox(
++                    constraints: const BoxConstraints(maxWidth: 920),
++                    child: EmotionVeilPanel(
++                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
++                      child: ListView.separated(
++                        shrinkWrap: true,
++                        padding: EdgeInsets.zero,
++                        itemCount: playlists.length + 1,
++                        separatorBuilder: (BuildContext _, int __) =>
++                            const SizedBox(height: 8),
++                        itemBuilder: (BuildContext context, int index) {
++                          if (index == 0) {
++                            return Padding(
++                              padding: const EdgeInsets.symmetric(vertical: 8),
++                              child: Text(
++                                context.l10n.playlistsCombinedHint,
++                                style: AppTextStyles.bodyMedium,
++                              ),
++                            );
++                          }
++                          return _PlaylistTile(playlist: playlists[index - 1]);
++                        },
++                      ),
++                    ),
++                  ),
++                ),
++              );
++            },
++          ),
++        ),
++      ],
++    );
++  }
++}
++
++/// Aucune liste configurée : accueil, action principale et les deux
++/// parcours d'ajout qui existent déjà (lien M3U, identifiants Xtream).
++class _EmotionWelcome extends StatelessWidget {
++  const _EmotionWelcome();
++
++  @override
++  Widget build(BuildContext context) {
++    final palette = AppColors.lumiere(context);
++    final tv = DeviceClassRepository.instance.isTvFor(context);
++    return Center(
++      child: SingleChildScrollView(
++        padding: const EdgeInsets.all(16),
++        child: ConstrainedBox(
++          constraints: const BoxConstraints(maxWidth: 560),
++          child: EmotionVeilPanel(
++            padding: const EdgeInsets.fromLTRB(24, 22, 24, 22),
++            child: Column(
++              mainAxisSize: MainAxisSize.min,
++              crossAxisAlignment: CrossAxisAlignment.stretch,
++              children: <Widget>[
++                Text(
++                  emotionText(context, 'Bienvenue.', 'Welcome.'),
++                  style: AppTextStyles.headlineLarge.copyWith(
++                    color: palette.textPrimary,
++                  ),
++                ),
++                const SizedBox(height: 6),
++                Text(
++                  emotionText(
++                    context,
++                    'Ajoutez votre propre liste de lecture pour commencer.',
++                    'Add your own playlist to get started.',
++                  ),
++                  style: AppTextStyles.bodyLarge.copyWith(
++                    color: palette.textSecondary,
++                  ),
++                ),
++                const SizedBox(height: 20),
++                FilledButton.icon(
++                  key: const ValueKey<String>('emotion-welcome-add'),
++                  // TV : la télécommande arrive directement sur l'action utile.
++                  autofocus: tv,
++                  onPressed: () => showM3uLoginSheet(context),
++                  icon: const Icon(Icons.playlist_add_rounded),
++                  label: Text(
++                    emotionText(context, 'Ajouter une liste', 'Add a playlist'),
++                  ),
++                ),
++                const SizedBox(height: 10),
++                Wrap(
++                  spacing: 10,
++                  runSpacing: 10,
++                  alignment: WrapAlignment.center,
++                  children: <Widget>[
++                    OutlinedButton.icon(
++                      key: const ValueKey<String>('emotion-welcome-m3u'),
++                      onPressed: () => showM3uLoginSheet(context),
++                      icon: const Icon(Icons.link_rounded),
++                      label: Text(
++                        emotionText(context, 'Coller un lien M3U', 'Paste an M3U link'),
++                      ),
++                    ),
++                    OutlinedButton.icon(
++                      key: const ValueKey<String>('emotion-welcome-xtream'),
++                      onPressed: () => showM3uLoginSheet(context, xtream: true),
++                      icon: const Icon(Icons.vpn_key_rounded),
++                      label: Text(
++                        emotionText(context, 'Identifiants Xtream', 'Xtream login'),
++                      ),
++                    ),
++                  ],
++                ),
++              ],
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++}
++
+ class _PlaylistTile extends StatelessWidget {
+   const _PlaylistTile({required this.playlist});
+ 
+diff --git a/lib/features/settings/presentation/settings_screen.dart b/lib/features/settings/presentation/settings_screen.dart
+--- a/lib/features/settings/presentation/settings_screen.dart
++++ b/lib/features/settings/presentation/settings_screen.dart
+@@ -37,6 +37,7 @@
+ import '../../security/data/lock_settings.dart';
+ import '../../security/data/parental_controls.dart';
+ import '../../subscription/presentation/subscription_card.dart';
++import '../../emotion/presentation/emotion_decor.dart';
+ 
+ class SettingsScreen extends StatelessWidget {
+   const SettingsScreen({super.key});
+@@ -89,6 +90,40 @@
+                   onChanged: EmotionPreferences.instance.setAnimated,
+                 ),
+               ),
++              // Fond de « Mes listes » et « Ajouter une liste » : choix LOCAL
++              // (le panel Atlas n'a pas de réglage de fond par écran).
++              ListenableBuilder(
++                listenable: EmotionPreferences.instance,
++                builder: (context, _) {
++                  final current = emotionDecorChoice();
++                  return Padding(
++                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
++                    child: Column(
++                      crossAxisAlignment: CrossAxisAlignment.start,
++                      children: <Widget>[
++                        Text(
++                          emotionText(context, 'Fond de Mes listes', 'My playlists background'),
++                          style: AppTextStyles.bodyLarge,
++                        ),
++                        const SizedBox(height: 8),
++                        Wrap(
++                          spacing: 8,
++                          runSpacing: 8,
++                          children: <Widget>[
++                            for (final scene in EmotionDecorScene.values)
++                              ChoiceChip(
++                                key: ValueKey<String>('emotion-decor-choice-${scene.name}'),
++                                label: Text(scene.label),
++                                selected: scene == current,
++                                onSelected: (_) => EmotionPreferences.instance.setDecor(scene.name),
++                              ),
++                          ],
++                        ),
++                      ],
++                    ),
++                  );
++                },
++              ),
+             ],
+ 
+             // ====== PROFILS FAMILLE ======
+diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib/features/simple_home/presentation/simple_home_screen.dart
+--- a/lib/features/simple_home/presentation/simple_home_screen.dart
++++ b/lib/features/simple_home/presentation/simple_home_screen.dart
+@@ -73,6 +73,7 @@
+ import 'widgets/announcement_banner.dart';
+ import 'widgets/category_browser_view.dart';
+ import 'widgets/home_navigation_bar.dart';
++import '../../emotion/presentation/emotion_opening.dart';
+ 
+ class SimpleHomeScreen extends StatefulWidget {
+   const SimpleHomeScreen({super.key});
+@@ -369,6 +370,8 @@
+     });
+     if (kEmotionBrand) {
+       EmotionImportSession.instance.addListener(_onEmotionImport);
++      // Lien perso validé : on revient sur Chaînes (pas sur l'Accueil).
++      emotionShowChannelsRequests.addListener(_showEmotionDirect);
+     }
+     // TEMPS RÉEL : dès que le revendeur pousse une source depuis le panel,
+     // RealtimeSyncService bumpe `pushedTick` → on charge la source IMMÉDIA-
+@@ -412,6 +415,7 @@
+   void dispose() {
+     if (kEmotionBrand) {
+       EmotionImportSession.instance.removeListener(_onEmotionImport);
++      emotionShowChannelsRequests.removeListener(_showEmotionDirect);
+     }
+     _activationPoll?.cancel();
+     _emotionDirectRequests.dispose();
+diff --git a/lib/features/tv/presentation/tv_live_preview.dart b/lib/features/tv/presentation/tv_live_preview.dart
+--- a/lib/features/tv/presentation/tv_live_preview.dart
++++ b/lib/features/tv/presentation/tv_live_preview.dart
+@@ -56,6 +56,11 @@
+ /// écran. Injectable dans [TvLivePreview] (les tests fournissent un faux).
+ typedef TvPreviewResolver = Future<TvPreviewSource> Function(Channel channel);
+ 
++/// État VISIBLE de l'aperçu, annoncé à l'écran hôte (option Emotion) :
++/// `playing` seulement quand la vidéo joue réellement (même règle que le
++/// retrait du logo d'attente).
++enum TvPreviewPresentation { idle, loading, playing, failed }
++
+ class TvLivePreview extends StatefulWidget {
+   const TvLivePreview({
+     super.key,
+@@ -66,6 +71,11 @@
+     this.resolver,
+     this.showFailureActions = false,
+     this.onChooseAnother,
++    this.showName = true,
++    this.loadingLabel,
++    this.failureTitle = 'Aperçu indisponible',
++    this.showChooseAnother = true,
++    this.onPresentation,
+   });
+ 
+   /// Observer de navigation GLOBAL (enregistré par TvApp sur son Navigator).
+@@ -114,6 +124,18 @@
+   /// Rend le choix à la liste de chaînes sans ouvrir un autre flux ici.
+   final VoidCallback? onChooseAnother;
+ 
++  /// Options d'affichage (Emotion). Valeurs par défaut = rendu historique.
++  /// `showName` : nom sous le logo d'attente (Emotion l'affiche une seule
++  /// fois, sous la vidéo). `loadingLabel` : texte pendant la connexion.
++  /// `failureTitle` / `showChooseAnother` : texte et actions de l'erreur.
++  final bool showName;
++  final String? loadingLabel;
++  final String failureTitle;
++  final bool showChooseAnother;
++
++  /// Appelé (après la frame) à chaque changement d'état visible.
++  final ValueChanged<TvPreviewPresentation>? onPresentation;
++
+   /// Parité TvPlayerScreen._loadCurrentUrl : format gagnant mémorisé par la
+   /// cascade + signature (UA) gagnante de la source + relais local pour le
+   /// live TS (1 connexion, reconnexion, DoH). Best-effort : si le relais ne
+@@ -731,6 +753,18 @@
+     }
+   }
+ 
++  TvPreviewPresentation? _announced;
++
++  void _announce(TvPreviewPresentation state) {
++    if (state == _announced) return;
++    _announced = state;
++    final ValueChanged<TvPreviewPresentation>? listener = widget.onPresentation;
++    if (listener == null) return;
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (mounted && _announced == state) listener(state);
++    });
++  }
++
+   Widget _failureActions() {
+     // Une zone d'aperçu peut ne faire que 320 × 180 dp sur téléphone.
+     // Le logo disparaît dans cet état ; le défilement reste possible avec
+@@ -744,7 +778,7 @@
+           crossAxisAlignment: CrossAxisAlignment.stretch,
+           children: <Widget>[
+             Text(
+-              'Aperçu indisponible',
++              widget.failureTitle,
+               textAlign: TextAlign.center,
+               style: AppTextStyles.bodyLarge,
+             ),
+@@ -758,6 +792,7 @@
+               ),
+               child: const Text('Réessayer'),
+             ),
++            if (widget.showChooseAnother) ...<Widget>[
+             const SizedBox(height: CinematicSpacing.micro),
+             OutlinedButton(
+               onPressed: _canStart && widget.onChooseAnother != null
+@@ -772,6 +807,7 @@
+                 textAlign: TextAlign.center,
+               ),
+             ),
++            ],
+           ],
+         ),
+       ),
+@@ -821,6 +857,15 @@
+         (c.isPlaying || _presented);
+     final bool loading =
+         _resolving || (c != null && sameChannel && !videoReady && !c.hasError);
++    _announce(
++      widget.showFailureActions && _failed
++          ? TvPreviewPresentation.failed
++          : videoReady
++          ? TvPreviewPresentation.playing
++          : loading
++          ? TvPreviewPresentation.loading
++          : TvPreviewPresentation.idle,
++    );
+     return Container(
+       clipBehavior: Clip.antiAlias,
+       decoration: BoxDecoration(
+@@ -858,12 +903,13 @@
+                       radius: 12,
+                     ),
+                     const SizedBox(height: 12),
+-                    // NOM de la chaîne TOUJOURS affiché sous le logo. Repli
++                    // NOM de la chaîne affiché sous le logo (sauf option). Repli
+                     // ROBUSTE : même si le logo distant se charge en
+                     // transparent / se rend en noir (ou si le monogramme
+                     // n'apparaît pas), l'aperçu reste IDENTIFIABLE et n'est
+                     // jamais un cadre « noir » anonyme. Le fond dégradé opaque
+                     // ci-dessus garantit déjà la lisibilité du texte clair.
++                    if (widget.showName)
+                     Padding(
+                       padding: const EdgeInsets.symmetric(horizontal: 16),
+                       child: Text(
+@@ -888,6 +934,18 @@
+                           color: TvTokens.gold,
+                         ),
+                       ),
++                      if (widget.loadingLabel != null) ...<Widget>[
++                        const SizedBox(height: 8),
++                        Text(
++                          widget.loadingLabel!,
++                          textAlign: TextAlign.center,
++                          style: TvTokens.ui(
++                            TvDimens.label,
++                            weight: FontWeight.w600,
++                            color: TvTokens.text,
++                          ),
++                        ),
++                      ],
+                     ],
+                   ],
+                 ),
+diff --git a/lib/main.dart b/lib/main.dart
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -189,7 +189,23 @@
+   // Démarre les repos en parallèle — non bloquant pour le first frame.
+   // Les écrans qui en dépendent rebuildent via les Streams au fur et
+   // à mesure que les données arrivent.
+-  unawaited(PlaylistRepository.instance.initialize().then((_) {
++  final Future<void> playlistsLoaded = PlaylistRepository.instance.initialize();
++  if (kEmotionBrand) {
++    // Emotion : l'ouverture s'efface dès que la liste LOCALE est lue (aucune
++    // durée minimale) ; Chaînes ne propose pas d'ajouter une liste tant que
++    // cette lecture n'est pas finie. Une erreur de lecture ouvre Chaînes.
++    emotionLocalListLoaded.value = false;
++    emotionStartupLoad = playlistsLoaded
++        .then<void>((_) {}, onError: (Object _) {})
++        .whenComplete(() {
++          emotionLocalListLoaded.value = true;
++          debugPrint(
++            'EMOTION_TIMING local_list_loaded channels='
++            '${PlaylistRepository.instance.currentChannels.length}',
++          );
++        });
++  }
++  unawaited(playlistsLoaded.then((_) {
+     // Modèle « tout géré par le revendeur » : on récupère la source
+     // IPTV assignée à cet appareil par sa MAC (panel admin) et on la
+     // charge automatiquement. Le client n'a rien à saisir. Puis on purge
+@@ -464,6 +480,14 @@
+   });
+ 
+   startApp();
++  if (kEmotionBrand) {
++    // Marqueur des tests sur émulateur : première image réellement affichée.
++    unawaited(
++      WidgetsBinding.instance.waitUntilFirstFrameRasterized.then((_) {
++        debugPrint('EMOTION_TIMING first_frame');
++      }),
++    );
++  }
+ 
+   // App lancée : si elle tient quelques secondes, on efface l'historique de
+   // boucle de crash (un démarrage réussi « pardonne » les crashs précédents).
+diff --git a/test/emotion/branding_test.dart b/test/emotion/branding_test.dart
+--- a/test/emotion/branding_test.dart
++++ b/test/emotion/branding_test.dart
+@@ -1,3 +1,5 @@
++import 'dart:async';
++
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+ import 'package:flutter_test/flutter_test.dart';
+@@ -30,45 +32,56 @@
+     expect(slides.map((s) => s.title), ['Le dernier phare']);
+   });
+ 
+-  testWidgets('intro visible once; remote can skip without replacing the app', (
++  testWidgets('intro visible while loading; remote can skip without replacing the app', (
+     tester,
+   ) async {
+     debugResetEmotionOpening();
++    final loading = Completer<void>();
+     await tester.pumpWidget(
+-      const MaterialApp(
+-        home: EmotionOpening(child: Scaffold(body: Text('Existing app'))),
++      MaterialApp(
++        home: EmotionOpening(
++          ready: loading.future,
++          child: const Scaffold(body: Text('Existing app')),
++        ),
+       ),
+     );
+     await tester.pump(const Duration(milliseconds: 350));
+     expect(find.bySemanticsLabel('Skip intro'), findsOneWidget);
+     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+-    await tester.pump();
++    await tester.pump(const Duration(milliseconds: 400));
+     expect(find.bySemanticsLabel('Skip intro'), findsNothing);
+     expect(find.text('Existing app'), findsOneWidget);
+     await tester.pump(const Duration(seconds: 2));
+     expect(find.bySemanticsLabel('Skip intro'), findsNothing);
++    loading.complete();
+   });
+ 
+-  testWidgets('reduced motion: brief still logo, then the app', (tester) async {
++  testWidgets('reduced motion: still logo, then the app as soon as ready', (tester) async {
+     debugResetEmotionOpening();
++    final loading = Completer<void>();
+     await tester.pumpWidget(
+       MaterialApp(
+         builder: (context, child) => MediaQuery(
+           data: MediaQuery.of(context).copyWith(disableAnimations: true),
+           child: child!,
+         ),
+-        home: const EmotionOpening(child: Scaffold(body: Text('Existing app'))),
++        home: EmotionOpening(
++          ready: loading.future,
++          child: const Scaffold(body: Text('Existing app')),
++        ),
+       ),
+     );
+-    // L'app est déjà construite dessous ; le logo fixe ne dure qu'un instant.
++    // L'app est déjà construite dessous ; le logo reste fixe.
+     expect(find.text('Existing app'), findsOneWidget);
+-    await tester.pump(const Duration(milliseconds: 310));
+-    await tester.pump();
++    await tester.pump(const Duration(milliseconds: 100));
+     expect(find.byKey(const ValueKey<String>('emotion-opening-still')), findsOneWidget);
+-    await tester.pump(const Duration(milliseconds: 500));
++    expect(find.byKey(const ValueKey<String>('emotion-smile-glow')), findsNothing);
++    loading.complete();
++    await tester.pump();
+     await tester.pump();
++    // Aucune attente ni fondu : Chaînes tout de suite.
+     expect(find.bySemanticsLabel('Skip intro'), findsNothing);
+-    expect(find.text('Existing app'), findsOneWidget);
++
+   });
+ 
+   testWidgets(
+diff --git a/test/emotion/channels_player_states_test.dart b/test/emotion/channels_player_states_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/channels_player_states_test.dart
+@@ -0,0 +1,105 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:google_fonts/google_fonts.dart';
++import 'package:tv_king/features/channels/domain/channel.dart';
++import 'package:tv_king/features/tv/presentation/tv_live_preview.dart';
++
++// Options d'affichage du lecteur de Chaînes (Emotion), sur le VRAI aperçu :
++// « Connexion… » pendant le chargement, « Lecture indisponible » +
++// « Réessayer » en cas d'échec, nom affiché une seule fois (sous la vidéo,
++// pas sous le logo d'attente). Le moteur de lecture n'est pas modifié ; le
++// résolveur est injecté, aucun réseau.
++Channel _channel() => Channel(
++  id: 'emotion-player-states',
++  name: 'Chaîne au nom de test assez long pour être coupée dans la liste',
++  category: 'Test',
++  streamUrl: 'https://authorized-fixture.invalid/player.m3u8',
++  isLive: true,
++);
++
++Widget _host({
++  required TvPreviewResolver resolver,
++  required List<TvPreviewPresentation> states,
++}) => MaterialApp(
++  navigatorObservers: <NavigatorObserver>[TvLivePreview.routeObserver],
++  home: Scaffold(
++    body: Center(
++      child: SizedBox(
++        width: 480,
++        height: 270,
++        child: TvLivePreview(
++          channel: _channel(),
++          resolver: resolver,
++          showFailureActions: true,
++          showName: false,
++          loadingLabel: 'Connexion…',
++          failureTitle: 'Lecture indisponible',
++          showChooseAnother: false,
++          onPresentation: states.add,
++        ),
++      ),
++    ),
++  ),
++);
++
++void main() {
++  setUp(() {
++    GoogleFonts.config.allowRuntimeFetching = false;
++    TvLivePreview.debugDisableAutoStart = false;
++  });
++
++  testWidgets('chargement : « Connexion… », logo d’attente, nom absent', (
++    tester,
++  ) async {
++    final states = <TvPreviewPresentation>[];
++    final pending = Completer<TvPreviewSource>();
++    await tester.pumpWidget(
++      _host(resolver: (_) => pending.future, states: states),
++    );
++    await tester.pump(const Duration(milliseconds: 650));
++    await tester.pump();
++    expect(find.text('Connexion…'), findsOneWidget);
++    // Le nom n'est pas répété sous le logo : il est affiché sous la vidéo.
++    expect(find.text(_channel().cleanName), findsNothing);
++    expect(states, contains(TvPreviewPresentation.loading));
++    expect(states, isNot(contains(TvPreviewPresentation.playing)));
++    await tester.pumpWidget(const SizedBox.shrink());
++    await tester.pump();
++  });
++
++  testWidgets('échec : « Lecture indisponible » et « Réessayer » seulement', (
++    tester,
++  ) async {
++    final states = <TvPreviewPresentation>[];
++    var calls = 0;
++    final retry = Completer<TvPreviewSource>();
++    await tester.pumpWidget(
++      _host(
++        resolver: (_) {
++          calls++;
++          if (calls == 1) return Future<TvPreviewSource>.error('détail privé');
++          return retry.future;
++        },
++        states: states,
++      ),
++    );
++    await tester.pump(const Duration(milliseconds: 650));
++    await tester.pump();
++    expect(find.text('Lecture indisponible'), findsOneWidget);
++    expect(find.text('Réessayer'), findsOneWidget);
++    expect(find.text('Choisir une autre chaîne'), findsNothing);
++    expect(find.text('détail privé'), findsNothing);
++    expect(states.last, TvPreviewPresentation.failed);
++    await tester.tap(find.text('Réessayer'));
++    await tester.pump();
++    await tester.pump();
++    expect(calls, 2);
++    expect(find.text('Lecture indisponible'), findsNothing);
++    expect(find.text('Connexion…'), findsOneWidget);
++    expect(states.last, TvPreviewPresentation.loading);
++    await tester.pumpWidget(const SizedBox.shrink());
++    await tester.pump();
++  });
++}
+diff --git a/test/emotion/import_background_test.dart b/test/emotion/import_background_test.dart
+--- a/test/emotion/import_background_test.dart
++++ b/test/emotion/import_background_test.dart
+@@ -57,14 +57,17 @@
+       await tester.tap(find.text('Accueil'));
+       expect(opened, 1);
+       expect(session.running, true);
++      // Jamais de pourcentage : la barre est indéterminée, l'étape et le
++      // nombre de chaînes affichés sont les vrais.
+       expect(
+         tester
+             .widget<LinearProgressIndicator>(
+               find.byType(LinearProgressIndicator),
+             )
+             .value,
+-        .5,
++        isNull,
+       );
++      expect(find.text('Downloading playlist…'), findsOneWidget);
+       complete.complete(42);
+       await tester.pump();
+       expect(await future, 42);
+diff --git a/test/emotion/lists_decor_test.dart b/test/emotion/lists_decor_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/lists_decor_test.dart
+@@ -0,0 +1,225 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:google_fonts/google_fonts.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:tv_king/core/branding/emotion_brand.dart';
++import 'package:tv_king/core/theme/app_theme.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_decor.dart';
++import 'package:tv_king/features/onboarding/data/device_class_repository.dart';
++import 'package:tv_king/features/playlists/presentation/m3u_login_sheet.dart';
++import 'package:tv_king/features/playlists/presentation/playlists_screen.dart';
++import 'package:tv_king/l10n/generated/app_localizations.dart';
++
++// Les vrais écrans « Mes listes » et « Ajouter une liste » ; aucune liste,
++// aucun réseau. Les captures et la vidéo sur émulateur complètent ces tests.
++Widget _app(Widget home, {MediaQueryData Function(MediaQueryData)? media}) =>
++    MaterialApp(
++      theme: AppTheme.emotion,
++      locale: const Locale('fr'),
++      localizationsDelegates: AppLocalizations.localizationsDelegates,
++      supportedLocales: AppLocalizations.supportedLocales,
++      builder: media == null
++          ? null
++          : (context, child) => MediaQuery(
++              data: media(MediaQuery.of(context)),
++              child: child!,
++            ),
++      home: home,
++    );
++
++Finder get _drift => find.descendant(
++  of: find.byType(EmotionDecorBackdrop),
++  matching: find.byType(Transform),
++);
++
++double _scale(WidgetTester tester) =>
++    tester.widget<Transform>(_drift.first).transform.storage[0];
++
++void main() {
++  setUp(() async {
++    GoogleFonts.config.allowRuntimeFetching = false;
++    SharedPreferences.setMockInitialValues(<String, Object>{});
++    await EmotionPreferences.instance.load();
++    await EmotionPreferences.instance.setDecor('lanternes');
++    debugForgetEmotionSourceDraft();
++    EmotionDecorBackdrop.debugFreezeMotion = false;
++  });
++
++  testWidgets(
++    'Mes listes vide : bienvenue, sous-titre, trois actions, Chemin des lanternes',
++    (tester) async {
++      await DeviceClassRepository.instance.setChoice(DeviceClass.phone);
++      await tester.binding.setSurfaceSize(const Size(844, 390));
++      addTearDown(() => tester.binding.setSurfaceSize(null));
++      await tester.pumpWidget(_app(const PlaylistsScreen()));
++      await tester.pump();
++      expect(find.text('Mes listes'), findsOneWidget);
++      expect(find.text('Your TV. Your Playlists.'), findsOneWidget);
++      expect(find.text('Bienvenue.'), findsOneWidget);
++      expect(
++        find.text('Ajoutez votre propre liste de lecture pour commencer.'),
++        findsOneWidget,
++      );
++      expect(find.text('Ajouter une liste'), findsOneWidget);
++      expect(find.text('Coller un lien M3U'), findsOneWidget);
++      expect(find.text('Identifiants Xtream'), findsOneWidget);
++      expect(
++        find.byKey(const ValueKey<String>('emotion-decor-lanternes')),
++        findsOneWidget,
++      );
++      // Fond local de secours toujours présent sous l'image (hors ligne).
++      expect(
++        find.byKey(const ValueKey<String>('emotion-decor-fallback')),
++        findsOneWidget,
++      );
++      await tester.pumpWidget(const SizedBox());
++    },
++  );
++
++  testWidgets('les deux parcours existants ouvrent le formulaire avec le fond', (
++    tester,
++  ) async {
++    EmotionDecorBackdrop.debugFreezeMotion = true;
++    addTearDown(() => EmotionDecorBackdrop.debugFreezeMotion = false);
++    await DeviceClassRepository.instance.setChoice(DeviceClass.phone);
++    await tester.binding.setSurfaceSize(const Size(844, 390));
++    addTearDown(() => tester.binding.setSurfaceSize(null));
++    await tester.pumpWidget(_app(const PlaylistsScreen()));
++    await tester.pump();
++    await tester.tap(find.text('Identifiants Xtream'));
++    await tester.pumpAndSettle();
++    expect(find.text('Ajouter une liste'), findsWidgets);
++    expect(find.text('Your TV. Your Playlists.'), findsWidgets);
++    expect(find.text('Serveur Xtream'), findsOneWidget);
++    expect(find.byType(TextField), findsNWidgets(4));
++    expect(find.byType(EmotionDecorBackdrop), findsWidgets);
++    // La page n'a pas de barre : on revient comme le bouton Retour système.
++    Navigator.of(tester.element(find.text('Serveur Xtream'))).pop();
++    await tester.pumpAndSettle();
++    await tester.tap(find.text('Coller un lien M3U'));
++    await tester.pumpAndSettle();
++    expect(find.text('URL M3U'), findsOneWidget);
++    expect(find.byType(TextField), findsNWidgets(2));
++    await tester.pumpWidget(const SizedBox());
++  });
++
++  testWidgets('TV : la télécommande arrive sur « Ajouter une liste », jamais sur le fond', (
++    tester,
++  ) async {
++    EmotionDecorBackdrop.debugFreezeMotion = true;
++    addTearDown(() => EmotionDecorBackdrop.debugFreezeMotion = false);
++    await DeviceClassRepository.instance.setChoice(DeviceClass.tv);
++    await tester.binding.setSurfaceSize(const Size(1920, 1080));
++    addTearDown(() => tester.binding.setSurfaceSize(null));
++    await tester.pumpWidget(_app(const PlaylistsScreen()));
++    await tester.pumpAndSettle();
++    final focused = FocusManager.instance.primaryFocus!;
++    expect(
++      find.ancestor(
++        of: find.byElementPredicate((e) => e == focused.context),
++        matching: find.byKey(const ValueKey<String>('emotion-welcome-add')),
++      ),
++      findsOneWidget,
++    );
++    // Le décor ne contient aucun nœud focalisable.
++    final decor = tester.element(find.byType(EmotionDecorBackdrop).first);
++    var focusable = 0;
++    void visit(Element element) {
++      final widget = element.widget;
++      if (widget is Focus && widget.canRequestFocus != false) focusable++;
++      element.visitChildElements(visit);
++    }
++
++    decor.visitChildElements(visit);
++    expect(focusable, 0);
++    await tester.pumpWidget(const SizedBox());
++  });
++
++  testWidgets('mouvement presque imperceptible : zoom de 1 à 1,015, lent', (
++    tester,
++  ) async {
++    await tester.pumpWidget(_app(const Scaffold(body: EmotionDecorBackdrop())));
++    await tester.pump();
++    final start = _scale(tester);
++    await tester.pump(const Duration(seconds: 3));
++    final later = _scale(tester);
++    expect(later, greaterThan(start));
++    expect(later, lessThan(1.015 + 1e-9));
++    await tester.pumpWidget(const SizedBox());
++  });
++
++  for (final scenario
++      in <({String name, MediaQueryData Function(MediaQueryData) media})>[
++        (
++          name: 'clavier ouvert',
++          media: (m) => m.copyWith(viewInsets: const EdgeInsets.only(bottom: 300)),
++        ),
++        (
++          name: 'animations réduites',
++          media: (m) => m.copyWith(disableAnimations: true),
++        ),
++      ]) {
++    testWidgets('fond figé : ${scenario.name}', (tester) async {
++      await tester.pumpWidget(
++        _app(const Scaffold(body: EmotionDecorBackdrop()), media: scenario.media),
++      );
++      await tester.pump();
++      final start = _scale(tester);
++      await tester.pump(const Duration(seconds: 3));
++      expect(_scale(tester), start);
++      await tester.pumpWidget(const SizedBox());
++    });
++  }
++
++  testWidgets('fond figé pendant la saisie et en arrière-plan', (tester) async {
++    await tester.pumpWidget(
++      _app(
++        const Scaffold(
++          body: Stack(
++            children: <Widget>[
++              EmotionDecorBackdrop(),
++              Center(child: SizedBox(width: 300, child: TextField())),
++            ],
++          ),
++        ),
++      ),
++    );
++    await tester.pump(const Duration(seconds: 1));
++    await tester.tap(find.byType(TextField));
++    await tester.pump();
++    await tester.pump();
++    final typing = _scale(tester);
++    await tester.pump(const Duration(seconds: 2));
++    expect(_scale(tester), typing);
++    FocusManager.instance.primaryFocus?.unfocus();
++    await tester.pump(const Duration(milliseconds: 100));
++    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
++    await tester.pump();
++    final paused = _scale(tester);
++    await tester.pump(const Duration(seconds: 2));
++    expect(_scale(tester), paused);
++    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
++    await tester.pumpWidget(const SizedBox());
++  });
++
++  testWidgets('thèmes alternatifs : Baie tranquille et Petite serre', (
++    tester,
++  ) async {
++    EmotionDecorBackdrop.debugFreezeMotion = true;
++    addTearDown(() => EmotionDecorBackdrop.debugFreezeMotion = false);
++    await EmotionPreferences.instance.setDecor('baie');
++    await tester.pumpWidget(_app(const Scaffold(body: EmotionDecorBackdrop())));
++    await tester.pump();
++    expect(find.byKey(const ValueKey<String>('emotion-decor-baie')), findsOneWidget);
++    await EmotionPreferences.instance.setDecor('serre');
++    await tester.pump();
++    expect(find.byKey(const ValueKey<String>('emotion-decor-serre')), findsOneWidget);
++    await EmotionPreferences.instance.setDecor('inconnu');
++    await tester.pump();
++    expect(
++      find.byKey(const ValueKey<String>('emotion-decor-lanternes')),
++      findsOneWidget,
++    );
++    await tester.pumpWidget(const SizedBox());
++  });
++}
+diff --git a/test/emotion/opening_test.dart b/test/emotion/opening_test.dart
+--- a/test/emotion/opening_test.dart
++++ b/test/emotion/opening_test.dart
+@@ -1,16 +1,23 @@
++import 'dart:async';
++
+ import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
+ import 'package:flutter_test/flutter_test.dart';
++import 'package:tv_king/features/emotion/data/emotion_import_session.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_logo.dart';
+ import 'package:tv_king/features/emotion/presentation/emotion_opening.dart';
++import 'package:tv_king/features/playlists/data/import_progress.dart';
+ 
+-// L'ouverture n'utilise ni réseau ni lecteur : `online` remplace la lecture
+-// de la connectivité Android. Les images sont décodées hors de l'horloge
+-// simulée des tests, d'où la décision bornée à 300 ms ci-dessous.
++// L'ouverture n'utilise ni réseau ni lecteur. `ready` remplace la lecture de
++// la liste locale ; une session d'import dédiée remplace la session globale.
+ Finder get _skip => find.bySemanticsLabel('Skip intro');
++Finder get _continue => find.bySemanticsLabel('Continue while importing');
+ Finder _key(String key) => find.byKey(ValueKey<String>(key));
+ 
+ Widget _app({
++  Future<void>? ready,
+   bool reduced = false,
+-  bool online = true,
++  EmotionImportSession? session,
+   Widget child = const Scaffold(body: Text('Chaînes prêtes')),
+ }) => MaterialApp(
+   builder: reduced
+@@ -19,42 +26,51 @@
+           child: child!,
+         )
+       : null,
+-  home: EmotionOpening(online: () async => online, child: child),
++  home: EmotionOpening(ready: ready, session: session, child: child),
+ );
+ 
+-/// Décision du mode (≤ 300 ms), puis première image de l'animation.
+-Future<void> _decided(WidgetTester tester) async {
+-  await tester.pump(const Duration(milliseconds: 310));
+-  await tester.pump();
+-}
+-
+ void main() {
+   setUp(debugResetEmotionOpening);
+ 
++  test('logo : le slogan et le chemin du sourire sont ceux du cahier des charges', () {
++    expect(kEmotionSlogan, 'Press Play. Feel at Home.');
++    expect(kEmotionListsTagline, 'Your TV. Your Playlists.');
++    // La lueur part à gauche et finit sur la pointe du triangle Lecture.
++    expect(emotionSmilePoint(0).dx, lessThan(110));
++    expect(emotionSmilePoint(1).dx, greaterThan(395));
++    final end = emotionSmilePoint(1);
++    expect((end - kEmotionPlayCenter).distance, lessThan(kEmotionPlayRadius + 6));
++  });
++
+   testWidgets(
+-    'apparition, clin d’œil, antennes ambre puis Chaînes en environ 2 s',
++    'logo centré + slogan, lueur sur le sourire, puis Chaînes dès que prêt',
+     (tester) async {
+-      await tester.pumpWidget(_app());
+-      // L'app est déjà construite sous le voile : chargement en parallèle.
++      final loading = Completer<void>();
++      await tester.pumpWidget(_app(ready: loading.future));
++      // L'app est déjà construite sous le logo : chargement en parallèle.
+       expect(find.text('Chaînes prêtes'), findsOneWidget);
++      await tester.pump(const Duration(milliseconds: 100));
+       expect(_skip, findsOneWidget);
+-      await _decided(tester);
+       expect(_key('emotion-opening-animated'), findsOneWidget);
+-      expect(_key('emotion-opening-wink'), findsNothing);
+-      expect(_key('emotion-opening-glow'), findsNothing);
+-      // t ≈ 0,42 : œil droit fermé, antennes encore éteintes.
+-      await tester.pump(const Duration(milliseconds: 840));
+-      expect(_key('emotion-opening-wink'), findsOneWidget);
+-      expect(_key('emotion-opening-eye-closed'), findsOneWidget);
+-      expect(_key('emotion-opening-glow'), findsNothing);
+-      // t ≈ 0,65 : œil rouvert, antennes allumées en ambre.
+-      await tester.pump(const Duration(milliseconds: 460));
+-      expect(_key('emotion-opening-wink'), findsNothing);
+-      expect(_key('emotion-opening-glow'), findsOneWidget);
+-      expect(_skip, findsOneWidget);
++      expect(find.text('Press Play. Feel at Home.'), findsOneWidget);
++      // Logo exactement au centre de l'écran (dessin recentré dans son cadre).
++      final logo = tester.getRect(find.byType(EmotionLogo));
++      final screen = tester.getRect(find.byType(MaterialApp));
++      final drawingCenter = logo.center.dy + kEmotionMarkCenterShift * logo.height;
++      expect((logo.center.dx - screen.center.dx).abs(), lessThan(1));
++      expect((drawingCenter - screen.center.dy).abs(), lessThan(1));
++      // t ≈ 0,6 s : la lueur parcourt le sourire.
++      await tester.pump(const Duration(milliseconds: 500));
++      expect(_key('emotion-smile-glow'), findsOneWidget);
++      // t ≈ 1,15 s : le triangle Lecture s'allume (une seule fois).
++      await tester.pump(const Duration(milliseconds: 550));
++      expect(_key('emotion-smile-glow'), findsNothing);
++      expect(_key('emotion-play-light'), findsOneWidget);
+       expect(emotionOpeningDone.value, isFalse);
+-      // Fin (≈ 2 s d'animation) : voile retiré, Chaînes reprend la main.
+-      await tester.pump(const Duration(milliseconds: 750));
++      // Liste lue : fondu bref, puis Chaînes.
++      loading.complete();
++      await tester.pump();
++      await tester.pump(const Duration(milliseconds: 300));
+       await tester.pump();
+       expect(_skip, findsNothing);
+       expect(find.text('Chaînes prêtes'), findsOneWidget);
+@@ -63,134 +79,182 @@
+     },
+   );
+ 
+-  for (final scenario in <({String name, bool reduced, bool online})>[
+-    (name: 'mouvement réduit', reduced: true, online: true),
+-    (name: 'sans réseau', reduced: false, online: false),
+-  ]) {
+-    testWidgets(
+-      '${scenario.name} : logo fixe bref, sans clin ni lumière, puis Chaînes',
+-      (tester) async {
+-        await tester.pumpWidget(
+-          _app(reduced: scenario.reduced, online: scenario.online),
+-        );
+-        await _decided(tester);
+-        expect(_key('emotion-opening-still'), findsOneWidget);
+-        expect(_key('emotion-opening-animated'), findsNothing);
+-        await tester.pump(const Duration(milliseconds: 200));
+-        expect(_key('emotion-opening-wink'), findsNothing);
+-        expect(_key('emotion-opening-glow'), findsNothing);
+-        await tester.pump(const Duration(milliseconds: 260));
+-        await tester.pump();
+-        expect(_skip, findsNothing);
+-        expect(find.text('Chaînes prêtes'), findsOneWidget);
+-        expect(emotionOpeningDone.value, isTrue);
+-        expect(tester.takeException(), isNull);
+-      },
+-    );
+-  }
++  testWidgets('jamais de durée minimale : prête tôt, Chaînes tout de suite', (
++    tester,
++  ) async {
++    final loading = Completer<void>();
++    await tester.pumpWidget(_app(ready: loading.future));
++    await tester.pump(const Duration(milliseconds: 60));
++    expect(_skip, findsOneWidget);
++    loading.complete();
++    await tester.pump();
++    // Seul le fondu de 240 ms reste : le geste n'est pas attendu.
++    await tester.pump(const Duration(milliseconds: 330));
++    await tester.pump();
++    expect(_skip, findsNothing);
++    expect(emotionOpeningDone.value, isTrue);
++  });
+ 
+-  testWidgets(
+-    'mouvement réduit signalé après la première image : logo fixe, sans coupure',
+-    (tester) async {
+-      var reduced = false;
+-      late StateSetter setReduced;
+-      await tester.pumpWidget(
+-        MaterialApp(
+-          builder: (context, child) => StatefulBuilder(
+-            builder: (context, setState) {
+-              setReduced = setState;
+-              return MediaQuery(
+-                data: MediaQuery.of(
+-                  context,
+-                ).copyWith(disableAnimations: reduced),
+-                child: child!,
+-              );
+-            },
+-          ),
+-          home: EmotionOpening(
+-            online: () async => true,
+-            child: const Scaffold(body: Text('Chaînes prêtes')),
+-          ),
+-        ),
+-      );
+-      // Android transmet le réglage d'accessibilité après la première image.
+-      setReduced(() => reduced = true);
+-      await tester.pump();
+-      expect(_skip, findsOneWidget);
+-      await _decided(tester);
+-      expect(_key('emotion-opening-still'), findsOneWidget);
+-      expect(_key('emotion-opening-animated'), findsNothing);
+-      expect(_key('emotion-opening-wink'), findsNothing);
+-      await tester.pump(const Duration(milliseconds: 460));
+-      await tester.pump();
+-      expect(_skip, findsNothing);
+-      expect(find.text('Chaînes prêtes'), findsOneWidget);
+-      expect(emotionOpeningDone.value, isTrue);
+-      expect(tester.takeException(), isNull);
+-    },
+-  );
++  testWidgets('liste déjà lue avant la première image : aucun logo', (
++    tester,
++  ) async {
++    await tester.pumpWidget(_app(ready: Future<void>.value()));
++    await tester.pump();
++    expect(_skip, findsNothing);
++    expect(find.text('Press Play. Feel at Home.'), findsNothing);
++    expect(find.text('Chaînes prêtes'), findsOneWidget);
++  });
+ 
+-  testWidgets(
+-    'aucune répétition au retour du plein écran ni à la reconstruction',
+-    (tester) async {
+-      await tester.pumpWidget(
+-        _app(
+-          child: Builder(
+-            builder: (context) => Scaffold(
+-              body: TextButton(
+-                onPressed: () => Navigator.of(context).push<void>(
+-                  MaterialPageRoute<void>(
+-                    builder: (_) =>
+-                        const Scaffold(body: Text('Plein écran de test')),
+-                  ),
++  testWidgets('durée maximale : 2 s fondu compris, même si rien n’est prêt', (
++    tester,
++  ) async {
++    final never = Completer<void>();
++    await tester.pumpWidget(_app(ready: never.future));
++    await tester.pump(const Duration(milliseconds: 1700));
++    expect(_skip, findsOneWidget);
++    await tester.pump(const Duration(milliseconds: 310));
++    await tester.pump();
++    expect(_skip, findsNothing);
++    expect(find.text('Chaînes prêtes'), findsOneWidget);
++  });
++
++  testWidgets('passable au toucher', (tester) async {
++    final never = Completer<void>();
++    await tester.pumpWidget(_app(ready: never.future));
++    await tester.pump(const Duration(milliseconds: 200));
++    await tester.tap(_skip);
++    await tester.pump(const Duration(milliseconds: 330));
++    await tester.pump();
++    expect(_skip, findsNothing);
++  });
++
++  testWidgets('passable à la télécommande (OK) et par Retour', (tester) async {
++    final never = Completer<void>();
++    await tester.pumpWidget(_app(ready: never.future));
++    await tester.pump(const Duration(milliseconds: 200));
++    await tester.sendKeyEvent(LogicalKeyboardKey.select);
++    await tester.pump(const Duration(milliseconds: 330));
++    await tester.pump();
++    expect(_skip, findsNothing);
++  });
++
++  testWidgets('mouvement réduit : logo fixe, sans lueur, Chaînes sans attendre', (
++    tester,
++  ) async {
++    final loading = Completer<void>();
++    await tester.pumpWidget(_app(ready: loading.future, reduced: true));
++    await tester.pump(const Duration(milliseconds: 600));
++    expect(_key('emotion-opening-still'), findsOneWidget);
++    expect(_key('emotion-smile-glow'), findsNothing);
++    expect(_key('emotion-play-light'), findsNothing);
++    expect(find.text('Press Play. Feel at Home.'), findsOneWidget);
++    loading.complete();
++    await tester.pump();
++    await tester.pump();
++    expect(_skip, findsNothing);
++  });
++
++  testWidgets('aucune reprise au retour du plein écran ni à la reconstruction', (
++    tester,
++  ) async {
++    final loading = Completer<void>();
++    await tester.pumpWidget(
++      _app(
++        ready: loading.future,
++        child: Builder(
++          builder: (context) => Scaffold(
++            body: TextButton(
++              onPressed: () => Navigator.of(context).push<void>(
++                MaterialPageRoute<void>(
++                  builder: (_) =>
++                      const Scaffold(body: Text('Plein écran de test')),
+                 ),
+-                child: const Text('Ouvrir le plein écran'),
+               ),
++              child: const Text('Ouvrir le plein écran'),
+             ),
+           ),
+         ),
++      ),
++    );
++    await tester.pump(const Duration(milliseconds: 100));
++    loading.complete();
++    await tester.pumpAndSettle();
++    expect(_skip, findsNothing);
++    await tester.tap(find.text('Ouvrir le plein écran'));
++    await tester.pumpAndSettle();
++    Navigator.of(tester.element(find.text('Plein écran de test'))).pop();
++    await tester.pumpAndSettle();
++    expect(_skip, findsNothing);
++    // Même processus, arbre reconstruit : l'ouverture ne revient pas.
++    await tester.pumpWidget(const SizedBox());
++    await tester.pumpWidget(_app(ready: Completer<void>().future));
++    await tester.pump(const Duration(milliseconds: 100));
++    expect(_skip, findsNothing);
++    expect(tester.takeException(), isNull);
++  });
++
++  testWidgets(
++    'connexion lente : logo + vraie étape, progression non bloquante à 2 s',
++    (tester) async {
++      emotionOpeningDone.value = true; // ouverture déjà passée
++      final session = EmotionImportSession();
++      addTearDown(session.dispose);
++      await tester.pumpWidget(_app(session: session));
++      await tester.pump();
++      final done = Completer<int>();
++      ImportProgressCallback? report;
++      final future = session.run<int>((onProgress) {
++        report = onProgress;
++        return done.future;
++      });
++      emotionConnectRequests.value++;
++      await tester.pump(const Duration(milliseconds: 100));
++      expect(_continue, findsOneWidget);
++      expect(find.text('Press Play. Feel at Home.'), findsOneWidget);
++      report!(
++        const ImportProgress(
++          phase: ImportPhase.analyzing,
++          channelsFound: 1240,
++        ),
++      );
++      await tester.pump(const Duration(milliseconds: 100));
++      // Vraie étape et vrai nombre, jamais un pourcentage.
++      expect(
++        find.text('Analyzing channels… · 1,240 channels found'),
++        findsOneWidget,
+       );
+-      await _decided(tester);
+-      await tester.pump(const Duration(milliseconds: 2100));
++      // 2 s : le logo laisse la place à l'app (bandeau non bloquant).
++      await tester.pump(const Duration(milliseconds: 1900));
++      await tester.pump(const Duration(milliseconds: 330));
+       await tester.pump();
+-      expect(_skip, findsNothing);
+-      await tester.tap(find.text('Ouvrir le plein écran'));
+-      await tester.pumpAndSettle();
+-      expect(find.text('Plein écran de test'), findsOneWidget);
+-      Navigator.of(tester.element(find.text('Plein écran de test'))).pop();
+-      await tester.pumpAndSettle();
+-      expect(_skip, findsNothing);
+-      // Même processus, arbre reconstruit : l'ouverture ne revient pas.
+-      await tester.pumpWidget(const SizedBox());
+-      await tester.pumpWidget(_app());
++      expect(_continue, findsNothing);
++      expect(session.running, isTrue);
++      done.complete(1);
++      await tester.pump();
++      expect(await future, 1);
+       await tester.pump();
+-      expect(_skip, findsNothing);
+-      expect(find.text('Chaînes prêtes'), findsOneWidget);
+-      expect(tester.takeException(), isNull);
+     },
+   );
+ 
+-  testWidgets('horloge suspendue : le filet retire le voile à 3 s', (
++  testWidgets('connexion rapide : Chaînes dès que la liste est enregistrée', (
+     tester,
+   ) async {
+-    await tester.pumpWidget(
+-      MaterialApp(
+-        home: TickerMode(
+-          enabled: false,
+-          child: EmotionOpening(
+-            online: () async => true,
+-            child: const Text('App prête'),
+-          ),
+-        ),
+-      ),
+-    );
+-    expect(_skip, findsOneWidget);
+-    await tester.pump(const Duration(milliseconds: 2900));
+-    expect(_skip, findsOneWidget);
+-    await tester.pump(const Duration(milliseconds: 200));
++    emotionOpeningDone.value = true;
++    final session = EmotionImportSession();
++    addTearDown(session.dispose);
++    await tester.pumpWidget(_app(session: session));
+     await tester.pump();
+-    expect(_skip, findsNothing);
+-    expect(find.text('App prête'), findsOneWidget);
+-    expect(emotionOpeningDone.value, isTrue);
++    final done = Completer<int>();
++    final future = session.run<int>((_) => done.future);
++    emotionConnectRequests.value++;
++    await tester.pump(const Duration(milliseconds: 300));
++    expect(_continue, findsOneWidget);
++    done.complete(7);
++    await tester.pump();
++    expect(await future, 7);
++    await tester.pump();
++    await tester.pump(const Duration(milliseconds: 330));
++    await tester.pump();
++    expect(_continue, findsNothing);
+   });
+ }
+diff --git a/test/emotion/source_form_remote_test.dart b/test/emotion/source_form_remote_test.dart
+--- a/test/emotion/source_form_remote_test.dart
++++ b/test/emotion/source_form_remote_test.dart
+@@ -5,6 +5,7 @@
+ import 'package:shared_preferences/shared_preferences.dart';
+ import 'package:tv_king/core/branding/emotion_brand.dart';
+ import 'package:tv_king/core/theme/app_theme.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_decor.dart';
+ import 'package:tv_king/features/onboarding/data/device_class_repository.dart';
+ import 'package:tv_king/features/playlists/presentation/m3u_login_sheet.dart';
+ import 'package:tv_king/l10n/generated/app_localizations.dart';
+@@ -59,7 +60,11 @@
+   setUp(() {
+     GoogleFonts.config.allowRuntimeFetching = false;
+     SharedPreferences.setMockInitialValues(<String, Object>{});
++    // Le fond décoratif de la page bouge très lentement : figé en test.
++    EmotionDecorBackdrop.debugFreezeMotion = true;
++    debugForgetEmotionSourceDraft();
+   });
++  tearDown(() => EmotionDecorBackdrop.debugFreezeMotion = false);
+ 
+   testWidgets(
+     'TV : URL, nom puis chargement au D-pad ; édition gauche/droite conservée',
+@@ -144,7 +149,7 @@
+     'TV : les quatre champs Xtream se parcourent sans rouvrir le clavier',
+     (tester) async {
+       await _openForm(tester, DeviceClass.tv);
+-      await tester.tap(find.text('Xtream'));
++      await tester.tap(find.text('Identifiants Xtream'));
+       await tester.pumpAndSettle();
+       await tester.tap(find.byType(TextField).first);
+       await tester.pumpAndSettle();
+@@ -180,12 +185,12 @@
+       tester.testTextInput.hide();
+       await tester.pump();
+       await _key(tester, LogicalKeyboardKey.arrowUp);
+-      expect(_hasFocus(tester, 'Xtream'), isTrue);
++      expect(_hasFocus(tester, 'Identifiants Xtream'), isTrue);
+       await _key(tester, LogicalKeyboardKey.select);
+       expect(find.text('Serveur Xtream'), findsOneWidget);
+       expect(find.byType(TextField), findsNWidgets(4));
+       await _key(tester, LogicalKeyboardKey.arrowLeft);
+-      expect(_hasFocus(tester, 'M3U'), isTrue);
++      expect(_hasFocus(tester, 'Lien M3U'), isTrue);
+       await _key(tester, LogicalKeyboardKey.select);
+       expect(find.text('URL M3U'), findsOneWidget);
+       expect(find.byType(TextField), findsNWidgets(2));
+@@ -208,7 +213,7 @@
+       await _key(tester, LogicalKeyboardKey.arrowDown);
+       expect(_editor(tester, 0).focusNode.hasFocus, isTrue);
+       expect(_editor(tester, 1).focusNode.hasFocus, isFalse);
+-      await tester.tap(find.text('Xtream'));
++      await tester.tap(find.text('Identifiants Xtream'));
+       await tester.pumpAndSettle();
+       expect(find.byType(TextField), findsNWidgets(4));
+       expect(tester.takeException(), isNull);
+diff --git a/test/emotion/startup_regression_test.dart b/test/emotion/startup_regression_test.dart
+--- a/test/emotion/startup_regression_test.dart
++++ b/test/emotion/startup_regression_test.dart
+@@ -69,17 +69,31 @@
+     expect(tester.takeException(), isNull);
+   });
+ 
+-  testWidgets('intro deadline clears it even when its ticker is muted', (tester) async {
+-    await tester.pumpWidget(const MaterialApp(
++  testWidgets('intro max duration clears it even when its ticker is muted', (tester) async {
++    // Liste locale jamais lue (cas extrême) et horloge d'animation muette :
++    // le logo part quand même à 2 s, fondu compris.
++    final never = Completer<void>();
++    await tester.pumpWidget(MaterialApp(
+       home: TickerMode(
+         enabled: false,
+-        child: EmotionOpening(child: Text('App ready')),
++        child: EmotionOpening(ready: never.future, child: const Text('App ready')),
+       ),
+     ));
++    await tester.pump(const Duration(milliseconds: 50));
+     expect(find.bySemanticsLabel('Skip intro'), findsOneWidget);
+-    await tester.pump(const Duration(milliseconds: 3100));
++    await tester.pump(const Duration(milliseconds: 2050));
++    await tester.pump();
++    expect(find.bySemanticsLabel('Skip intro'), findsNothing);
++    expect(find.text('App ready'), findsOneWidget);
++  });
++
++  testWidgets('no saved list to read: Chaînes opens without any logo', (tester) async {
++    await tester.pumpWidget(const MaterialApp(
++      home: EmotionOpening(child: Text('App ready')),
++    ));
+     await tester.pump();
+     expect(find.bySemanticsLabel('Skip intro'), findsNothing);
+     expect(find.text('App ready'), findsOneWidget);
++    expect(emotionOpeningDone.value, isTrue);
+   });
+ }

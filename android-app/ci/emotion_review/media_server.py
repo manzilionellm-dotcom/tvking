@@ -18,12 +18,44 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     release_file = None
 
     def do_GET(self):
+        path = urlsplit(self.path).path
         # Une vraie réponse HTTP, jamais une erreur injectée dans l'APK.
         # Le chemin est réservé à la source dédiée d'erreur d'aperçu.
-        if urlsplit(self.path).path == "/preview-unavailable.ts":
+        if path == "/preview-unavailable.ts":
             self.send_error(404, "Authorized QA preview fixture unavailable")
             return
+        # Source « en panne » tant que le test ne l'a pas rétablie : 503 réel,
+        # pour éprouver « Réessayer » et la liste précédente conservée.
+        if path == "/emotion-flaky.m3u" and not self.flaky_release().exists():
+            print("FLAKY_SOURCE_503", flush=True)
+            self.send_error(503, "Authorized QA source temporarily unavailable")
+            return
+        if path.startswith("/throttled/"):
+            self.throttled(path[len("/throttled/"):])
+            return
         super().do_GET()
+
+    def flaky_release(self):
+        return self.release_file.parent / "flaky-source-release"
+
+    def throttled(self, name):
+        # Connexion lente RÉELLE (≈ 60 Ko/s) sur une grande liste locale :
+        # l'app reçoit les octets au fil de l'eau et compte ses chaînes.
+        source = Path(self.directory) / name
+        if "/" in name or not source.is_file():
+            self.send_error(404, "Unknown throttled fixture")
+            return
+        data = source.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/x-mpegurl")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        print("THROTTLED_SOURCE_STARTED", name, len(data), flush=True)
+        for start in range(0, len(data), 6000):
+            self.wfile.write(data[start:start + 6000])
+            self.wfile.flush()
+            time.sleep(0.1)
+        print("THROTTLED_SOURCE_COMPLETED", name, flush=True)
 
     def copyfile(self, source, outputfile):
         if urlsplit(self.path).path != "/emotion-authorized.m3u":

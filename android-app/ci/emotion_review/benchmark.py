@@ -48,7 +48,7 @@ class Benchmark:
         self.sources = fixtures(media_dir)
         self.clients = {}
         for label, package, entry in (("baseline5", BASELINE_PACKAGE, "legacy"),
-                                      ("candidate11", PACKAGE, "channels")):
+                                      ("candidate12", PACKAGE, "channels")):
             destination = out / label
             destination.mkdir(exist_ok=True)
             client = Smoke(serial, destination, profile, package=package, entry=entry)
@@ -197,7 +197,7 @@ class Benchmark:
             fatal = re.search(r"(?im)^.*(?:Unhandled Exception|FATAL EXCEPTION|NoSuchMethodError|Missing type parameter|A RenderFlex overflowed).*$", log)
             if fatal:
                 result.update(status="failed", runtimeError=fatal.group(0)[-600:])
-            if label == "candidate11" and source is None and "ai.preflight.begin" in log:
+            if label == "candidate12" and source is None and "ai.preflight.begin" in log:
                 result.update(status="failed", runtimeError="Préflight GPU exécuté sur un démarrage sans liste")
         except Exception as error:
             result["logCollectionError"] = str(error)
@@ -241,20 +241,20 @@ class Benchmark:
 
     def run(self):
         for repetition in range(1, 4):
-            order = ("baseline5", "candidate11") if repetition % 2 else ("candidate11", "baseline5")
+            order = ("baseline5", "candidate12") if repetition % 2 else ("candidate12", "baseline5")
             for label in order:
                 self.measure(label, "cold-empty", repetition)
         for index, source in enumerate(self.sources):
-            order = ("baseline5", "candidate11") if index % 2 == 0 else ("candidate11", "baseline5")
+            order = ("baseline5", "candidate12") if index % 2 == 0 else ("candidate12", "baseline5")
             if source["entries"] > 5000:
                 # Le témoin n'a jamais rendu 5 000 entrées utilisables en
                 # 150 s : 25 000 ne mesurerait que son délai d'abandon.
-                order = ("candidate11",)
+                order = ("candidate12",)
             for label in order:
                 self.measure(label, "import-" + source["name"], 1, source)
         for client in self.clients.values():
             client.adb("shell", "am", "force-stop", client.package)
-        self.clients["candidate11"].adb("shell", "pm", "clear", PACKAGE)
+        self.clients["candidate12"].adb("shell", "pm", "clear", PACKAGE)
         self.report()
         # Une comparaison historique incomplète ne supprime pas le smoke du
         # candidat : son statut exact reste dans benchmark.json.

@@ -36,3 +36,22 @@ http://127.0.0.1:18472/preview-unavailable.ts
 #EXTINF:-1 tvg-id="emotion.qa.preview.recovery" group-title="Emotion QA Preview",Emotion QA Recovery
 http://127.0.0.1:18472/direct.ts?preview_recovery=1
 M3U
+# Source rétablie seulement par le test (503 réel avant) : échec puis reprise.
+cat > "$out/emotion-flaky.m3u" <<'M3U'
+#EXTM3U
+#EXTINF:-1 tvg-id="emotion.qa.flaky.direct" group-title="Emotion QA Reprise",Emotion QA Reprise Direct
+http://127.0.0.1:18472/direct.ts?flaky=1
+#EXTINF:-1 tvg-id="emotion.qa.flaky.sports" group-title="Emotion QA Reprise",Emotion QA Reprise Sports
+http://127.0.0.1:18472/sports.ts?flaky=1
+M3U
+# Grande liste fictive (3 000 chaînes, mires locales) servie lentement pour
+# la vidéo « nouvelle liste lente » : vraie progression, vrai compte.
+python3 - "$out/emotion-demo-3000.m3u" <<'PY'
+import sys
+lines = ["#EXTM3U"]
+for i in range(1, 3001):
+    group = f"Emotion QA Groupe {1 + (i - 1) // 250:02d}"
+    lines.append(f'#EXTINF:-1 tvg-id="emotion.qa.demo.{i}" group-title="{group}",Emotion QA Démo {i:04d}')
+    lines.append(f"http://127.0.0.1:18472/direct.ts?demo={i}")
+open(sys.argv[1], "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY

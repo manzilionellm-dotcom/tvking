@@ -31,8 +31,22 @@ IMPORT_READY = ("Playlist ready", "Liste prête")
 # TalkBack) : elle re-télécharge les listes actives.
 REFRESH = ("Refresh", "Actualiser")
 IMPORT_DOWNLOADING = ("Downloading playlist…", "Téléchargement de la liste…")
-PREVIEW_ERROR = ("Aperçu indisponible",)
-CHOOSE_ANOTHER = ("Choisir une autre chaîne",)
+PREVIEW_ERROR = ("Lecture indisponible", "Playback unavailable", "Aperçu indisponible")
+# Essai 8 : le lecteur de Chaînes n'affiche plus que « Réessayer ». Changer
+# de chaîne se fait dans la liste (toucher ou télécommande).
+CONNECTING = ("Connexion…", "Connecting…")
+SLOGAN = ("Press Play. Feel at Home.",)
+LISTS_TAGLINE = ("Your TV. Your Playlists.",)
+WELCOME = ("Bienvenue.", "Welcome.")
+WELCOME_ADD = ("Ajouter une liste", "Add a playlist")
+WELCOME_M3U = ("Coller un lien M3U", "Paste an M3U link")
+WELCOME_XTREAM = ("Identifiants Xtream", "Xtream login")
+IMPORT_FAILED = ("Échec de l’import", "Import failed")
+EDIT_LINK = ("Modifier le lien", "Edit the link")
+FLAKY_URL = PLAYLIST_URL.rsplit("/", 1)[0] + "/emotion-flaky.m3u"
+DEMO_URL = PLAYLIST_URL.rsplit("/", 1)[0] + "/throttled/emotion-demo-3000.m3u"
+TIMING = re.compile(
+    r"^\s*(\d+\.\d+)\s+\d+\s+\d+\s+[VDIWEF]\s+flutter\s*:\s*EMOTION_TIMING\s+(\S+)(.*)$")
 ALL_GROUPS = ("Tous les groupes",)
 # Étiquettes d'accessibilité des trois panneaux larges (TV et téléphone en
 # paysage). Elles sont lues dans UN SEUL arbre UIAutomator : même cadre.
@@ -862,6 +876,10 @@ class Smoke:
         self.adb("shell", "input", "text", PLAYLIST_URL)
         self.key("KEYCODE_BACK")
         self.select(("Load my channels", "Charger mes chaînes"))
+        # Essai 8 : sans liste utilisable, le logo centré couvre au plus 2 s,
+        # puis la progression non bloquante prend le relais.
+        (self.out / "connexion-logo-premier-ajout.png").write_bytes(
+            self.adb("exec-out", "screencap", "-p", binary=True))
         # Le serveur local retient la fin de ce seul M3U jusqu'à l'action UI.
         # Aucune temporisation n'est compilée dans l'application.
         try:
@@ -1006,6 +1024,17 @@ class Smoke:
     def preview_fullscreen_back(self):
         before = self.media_count("direct.ts")
         self.launch()
+        self.ready()
+        handle = self.start_recording("parcours-chaines-lecture", limit=120)
+        try:
+            result = self._preview_fullscreen_back(before)
+            time.sleep(1.5)
+        finally:
+            video = self.stop_recording(handle)
+        result["video"] = video
+        return result
+
+    def _preview_fullscreen_back(self, before):
         label = self.channels_list()
         root = self.wait_labels((label,))
         previous_bounds = self.bounds(self.matching(root, (label,))[0])
@@ -1022,6 +1051,11 @@ class Smoke:
             raise RuntimeError("L'aperçu TV n'a pas sa ligne sélectionnée et focalisée")
         area = self.bounds(self.matching(root, preview_label)[0])
         preview = self.prove_media("direct.ts", before, "preview-direct", bounds=area, fullscreen=False)
+        # « En direct » n'apparaît QUE lorsque la vidéo joue réellement.
+        playing_root = self.wait_labels(("En direct",), timeout=20)
+        self.capture("chaines-apercu-en-direct")
+        if not self.matching(playing_root, (label,)):
+            raise RuntimeError("Ligne de la chaîne absente pendant la lecture")
         pid = self.require_alive()
         fullscreen_before = self.media_count("direct.ts")
         if self.profile == "tv":
@@ -1344,6 +1378,299 @@ class Smoke:
         finally:
             self.adb("shell", "settings", "put", "global", "transition_animation_scale", "0", check=False)
 
+    # ------------------------------------------------------------------
+    # Essai 8 : vraies vidéos, mesures côté appareil, fond figé ou non.
+    # ------------------------------------------------------------------
+    def start_recording(self, name, limit=170):
+        remote = f"/sdcard/emotion-{name}.mp4"
+        self.adb("shell", "rm", "-f", remote, check=False)
+        proc = subprocess.Popen(
+            ["adb", "-s", self.serial, "shell", "screenrecord", "--time-limit", str(limit),
+             "--bit-rate", "3000000", remote],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        # Laisser l'encodeur démarrer avant la première action filmée.
+        time.sleep(1.0)
+        return name, remote, proc
+
+    def stop_recording(self, handle):
+        name, remote, proc = handle
+        # SIGINT : screenrecord ferme proprement le MP4 (index écrit).
+        self.adb("shell", "pkill", "-INT", "screenrecord", check=False)
+        try:
+            output, _ = proc.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            output = b""
+        (self.out / f"{name}-screenrecord.txt").write_bytes(output or b"")
+        time.sleep(0.5)
+        self.adb("pull", remote, str(self.out / f"{name}.mp4"), timeout=90)
+        self.adb("shell", "rm", "-f", remote, check=False)
+        return f"{name}.mp4"
+
+    def device_info(self):
+        info = {key: self.adb("shell", "getprop", key, check=False).strip() for key in (
+            "ro.product.model", "ro.build.version.release", "ro.build.version.sdk",
+            "ro.product.cpu.abi", "ro.boot.qemu.avd_name")}
+        meminfo = self.adb("shell", "cat", "/proc/meminfo", check=False)
+        total = re.search(r"MemTotal:\s+(\d+) kB", meminfo)
+        info["memTotalMb"] = int(total.group(1)) // 1024 if total else None
+        info["display"] = self.adb("shell", "wm", "size", check=False).strip().replace("\n", " ; ")
+        info["density"] = self.adb("shell", "wm", "density", check=False).strip().replace("\n", " ; ")
+        info["kind"] = "émulateur Android (AVD), pas un appareil physique"
+        return info
+
+    def timed_launch(self):
+        """Lancement à froid mesuré SUR L'APPAREIL : première image Flutter,
+        puis Chaînes utilisable (liste locale lue ET logo retiré). Les durées
+        ADB/UIAutomator ne sont pas comptées."""
+        self.adb("shell", "am", "force-stop", self.package)
+        self.adb("logcat", "-c", check=False)
+        raw = self.adb("shell", "echo", "$EPOCHREALTIME", check=False).strip()
+        started = float(raw) if re.fullmatch(r"\d+\.\d+", raw) else None
+        self.adb("shell", "am", "start", "-W", "-n", self.component)
+        root = self.ready()
+        if started is None:
+            # Repli : horodatage système du lancement de l'activité.
+            system = self.adb("logcat", "-d", "-v", "epoch", "-s", "ActivityTaskManager:I", check=False)
+            for line in system.splitlines():
+                if "START u0" in line and self.package in line:
+                    started = float(line.split()[0])
+        log = self.adb("logcat", "-d", "-v", "epoch", "-s", "flutter:I", check=False)
+        marks = {}
+        for line in log.splitlines():
+            match = TIMING.match(line)
+            if match and match.group(2) not in marks:
+                marks[match.group(2)] = (float(match.group(1)), match.group(3).strip())
+
+        def ms(key):
+            if started is None or key not in marks:
+                return None
+            return round((marks[key][0] - started) * 1000)
+
+        loaded, closed = ms("local_list_loaded"), ms("overlay_closed")
+        usable = [value for value in (loaded, closed) if value is not None]
+        return root, {
+            "firstFrameMs": ms("first_frame"),
+            "localListLoadedMs": loaded,
+            "logoClosedMs": closed,
+            "channelsUsableMs": max(usable) if usable else None,
+            "markers": {key: value[1] for key, value in marks.items()},
+            "measuredOn": "horloge de l'appareil (logcat), depuis la demande de lancement",
+        }
+
+    def background_strip(self):
+        """Bande de fond à gauche, au-dessus d'un éventuel clavier."""
+        from PIL import Image
+        picture = Image.open(io.BytesIO(self.adb("exec-out", "screencap", "-p", binary=True))).convert("RGB")
+        width, height = picture.size
+        return picture.crop((int(width * .01), int(height * .12), int(width * .07), int(height * .40)))
+
+    @staticmethod
+    def strip_difference(first, second):
+        from PIL import ImageChops, ImageStat
+        return sum(ImageStat.Stat(ImageChops.difference(first, second)).mean) / 3
+
+    def background_motion(self, seconds=4.0):
+        first = self.background_strip()
+        time.sleep(seconds)
+        return round(self.strip_difference(first, self.background_strip()), 3)
+
+    def open_my_lists(self):
+        self.launch()
+        self.ready()
+        self.home()
+        self.select(MENU[4])
+
+    def lists_welcome(self):
+        """Mes listes sans liste : bienvenue, sous-titre, trois actions, fond
+        animé presque imperceptible, puis figé pendant la saisie."""
+        self.network(True)
+        self.adb("shell", "settings", "put", "global", "transition_animation_scale", "1")
+        try:
+            self.adb("shell", "am", "force-stop", self.package)
+            self.adb("shell", "pm", "clear", self.package)
+            self.open_my_lists()
+            root = self.wait_labels(WELCOME, timeout=35)
+            for labels in (LISTS_TAGLINE, WELCOME_ADD, WELCOME_M3U, WELCOME_XTREAM):
+                if not self.matching(root, labels):
+                    raise RuntimeError("Mes listes vide : élément absent " + "/".join(labels))
+            focus = None
+            if self.profile == "tv":
+                add = self.matching(root, WELCOME_ADD)[0]
+                focus = add.get("focused")
+                if focus != "true":
+                    raise RuntimeError("TV : la télécommande n'arrive pas sur « Ajouter une liste »")
+            self.capture("mes-listes-vide")
+            moving = self.background_motion()
+            if moving <= 0.02:
+                raise RuntimeError("Fond de Mes listes immobile alors que les animations sont actives")
+            self.select(WELCOME_M3U)
+            root = self.wait_labels(("M3U URL", "URL M3U"))
+            if not self.matching(root, LISTS_TAGLINE):
+                raise RuntimeError("Ajouter une liste : sous-titre « Your TV. Your Playlists. » absent")
+            self.capture("ajouter-une-liste")
+            fields = self.source_fields(root)
+            self.activate_source_field(fields[0], "decor-typing")
+            # Lien fictif, jamais chargé : seule la saisie compte ici.
+            self.adb("shell", "input", "text", "http://liste.invalid/fictive.m3u")
+            typing = self.background_motion()
+            self.capture("ajouter-une-liste-saisie")
+            if typing > 0.02:
+                raise RuntimeError("Le fond bouge pendant la saisie")
+            self.key("KEYCODE_BACK")
+            return {"backgroundMeanDiffIdle4s": moving, "backgroundMeanDiffTyping4s": typing,
+                    "tvAddFocused": focus, "captures": ["mes-listes-vide.png", "ajouter-une-liste.png",
+                                                         "ajouter-une-liste-saisie.png"]}
+        finally:
+            self.adb("shell", "settings", "put", "global", "transition_animation_scale", "0", check=False)
+
+    def lists_reduced_motion(self):
+        """Animations réduites (réglage Android) : fond de Mes listes figé."""
+        self.adb("shell", "settings", "put", "global", "transition_animation_scale", "0")
+        self.open_my_lists()
+        self.wait_labels(WELCOME, timeout=35)
+        still = self.background_motion()
+        self.capture("mes-listes-animations-reduites")
+        if still > 0.02:
+            raise RuntimeError("Fond en mouvement malgré « Réduire les animations »")
+        return {"backgroundMeanDiff4s": still}
+
+    def first_slow_add_video(self):
+        """Nouvelle liste LENTE (3 000 chaînes servies à ~60 Ko/s) : logo
+        centré au plus 2 s, progression réelle, puis Chaînes dès que la liste
+        est enregistrée. Filmé sur l'émulateur."""
+        self.network(True)
+        self.adb("shell", "settings", "put", "global", "transition_animation_scale", "1")
+        try:
+            self.adb("shell", "am", "force-stop", self.package)
+            self.adb("shell", "pm", "clear", self.package)
+            self.launch()
+            self.ready()
+            handle = self.start_recording("parcours-nouvelle-liste-lente", limit=150)
+            details = {}
+            try:
+                self.select(ADD)
+                root = self.wait_labels(("M3U URL", "URL M3U"))
+                fields = self.source_fields(root)
+                self.activate_source_field(fields[0], "demo-url")
+                self.adb("shell", "input", "text", DEMO_URL)
+                self.key("KEYCODE_BACK")
+                self.select(("Load my channels", "Charger mes chaînes"))
+                tapped = time.monotonic()
+                (self.out / "connexion-logo.png").write_bytes(
+                    self.adb("exec-out", "screencap", "-p", binary=True))
+                details["logoCaptureAfterSeconds"] = round(time.monotonic() - tapped, 2)
+                steps = IMPORT_DOWNLOADING + ("Analyzing channels…", "Analyse des chaînes…",
+                                              "Saving playlist…", "Enregistrement de la liste…")
+                root = self.wait_labels(steps, timeout=40)
+                details["progressVisibleAfterSeconds"] = round(time.monotonic() - tapped, 2)
+                if self.matching(root, SLOGAN):
+                    raise RuntimeError("Le logo plein écran bloque encore l'app au-delà de 2 s")
+                self.capture("connexion-progression")
+                texts = " ".join(self.node_text(n) for n in root.iter("node"))
+                counted = re.search(r"([0-9][0-9   ,.]*) (?:chaînes|channels)", texts)
+                details["progressText"] = counted.group(0) if counted else None
+                deadline = time.monotonic() + 120
+                while True:
+                    root, _ = self.tree(compressed=False)
+                    self.require_alive()
+                    groups = self.group_nodes(root)
+                    if groups and groups[0][2] >= 3000:
+                        break
+                    if time.monotonic() > deadline:
+                        raise RuntimeError("La nouvelle liste n'est pas apparue dans Chaînes")
+                    time.sleep(1)
+                details["channelsUsableAfterSeconds"] = round(time.monotonic() - tapped, 2)
+                details["channelsCount"] = groups[0][2]
+                time.sleep(2)
+            finally:
+                details["video"] = self.stop_recording(handle)
+            self.capture("connexion-chaines")
+            if "THROTTLED_SOURCE_COMPLETED" not in (self.out / "media-http.txt").read_text(errors="replace"):
+                raise RuntimeError("Le serveur local ne prouve pas la connexion lente")
+            details["note"] = "Durées vues depuis l'hôte (ADB/UIAutomator inclus) ; la vidéo est la preuve visuelle."
+            return details
+        finally:
+            self.adb("shell", "settings", "put", "global", "transition_animation_scale", "0", check=False)
+
+    def saved_list_start(self, online, video=None, minimum=1):
+        """Démarrage avec liste enregistrée : données locales tout de suite,
+        en ligne comme hors ligne. Mesures prises sur l'appareil."""
+        handle = None
+        try:
+            self.network(online)
+            self.adb("shell", "settings", "put", "global", "transition_animation_scale", "1")
+            if video:
+                self.adb("shell", "am", "force-stop", self.package)
+                handle = self.start_recording(video, limit=40)
+            root, timing = self.timed_launch()
+            groups = self.group_nodes(root)
+            if not groups or groups[0][2] < minimum:
+                raise RuntimeError("La liste enregistrée n'est pas affichée tout de suite")
+            if self.matching(root, SLOGAN):
+                raise RuntimeError("Le logo couvre encore Chaînes alors que la liste est prête")
+            timing.update(online=online, channels=groups[0][2], device=self.device_info())
+            if handle:
+                time.sleep(1.5)
+                timing["video"] = self.stop_recording(handle)
+                handle = None
+            return timing
+        finally:
+            if handle:
+                self.stop_recording(handle)
+            self.adb("shell", "settings", "put", "global", "transition_animation_scale", "0", check=False)
+            if not online:
+                self.network(True)
+
+    def import_failure_retry(self):
+        """Échec réel (HTTP 503) puis reprise : la dernière liste valide reste
+        affichée, le lien saisi est conservé, « Réessayer » relance."""
+        self.network(True)
+        release = self.out / "flaky-source-release"
+        release.unlink(missing_ok=True)
+        self.launch()
+        root = self.ready()
+        before = self.group_nodes(root)
+        if not before:
+            raise RuntimeError("Aucune liste valide avant l'échec")
+        self.home()
+        self.select(MENU[4])
+        self.select(("Add a playlist", "Ajouter une liste", "Ajouter une playlist"))
+        root = self.wait_labels(("M3U URL", "URL M3U"))
+        fields = self.source_fields(root)
+        self.activate_source_field(fields[0], "flaky-url")
+        self.adb("shell", "input", "text", FLAKY_URL)
+        self.key("KEYCODE_BACK")
+        self.select(("Load my channels", "Charger mes chaînes"))
+        root = self.wait_labels(IMPORT_FAILED, timeout=60)
+        if not self.matching(root, RETRY) or not self.matching(root, EDIT_LINK):
+            raise RuntimeError("Échec visible sans « Réessayer » et « Modifier le lien »")
+        kept = self.group_nodes(root)
+        if not kept or kept[0][2] != before[0][2]:
+            raise RuntimeError("La dernière liste valide n'est plus affichée après l'échec")
+        self.capture("import-echec")
+        self.select(EDIT_LINK)
+        root = self.wait_labels(("M3U URL", "URL M3U"))
+        if not any("emotion-flaky.m3u" in (n.get("text") or "") for n in root.iter("node")):
+            raise RuntimeError("Le lien saisi n'est pas conservé après l'échec")
+        self.capture("import-echec-lien-conserve")
+        self.select(("Load my channels", "Charger mes chaînes"))
+        self.wait_labels(IMPORT_FAILED, timeout=60)
+        failures = self.http_count("emotion-flaky.m3u", 503)
+        if failures < 2:
+            raise RuntimeError("Le second essai n'a pas réellement contacté la source")
+        release.write_text("release\n")
+        self.select(RETRY)
+        self.wait_labels(IMPORT_READY, timeout=60)
+        self.capture("import-reprise")
+        self.select(("Close", "Fermer"))
+        root = self.ready()
+        groups = self.group_nodes(root, "Emotion QA Reprise")
+        if not groups or groups[0][2] != 2:
+            raise RuntimeError("La liste reprise n'expose pas ses deux chaînes")
+        return {"http503": failures, "previousListKept": before[0][2],
+                "linkKeptInForm": True, "retryOk": True}
+
     def playback(self, kind):
         names = {"direct": (0, "direct.ts"), "film": (1, "film.mp4"),
                  "episode": (2, "episode.mp4"), "sports": (0, "sports.ts")}
@@ -1482,17 +1809,12 @@ class Smoke:
         self.key("KEYCODE_BACK")
         source_before = self.http_count("emotion-preview-error.m3u", 200)
         self.select(("Load my channels", "Charger mes chaînes"))
-        if via_lists:
-            # La feuille se ferme au lancement ; la bannière vit sur Home,
-            # sous la route Mes listes. Revenir sans interrompre l'import.
-            self.wait_labels(("Add a playlist", "Ajouter une playlist"))
-            self.key("KEYCODE_BACK")
+        # Essai 8 : valider le lien revient directement sur Chaînes (la liste
+        # existante reste affichée, l'import continue en arrière-plan).
         self.wait_labels(IMPORT_READY, timeout=60)
         if self.http_count("emotion-preview-error.m3u", 200) <= source_before:
             raise RuntimeError("Import de la source d'erreur sans nouveau HTTP 200")
         self.select(("Close", "Fermer"))
-        if via_lists:
-            self.select(MENU[0])
         root = self.ready()
         # Paysage (téléphone comme TV) : la colonne des groupes est visible.
         groups = self.group_nodes(root, "Emotion QA Preview")
@@ -1503,8 +1825,10 @@ class Smoke:
         self.select((bad_label,), activate=False)
         pid = self.require_alive()
         root = self.wait_labels(PREVIEW_ERROR, timeout=45)
-        if not self.matching(root, RETRY) or not self.matching(root, CHOOSE_ANOTHER):
-            raise RuntimeError("Erreur d'aperçu visible sans ses deux actions utilisateur")
+        if not self.matching(root, RETRY):
+            raise RuntimeError("« Lecture indisponible » visible sans « Réessayer »")
+        if self.matching(root, ("En direct",)):
+            raise RuntimeError("« En direct » affiché alors que la vidéo ne joue pas")
         if self.http_count(bad_path, 404) < 1:
             raise RuntimeError("L'état d'erreur ne correspond à aucune vraie réponse média 404")
         self.capture("preview-error-before-retry")
@@ -1528,13 +1852,8 @@ class Smoke:
         self.capture("preview-error-home-usable")
         self.key("KEYCODE_BACK")
         self.wait_labels(PREVIEW_ERROR, timeout=45)
-        self.select(CHOOSE_ANOTHER)
-        root = self.wait_labels((bad_label,))
-        if self.profile == "tv":
-            current = self.matching(root, (bad_label,))[0]
-            if current.get("focused") != "true":
-                raise RuntimeError("Choisir une autre chaîne n'a pas rendu le focus à la liste TV")
         self.capture("preview-error-returned-to-list")
+        # Changer de chaîne dans la liste (toucher, ou flèches sur TV).
         good_label = self.channel_label("Emotion QA Recovery")
         valid_before = self.media_count("direct.ts")
         self.select((good_label,), activate=False)
@@ -1618,6 +1937,13 @@ class Smoke:
             if self.profile == "phone":
                 self.case("04f-phone-landscape-locked", self.phone_landscape_locked)
             self.case("04g-home-refresh", self.home_refresh)
+            # Démarrage avec liste enregistrée : données locales tout de suite,
+            # en ligne puis hors ligne ; première image et Chaînes utilisable
+            # mesurées séparément, sur l'appareil.
+            self.case("04h-demarrage-liste-enregistree-en-ligne",
+                      lambda: self.saved_list_start(True, minimum=2))
+            self.case("04i-demarrage-liste-enregistree-hors-ligne",
+                      lambda: self.saved_list_start(False, minimum=2))
             for index, name in enumerate(("direct", "films", "series", "sports", "playlists")):
                 self.case(f"05-{index}-{name}", lambda i=index: self.destination(i))
             self.case("06-fixed-menu", self.pinned_menu)
@@ -1631,8 +1957,22 @@ class Smoke:
             self.results.append({"case": "catalogue-navigation", "status": "blocked",
                                  "reason": "Import non prouvé; aucune validation inventée"})
         self.case("07-preview-error-retry-and-change", self.preview_error_retry)
+        if imported:
+            self.case("07-import-echec-puis-reprise", self.import_failure_retry)
         self.case("08-lock-cold-background-back", self.locked)
         self.case("09-storage-error-retry-closed", self.retry_failed_storage)
+        self.network(True)
+        # Essai 8 (installation propre à chaque fois) : Mes listes et son fond,
+        # puis la vidéo « nouvelle liste lente » et le démarrage d'une grande
+        # liste enregistrée (en ligne filmé, hors ligne mesuré).
+        self.case("10-mes-listes-vide-fond", self.lists_welcome)
+        self.case("10b-mes-listes-animations-reduites", self.lists_reduced_motion)
+        demo = self.case("11-nouvelle-liste-lente-video", self.first_slow_add_video)
+        if demo:
+            self.case("11b-demarrage-grande-liste-en-ligne-video", lambda: self.saved_list_start(
+                True, video="parcours-demarrage-liste-enregistree", minimum=3000))
+            self.case("11c-demarrage-grande-liste-hors-ligne",
+                      lambda: self.saved_list_start(False, minimum=3000))
         self.network(True)
         # Journal limité au PID de l'app, puis masquage des identifiants réseau.
         (self.out / "app-logcat.txt").write_text(self.app_log())

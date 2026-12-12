@@ -49,8 +49,23 @@ Après préparation production-video, `prepare_novatube_video.py` et `free/prepa
    d'un film de la liste de l'utilisateur (Xtream `get_vod_info` : image, date, genre, durée, note sur 10) sur
    l'Accueil et derrière Chaînes ; RAM lue par l'activité (`getMemoryInfo`), donc plus de liste coupée à 25 000 ;
    télécommande posée sur la première tuile en revenant à l'Accueil ; toucher l'aperçu ouvre le plein écran.
+   `launch-identity.patch` (essai 8, demandes du propriétaire du 12/12/2026) — nouveau logo fourni partout
+   (`mark.png`, `wordmark.png`, icône du téléphone et bannière TV séparées) ; ouverture sur bleu nuit uni, logo
+   exactement centré, slogan « Press Play. Feel at Home. », lueur turquoise le long du sourire jusqu'au triangle
+   Lecture (une fois), fondu vers Chaînes : AUCUNE durée minimale (liste locale lue = Chaînes), 2 s au plus,
+   passable au toucher et à la télécommande, logo fixe si les animations sont réduites ; connexion d'une liste
+   perso sans liste utilisable : logo centré + vraie étape au plus 2 s, puis progression non bloquante (étape et
+   nombre réels, barre indéterminée) ; échec : lien gardé en mémoire (« Modifier le lien ») et dernière liste
+   valide conservée, « Réessayer » ; « Mes listes » / « Ajouter une liste » sur fond Chemin des lanternes (Baie
+   tranquille et Petite serre au choix dans Réglages), voile, mouvement 1 → 1,015 en 14 s figé pendant la saisie,
+   en arrière-plan ou animations réduites ; Chaînes sur bleu nuit fixe (#0B1220), listes opaques, numéros, logos
+   et noms alignés, ▶ sur la chaîne qui joue vraiment, contour ambre épais sous la télécommande, nom complet sous
+   la vidéo, « Connexion… », « Lecture indisponible » + « Réessayer », « En direct » seulement en lecture réelle.
+   Le moteur de lecture et l'import ne changent pas ; l'aperçu partagé reçoit des options d'affichage dont les
+   valeurs par défaut gardent le rendu de 7 MOTION.
 9. `prepare-native-review.py` : correctif de préflight GPU à la demande pour le seul package review3 ; préparation du lanceur TV ;
-   fond de lancement natif sombre (couleur du canevas, sans icône système sur Android 12+) pour éviter tout flash blanc.
+   fond de lancement natif bleu nuit (#0E1840, même valeur que l'ouverture, sans icône système sur Android 12+) pour
+   éviter tout flash ; bannière TV bitmap `tv-banner.png` ; fond de l'icône adaptative bleu nuit.
    Puis `prepare-release-rules.py` protège les JNI et modèles nécessaires au lecteur.
 
 Les recettes s'appliquent uniquement à la copie assemblée, après contrôle des fichiers attendus.
