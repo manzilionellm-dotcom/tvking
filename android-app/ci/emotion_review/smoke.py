@@ -1595,11 +1595,21 @@ class Smoke:
                 # Captures d'écran directes : UIAutomator attend un écran « au
                 # repos » et, pendant l'import (compteur, barre), une lecture
                 # peut dépasser 20 s ; l'essai 8 manquait ainsi la progression.
-                logo = self.adb("exec-out", "screencap", "-p", binary=True)
-                (self.out / "connexion-logo.png").write_bytes(logo)
-                details["logoCaptureAfterSeconds"] = round(time.monotonic() - tapped, 2)
-                details["logoNightFraction"] = self.night_fraction(logo)
-                if details["logoNightFraction"] < 0.35:
+                # Le formulaire se referme en fondu au-dessus du logo : plusieurs
+                # captures rapides jusqu'à 1,8 s, la plus nette est gardée.
+                best, best_fraction, best_at = None, -1.0, None
+                while time.monotonic() - tapped < 1.8:
+                    logo = self.adb("exec-out", "screencap", "-p", binary=True)
+                    fraction = self.night_fraction(logo)
+                    if fraction > best_fraction:
+                        best, best_fraction = logo, fraction
+                        best_at = round(time.monotonic() - tapped, 2)
+                    if fraction >= 0.6:
+                        break
+                (self.out / "connexion-logo.png").write_bytes(best)
+                details["logoCaptureAfterSeconds"] = best_at
+                details["logoNightFraction"] = best_fraction
+                if best_fraction < 0.35:
                     raise RuntimeError("Logo centré absent juste après « Charger mes chaînes »")
                 for name, at in (("connexion-progression", 4.0), ("connexion-progression-2", 11.0)):
                     time.sleep(max(0.0, at - (time.monotonic() - tapped)))
