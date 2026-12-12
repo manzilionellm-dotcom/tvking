@@ -8,7 +8,10 @@ profile="${3:?phone ou tv requis}"
 expected_code="${EMOTION_EXPECTED_VERSION_CODE:-12}"
 expected_version=0.4.0-emotion-test.8
 expected_label='Emotion TV (test 8)'
-if [[ "$expected_code" == 12008 && "${EMOTION_VIDEO_QA:-0}" == 1 ]]; then
+if [[ "$expected_code" == 12009 && "${EMOTION_VIDEO_QA:-0}" == 1 && -n "${EMOTION_FOCUS_TEST:-}" ]]; then
+  expected_version=0.4.0-emotion-test.8-video.2
+  expected_label='Emotion TV (test 8 vidéo 2)'
+elif [[ "$expected_code" == 12008 && "${EMOTION_VIDEO_QA:-0}" == 1 ]]; then
   expected_version=0.4.0-emotion-test.8-video.1
   expected_label='Emotion TV (test 8 vidéo 1)'
 elif [[ "$expected_code" != 12 || "${EMOTION_VIDEO_QA:-0}" == 1 ]]; then
@@ -55,7 +58,7 @@ PY
   exit "$status"
 }
 trap cleanup EXIT
-sdkmanager platform-tools emulator 'build-tools;36.0.0' "$image" \
+timeout 420 sdkmanager platform-tools emulator 'build-tools;36.0.0' "$image" \
   </dev/null > "$out/sdk-install.txt" 2>&1
 "$sdk/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" > "$out/signature.txt"
 "$sdk/build-tools/36.0.0/aapt2" dump badging "$apk" > "$out/badging.txt"
@@ -83,7 +86,7 @@ for ((i=0; i<120; i++)); do
 done
 test "$booted" = true
 adb -s "$serial" root > "$out/adb-root.txt" 2>&1 || true
-adb -s "$serial" wait-for-device
+timeout 60 adb -s "$serial" wait-for-device
 # Android TV officiel est une image utilisateur : adbd non root est normal.
 # Les parcours UI n'exigent pas root ; seules les injections de données privées
 # seront déclarées non exécutées par smoke.py quand cette capacité manque.
@@ -144,6 +147,14 @@ if [[ -n "${EMOTION_BASELINE_APK:-}" ]]; then
   # dans cet AVD. Aucun paquet 7 MOTION ni premier essai n'est remplacé.
   printf '%s %s\n%s %s\n' "$candidate_package" "$installed" "$baseline_package" "$baseline_installed" > "$out/coexistence.txt"
 fi
+if [[ -n "${EMOTION_FOCUS_TEST:-}" ]]; then
+  # Empreintes seules, aucun chemin contenant une identité d'installation.
+  mkdir -p "$out/proof"
+  awk '{print $1}' "$out/apk-sha256.txt" "$out/installed-sha256.txt" > "$out/proof/sha256.txt"
+  awk '/certificate SHA-256 digest:/ {print $NF}' "$out/signature.txt" > "$out/proof/cert.txt"
+  printf '%s\n' "$expected_code" "$expected_version" "$profile" > "$out/proof/identity.txt"
+  echo "APK installé vérifié sur $profile, code $expected_code"
+fi
 media="$RUNNER_TEMP/emotion-media-$profile"
 bash "$scripts/make_test_media.sh" "$media"
 if [[ "${EMOTION_HD_QA:-0}" == 1 ]]; then
@@ -159,6 +170,10 @@ if [[ "${EMOTION_HD_QA:-0}" == 1 ]]; then
   if [[ "${EMOTION_EIGHT_REPLAY:-0}" == 1 ]]; then probe=probe_eight.py; fi
   if [[ "${EMOTION_EIGHT_SURFACE:-0}" == 1 ]]; then probe=surface_eight.py; fi
   if [[ "${EMOTION_VIDEO_QA:-0}" == 1 && "${EMOTION_EIGHT_REPLAY:-0}" != 1 ]]; then probe=video_regression.py; fi
+  if [[ -n "${EMOTION_FOCUS_TEST:-}" ]]; then
+    probe=fullscreen_review.py
+    echo "Contrôle sur AVD prêt"
+  fi
   /usr/bin/python3 "$scripts/$probe" "$serial" "$out" "$profile" >"$RUNNER_TEMP/qa-ui.txt" 2>&1 || {
     grep -E '^  File .+line [0-9]+, in [a-zA-Z_]+$' "$RUNNER_TEMP/qa-ui.txt" | sed -E 's#^.*[/]##' | tail -6
     exit 1
