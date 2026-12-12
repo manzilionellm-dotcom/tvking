@@ -39,8 +39,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         return self.release_file.parent / "flaky-source-release"
 
     def throttled(self, name):
-        # Connexion lente RÉELLE (≈ 60 Ko/s) sur une grande liste locale :
-        # l'app reçoit les octets au fil de l'eau et compte ses chaînes.
+        # Connexion lente RÉELLE (≈ 20 Ko/s, ≈ 20 s pour 411 Ko) sur une grande
+        # liste locale : l'app reçoit les octets au fil de l'eau. À 60 Ko/s, la
+        # progression ne restait visible que ≈ 6 s, moins que deux lectures
+        # UIAutomator sur l'émulateur : l'essai 8 a vu « Liste prête » trop tôt.
         source = Path(self.directory) / name
         if "/" in name or not source.is_file():
             self.send_error(404, "Unknown throttled fixture")
@@ -51,8 +53,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         print("THROTTLED_SOURCE_STARTED", name, len(data), flush=True)
-        for start in range(0, len(data), 6000):
-            self.wfile.write(data[start:start + 6000])
+        for start in range(0, len(data), 2000):
+            self.wfile.write(data[start:start + 2000])
             self.wfile.flush()
             time.sleep(0.1)
         print("THROTTLED_SOURCE_COMPLETED", name, flush=True)

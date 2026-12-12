@@ -23,7 +23,7 @@ from pathlib import Path
 
 out = Path(sys.argv[1])
 profile = sys.argv[2]
-budget = int(sys.argv[3]) if len(sys.argv) > 3 else 11_000_000
+budget = int(sys.argv[3]) if len(sys.argv) > 3 else 15_000_000
 spent = 0
 
 
@@ -54,14 +54,16 @@ def image(path, width=1280):
         print(f"EMOTION_EVIDENCE_ERROR {profile}/{path.name} {error}", flush=True)
 
 
-def video(path):
-    width = 854 if profile == "tv" else 480
+def video(path, sharp=False):
+    # Parcours demandés : lisibles sur un téléphone (1280 px de large).
+    width = 1280 if sharp else (854 if profile == "tv" else 480)
+    crf = "27" if sharp else "30"
     with tempfile.TemporaryDirectory() as tmp:
         small = Path(tmp) / path.name
         proc = subprocess.run(
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(path),
              "-vf", f"scale={width}:-2", "-c:v", "libx264", "-preset", "veryfast",
-             "-crf", "30", "-an", "-movflags", "+faststart", str(small)],
+             "-crf", crf, "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", str(small)],
             capture_output=True)
         if proc.returncode or not small.exists():
             print(f"EMOTION_EVIDENCE_ERROR {profile}/{path.name} ffmpeg", flush=True)
@@ -81,7 +83,7 @@ def each(pattern):
 
 # Essai 8 : les parcours filmés d'abord (preuves demandées), puis les captures.
 for path in each("parcours-*.mp4"):
-    video(path)
+    video(path, sharp=True)
 for pattern in ("connexion-*.png", "mes-listes-*.png", "ajouter-une-liste*.png",
                 "import-echec*.png", "import-reprise.png", "chaines-apercu-en-direct.png",
                 "preview-error-before-retry.png", "10-*.png", "11-*.png"):

@@ -1023,10 +1023,13 @@ class Smoke:
 
     def preview_fullscreen_back(self):
         before = self.media_count("direct.ts")
-        self.launch()
-        self.ready()
-        handle = self.start_recording("parcours-chaines-lecture", limit=120)
+        # Filmé dès le lancement : Chaînes, vraie sélection, « Connexion… »,
+        # « En direct », plein écran, retour à la même ligne.
+        self.adb("shell", "am", "force-stop", self.package)
+        handle = self.start_recording("parcours-chaines-lecture", limit=170)
         try:
+            self.launch()
+            self.ready()
             result = self._preview_fullscreen_back(before)
             time.sleep(1.5)
         finally:
@@ -1034,9 +1037,27 @@ class Smoke:
         result["video"] = video
         return result
 
+    def other_channel_label(self, root, label):
+        """Une autre ligne de chaîne visible (pour filmer une vraie sélection)."""
+        pattern = re.compile(r"^chaine [0-9]+ · .+$")
+        for node in root.iter("node"):
+            for line in self.node_text(node).splitlines():
+                line = line.strip()
+                if line != label and pattern.fullmatch(normal(line)) and self.bounds(node):
+                    return line
+        return None
+
     def _preview_fullscreen_back(self, before):
         label = self.channels_list()
         root = self.wait_labels((label,))
+        # Vraie sélection filmée : une autre chaîne d'abord, puis celle-ci,
+        # dont l'aperçu repart de « Connexion… ». Facultatif : une seule ligne
+        # visible n'empêche pas le parcours.
+        other = self.other_channel_label(root, label)
+        if other:
+            self.select((other,), activate=False)
+            time.sleep(2.5)
+            root = self.wait_labels((label,))
         previous_bounds = self.bounds(self.matching(root, (label,))[0])
         self.select((label,), activate=False)
         preview_label = ("Aperçu vidéo de Emotion QA Direct",)
@@ -1496,7 +1517,10 @@ class Smoke:
                     raise RuntimeError("Mes listes vide : élément absent " + "/".join(labels))
             focus = None
             if self.profile == "tv":
-                add = self.matching(root, WELCOME_ADD)[0]
+                # Le « + » de la barre porte le même libellé (infobulle) : la
+                # vraie action d'accueil est le grand bouton, le plus large.
+                add = max(self.matching(root, WELCOME_ADD),
+                          key=lambda n: self.bounds(n)[2] - self.bounds(n)[0])
                 focus = add.get("focused")
                 if focus != "true":
                     raise RuntimeError("TV : la télécommande n'arrive pas sur « Ajouter une liste »")

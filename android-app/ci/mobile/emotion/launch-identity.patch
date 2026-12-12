@@ -43,15 +43,16 @@ diff --git a/lib/core/branding/emotion_brand.dart b/lib/core/branding/emotion_br
 diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/lib/features/emotion/presentation/emotion_channels_screen.dart
 --- a/lib/features/emotion/presentation/emotion_channels_screen.dart
 +++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
-@@ -26,7 +26,6 @@
+@@ -26,7 +26,7 @@
  import '../../tv/presentation/tv_live_preview.dart';
  import '../../vod/domain/content_partition.dart';
  import '../data/emotion_import_session.dart';
 -import 'emotion_backdrop.dart';
++import 'emotion_import_banner.dart' show emotionImportBannerAction;
  import 'emotion_opening.dart';
  
  typedef EmotionChannelPlayer = Future<void> Function(
-@@ -164,6 +163,11 @@
+@@ -164,6 +164,11 @@
    // et il peut le replier ensuite pour voir plus de chaînes. Choisir une
    // chaîne le rouvre. En paysage et sur TV, l'aperçu est toujours affiché.
    bool _previewHidden = true;
@@ -63,7 +64,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
    // _tv : télécommande (focus, flèches, OK). _wide : trois panneaux.
    // Les deux sont indépendants : un téléphone en paysage est _wide sans _tv.
    bool _tv = false;
-@@ -194,6 +198,7 @@
+@@ -194,6 +199,7 @@
      ProfilesRepository.instance.addListener(_revokeAccess);
      HiddenCategoriesStore.instance.addListener(_sourcesChanged);
      emotionOpeningDone.addListener(_focusAfterOpening);
@@ -71,7 +72,40 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
      _favoriteIds = Set<String>.of(FavoritesRepository.instance.current);
      _favoritesSubscription = FavoritesRepository.instance.favoritesStream
          .listen((ids) {
-@@ -692,6 +697,7 @@
+@@ -656,11 +662,32 @@
+     WidgetsBinding.instance.ensureVisualUpdate();
+   }
+ 
++  /// Télécommande : sous la dernière ligne, Bas mène au bandeau d'import
++  /// (« Réessayer », « Fermer ») quand il est affiché.
++  bool _focusImportBanner() {
++    final node = emotionImportBannerAction;
++    // Seulement si un bouton du bandeau est réellement dans l'arbre : une
++    // demande sur un nœud détaché serait rejouée plus tard, à contretemps.
++    final element = node?.context;
++    if (node == null ||
++        node.parent == null ||
++        element == null ||
++        !element.mounted ||
++        !node.canRequestFocus) {
++      return false;
++    }
++    node.requestFocus();
++    return true;
++  }
++
+   KeyEventResult _channelKey(KeyEvent event, int index) {
+     if (!_tv || (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
+       return KeyEventResult.ignored;
+     }
+     if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
++      if (index >= _shown.length - 1 && _focusImportBanner()) {
++        return KeyEventResult.handled;
++      }
+       _focusChannel((index + 1).clamp(0, _shown.length - 1));
+     } else if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+       if (index == 0)
+@@ -692,6 +719,7 @@
      ProfilesRepository.instance.removeListener(_revokeAccess);
      HiddenCategoriesStore.instance.removeListener(_sourcesChanged);
      emotionOpeningDone.removeListener(_focusAfterOpening);
@@ -79,7 +113,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
      _groupScroll.dispose();
      _groupStripScroll.dispose();
      _channelScroll.dispose();
-@@ -715,16 +721,23 @@
+@@ -715,16 +743,23 @@
        return ExcludeFocus(
          excluding: !widget.active,
          child: Material(
@@ -110,7 +144,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
                Padding(
                  padding: EdgeInsets.all(
                    _tv
-@@ -979,7 +992,7 @@
+@@ -979,7 +1014,7 @@
          child: _panel(
            key: const ValueKey<String>('emotion-channels-preview'),
            semanticsLabel: 'Panneau de l’aperçu',
@@ -119,7 +153,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
            action: _selected != null && _allowed(_selected!)
                ? IconButton(
                    key: const ValueKey<String>('emotion-channel-fullscreen'),
-@@ -1177,10 +1190,9 @@
+@@ -1177,10 +1212,9 @@
      final panel = Container(
        key: key,
        decoration: BoxDecoration(
@@ -133,7 +167,17 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
          borderRadius: BorderRadius.circular(CinematicSpacing.radiusM),
        ),
        clipBehavior: Clip.antiAlias,
-@@ -1366,18 +1378,38 @@
+@@ -1267,6 +1301,9 @@
+               return KeyEventResult.ignored;
+             }
+             if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
++              if (index >= _groups.length - 1 && _focusImportBanner()) {
++                return KeyEventResult.handled;
++              }
+               _focusGroup(index + 1);
+               return KeyEventResult.handled;
+             }
+@@ -1366,18 +1403,38 @@
              onPressed: () => _chooseChannel(channel, open: true),
              child: Row(
                children: <Widget>[
@@ -175,7 +219,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
                    child: FittedBox(
                      child: ChannelLogo(
                        channel: channel,
-@@ -1392,9 +1424,10 @@
+@@ -1392,9 +1449,10 @@
                      maxLines: 1,
                      overflow: TextOverflow.ellipsis,
                      style: _rowStyle.copyWith(
@@ -189,7 +233,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
                      ),
                    ),
                  ),
-@@ -1443,6 +1476,21 @@
+@@ -1443,6 +1501,21 @@
                debounce: Duration(milliseconds: _tv ? 800 : 250),
                resolver: widget.previewResolver,
                showFailureActions: true,
@@ -211,7 +255,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
                onChooseAnother: () {
                  if (_tv) {
                    _focusChannel(_shownIndices[_channelId] ?? 0);
-@@ -1462,10 +1510,12 @@
+@@ -1462,10 +1535,12 @@
      SizedBox(height: _tv ? CinematicSpacing.m : CinematicSpacing.xs),
      Text(
        channel.cleanName,
@@ -225,7 +269,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
        overflow: TextOverflow.ellipsis,
      ),
      if (channel.currentProgram?.isNotEmpty ?? false)
-@@ -1653,12 +1703,40 @@
+@@ -1653,12 +1728,40 @@
    Widget _empty() {
      final task = widget.importSession ?? EmotionImportSession.instance;
      return ListenableBuilder(
@@ -269,7 +313,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
    Widget _importing(EmotionImportSession task) => Center(
      child: SingleChildScrollView(
        padding: const EdgeInsets.all(CinematicSpacing.m),
-@@ -1732,6 +1810,14 @@
+@@ -1732,6 +1835,14 @@
    );
  }
  
@@ -284,7 +328,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
  /// Apparence d'un choix : pastille (puces du portrait), ligne plate avec
  /// filet (listes de groupes et de chaînes) ou onglet texte (barre du haut).
  enum _EmotionChoiceLook { pill, row, tab }
-@@ -1838,11 +1924,12 @@
+@@ -1838,11 +1949,12 @@
          backgroundColor: WidgetStateProperty.resolveWith((states) {
            final focused = states.contains(WidgetState.focused);
            if (flat) {
@@ -301,7 +345,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
              }
              return clear;
            }
-@@ -1855,8 +1942,10 @@
+@@ -1855,8 +1967,10 @@
          side: WidgetStateProperty.resolveWith((states) {
            final focused = states.contains(WidgetState.focused);
            if (flat) {
@@ -596,7 +640,7 @@ new file mode 100644
 diff --git a/lib/features/emotion/presentation/emotion_import_banner.dart b/lib/features/emotion/presentation/emotion_import_banner.dart
 --- a/lib/features/emotion/presentation/emotion_import_banner.dart
 +++ b/lib/features/emotion/presentation/emotion_import_banner.dart
-@@ -43,6 +43,37 @@
+@@ -43,9 +43,45 @@
    return parts.join(' · ');
  }
  
@@ -631,10 +675,51 @@ diff --git a/lib/features/emotion/presentation/emotion_import_banner.dart b/lib/
 +      ),
 +    };
 +
++/// Première action du bandeau visible (Réessayer ou Fermer), pour la
++/// télécommande : sous la dernière ligne de Chaînes, Bas y mène. `null`
++/// quand aucun bandeau n'est construit.
++FocusNode? emotionImportBannerAction;
++
  /// Le menu reste au-dessus de ce bandeau compact. Pas de route modale : on
  /// peut parcourir Accueil/Chaînes et les listes déjà actives pendant l'import.
- class EmotionImportBanner extends StatelessWidget {
-@@ -61,38 +92,7 @@
+-class EmotionImportBanner extends StatelessWidget {
++class EmotionImportBanner extends StatefulWidget {
+   const EmotionImportBanner({
+     super.key,
+     required this.onChooseAnother,
+@@ -53,46 +89,38 @@
+   });
+   final VoidCallback onChooseAnother;
+   final EmotionImportSession? session;
++
++  @override
++  State<EmotionImportBanner> createState() => _EmotionImportBannerState();
++}
++
++class _EmotionImportBannerState extends State<EmotionImportBanner> {
++  final FocusNode _action = FocusNode(debugLabel: 'emotion-import-banner-action');
++
++  @override
++  void initState() {
++    super.initState();
++    emotionImportBannerAction = _action;
++  }
++
++  @override
++  void dispose() {
++    if (identical(emotionImportBannerAction, _action)) {
++      emotionImportBannerAction = null;
++    }
++    _action.dispose();
++    super.dispose();
++  }
++
+   @override
+   Widget build(BuildContext context) {
+-    final task = session ?? EmotionImportSession.instance;
++    final task = widget.session ?? EmotionImportSession.instance;
+     return ListenableBuilder(
+       listenable: task,
        builder: (context, _) {
          if (!task.visible) return const SizedBox.shrink();
          final palette = AppColors.lumiere(context);
@@ -674,37 +759,146 @@ diff --git a/lib/features/emotion/presentation/emotion_import_banner.dart b/lib/
          final detail = task.failure == null
              ? emotionImportDetail(context, task.progress, task.elapsed)
              : switch (task.failure) {
-@@ -143,12 +143,9 @@
+@@ -117,6 +145,73 @@
+                   'Check your source URL and credentials.',
                  ),
-                 if (task.running) ...<Widget>[
-                   const SizedBox(height: CinematicSpacing.micro),
+               };
++        final texts = <Widget>[
++          Text(
++            label,
++            style: AppTextStyles.bodyMedium.copyWith(
++              color: palette.textPrimary,
++              fontWeight: FontWeight.w600,
++            ),
++          ),
++          Text(
++            detail,
++            style: AppTextStyles.bodySmall,
++            maxLines: 2,
++            overflow: TextOverflow.ellipsis,
++          ),
++        ];
++        final Widget content;
++        if (task.running) {
++          content = Column(
++            mainAxisSize: MainAxisSize.min,
++            crossAxisAlignment: CrossAxisAlignment.stretch,
++            children: <Widget>[
++              ...texts,
++              const SizedBox(height: CinematicSpacing.micro),
++              // Barre indéterminée : l'étape et le nombre de chaînes
++              // affichés au-dessus sont réels ; aucun pourcentage.
++              LinearProgressIndicator(color: palette.accentEmber),
++            ],
++          );
++        } else {
++          // Une seule ligne une fois l'import fini : sur un téléphone en
++          // paysage, l'aperçu 16:9 de Chaînes garde sa hauteur.
++          content = Row(
++            children: <Widget>[
++              Expanded(
++                child: Column(
++                  mainAxisSize: MainAxisSize.min,
++                  crossAxisAlignment: CrossAxisAlignment.start,
++                  children: texts,
++                ),
++              ),
++              const SizedBox(width: CinematicSpacing.xs),
++              if (task.failure != null) ...<Widget>[
++                TextButton(
++                  focusNode: _action,
++                  onPressed: () => unawaited(task.retry()),
++                  child: Text(emotionText(context, 'Réessayer', 'Try again')),
++                ),
++                TextButton(
++                  onPressed: () {
++                    task.dismiss();
++                    widget.onChooseAnother();
++                  },
++                  child: Text(
++                    // Rouvre le formulaire avec le lien saisi, gardé en
++                    // mémoire seulement (jamais écrit ni journalisé).
++                    emotionText(context, 'Modifier le lien', 'Edit the link'),
++                  ),
++                ),
++              ] else
++                TextButton(
++                  focusNode: _action,
++                  onPressed: task.dismiss,
++                  child: Text(emotionText(context, 'Fermer', 'Close')),
++                ),
++            ],
++          );
++        }
+         return Material(
+           color: palette.elevated,
+           child: Padding(
+@@ -124,64 +219,7 @@
+               horizontal: CinematicSpacing.m,
+               vertical: CinematicSpacing.xs,
+             ),
+-            child: Column(
+-              mainAxisSize: MainAxisSize.min,
+-              crossAxisAlignment: CrossAxisAlignment.stretch,
+-              children: <Widget>[
+-                Text(
+-                  label,
+-                  style: AppTextStyles.bodyMedium.copyWith(
+-                    color: palette.textPrimary,
+-                    fontWeight: FontWeight.w600,
+-                  ),
+-                ),
+-                Text(
+-                  detail,
+-                  style: AppTextStyles.bodySmall,
+-                  maxLines: 2,
+-                  overflow: TextOverflow.ellipsis,
+-                ),
+-                if (task.running) ...<Widget>[
+-                  const SizedBox(height: CinematicSpacing.micro),
 -                  LinearProgressIndicator(
 -                    value: task.progress.phase == ImportPhase.downloading
 -                        ? task.progress.downloadFraction
 -                        : null,
 -                    color: palette.accentEmber,
 -                  ),
-+                  // Barre indéterminée : l'étape et le nombre de chaînes
-+                  // affichés au-dessus sont réels ; aucun pourcentage.
-+                  LinearProgressIndicator(color: palette.accentEmber),
-                 ] else
-                   Wrap(
-                     spacing: CinematicSpacing.xs,
-@@ -166,10 +163,12 @@
-                             onChooseAnother();
-                           },
-                           child: Text(
-+                            // Rouvre le formulaire avec le lien saisi, gardé
-+                            // en mémoire seulement (jamais écrit ni journalisé).
-                             emotionText(
-                               context,
+-                ] else
+-                  Wrap(
+-                    spacing: CinematicSpacing.xs,
+-                    children: <Widget>[
+-                      if (task.failure != null) ...<Widget>[
+-                        TextButton(
+-                          onPressed: () => unawaited(task.retry()),
+-                          child: Text(
+-                            emotionText(context, 'Réessayer', 'Try again'),
+-                          ),
+-                        ),
+-                        TextButton(
+-                          onPressed: () {
+-                            task.dismiss();
+-                            onChooseAnother();
+-                          },
+-                          child: Text(
+-                            emotionText(
+-                              context,
 -                              'Changer de liste',
 -                              'Choose another playlist',
-+                              'Modifier le lien',
-+                              'Edit the link',
-                             ),
-                           ),
-                         ),
+-                            ),
+-                          ),
+-                        ),
+-                      ] else
+-                        TextButton(
+-                          onPressed: task.dismiss,
+-                          child: Text(emotionText(context, 'Fermer', 'Close')),
+-                        ),
+-                    ],
+-                  ),
+-              ],
+-            ),
++            child: content,
+           ),
+         );
+       },
 diff --git a/lib/features/emotion/presentation/emotion_logo.dart b/lib/features/emotion/presentation/emotion_logo.dart
 new file mode 100644
 --- /dev/null
@@ -2379,7 +2573,7 @@ diff --git a/lib/features/playlists/presentation/playlists_screen.dart b/lib/fea
      return Scaffold(
        backgroundColor: AppColors.background,
        appBar: AppBar(
-@@ -121,6 +127,173 @@
+@@ -121,6 +127,227 @@
    }
  }
  
@@ -2471,8 +2665,61 @@ diff --git a/lib/features/playlists/presentation/playlists_screen.dart b/lib/fea
 +
 +/// Aucune liste configurée : accueil, action principale et les deux
 +/// parcours d'ajout qui existent déjà (lien M3U, identifiants Xtream).
-+class _EmotionWelcome extends StatelessWidget {
++class _EmotionWelcome extends StatefulWidget {
 +  const _EmotionWelcome();
++
++  @override
++  State<_EmotionWelcome> createState() => _EmotionWelcomeState();
++}
++
++class _EmotionWelcomeState extends State<_EmotionWelcome> {
++  final FocusNode _add = FocusNode(debugLabel: 'emotion-welcome-add');
++  Animation<double>? _routeAnimation;
++
++  @override
++  void initState() {
++    super.initState();
++    // TV : la télécommande arrive sur « Ajouter une liste ». `autofocus`
++    // seul ne suffit pas quand l'écran s'ouvre depuis une tuile focalisée :
++    // on le demande après la première image, puis à la fin de l'ouverture.
++    WidgetsBinding.instance.addPostFrameCallback((_) => _focusOnTv());
++  }
++
++  @override
++  void didChangeDependencies() {
++    super.didChangeDependencies();
++    final animation = ModalRoute.of(context)?.animation;
++    if (!identical(animation, _routeAnimation)) {
++      _routeAnimation?.removeStatusListener(_onRoute);
++      _routeAnimation = animation?..addStatusListener(_onRoute);
++    }
++  }
++
++  void _onRoute(AnimationStatus status) {
++    if (status == AnimationStatus.completed) _focusOnTv();
++  }
++
++  void _focusOnTv() {
++    if (!mounted || !DeviceClassRepository.instance.isTvFor(context)) return;
++    final route = ModalRoute.of(context);
++    // Jamais sous un autre écran ouvert par-dessus.
++    if (route != null && !route.isCurrent) return;
++    final current = FocusManager.instance.primaryFocus;
++    // Ne vole pas le focus d'un autre élément de CET écran (« + », Retour).
++    final scope = route?.focusScopeNode;
++    final inThisRoute = scope != null &&
++        current != null &&
++        current is! FocusScopeNode &&
++        current.ancestors.contains(scope);
++    if (!inThisRoute) _add.requestFocus();
++  }
++
++  @override
++  void dispose() {
++    _routeAnimation?.removeStatusListener(_onRoute);
++    _add.dispose();
++    super.dispose();
++  }
 +
 +  @override
 +  Widget build(BuildContext context) {
@@ -2510,6 +2757,7 @@ diff --git a/lib/features/playlists/presentation/playlists_screen.dart b/lib/fea
 +                FilledButton.icon(
 +                  key: const ValueKey<String>('emotion-welcome-add'),
 +                  // TV : la télécommande arrive directement sur l'action utile.
++                  focusNode: _add,
 +                  autofocus: tv,
 +                  onPressed: () => showM3uLoginSheet(context),
 +                  icon: const Icon(Icons.playlist_add_rounded),
@@ -3025,6 +3273,19 @@ diff --git a/test/emotion/import_background_test.dart b/test/emotion/import_back
        complete.complete(42);
        await tester.pump();
        expect(await future, 42);
+@@ -100,6 +103,12 @@
+       await tester.pump();
+       expect(find.text('Import failed'), findsOneWidget);
+       expect(find.textContaining('password'), findsNothing);
++      // Télécommande : « Réessayer » est la première action atteignable.
++      final action = emotionImportBannerAction;
++      expect(action?.context, isNotNull);
++      action!.requestFocus();
++      await tester.pump();
++      expect(action.hasPrimaryFocus, isTrue);
+       await tester.tap(find.text('Try again'));
+       await tester.pump();
+       await tester.pump();
 diff --git a/test/emotion/lists_decor_test.dart b/test/emotion/lists_decor_test.dart
 new file mode 100644
 --- /dev/null
@@ -3793,3 +4054,109 @@ diff --git a/test/free_play/player_entry_test.dart b/test/free_play/player_entry
  
    test('expiration allows personal playback; an explicit suspension survives offline', () async {
      final sub = SubscriptionState.instance;
+diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_screen_test.dart
+--- a/test/emotion/channels_screen_test.dart
++++ b/test/emotion/channels_screen_test.dart
+@@ -11,7 +11,9 @@
+ import 'package:tv_king/core/theme/app_theme.dart';
+ import 'package:tv_king/features/channels/data/hidden_categories_store.dart';
+ import 'package:tv_king/features/channels/domain/channel.dart';
++import 'package:tv_king/features/emotion/data/emotion_import_session.dart';
+ import 'package:tv_king/features/emotion/presentation/emotion_channels_screen.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_import_banner.dart';
+ import 'package:tv_king/features/emotion/presentation/emotion_opening.dart';
+ import 'package:tv_king/features/onboarding/data/device_class_repository.dart';
+ import 'package:tv_king/features/security/data/parental_controls.dart';
+@@ -46,6 +48,7 @@
+   bool active = true,
+   VoidCallback? onAdd,
+   double textScale = 1,
++  EmotionImportSession? banner,
+ }) => MaterialApp(
+   theme: AppTheme.emotion,
+   locale: const Locale('fr'),
+@@ -58,18 +61,31 @@
+     child: child!,
+   ),
+   home: Scaffold(
+-    body: EmotionChannelsScreen(
+-      channels: channels ?? _channels,
+-      onHome: () {},
+-      onMovies: () {},
+-      onSeries: () {},
+-      onSearch: () {},
+-      onAdd: onAdd ?? () {},
+-      onSettings: () {},
+-      player: player,
+-      previewResolver: resolver,
+-      favoritesInitializer: () async {},
+-      active: active,
++    body: Column(
++      // Largeur imposée comme avant (corps du Scaffold) ; le bandeau, s'il
++      // est là, prend sa hauteur en bas.
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      children: <Widget>[
++        Expanded(
++          child: EmotionChannelsScreen(
++            channels: channels ?? _channels,
++            onHome: () {},
++            onMovies: () {},
++            onSeries: () {},
++            onSearch: () {},
++            onAdd: onAdd ?? () {},
++            onSettings: () {},
++            player: player,
++            previewResolver: resolver,
++            favoritesInitializer: () async {},
++            active: active,
++            importSession: banner,
++          ),
++        ),
++        // Bandeau d'import sous Chaînes, comme dans l'accueil Emotion.
++        if (banner != null)
++          EmotionImportBanner(session: banner, onChooseAnother: () {}),
++      ],
+     ),
+   ),
+ );
+@@ -574,6 +590,40 @@
+     }
+   });
+ 
++  testWidgets('TV : sous le dernier groupe, Bas atteint « Réessayer » du bandeau', (
++    tester,
++  ) async {
++    await _size(tester, DeviceClass.tv);
++    final session = EmotionImportSession();
++    String? focused() => FocusManager.instance.primaryFocus?.debugLabel;
++    try {
++      await tester.pumpWidget(_host(banner: session));
++      await _frames(tester);
++      try {
++        await session.run<int>((_) async => throw const FormatException('test'));
++      } catch (_) {}
++      await _frames(tester);
++      expect(find.text('Réessayer'), findsOneWidget);
++      final allLabel = find
++          .descendant(of: _group('all'), matching: find.byType(Text))
++          .first;
++      Focus.of(tester.element(allLabel)).requestFocus();
++      await _frames(tester, 3);
++      expect(focused(), startsWith('Toutes les chaînes'));
++      // Bas, groupe après groupe, puis sous le dernier : le bandeau.
++      for (var press = 0; press < 8; press++) {
++        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
++        await _frames(tester, 3);
++        if (focused() == 'emotion-import-banner-action') break;
++      }
++      expect(focused(), 'emotion-import-banner-action');
++      expect(tester.takeException(), isNull);
++    } finally {
++      await tester.pumpWidget(const SizedBox());
++      session.dispose();
++    }
++  });
++
+   testWidgets('TV sans liste : la télécommande atteint « Ajouter une liste »', (
+     tester,
+   ) async {
