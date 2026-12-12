@@ -27,7 +27,9 @@ if application_ids != [expected_id] or application is None:
     raise SystemExit("Règles R8 réservées au package Emotion de revue")
 # La recette historique conserve son libellé obligatoire. Le seul autre
 # choix admis correspond au candidat vidéo, contrôlé aussi dans le binaire.
-if sys.argv[2:] == ["--video-1"]:
+if sys.argv[2:] == ["--video-2"]:
+    expected_label = "Emotion TV (test 8 vidéo 2)"
+elif sys.argv[2:] == ["--video-1"]:
     expected_label = "Emotion TV (test 8 vidéo 1)"
 elif len(sys.argv) == 2:
     expected_label = "Emotion TV (test 8)"
