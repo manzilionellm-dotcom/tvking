@@ -1,0 +1,337 @@
+diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/lib/features/emotion/presentation/emotion_channels_screen.dart
+--- a/lib/features/emotion/presentation/emotion_channels_screen.dart
++++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
+@@ -32,8 +32,9 @@
+ typedef EmotionChannelPlayer = Future<void> Function(
+   BuildContext context,
+   Channel channel,
+-  List<Channel> channels,
+-);
++  List<Channel> channels, {
++  ValueChanged<Channel>? onChannelSelected,
++});
+
+ /// Gabarit à trois panneaux (groupes 22 % · chaînes 27 % · aperçu 51 %).
+ ///
+@@ -517,9 +518,20 @@
+
+   Future<void> _openPlayer(Channel channel) async {
+     if (_opening || !_allowed(channel)) return;
+-    final remembered = channel.sourceScopedId;
++    var remembered = channel.sourceScopedId;
+     final generation = _accessGeneration;
+     final playlist = List<Channel>.of(_shown.where(_allowed));
++    // La sélection appartient à cette ouverture, pas à l'historique global.
++    // Une chaîne choisie reste la bonne ligne au retour, même si son flux
++    // échoue. Ce callback ne prouve aucune image rendue.
++    void rememberSelection(Channel selected) {
++      if (!mounted || generation != _accessGeneration) return;
++      final current = _shownById[selected.sourceScopedId];
++      if (current != null && _allowed(current)) {
++        remembered = current.sourceScopedId;
++      }
++    }
++
+     _saveTimer?.cancel();
+     _writeChoice();
+     setState(() => _opening = true);
+@@ -544,19 +556,38 @@
+         return;
+       }
+       if (widget.player != null) {
+-        await widget.player!(context, channel, playlist);
++        await widget.player!(
++          context,
++          channel,
++          playlist,
++          onChannelSelected: rememberSelection,
++        );
+       } else {
+-        await playChannel(context, channel, zapPlaylist: playlist);
++        await playChannel(
++          context,
++          channel,
++          zapPlaylist: playlist,
++          onChannelSelected: rememberSelection,
++        );
+       }
+     } finally {
+       if (mounted) {
++        var restored = false;
+         setState(() {
+           _opening = false;
+-          if (_shownById.containsKey(remembered)) {
++          final current = _shownById[remembered];
++          if (generation == _accessGeneration &&
++              current != null &&
++              _allowed(current)) {
+             _channelId = remembered;
++            restored = true;
+           }
+         });
+-        _restoreChannelFocus();
++        if (restored) {
++          _saveTimer?.cancel();
++          _writeChoice();
++        }
++        _restoreChannelFocus(channelId: restored ? remembered : null);
+       }
+     }
+   }
+@@ -667,10 +698,17 @@
+     WidgetsBinding.instance.ensureVisualUpdate();
+   }
+
+-  void _restoreChannelFocus() {
++  void _restoreChannelFocus({String? channelId}) {
++    final generation = _accessGeneration;
++    final focusGeneration = ++_focusGeneration;
+     WidgetsBinding.instance.addPostFrameCallback((_) {
+-      if (!mounted || !_tv || !widget.active || _covered) return;
+-      final index = _shownIndices[_channelId] ?? -1;
++      if (!mounted || !_tv || !widget.active || _covered ||
++          generation != _accessGeneration ||
++          focusGeneration != _focusGeneration) return;
++      // Navigator peut rendre d'abord le focus à l'ancienne ligne A.
++      // Garder B explicitement jusqu'à sa restitution, sans relire le choix
++      // transitoire provoqué par ce focus automatique.
++      final index = _shownIndices[channelId ?? _channelId] ?? -1;
+       if (index >= 0) _focusChannel(index);
+     });
+     WidgetsBinding.instance.ensureVisualUpdate();
+diff --git a/lib/features/player/presentation/play_channel.dart b/lib/features/player/presentation/play_channel.dart
+--- a/lib/features/player/presentation/play_channel.dart
++++ b/lib/features/player/presentation/play_channel.dart
+@@ -47,6 +47,7 @@
+   List<Channel>? zapPlaylist,
+   String? overrideUrl,
+   String? overrideTitle,
++  ValueChanged<Channel>? onChannelSelected,
+ }) async {
+   // Une ancienne tuile ne doit pas ouvrir du 18+ après activation Kids.
+   bool denied() => ParentalControls.instance.kidsMode.value &&
+@@ -120,6 +121,7 @@
+         zapPlaylist: zapPlaylist,
+         overrideUrl: overrideUrl,
+         overrideTitle: overrideTitle,
++        onChannelSelected: onChannelSelected,
+       ),
+     ),
+   );
+diff --git a/lib/features/player/presentation/video_player_screen.dart b/lib/features/player/presentation/video_player_screen.dart
+--- a/lib/features/player/presentation/video_player_screen.dart
++++ b/lib/features/player/presentation/video_player_screen.dart
+@@ -117,6 +117,7 @@
+     this.zapPlaylist,
+     this.overrideUrl,
+     this.overrideTitle,
++    this.onChannelSelected,
+     super.key,
+   });
+
+@@ -132,6 +133,10 @@
+
+   /// Titre à afficher en surimpression (ex : nom du programme).
+   final String? overrideTitle;
++
++  /// Dernière chaîne choisie dans CETTE route, avant toute preuve de lecture.
++  /// Facultatif : les appels historiques conservent leur comportement.
++  final ValueChanged<Channel>? onChannelSelected;
+
+   @override
+   State<VideoPlayerScreen> createState() => _VideoPlayerScreenState();
+@@ -1209,6 +1214,7 @@
+       _playedChannelId = null;
+       // (la chaîne change → on le rapporte juste après le setState)
+     });
++    widget.onChannelSelected?.call(next);
+     RecentlyWatchedRepository.instance.record(next.id);
+     // Zap = nouvelle session côté Hook Model. On ferme l'ancienne et
+     // on en ouvre une nouvelle pour que les durées soient justes.
+diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_screen_test.dart
+--- a/test/emotion/channels_screen_test.dart
++++ b/test/emotion/channels_screen_test.dart
+@@ -140,7 +140,7 @@
+       final opened = <String>[];
+       await tester.pumpWidget(
+         _host(
+-          player: (context, channel, list) async {
++          player: (context, channel, list, {onChannelSelected}) async {
+             opened.add(channel.id);
+             expect(list.map((c) => c.id), <String>['1', '2']);
+             expect(
+@@ -234,6 +234,144 @@
+     }
+   });
+
++  for (final device in <DeviceClass>[DeviceClass.phone, DeviceClass.tv]) {
++    testWidgets(
++      '$device : A → plein écran → sélection B → retour sur B mémorisé',
++      (tester) async {
++        await _size(tester, device, logical: const Size(1280, 720));
++        final semantics = tester.ensureSemantics();
++        final opened = <String>[];
++        final reported = <String>[];
++        try {
++          await tester.pumpWidget(
++            _host(
++              player: (context, channel, list, {onChannelSelected}) async {
++                opened.add(channel.id);
++                await Navigator.of(context).push<void>(
++                  MaterialPageRoute<void>(
++                    builder: (_) => Scaffold(
++                      body: Center(
++                        child: FilledButton(
++                          autofocus: true,
++                          onPressed: () {
++                            reported.add(list[1].sourceScopedId);
++                            onChannelSelected?.call(list[1]);
++                          },
++                          child: const Text('Sélectionner B dans le lecteur'),
++                        ),
++                      ),
++                    ),
++                  ),
++                );
++              },
++            ),
++          );
++          await _frames(tester);
++          await tester.tap(_group('group:Information'));
++          await _frames(tester);
++          if (device == DeviceClass.tv) {
++            await _expectFocus(tester, '1');
++            await tester.sendKeyEvent(LogicalKeyboardKey.select);
++          } else {
++            await tester.tap(
++              find.byKey(const ValueKey<String>('emotion-channel-fullscreen')),
++            );
++          }
++          await _frames(tester, 20);
++          expect(opened, <String>['1']);
++          if (device == DeviceClass.tv) {
++            await tester.sendKeyEvent(LogicalKeyboardKey.select);
++          } else {
++            await tester.tap(find.text('Sélectionner B dans le lecteur'));
++          }
++          await _frames(tester);
++          expect(reported, <String>[_channels[1].sourceScopedId]);
++          // Aucune image/lecture simulée : même un flux B en échec doit
++          // laisser B sélectionnée. Le retour système ferme la vraie route.
++          await tester.binding.handlePopRoute();
++          await _frames(tester, 22);
++          expect(
++            tester.getSemantics(_row('2')).hasFlag(SemanticsFlag.isSelected),
++            isTrue,
++          );
++          expect(
++            tester.getSemantics(_row('1')).hasFlag(SemanticsFlag.isSelected),
++            isFalse,
++          );
++          expect(
++            tester.widget<TvLivePreview>(find.byType(TvLivePreview)).channel
++                .sourceScopedId,
++            _channels[1].sourceScopedId,
++          );
++          expect(find.text('En direct'), findsNothing);
++          if (device == DeviceClass.tv) await _expectFocus(tester, '2');
++          final prefs = await SharedPreferences.getInstance();
++          final key = prefs.getKeys().singleWhere(
++            (key) => key.startsWith('emotion.channels.choice.v1'),
++          );
++          final saved = jsonDecode(prefs.getString(key)!) as Map<String, dynamic>;
++          expect(saved['group'], 'group:Information');
++          expect(saved['channel'], _channels[1].sourceScopedId);
++          expect(tester.takeException(), isNull);
++        } finally {
++          await tester.pumpWidget(const SizedBox());
++          semantics.dispose();
++        }
++      },
++    );
++  }
++
++  for (final staleAccess in <bool>[false, true]) {
++    testWidgets(
++      staleAccess
++          ? 'retour plein écran : une génération révoquée ne remplace pas le choix actuel'
++          : 'retour plein écran : un même id provenant d’une autre playlist est ignoré',
++      (tester) async {
++        await _size(tester, DeviceClass.tv);
++        final semantics = tester.ensureSemantics();
++        try {
++          await tester.pumpWidget(
++            _host(
++              player: (context, channel, list, {onChannelSelected}) async {
++                if (staleAccess) {
++                  ParentalControls.instance.kidsMode.value = true;
++                  onChannelSelected?.call(list[1]);
++                } else {
++                  onChannelSelected?.call(Channel(
++                    id: list[1].id,
++                    playlistId: 999,
++                    name: 'Autre source',
++                    category: list[1].category,
++                    streamUrl: 'https://authorized-fixture.invalid/other.m3u8',
++                    isLive: true,
++                  ));
++                }
++              },
++            ),
++          );
++          await _frames(tester);
++          await tester.tap(_group('group:Information'));
++          await _frames(tester);
++          await _expectFocus(tester, '1');
++          await tester.sendKeyEvent(LogicalKeyboardKey.select);
++          await _frames(tester, 22);
++          expect(
++            tester.getSemantics(_row('1')).hasFlag(SemanticsFlag.isSelected),
++            isTrue,
++          );
++          expect(
++            tester.getSemantics(_row('2')).hasFlag(SemanticsFlag.isSelected),
++            isFalse,
++          );
++          expect(tester.takeException(), isNull);
++        } finally {
++          await tester.pumpWidget(const SizedBox());
++          semantics.dispose();
++        }
++      },
++    );
++  }
++
+   testWidgets(
+     'TV : après un changement de groupe, la télécommande entre dans la liste',
+     (tester) async {
+@@ -345,7 +483,7 @@
+       await _size(tester, DeviceClass.phone);
+       final played = <String>[];
+       await tester.pumpWidget(
+-        _host(player: (_, channel, __) async => played.add(channel.id)),
++        _host(player: (_, channel, __, {onChannelSelected}) async => played.add(channel.id)),
+       );
+       await _frames(tester);
+       // Le sélecteur compact et la liste sont visibles ensemble, sans étape.
+@@ -425,7 +563,7 @@
+         await _size(tester, DeviceClass.phone, logical: size);
+         final played = <String>[];
+         await tester.pumpWidget(
+-          _host(player: (_, channel, __) async => played.add(channel.id)),
++          _host(player: (_, channel, __, {onChannelSelected}) async => played.add(channel.id)),
+         );
+         await _frames(tester);
+         final rects = <Rect>[
+diff --git a/test/emotion/m3u_identity_test.dart b/test/emotion/m3u_identity_test.dart
+--- a/test/emotion/m3u_identity_test.dart
++++ b/test/emotion/m3u_identity_test.dart
+@@ -189,7 +189,7 @@
+         onHome: () {}, onMovies: () {}, onSeries: () {}, onSearch: () {},
+         onAdd: () {}, onSettings: () {},
+         favoritesInitializer: () async {},
+-        player: (_, channel, __) async => opened.add(channel.streamUrl),
++        player: (_, channel, __, {onChannelSelected}) async => opened.add(channel.streamUrl),
+       )),
+     ));
+     Future<void> frames() async {

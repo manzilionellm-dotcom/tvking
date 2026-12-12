@@ -1,0 +1,184 @@
+name: Emotion 8 — candidat privé correctif Direct
+on:
+  push:
+    branches: [test/emotion-eight-live-private-20261212]
+    paths:
+      - '.github/workflows/build-emotion-eight-fix.yml'
+      - 'android-app/ci/mobile/emotion/**'
+      - 'android-app/ci/mobile/emotion-startup/**'
+      - 'android-app/ci/emotion_mission1/assets-reference.json'
+permissions:
+  contents: read
+jobs:
+  apk:
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: mission
+          persist-credentials: false
+      - run: node .github/app-release-guard.mjs
+        working-directory: mission
+        env:
+          APP_OPERATION: build
+          APP_PUBLISH: 'false'
+          APP_TEST_BOX: 'false'
+          APP_PLAY_AAB: 'false'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 37fdf3305c5de9d35e20fd6567df38008fc7a7ee
+          path: phone
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8ea5a55075d8b5ad334643b780067c486a917f61
+          path: mobile-reviewed
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: false
+          pub-cache: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Préparer Android
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+      - name: Préparer et compiler sans clé de production
+        working-directory: phone
+        run: |
+          set -euo pipefail
+          recipe="$GITHUB_WORKSPACE/mission/android-app/ci/mobile"
+          bash "$recipe/prepare-production-video.sh" "$GITHUB_WORKSPACE/mobile-reviewed"
+          python3 "$recipe/prepare_novatube_video.py"
+          bash "$recipe/free/prepare-sources.sh"
+          bash "$recipe/emotion/prepare-emotion-review.sh" "$PWD"
+          git apply --check "$recipe/emotion-startup/startup.patch"
+          git apply "$recipe/emotion-startup/startup.patch"
+          git apply --check "$recipe/emotion-startup/hardening.patch"
+          git apply "$recipe/emotion-startup/hardening.patch"
+          git apply --check "$recipe/emotion/tv-navigation.patch"
+          git apply "$recipe/emotion/tv-navigation.patch"
+          git apply --check "$recipe/emotion/cinema-remote.patch"
+          git apply "$recipe/emotion/cinema-remote.patch"
+          git apply --check "$recipe/emotion/catalogue-semantics.patch"
+          git apply "$recipe/emotion/catalogue-semantics.patch"
+          git apply --check "$recipe/emotion/source-form-remote.patch"
+          git apply "$recipe/emotion/source-form-remote.patch"
+          git apply --check "$recipe/emotion/import-performance.patch"
+          git apply "$recipe/emotion/import-performance.patch"
+          git apply --check "$recipe/emotion/channels-screen.patch"
+          git apply "$recipe/emotion/channels-screen.patch"
+          git apply --check "$recipe/emotion/cinema-home.patch"
+          git apply "$recipe/emotion/cinema-home.patch"
+          git apply --check "$recipe/emotion/tmdb-backdrops.patch"
+          git apply "$recipe/emotion/tmdb-backdrops.patch"
+          git apply --check "$recipe/emotion/import-background.patch"
+          git apply "$recipe/emotion/import-background.patch"
+          git apply --check "$recipe/emotion/opening-mascot.patch"
+          git apply "$recipe/emotion/opening-mascot.patch"
+          git apply --check "$recipe/emotion/remote-focus.patch"
+          git apply "$recipe/emotion/remote-focus.patch"
+          git apply --check "$recipe/emotion/channels-look.patch"
+          git apply "$recipe/emotion/channels-look.patch"
+          git apply --check "$recipe/emotion/home-tiles.patch"
+          git apply "$recipe/emotion/home-tiles.patch"
+          git apply --check "$recipe/emotion/landscape-featured.patch"
+          git apply "$recipe/emotion/landscape-featured.patch"
+          git apply --check "$recipe/emotion/launch-identity.patch"
+          git apply "$recipe/emotion/launch-identity.patch"
+          git apply --check "$recipe/emotion/live-preview.patch"
+          git apply "$recipe/emotion/live-preview.patch"
+          git apply --check "$recipe/emotion/m3u-entry-identity.patch"
+          git apply "$recipe/emotion/m3u-entry-identity.patch"
+          git apply --check "$recipe/emotion/fullscreen-return.patch"
+          git apply "$recipe/emotion/fullscreen-return.patch"
+          git apply --check "$recipe/emotion/late-preview-release.patch"
+          git apply "$recipe/emotion/late-preview-release.patch"
+          cp pubspec.lock "$RUNNER_TEMP/emotion-pubspec.lock"
+          flutter create --no-pub --platforms=android --org com.manzilionellm.tvking --project-name tv_king .
+          cp "$RUNNER_TEMP/emotion-pubspec.lock" pubspec.lock
+          gradle_file=android/app/build.gradle.kts
+          manifest=android/app/src/main/AndroidManifest.xml
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/' "$gradle_file"
+          sed -i 's|<application|<application android:usesCleartextTraffic="true" android:allowBackup="false"|' "$manifest"
+          bash android_overlay/google_cast/apply_cast_patch.sh
+          # Match the existing Android notification recipe's Java 8 API support.
+          grep -F 'compileOptions {' "$gradle_file"
+          sed -i '/compileOptions {/a\        isCoreLibraryDesugaringEnabled = true' "$gradle_file"
+          printf '\n%s\n' 'dependencies { coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4") }' >> "$gradle_file"
+          sed -i 's|android:name=".MainActivity"|android:name=".MainActivity" android:supportsPictureInPicture="true" android:resizeableActivity="true" android:screenOrientation="sensorLandscape"|' "$manifest"
+          grep -F 'android:screenOrientation="sensorLandscape"' "$manifest"
+          python3 -m venv "$RUNNER_TEMP/emotion-audio"
+          "$RUNNER_TEMP/emotion-audio/bin/python" -m pip install --only-binary=:all: numpy==2.4.0
+          "$RUNNER_TEMP/emotion-audio/bin/python" "$recipe/prepare_notifications.py"
+          python3 "$recipe/prepare_play.py"
+          python3 "$recipe/emotion/prepare-native-review.py" "$PWD"
+          sed -i 's/applicationId = "com.manzilionellm.tvking"/applicationId = "com.manzilionellm.tvking.emotionreview3"/' "$gradle_file"
+          sed -i 's/android:label="Emotion TV"/android:label="Emotion TV (test 8.1)"/' "$manifest"
+          grep -F 'applicationId = "com.manzilionellm.tvking.emotionreview3"' "$gradle_file"
+          grep -F 'signingConfigs.getByName("debug")' "$gradle_file"
+          python3 "$recipe/emotion/prepare-release-rules.py" "$PWD" --review-label 'Emotion TV (test 8.1)'
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run flutter_launcher_icons -f emotion_launcher_review.yaml
+          flutter test --no-pub --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true test/emotion test/free_play
+          flutter build apk --no-pub --release --no-tree-shake-icons --target-platform android-arm,android-arm64,android-x64 --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true --build-name=0.4.0-emotion-test.8-fix.1 --build-number=12001
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          deliverable="$RUNNER_TEMP/Emotion-TV-8-Fix-1"
+          mkdir -p "$deliverable"
+          "$bt/apksigner" verify --verbose --print-certs "$apk" | tee "$deliverable/signature.txt"
+          "$bt/aapt2" dump badging "$apk" > "$deliverable/badging.txt"
+          grep -F "name='com.manzilionellm.tvking.emotionreview3' versionCode='12001' versionName='0.4.0-emotion-test.8-fix.1'" "$deliverable/badging.txt"
+          grep -F "application-label:'Emotion TV (test 8.1)'" "$deliverable/badging.txt"
+          grep -F 'leanback-launchable-activity:' "$deliverable/badging.txt"
+          unzip -tq "$apk"
+          python3 - "$apk" <<'PY'
+          import sys, zipfile, json, hashlib, os
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              files = set(apk.namelist())
+              for abi in ('armeabi-v7a', 'arm64-v8a', 'x86_64'):
+                  assert f'lib/{abi}/libapp.so' in files, abi
+                  assert f'lib/{abi}/libflutter.so' in files, abi
+              assert all('assets/flutter_assets/assets/emotion/' + name in files for name in ('mark.png','wordmark.png','coast.webp','mountain.webp','logo-pulse.png','decor-chemin-des-lanternes.webp','decor-baie-tranquille.webp','decor-petite-serre.webp','tmdb-logo.png'))
+              reference = json.load(open(os.path.join(os.environ['GITHUB_WORKSPACE'], 'mission/android-app/ci/emotion_mission1/assets-reference.json')))
+              for name, size, digest in reference:
+                  content = apk.read(name)
+                  assert len(content) == size and hashlib.sha256(content).hexdigest() == digest, name
+              # L'ancienne mascotte (calques du clin d'œil) n'est plus livrée.
+              assert not any(name.endswith(('mark-eye-right.png', 'mark-eye-cover.png', 'mark-eye-closed.png')) for name in files)
+              # Aucune illustration générée ne doit revenir dans l'APK.
+              assert not any(name.endswith(('emotion-lighthouse.webp', 'emotion-night-background.webp')) for name in files)
+          PY
+          cp "$apk" "$deliverable/Emotion-TV-8-Fix-1.apk"
+          (cd "$deliverable" && sha256sum Emotion-TV-8-Fix-1.apk > SHA256SUMS.txt)
+          cat "$deliverable/SHA256SUMS.txt"
+          python3 - "$deliverable" <<'PY'
+          import hashlib, json, os, pathlib, sys
+          out = pathlib.Path(sys.argv[1])
+          apk = out / 'Emotion-TV-8-Fix-1.apk'
+          result = {
+              'file': apk.name, 'bytes': apk.stat().st_size,
+              'sha256': hashlib.file_digest(apk.open('rb'), 'sha256').hexdigest(),
+              'package': 'com.manzilionellm.tvking.emotionreview3',
+              'versionName': '0.4.0-emotion-test.8-fix.1', 'versionCode': 12001,
+              'label': 'Emotion TV (test 8.1)',
+              'abis': ['armeabi-v7a', 'arm64-v8a', 'x86_64'],
+              'sourceCommit': os.environ['GITHUB_SHA'],
+              'runId': os.environ['GITHUB_RUN_ID'],
+              'distribution': 'private-preview-only',
+          }
+          (out / 'build.json').write_text(json.dumps(result, indent=2) + '\n')
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Emotion-TV-8-Fix-1-universal
+          path: ${{ runner.temp }}/Emotion-TV-8-Fix-1/
+          retention-days: 7
+          if-no-files-found: error

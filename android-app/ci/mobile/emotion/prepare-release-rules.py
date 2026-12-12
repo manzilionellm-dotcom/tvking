@@ -6,6 +6,7 @@ Sans cette copie après flutter create, R8 renomme des types Kotlin appelés
 par JNI et retire les signatures génériques des notifications Gson.
 """
 
+import argparse
 import hashlib
 import re
 import shutil
@@ -14,7 +15,14 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
-root = Path(sys.argv[1]).resolve()
+# Le package reste strictement celui de revue. Un nouveau candidat porte
+# un libellé distinct, choisi explicitement par sa recette de compilation.
+parser = argparse.ArgumentParser()
+parser.add_argument("root")
+parser.add_argument("--review-label", default="Emotion TV (test 8)",
+                    choices=("Emotion TV (test 8)", "Emotion TV (test 8.1)"))
+args = parser.parse_args()
+root = Path(args.root).resolve()
 gradle = root / "android/app/build.gradle.kts"
 manifest = root / "android/app/src/main/AndroidManifest.xml"
 android = "http://schemas.android.com/apk/res/android"
@@ -25,8 +33,8 @@ application_ids = re.findall(
 application = ET.parse(manifest).getroot().find("application")
 if application_ids != [expected_id] or application is None:
     raise SystemExit("Règles R8 réservées au package Emotion de revue")
-if application.get(f"{{{android}}}label") != "Emotion TV (test 8)":
-    raise SystemExit("Libellé Emotion TV (test 8) attendu avant la copie R8")
+if application.get(f"{{{android}}}label") != args.review_label:
+    raise SystemExit("Libellé du candidat Emotion attendu avant la copie R8")
 
 source = root / "ci/proguard-rules.pro"
 rules = {

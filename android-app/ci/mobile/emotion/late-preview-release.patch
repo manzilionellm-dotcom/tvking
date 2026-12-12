@@ -1,0 +1,73 @@
+diff --git a/lib/features/tv/presentation/tv_live_preview.dart b/lib/features/tv/presentation/tv_live_preview.dart
+--- a/lib/features/tv/presentation/tv_live_preview.dart
++++ b/lib/features/tv/presentation/tv_live_preview.dart
+@@ -477,8 +477,13 @@
+                 .timeout(const Duration(seconds: 3));
+           }
+           // La réponse à stop ne suffit pas : attendre le compteur des
+-          // transferts natifs avant d'autoriser une autre source.
+-          return await controller.awaitNetworkIdle();
++          // transferts natifs avant d'autoriser une autre source. La barrière
++          // UI peut expirer à 8 s ; garder la confirmation native en attente
++          // jusqu'à 15 s permet alors un Réessayer après sa vraie fermeture.
++          // Aucun délai dépassé n'autorise une connexion supplémentaire.
++          return await controller.awaitNetworkIdle(
++            timeout: const Duration(seconds: 15),
++          );
+         } catch (_) {
+           return false;
+         } finally {
+diff --git a/test/emotion/preview_render_state_test.dart b/test/emotion/preview_render_state_test.dart
+--- a/test/emotion/preview_render_state_test.dart
++++ b/test/emotion/preview_render_state_test.dart
+@@ -224,4 +224,50 @@
+         reason: 'la première image de A ne valide jamais C');
+     await close(tester);
+   });
++
++  testWidgets(
++      'fermeture native tardive : Réessayer attend la vraie confirmation après 3 s',
++      (tester) async {
++    final resolved = <String>[];
++    await tester.pumpWidget(host('A', resolved));
++    await settle(tester);
++    final oldChannel = currentChannel();
++    await emit(oldChannel, 'netActive', true);
++
++    await tester.pumpWidget(host('B', resolved));
++    await tester.pump();
++    await tester.pump(const Duration(milliseconds: 700));
++    await tester.pump();
++    // Auparavant, le délai natif de 3 s condamnait toute la session,
++    // même si le réseau confirmait sa fermeture quelques secondes après.
++    await tester.pump(const Duration(milliseconds: 3500));
++    await tester.pump();
++    expect(resolved, <String>['A']);
++    expect(calls.where((call) => call.method == 'setUrl'), hasLength(1));
++    expect(EmotionPreviewRelease.instance.hasUnconfirmedRelease, isFalse);
++
++    // L'attente visuelle de 8 s expire : l'utilisateur a une vraie action
++    // Réessayer, mais B ne consomme toujours aucune connexion.
++    await tester.pump(const Duration(seconds: 5));
++    await tester.pump();
++    expect(find.text('Lecture indisponible'), findsOneWidget);
++    expect(find.text('Réessayer'), findsOneWidget);
++    expect(resolved, <String>['A']);
++    expect(calls.where((call) => call.method == 'setUrl'), hasLength(1));
++    expect(EmotionPreviewRelease.instance.hasUnconfirmedRelease, isFalse);
++
++    // La preuve tardive transite par le vrai contrôleur Dart. Il n'est
++    // pas disposé à 3 s ; seul ce signal libère la barrière de fermeture.
++    await emit(oldChannel, 'netActive', false);
++    await tester.pump();
++    await tester.tap(find.text('Réessayer'));
++    await settle(tester);
++    expect(resolved, <String>['A', 'B']);
++    expect(calls.where((call) => call.method == 'setUrl'), hasLength(2));
++    expect(find.text('Lecture indisponible'), findsNothing);
++    expect(find.text('En direct'), findsNothing,
++        reason: 'une fermeture confirmée ne prouve aucune image de B');
++    expect(EmotionPreviewRelease.instance.hasUnconfirmedRelease, isFalse);
++    await close(tester);
++  });
+ }

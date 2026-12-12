@@ -1,0 +1,73 @@
+name: Emotion 8 — qualification du candidat exact
+on:
+  push:
+    branches: [test/emotion-eight-live-private-20261212]
+    paths:
+      - '.github/workflows/qualify-emotion-eight-fix.yml'
+      - 'android-app/ci/emotion_mission1/*.py'
+      - 'android-app/ci/emotion_mission1/run_avd.sh'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  qualification:
+    name: APK 8 avant après — ${{ matrix.profile }}
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [phone, tv]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Emotion-TV-Test-8-universal
+          run-id: 48968055450
+          github-token: ${{ github.token }}
+          path: before
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Emotion-TV-8-Fix-1-universal
+          run-id: 48983225448
+          github-token: ${{ github.token }}
+          path: after
+      - name: Vérifier les octets et la provenance du candidat
+        working-directory: after
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          python3 - <<'PYCODE'
+          import json, os
+          data = json.load(open('build.json'))
+          assert data['sourceCommit'] == '7013f19f4cfc716cafe8ada76f9641545dc54a10'
+          assert str(data['runId']) == '48983225448'
+          assert data['package'] == 'com.manzilionellm.tvking.emotionreview3'
+          assert data['versionCode'] == 12001
+          PYCODE
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Préparer le profil et les mires synthétiques
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0 ffmpeg python3-pil python3-numpy
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Filmer le vrai aperçu et mesurer les deux APK sans reconstruction
+        env:
+          MISSION1_REPETITIONS: '5'
+          MISSION1_IMPORT_REPETITIONS: '3'
+        run: bash android-app/ci/emotion_mission1/run_avd.sh before/Emotion-TV-Test-8.apk after/Emotion-TV-8-Fix-1.apk evidence '${{ matrix.profile }}'
+      - name: Garder les preuves et les échecs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Emotion-8-Fix-1-qualified-${{ matrix.profile }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
