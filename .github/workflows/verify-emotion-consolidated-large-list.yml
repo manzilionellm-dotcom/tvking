@@ -1,0 +1,67 @@
+name: Emotion TV — grosse liste sur APK exact
+on:
+  push:
+    branches: [feature/emotion-official-consolidation-20261212]
+    paths:
+      - '.github/workflows/verify-emotion-consolidated-large-list.yml'
+      - 'android-app/ci/emotion_release_qa/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  large_list:
+    name: Grosse liste — ${{ matrix.profile }}
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [phone, tv]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Emotion-TV-internal-candidate
+          run-id: 48975126655
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Exiger le candidat assemblé et conserver sa provenance
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,pathlib
+          root=pathlib.Path('candidate')
+          build=json.loads((root/'build.json').read_text())
+          assert build['sourceCommit']=='febec32ecc20beed9a5aeb7636ef496b377aa333'
+          assert build['sha256']=='b3e214efd2733b9ee1328cb3576c2e8198d2fd6848bcbe1a8382b0a559d69599'
+          assert build['official'] is False
+          assert build['package']=='com.manzilionellm.tvking.emotionreview3'
+          apk=root/'Emotion-TV-internal-candidate.apk'
+          assert hashlib.file_digest(apk.open('rb'),'sha256').hexdigest()==build['sha256']
+          print(json.dumps({key:build[key] for key in ('sourceCommit','sha256','versionName','versionCode','official')}))
+          PY
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Préparer les profils Android isolés
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0 ffmpeg python3-pil python3-numpy
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Vérifier import, navigation, recherche et conservation
+        env:
+          QA_PROFILE: ${{ matrix.profile }}
+        run: bash android-app/ci/emotion_release_qa/run_large_list_avd.sh --apk candidate/Emotion-TV-internal-candidate.apk --build candidate/build.json --profile "$QA_PROFILE" --out evidence
+      - name: Conserver les résultats, échecs et limites
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Emotion-TV-large-list-${{ matrix.profile }}-evidence
+          path: evidence/
+          retention-days: 14
+          if-no-files-found: warn
