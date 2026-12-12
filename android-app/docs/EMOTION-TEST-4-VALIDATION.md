@@ -66,8 +66,13 @@ Mesures (même AVD, temps observés incluant ADB et UIAutomator) :
 ### TV
 
 Le job TV du build livré a atteint la limite de 45 minutes ; ses résultats n'ont pas été conservés.
-Revérification de l'APK exact (sans reconstruction) : workflow « vérifier un APK signé existant »,
-run `48914363363`, limite portée à 80 minutes — résultat ajouté ci-dessous dès qu'il est connu.
+Revérification de l'APK exact, sans reconstruction (workflow « vérifier un APK signé existant »,
+run `48914363363`, limite 80 minutes ; « APK exact vérifié : 199188374 octets, SHA-256 afdbda83… ») :
+
+- **TV** (Android TV API 36, 1920 × 1080) : **22/22** cas exécutés réussis, 3 non exécutables sur
+  l'image officielle sans root (hors-ligne prouvé, verrou, stockage). Mesures : démarrage 4,45 s
+  (témoin 13,53 s), import 4 : 3,39 s (5,43 s), 5 000 : 9,72 s (témoin en échec), 25 000 : 30,40 s.
+- **Téléphone** : de nouveau **28/28**.
 
 Run précédent `48907816592` (commit `50d1307`, même code TV à l'exception du minutage du logo fixe) :
 21 cas réussis, dont ajout de liste à la télécommande, import, trois colonnes 22/27/51, vidéos de
