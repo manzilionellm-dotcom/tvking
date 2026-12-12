@@ -1,0 +1,140 @@
+{
+  "framework": null,
+  "installCommand": "true",
+  "buildCommand": "bash build.sh",
+  "outputDirectory": "out",
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "no-referrer"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        }
+      ]
+    },
+    {
+      "source": "/Emotion-TV-Test-9.apk",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/vnd.android.package-archive"
+        },
+        {
+          "key": "Content-Disposition",
+          "value": "attachment; filename=\"Emotion-TV-Test-9.apk\""
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=86400, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/Emotion-TV-Consolidee-14.apk",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/vnd.android.package-archive"
+        },
+        {
+          "key": "Content-Disposition",
+          "value": "attachment; filename=\"Emotion-TV-Consolidee-14.apk\""
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=86400, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        }
+      ]
+    },
+    {
+      "source": "/Emotion-TV-Test-9-benchmark.pdf",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/pdf"
+        },
+        {
+          "key": "Content-Disposition",
+          "value": "inline; filename=\"Emotion-TV-Test-9-benchmark.pdf\""
+        }
+      ]
+    },
+    {
+      "source": "/decision.md",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/plain; charset=utf-8"
+        }
+      ]
+    },
+    {
+      "source": "/benchmark/phone-trials-anonymized.csv",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/csv; charset=utf-8"
+        }
+      ]
+    },
+    {
+      "source": "/benchmark/tv-trials-anonymized.csv",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/csv; charset=utf-8"
+        }
+      ]
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/download",
+      "destination": "/Emotion-TV-Test-9.apk",
+      "permanent": false
+    },
+    {
+      "source": "/emotion.apk",
+      "destination": "/Emotion-TV-Test-9.apk",
+      "permanent": false
+    },
+    {
+      "source": "/evidence/phone/:path*",
+      "destination": "/evidence/run-48968629722/phone/:path*",
+      "permanent": true
+    },
+    {
+      "source": "/evidence/tv/:path*",
+      "destination": "/evidence/run-48968629722/tv/:path*",
+      "permanent": true
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/live-test9",
+      "destination": "/live-test9/index.html"
+    }
+  ]
+}

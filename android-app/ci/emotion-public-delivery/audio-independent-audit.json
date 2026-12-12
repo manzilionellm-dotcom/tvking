@@ -1,0 +1,87 @@
+{
+  "scope": "Independent file audit, no new Android execution",
+  "audio": {
+    "phone": {
+      "host_tone": "tone_detected",
+      "host_timing_qualified": true,
+      "wrong_frequency_control": "tone_not_detected",
+      "stages": [
+        {
+          "stage": "tcp-proxy-qualification",
+          "status": "finished",
+          "start_unix": 1797084319.3649642,
+          "returncode": 0,
+          "end_unix": 1797084330.2467356
+        },
+        {
+          "stage": "host-capture-calibration",
+          "status": "finished",
+          "start_unix": 1797084330.6945825,
+          "returncode": 0,
+          "end_unix": 1797084334.1984794
+        },
+        {
+          "stage": "android-audio-path",
+          "status": "finished",
+          "start_unix": 1797084334.199368,
+          "returncode": 2,
+          "end_unix": 1797084345.2063878
+        }
+      ]
+    },
+    "tv": {
+      "host_tone": "tone_detected",
+      "host_timing_qualified": true,
+      "wrong_frequency_control": "tone_not_detected",
+      "stages": [
+        {
+          "stage": "tcp-proxy-qualification",
+          "status": "finished",
+          "start_unix": 1797084387.134252,
+          "returncode": 0,
+          "end_unix": 1797084391.9733977
+        },
+        {
+          "stage": "host-capture-calibration",
+          "status": "finished",
+          "start_unix": 1797084392.2711377,
+          "returncode": 0,
+          "end_unix": 1797084396.1101122
+        },
+        {
+          "stage": "android-audio-path",
+          "status": "finished",
+          "start_unix": 1797084396.1110775,
+          "returncode": 2,
+          "end_unix": 1797084420.624442
+        }
+      ]
+    }
+  },
+  "tv_reference_pcm_recomputed": {
+    "frames_per_channel": 301440,
+    "nonzero_samples_by_channel": [
+      0,
+      0
+    ],
+    "peak_by_channel": [
+      0,
+      0
+    ],
+    "rms_by_channel": [
+      0.0,
+      0.0
+    ]
+  },
+  "tv_reference_image_pair_recomputed": {
+    "size": [
+      1920,
+      1080
+    ],
+    "both_B_markers": true,
+    "both_reject_A": true,
+    "motion_pixel_fraction": 0.13149305555555554,
+    "motion_threshold": 0.02
+  },
+  "new_apk_claims": false
+}

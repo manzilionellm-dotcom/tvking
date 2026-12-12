@@ -1,0 +1,285 @@
+diff --git a/lib/features/playlists/data/m3u_parser.dart b/lib/features/playlists/data/m3u_parser.dart
+--- a/lib/features/playlists/data/m3u_parser.dart
++++ b/lib/features/playlists/data/m3u_parser.dart
+@@ -59,6 +59,7 @@
+
+ import 'dart:convert';
+
++import 'package:crypto/crypto.dart';
+ import 'package:flutter/foundation.dart';
+
+ import '../../channels/domain/channel.dart';
+@@ -103,6 +104,21 @@
+   String? _pendingName;
+   String? _pendingGroup;
+
++  String _entryId(String url, String name, String group, {String tvgId = ''}) {
++    if (!const bool.fromEnvironment('EMOTION_BRAND')) {
++      return tvgId.isNotEmpty ? tvgId : 'm3u-$playlistId-$count';
++    }
++    // Emotion : l'identité de lecture ne doit pas être l'identifiant EPG,
++    // partagé par exemple entre HD et HEVC. Le tuple conserve l'URL entière
++    // (aucun paramètre supposé jetable), sans l'exposer dans l'identifiant.
++    // Pas de registre par entrée : parseStream conserve sa mémoire bornée.
++    // Même tuple = même entrée logique ; URL/nom/groupe modifié = nouvel id.
++    final digest = sha256.convert(utf8.encode(jsonEncode(<String>[
++      url, name, group,
++    ])));
++    return 'm3u-entry-v1-$digest';
++  }
++
+   Channel? feed(String raw) {
+     // `trim()` mange aussi le « \r » d'un fichier Windows : c'est ce qui
+     // permet de supprimer les deux `replaceAll` qui recopiaient tout le
+@@ -149,7 +165,7 @@
+     // (cf. PlaylistRepository.getChannelsPage) — NE PAS traduire.
+     if (_pendingAttrs == null && _pendingName == null) {
+       final Channel c = Channel(
+-        id: 'm3u-$playlistId-$count',
++        id: _entryId(line, '', _pendingGroup ?? 'Autres'),
+         playlistId: playlistId,
+         name: 'Chaîne ${count + 1}',
+         category: _pendingGroup ?? 'Autres',
+@@ -177,12 +193,14 @@
+     final String catchupDaysRaw = attrs['catchup-days'] ?? '';
+     final String catchupSource = attrs['catchup-source'] ?? '';
+
+-    String name = (_pendingName ?? '').trim();
++    final String originalName = (_pendingName ?? '').trim();
++    String name = originalName;
+     if (name.isEmpty) name = 'Chaîne ${count + 1}';
+
+-    // ID stable : tvg-id si disponible, sinon « m3u-<playlist>-<index> ».
+-    final String channelId =
+-        tvgId.isNotEmpty ? tvgId : 'm3u-$playlistId-$count';
++    // Hors Emotion, préserver les ids historiques. Emotion conserve tvg-id
++    // uniquement dans epgChannelId ; l'ordre de la liste n'est pas une identité.
++    final String channelId = _entryId(line, originalName, groupTitle,
++        tvgId: tvgId);
+
+     final Channel c = Channel(
+       id: channelId,
+diff --git a/test/emotion/m3u_identity_test.dart b/test/emotion/m3u_identity_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/m3u_identity_test.dart
+@@ -0,0 +1,219 @@
++import 'dart:convert';
++
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:google_fonts/google_fonts.dart';
++import 'package:http/http.dart' as http;
++import 'package:http/testing.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++import 'package:tv_king/core/flavor/flavor.dart';
++import 'package:tv_king/core/profiles/profiles_repository.dart';
++import 'package:tv_king/core/theme/app_theme.dart';
++import 'package:tv_king/features/channels/data/hidden_categories_store.dart';
++import 'package:tv_king/features/channels/domain/channel.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_channels_screen.dart';
++import 'package:tv_king/features/onboarding/data/device_class_repository.dart';
++import 'package:tv_king/features/playlists/data/favorites_repository.dart';
++import 'package:tv_king/features/playlists/data/m3u_parser.dart';
++import 'package:tv_king/features/playlists/data/playlist_database.dart';
++import 'package:tv_king/features/playlists/data/playlist_repository.dart';
++import 'package:tv_king/features/playlists/domain/playlist.dart';
++import 'package:tv_king/features/security/data/parental_controls.dart';
++import 'package:tv_king/features/tv/presentation/tv_live_preview.dart';
++import 'package:tv_king/l10n/generated/app_localizations.dart';
++
++const emotion = bool.fromEnvironment('EMOTION_BRAND');
++const a = 'https://synthetic.invalid/variant-a.ts';
++const b = 'https://synthetic.invalid/variant-b.ts';
++
++String entry(String url, {String epg = 'france2.synthetic',
++    String name = 'France 2', String group = 'France'}) =>
++    '#EXTINF:-1 tvg-id="$epg" group-title="$group",$name\n$url\n';
++
++String list(List<String> entries) => '#EXTM3U\n${entries.join()}';
++
++List<Channel> parse(String text) =>
++    M3uParser.parse(text, playlistId: 7).channels;
++
++Future<List<Channel>> streamed(String text) async {
++  final bytes = utf8.encode(text);
++  final result = <Channel>[];
++  await for (final batch in M3uParser.parseStream(
++      Stream<List<int>>.fromIterable([
++        for (var i = 0; i < bytes.length; i += 13)
++          bytes.sublist(i, i + 13 > bytes.length ? bytes.length : i + 13),
++      ]), playlistId: 7, tailleLot: 1)) {
++    result.addAll(batch);
++  }
++  return result;
++}
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  if (!emotion) {
++    test('without EMOTION_BRAND historical M3U identities remain unchanged', () {
++      expect(parse(list([entry(a), entry(b)])).map((c) => c.id),
++          ['france2.synthetic', 'france2.synthetic']);
++      expect(parse('#EXTM3U\n$a\n$b\n').map((c) => c.id),
++          ['m3u-7-0', 'm3u-7-1']);
++    });
++    return;
++  }
++
++  test('two URLs with same EPG/name/group have distinct opaque identities', () {
++    final channels = parse(list([entry(a), entry(b)]));
++    expect(channels, hasLength(2));
++    expect(channels.map((c) => c.id).toSet(), hasLength(2));
++    expect(channels.map((c) => c.epgChannelId).toSet(), {'france2.synthetic'});
++    expect(channels.map((c) => c.streamUrl).toList(), [a, b]);
++    for (final channel in channels) {
++      expect(channel.id, matches(r'^m3u-entry-v1-[0-9a-f]{64}$'));
++      expect(channel.id, isNot(contains('synthetic')));
++      expect(channel.id, isNot(contains('http')));
++    }
++  });
++
++  test('same-source reimport and reordering preserve variant identities', () {
++    Map<String, String> ids(List<Channel> channels) => {
++      for (final channel in channels) channel.streamUrl: channel.sourceScopedId,
++    };
++    final first = ids(parse(list([entry(a), entry(b)])));
++    expect(ids(parse(list([entry(a), entry(b)]))), first);
++    expect(ids(parse(list([entry(b), entry(a)]))), first);
++  });
++
++  test('EPG changes do not replace playback identity', () {
++    final before = parse(list([entry(a)])).single;
++    final after = parse(list([entry(a, epg: 'updated.synthetic')])).single;
++    expect(after.id, before.id);
++    expect(after.epgChannelId, 'updated.synthetic');
++  });
++
++  test('distinct URL/name/group tuples remain distinct, including URL parameters', () {
++    final channels = parse(list([
++      entry(a), entry(a, name: 'France 2 HD'), entry(a, group: 'Information'),
++      entry('$a?format=hevc'),
++    ]));
++    expect(channels.map((c) => c.id).toSet(), hasLength(4));
++  });
++
++  test('bare URLs and missing names keep identity after reordering', () {
++    final before = parse('#EXTM3U\n$a\n$b\n');
++    final after = parse('#EXTM3U\n$b\n$a\n');
++    expect(before.first.id, after.last.id);
++    expect(before.last.id, after.first.id);
++    final unnamedBefore = parse(list([entry(a, name: ''), entry(b, name: '')]));
++    final unnamedAfter = parse(list([entry(b, name: ''), entry(a, name: '')]));
++    expect(unnamedBefore.first.id, unnamedAfter.last.id);
++  });
++
++  test('streamed import matches string import across byte/batch boundaries', () async {
++    final text = list([entry(a), entry(b), entry(a, name: 'France 2 HD')]);
++    final normal = parse(text);
++    final stream = await streamed(text);
++    expect(stream.map((c) => [c.id, c.epgChannelId, c.streamUrl]).toList(),
++        normal.map((c) => [c.id, c.epgChannelId, c.streamUrl]).toList());
++  });
++
++  test('exactly identical tuples intentionally remain the same logical entry', () {
++    final channels = parse(list([entry(a), entry(a)]));
++    expect(channels, hasLength(2));
++    expect(channels.first.id, channels.last.id);
++  });
++
++  test('fresh import stores both variants and favorites stay independent', () async {
++    SharedPreferences.setMockInitialValues(<String, Object>{});
++    sqfliteFfiInit();
++    final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
++    await PlaylistDatabase.instance.debugCreate(db);
++    PlaylistDatabase.instance.debugUseDatabase(db);
++    final repo = PlaylistRepository.instance;
++    repo.debugSeedChannels(const <Channel>[]);
++    repo.debugSeedPlaylists(const <Playlist>[]);
++    FlavorConfig.setCurrent(FlavorConfig.sevenMotion);
++    final client = MockClient((_) async => http.Response(list([entry(a), entry(b)]),
++        200, headers: {'content-type': 'application/x-mpegurl'}));
++    try {
++      final playlist = await repo.addM3uPlaylist(name: 'Synthetic variants',
++          url: 'https://synthetic.invalid/fixture.m3u', httpClient: client);
++      final channels = await repo.getAllChannels();
++      expect(playlist.channelCount, 2);
++      expect(channels, hasLength(2));
++      expect(channels.map((c) => c.id).toSet(), hasLength(2));
++      expect(channels.map((c) => c.epgChannelId).toSet(), {'france2.synthetic'});
++      await FavoritesRepository.instance.toggle(channels.first.id);
++      expect(FavoritesRepository.instance.isFavorite(channels.first.id), isTrue);
++      expect(FavoritesRepository.instance.isFavorite(channels.last.id), isFalse);
++      await FavoritesRepository.instance.toggle(channels.last.id);
++      await FavoritesRepository.instance.toggle(channels.first.id);
++      expect(FavoritesRepository.instance.isFavorite(channels.first.id), isFalse);
++      expect(FavoritesRepository.instance.isFavorite(channels.last.id), isTrue);
++      final reordered = M3uParser.parse(list([entry(b), entry(a)]),
++          playlistId: playlist.id!).channels;
++      final favoriteVariant = channels.last.streamUrl;
++      expect(reordered.where((c) => FavoritesRepository.instance
++          .isFavorite(c.sourceScopedId)).single.streamUrl, favoriteVariant);
++    } finally {
++      client.close();
++      repo.debugSeedChannels(const <Channel>[]);
++      repo.debugSeedPlaylists(const <Playlist>[]);
++      PlaylistDatabase.instance.debugUseDatabase(null);
++      await db.close();
++    }
++  });
++
++  testWidgets('Emotion selects the requested variant before fullscreen and restores it', (tester) async {
++    SharedPreferences.setMockInitialValues(<String, Object>{});
++    GoogleFonts.config.allowRuntimeFetching = false;
++    await ProfilesRepository.instance.debugReset();
++    HiddenCategoriesStore.instance.debugReset();
++    ParentalControls.instance.kidsMode.value = false;
++    TvLivePreview.debugDisableAutoStart = true;
++    addTearDown(() => TvLivePreview.debugDisableAutoStart = false);
++    tester.view.physicalSize = const Size(1000, 650);
++    tester.view.devicePixelRatio = 1;
++    addTearDown(tester.view.resetPhysicalSize);
++    addTearDown(tester.view.resetDevicePixelRatio);
++    await DeviceClassRepository.instance.setChoice(DeviceClass.phone);
++    final channels = parse(list([entry(a), entry(b)]));
++    final opened = <String>[];
++    await tester.pumpWidget(MaterialApp(
++      theme: AppTheme.emotion,
++      locale: const Locale('fr'),
++      localizationsDelegates: AppLocalizations.localizationsDelegates,
++      supportedLocales: AppLocalizations.supportedLocales,
++      navigatorObservers: <NavigatorObserver>[TvLivePreview.routeObserver],
++      home: Scaffold(body: EmotionChannelsScreen(
++        channels: channels,
++        onHome: () {}, onMovies: () {}, onSeries: () {}, onSearch: () {},
++        onAdd: () {}, onSettings: () {},
++        favoritesInitializer: () async {},
++        player: (_, channel, __) async => opened.add(channel.streamUrl),
++      )),
++    ));
++    Future<void> frames() async {
++      for (var i = 0; i < 10; i++) {
++        await tester.pump(const Duration(milliseconds: 20));
++      }
++    }
++    Channel preview() =>
++        tester.widget<TvLivePreview>(find.byType(TvLivePreview)).channel;
++    await frames();
++    expect(preview().streamUrl, a);
++    final rowA = find.byKey(ValueKey<String>('emotion-channel:${channels.first.sourceScopedId}'));
++    final rowB = find.byKey(ValueKey<String>('emotion-channel:${channels.last.sourceScopedId}'));
++    expect(rowA, findsOneWidget);
++    expect(rowB, findsOneWidget);
++    await tester.tap(rowB);
++    await frames();
++    expect(opened, isEmpty);
++    expect(preview().streamUrl, b);
++    await tester.tap(rowB);
++    await frames();
++    expect(opened, [b]);
++    expect(preview().streamUrl, b);
++    await tester.pumpWidget(const SizedBox.shrink());
++    await tester.pump();
++  });
++}

@@ -1,0 +1,325 @@
+{
+  "scope": "Offline evidence recalculation only, no Android execution",
+  "profile": "tv",
+  "manual_preview_roi": [
+    980,
+    261,
+    1858,
+    754
+  ],
+  "roi_basis": "Visible video boundaries independently inspected in saved 1920x1080 preview screenshots",
+  "minimum_motion_fraction": 0.02,
+  "saved_image_pairs_checked": 9,
+  "image_pairs": [
+    {
+      "burst": 1,
+      "phase": "initial",
+      "target": "A",
+      "markers": [
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        },
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        }
+      ],
+      "movement_pixel_fraction": 0.1541840277777778,
+      "pass": true
+    },
+    {
+      "burst": 1,
+      "phase": "immediate",
+      "target": "B",
+      "markers": [
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        },
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        }
+      ],
+      "movement_pixel_fraction": 0.11595486111111111,
+      "pass": true
+    },
+    {
+      "burst": 1,
+      "phase": "late",
+      "target": "B",
+      "markers": [
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        },
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        }
+      ],
+      "movement_pixel_fraction": 0.12614583333333335,
+      "pass": true
+    },
+    {
+      "burst": 2,
+      "phase": "initial",
+      "target": "B",
+      "markers": [
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        },
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        }
+      ],
+      "movement_pixel_fraction": 0.12305555555555556,
+      "pass": true
+    },
+    {
+      "burst": 2,
+      "phase": "immediate",
+      "target": "A",
+      "markers": [
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        },
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        }
+      ],
+      "movement_pixel_fraction": 0.11477430555555555,
+      "pass": true
+    },
+    {
+      "burst": 2,
+      "phase": "late",
+      "target": "A",
+      "markers": [
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        },
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        }
+      ],
+      "movement_pixel_fraction": 0.14460069444444446,
+      "pass": true
+    },
+    {
+      "burst": 3,
+      "phase": "initial",
+      "target": "A",
+      "markers": [
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        },
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        }
+      ],
+      "movement_pixel_fraction": 0.23923611111111112,
+      "pass": true
+    },
+    {
+      "burst": 3,
+      "phase": "immediate",
+      "target": "B",
+      "markers": [
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        },
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        }
+      ],
+      "movement_pixel_fraction": 0.13274305555555554,
+      "pass": true
+    },
+    {
+      "burst": 3,
+      "phase": "late",
+      "target": "B",
+      "markers": [
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        },
+        {
+          "target": [
+            true,
+            1.0
+          ],
+          "other": [
+            false,
+            201.0
+          ]
+        }
+      ],
+      "movement_pixel_fraction": 0.13027777777777777,
+      "pass": true
+    }
+  ],
+  "retention_recomputed": [
+    {
+      "burst": 1,
+      "samples": 7,
+      "target_absent": 0,
+      "old_target": 0,
+      "source_active_values": [
+        1
+      ],
+      "opens_values": [
+        4
+      ],
+      "overlap_values": [
+        0
+      ]
+    },
+    {
+      "burst": 2,
+      "samples": 7,
+      "target_absent": 0,
+      "old_target": 0,
+      "source_active_values": [
+        1
+      ],
+      "opens_values": [
+        6
+      ],
+      "overlap_values": [
+        0
+      ]
+    },
+    {
+      "burst": 3,
+      "samples": 7,
+      "target_absent": 0,
+      "old_target": 0,
+      "source_active_values": [
+        1
+      ],
+      "opens_values": [
+        9
+      ],
+      "overlap_values": [
+        0
+      ]
+    }
+  ],
+  "all_image_pairs_pass": true,
+  "not_measured": "Continuous image motion during retention and intermediate channel rendering during bursts"
+}

@@ -1,0 +1,61 @@
+{
+  "default_run_id": 48971736812,
+  "archives": [
+    {
+      "run_id": 48968629722,
+      "profile": "phone",
+      "environment_key": "EMOTION_QA_PHONE_SOURCE",
+      "artifact_id": 16614631987,
+      "archive_sha256": "e5f4cc1e0a00c1ef7300438c6d3c821c711df706a408f1c96b6cb469cff96b44"
+    },
+    {
+      "run_id": 48968629722,
+      "profile": "tv",
+      "environment_key": "EMOTION_QA_TV_SOURCE",
+      "artifact_id": 16614871918,
+      "archive_sha256": "6fbad3031fce45b13fd5f0c56cbd2622573ed68a9dc8e4ffb722b01288fd0aef"
+    },
+    {
+      "run_id": 48971736812,
+      "profile": "phone",
+      "environment_key": "EMOTION_QA4_PHONE_SOURCE",
+      "artifact_id": 16619003267,
+      "archive_sha256": "eb94a9c5734479ed550e7497a55a1333f014631b8b7982f43782ae5269e2fc2e"
+    },
+    {
+      "run_id": 48971736812,
+      "profile": "tv",
+      "environment_key": "EMOTION_QA4_TV_SOURCE",
+      "artifact_id": 16620806423,
+      "archive_sha256": "29357d06093a7ce45d9d159d7fdd78e240d290fded07baf1db26f1fc602f76ff"
+    },
+    {
+      "run_id": 48974202183,
+      "profile": "phone",
+      "environment_key": "EMOTION_RAPID_PHONE_SOURCE",
+      "artifact_id": 16619894103,
+      "archive_sha256": "5ef42dd94cc9cdd740eb9933a6f634b39674b7f09961f10a279e8d2d33bb88c2"
+    },
+    {
+      "run_id": 48974202183,
+      "profile": "tv",
+      "environment_key": "EMOTION_RAPID_TV_SOURCE",
+      "artifact_id": 16620139504,
+      "archive_sha256": "94acd764cbfcb8310a8af23faef175e9348290c033b8af543fa92eb49f4f3295"
+    },
+    {
+      "run_id": 48983130592,
+      "profile": "phone",
+      "environment_key": "EMOTION_AUDIO_PHONE_SOURCE",
+      "artifact_id": 16620985748,
+      "archive_sha256": "8f0907c8095efef7dbdb4a9db4a880fab4bab59ce10865832a54a20c117f6e13"
+    },
+    {
+      "run_id": 48983130592,
+      "profile": "tv",
+      "environment_key": "EMOTION_AUDIO_TV_SOURCE",
+      "artifact_id": 16619974739,
+      "archive_sha256": "ef351e765cf510c0758211227c6cf7083e611d1d4a1e063cbb63c6e1b8141557"
+    }
+  ]
+}
