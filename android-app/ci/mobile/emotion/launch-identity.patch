@@ -941,7 +941,7 @@ new file mode 100644
 diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/features/emotion/presentation/emotion_opening.dart
 --- a/lib/features/emotion/presentation/emotion_opening.dart
 +++ b/lib/features/emotion/presentation/emotion_opening.dart
-@@ -1,546 +1,492 @@
+@@ -1,546 +1,504 @@
  import 'dart:async';
  
 -import 'package:connectivity_plus/connectivity_plus.dart';
@@ -953,7 +953,6 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
  import '../../../core/branding/emotion_brand.dart';
  import '../../../core/theme/app_colors.dart';
 +import '../../../core/theme/app_text_styles.dart';
-+import '../../playlists/data/playlist_repository.dart';
 +import '../data/emotion_import_session.dart';
 +import 'emotion_import_banner.dart' show emotionImportStepLabel;
 +import 'emotion_logo.dart';
@@ -1167,12 +1166,19 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
 -      if (_visible && !_still && MediaQuery.disableAnimationsOf(context)) {
 -        _goStill();
 -      }
--      return;
--    }
++  void _startStartup() {
++    final ready = widget.ready ?? emotionStartupLoad;
++    if (ready == null) {
++      // Rien à attendre : aucun logo, Chaînes s'ouvre dès la première image.
++      debugPrint('EMOTION_TIMING overlay_closed mode=none ms=0');
++      WidgetsBinding.instance.addPostFrameCallback((_) {
++        emotionOpeningDone.value = true;
++      });
+       return;
+     }
 -    _handled = true;
 -    // Déjà jouée dans ce processus (widget reconstruit) : pas de répétition.
 -    if (emotionOpeningDone.value) return;
-+  void _startStartup() {
 +    _mode = _OpeningMode.startup;
      _visible = true;
 -    _deadline = Timer(kEmotionOpeningDeadline, _finish);
@@ -1180,18 +1186,19 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
 +    _clock
 +      ..reset()
 +      ..start();
-+    // Durée maximale : le fondu doit être fini à 2 s.
-+    _limit = Timer(kEmotionOpeningMax - kEmotionOpeningFade, _dismiss);
-+    final ready = widget.ready ?? emotionStartupLoad;
-+    if (ready == null) {
-+      // Rien à attendre : Chaînes s'ouvre aussitôt, sans logo.
-+      scheduleMicrotask(_dismiss);
-+    } else {
-+      ready.then<void>(
-+        (_) => _dismiss(),
-+        onError: (Object _) => _dismiss(),
-+      );
-+    }
++    // Durée maximale : le fondu (et son filet) doit être fini à 2 s.
++    _limit = Timer(
++      kEmotionOpeningMax -
++          kEmotionOpeningFade -
++          const Duration(milliseconds: 80),
++      _dismiss,
++    );
++    // Liste déjà lue : ce rappel passe AVANT que le logo soit marqué
++    // « affiché » (voir build), donc l'ouverture se retire sans fondu.
++    ready.then<void>(
++      (_) => _dismiss(),
++      onError: (Object _) => _dismiss(),
++    );
    }
  
 -  Future<void> _decide() async {
@@ -1347,8 +1354,7 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
 +    // Marqueur lu par les tests sur émulateur. Aucun lien, aucun nom.
 +    debugPrint(
 +      'EMOTION_TIMING overlay_closed mode=${mode.name} '
-+      'ms=${_clock.elapsedMilliseconds} '
-+      'channels=${PlaylistRepository.instance.currentChannels.length}',
++      'ms=${_clock.elapsedMilliseconds}',
 +    );
      WidgetsBinding.instance.addPostFrameCallback((_) {
 -      emotionOpeningDone.value = true;
@@ -1424,7 +1430,11 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
 -              ),
 +  Widget build(BuildContext context) {
 +    if (_visible && !_painted) {
-+      WidgetsBinding.instance.addPostFrameCallback((_) => _painted = true);
++      // Marqué « affiché » une tâche APRÈS l'image : une liste déjà lue
++      // (rappel en file avant) retire le logo sans fondu ni clignotement.
++      WidgetsBinding.instance.addPostFrameCallback(
++        (_) => scheduleMicrotask(() => _painted = true),
++      );
 +    }
 +    return Stack(
 +      fit: StackFit.expand,
@@ -3019,7 +3029,7 @@ diff --git a/test/emotion/lists_decor_test.dart b/test/emotion/lists_decor_test.
 new file mode 100644
 --- /dev/null
 +++ b/test/emotion/lists_decor_test.dart
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,240 @@
 +import 'package:flutter/material.dart';
 +import 'package:flutter_test/flutter_test.dart';
 +import 'package:google_fonts/google_fonts.dart';
@@ -3182,8 +3192,10 @@ new file mode 100644
 +        ),
 +      ]) {
 +    testWidgets('fond figé : ${scenario.name}', (tester) async {
++      // Comme dans l'app : le fond est HORS du Scaffold, qui sinon retire
++      // l'encart du clavier de son corps.
 +      await tester.pumpWidget(
-+        _app(const Scaffold(body: EmotionDecorBackdrop()), media: scenario.media),
++        _app(const EmotionDecorBackdrop(), media: scenario.media),
 +      );
 +      await tester.pump();
 +      final start = _scale(tester);
@@ -3215,12 +3227,25 @@ new file mode 100644
 +    expect(_scale(tester), typing);
 +    FocusManager.instance.primaryFocus?.unfocus();
 +    await tester.pump(const Duration(milliseconds: 100));
-+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
++    // Transitions valides de Flutter : resumed → inactive → hidden → paused.
++    for (final state in const <AppLifecycleState>[
++      AppLifecycleState.inactive,
++      AppLifecycleState.hidden,
++      AppLifecycleState.paused,
++    ]) {
++      tester.binding.handleAppLifecycleStateChanged(state);
++    }
 +    await tester.pump();
 +    final paused = _scale(tester);
 +    await tester.pump(const Duration(seconds: 2));
 +    expect(_scale(tester), paused);
-+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
++    for (final state in const <AppLifecycleState>[
++      AppLifecycleState.hidden,
++      AppLifecycleState.inactive,
++      AppLifecycleState.resumed,
++    ]) {
++      tester.binding.handleAppLifecycleStateChanged(state);
++    }
 +    await tester.pumpWidget(const SizedBox());
 +  });
 +
@@ -3353,7 +3378,7 @@ diff --git a/test/emotion/opening_test.dart b/test/emotion/opening_test.dart
        await tester.pump();
        expect(_skip, findsNothing);
        expect(find.text('Chaînes prêtes'), findsOneWidget);
-@@ -63,134 +79,182 @@
+@@ -63,134 +79,183 @@
      },
    );
  
@@ -3466,9 +3491,10 @@ diff --git a/test/emotion/opening_test.dart b/test/emotion/opening_test.dart
 +  ) async {
 +    final never = Completer<void>();
 +    await tester.pumpWidget(_app(ready: never.future));
-+    await tester.pump(const Duration(milliseconds: 1700));
++    await tester.pump(const Duration(milliseconds: 1650));
 +    expect(_skip, findsOneWidget);
-+    await tester.pump(const Duration(milliseconds: 310));
++    // Le filet du fondu retire le logo au plus tard à 2,0 s.
++    await tester.pump(const Duration(milliseconds: 360));
 +    await tester.pump();
 +    expect(_skip, findsNothing);
 +    expect(find.text('Chaînes prêtes'), findsOneWidget);
@@ -3744,3 +3770,26 @@ diff --git a/test/emotion/startup_regression_test.dart b/test/emotion/startup_re
 +    expect(emotionOpeningDone.value, isTrue);
    });
  }
+diff --git a/test/free_play/player_entry_test.dart b/test/free_play/player_entry_test.dart
+--- a/test/free_play/player_entry_test.dart
++++ b/test/free_play/player_entry_test.dart
+@@ -3,6 +3,7 @@
+ import 'package:shared_preferences/shared_preferences.dart';
+ import 'package:tv_king/core/app/panel_live_wait.dart';
+ import 'package:tv_king/core/update/build_flags.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_decor.dart';
+ import 'package:tv_king/features/playlists/presentation/free_player_sources.dart';
+ import 'package:tv_king/features/subscription/data/subscription_state.dart';
+ import 'package:tv_king/l10n/generated/app_localizations.dart';
+@@ -14,7 +15,11 @@
+     SharedPreferences.setMockInitialValues(<String, Object>{
+       'device.virtual_mac.v1': 'MK:01:23:45:67:89',
+     });
++    // Build Emotion : le formulaire s'ouvre sur une page au fond qui bouge
++    // très lentement ; figé ici pour que pumpAndSettle se termine.
++    EmotionDecorBackdrop.debugFreezeMotion = true;
+   });
++  tearDown(() => EmotionDecorBackdrop.debugFreezeMotion = false);
+ 
+   test('expiration allows personal playback; an explicit suspension survives offline', () async {
+     final sub = SubscriptionState.instance;
