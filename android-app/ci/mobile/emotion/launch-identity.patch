@@ -2573,7 +2573,7 @@ diff --git a/lib/features/playlists/presentation/playlists_screen.dart b/lib/fea
      return Scaffold(
        backgroundColor: AppColors.background,
        appBar: AppBar(
-@@ -121,6 +127,227 @@
+@@ -121,6 +127,226 @@
    }
  }
  
@@ -2706,9 +2706,8 @@ diff --git a/lib/features/playlists/presentation/playlists_screen.dart b/lib/fea
 +    if (route != null && !route.isCurrent) return;
 +    final current = FocusManager.instance.primaryFocus;
 +    // Ne vole pas le focus d'un autre élément de CET écran (« + », Retour).
-+    final scope = route?.focusScopeNode;
-+    final inThisRoute = scope != null &&
-+        current != null &&
++    final scope = FocusScope.of(context);
++    final inThisRoute = current != null &&
 +        current is! FocusScopeNode &&
 +        current.ancestors.contains(scope);
 +    if (!inThisRoute) _add.requestFocus();
