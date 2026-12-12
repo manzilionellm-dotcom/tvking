@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "sourceBase": "37fdf3305c5de9d35e20fd6567df38008fc7a7ee",
+  "reviewedBase": "8ea5a55075d8b5ad334643b780067c486a917f61",
+  "emotionBase": "543e1aa483c528f6837bb50272f222bfe0b90ba7",
+  "directFixSource": "009ca4098ef934e8729afa4f97b8fa02772faa99",
+  "flutterVersion": "3.47.7",
+  "qa": {
+    "package": "com.manzilionellm.tvking.emotionreview3",
+    "label": "Emotion TV",
+    "versionName": "0.4.0-consolidation.1",
+    "versionCode": 14,
+    "distribution": "internal-qa-only",
+    "official": false
+  },
+  "patches": [
+    "emotion-startup/startup.patch",
+    "emotion-startup/hardening.patch",
+    "emotion/tv-navigation.patch",
+    "emotion/cinema-remote.patch",
+    "emotion/catalogue-semantics.patch",
+    "emotion/source-form-remote.patch",
+    "emotion/import-performance.patch",
+    "emotion/channels-screen.patch",
+    "emotion/cinema-home.patch",
+    "emotion/tmdb-backdrops.patch",
+    "emotion/import-background.patch",
+    "emotion/opening-mascot.patch",
+    "emotion/remote-focus.patch",
+    "emotion/channels-look.patch",
+    "emotion/home-tiles.patch",
+    "emotion/landscape-featured.patch",
+    "emotion/launch-identity.patch",
+    "emotion/live-preview.patch",
+    "emotion/m3u-entry-identity.patch",
+    "emotion/fullscreen-return.patch",
+    "emotion/consolidation/official-readiness.patch",
+    "emotion/consolidation/device-atlas.patch",
+    "emotion/consolidation/cast-guard.patch",
+    "emotion/consolidation/privacy-identity.patch"
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "status": "BLOCKED",
+  "applicationName": "Emotion TV",
+  "onePackageForPhoneAndTv": true,
+  "production": {
+    "developerAccount": null,
+    "applicationId": null,
+    "playConsoleApplicationId": null,
+    "uploadCertificateSha256": null,
+    "appSigningCertificateSha256": null,
+    "highestExistingVersionCode": null,
+    "nextVersionCode": null,
+    "officialVersionName": null,
+    "privacyPolicyUrl": null,
+    "publicPlayUrl": null
+  },
+  "evidence": {
+    "consoleIdentity": "MISSING_BROWSER_ACCESS",
+    "physicalPhoneMovingPreview": "NOT_TESTED",
+    "physicalTvMovingPreview": "NOT_TESTED",
+    "authorizedFrance2Source": "UNAVAILABLE",
+    "playInternalPhoneInstall": "NOT_TESTED",
+    "playInternalTvInstall": "NOT_TESTED",
+    "publicVersionUpgradeWithoutDataLoss": "UNKNOWN_EXISTING_PRODUCTION_VERSION",
+    "atlasRemotePreviewPhoneAndTv": "NOT_TESTED",
+    "runtime16kPageSize": "NOT_TESTED",
+    "privacyAndDataSafety": "NOT_VERIFIED"
+  },
+  "optionalCapabilities": {
+    "cast": "DISABLED_UNTIL_REAL_RECEIVER_VALIDATED",
+    "tmdb": "DISABLED_UNTIL_SERVER_AND_RIGHTS_VERIFIED"
+  },
+  "submissionPerformed": false,
+  "publicAvailabilityVerified": false,
+  "notes": "Le package de revue et sa clé debug ne prouvent aucune identité de production. Aucun AAB officiel ne peut être signé ou envoyé sur la base de cette recette interne. Les protections communes du dépôt restent inchangées."
+}

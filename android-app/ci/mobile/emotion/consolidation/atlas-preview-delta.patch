@@ -1,0 +1,1718 @@
+diff --git a/android-app/cloudflare/emotion_devices.js b/android-app/cloudflare/emotion_devices.js
+new file mode 100644
+--- /dev/null
++++ b/android-app/cloudflare/emotion_devices.js
+@@ -0,0 +1,441 @@
++// Association Emotion → Atlas, uniquement dans le backend de TEST.
++// L'identifiant affiché est public. Le secret propre à l'installation reste
++// dans l'app ; seule son empreinte utilise la table device_secrets existante.
++// Les thèmes réutilisent app_config. Aucune licence, source, pub, commande,
++// mise à jour distante ou réglage d'une autre application n'est modifié.
++import { acceptableDeviceSecret, hashDeviceSecret, secretMatches } from './device_guard.js';
++
++export const EMOTION_PAIR_TTL_MS = 5 * 60 * 1000;
++export const EMOTION_OFFLINE_MS = 90 * 1000;
++export const emotionCapabilities = Object.freeze({
++  theme: true, activationAppearance: false, expiration: false,
++  demo: false, notifications: false, backgrounds: false,
++});
++const DEFAULT_THEME = Object.freeze({ accent: '#FFB300', bg: '#101620' });
++const JSON_HEADERS = {
++  'Content-Type': 'application/json; charset=utf-8',
++  'Cache-Control': 'no-store',
++  'Vary': 'X-Device-Id, X-Device-Secret, Authorization',
++  'X-Content-Type-Options': 'nosniff',
++};
++const reply = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: JSON_HEADERS });
++const fail = (error, message, status = 400) => reply({ error, message }, status);
++const enabled = (env) => env?.EMOTION_DEVICE_TEST === 'true';
++const text = (value, max) => typeof value === 'string' && value.length <= max
++  && !/[\u0000-\u001f\u007f]/.test(value) ? value.trim() : null;
++const configKey = (id) => 'emotion.device.theme.v1.' + id;
++// Aucun SELECT supplémentaire par heartbeat dans une base de production qui
++// n'a jamais activé l'extension. Une base ayant protégé des identités garde
++// cependant sa garde lorsque le flag d'API est ensuite désactivé.
++const schemaKnown = new WeakMap();
++class InputTooLarge extends Error {}
++
++// Format compact ou séparateurs homogènes. MK est un ancien identifiant
++// applicatif : on le conserve s'il existe, sans le présenter comme une MAC réseau.
++// Refuser les caractères perdus silencieusement évite de viser le mauvais appareil.
++export function normalizeEmotionIdentifier(input) {
++  if (typeof input !== 'string') return null;
++  const raw = input.trim().toUpperCase();
++  if (raw.length > 32 || !raw) return null;
++  const compact = raw.replace(/[:.\-]/g, '');
++  if (!/^(?:[0-9A-F]{12}|MK[0-9A-F]{10})$/.test(compact)) return null;
++  if (/[.:\-]/.test(raw)) {
++    const separators = raw.match(/[:.\-]/g);
++    if (new Set(separators).size !== 1) return null;
++    const sep = separators[0];
++    const parts = raw.split(sep);
++    // Notation MAC habituelle, ou groupes de quatre avec points.
++    if (!(parts.length === 6 && parts.every(p => p.length === 2))
++      && !(sep === '.' && parts.length === 3 && parts.every(p => p.length === 4))) return null;
++  }
++  return compact.match(/.{2}/g).join(':');
++}
++
++export function parseEmotionTheme(input) {
++  if (!input || typeof input !== 'object' || Array.isArray(input)
++    || Object.keys(input).some(k => !['accent', 'bg'].includes(k))) return null;
++  if (!/^#[0-9a-f]{6}$/i.test(input.accent) || !/^#[0-9a-f]{6}$/i.test(input.bg)) return null;
++  const luminance = (hex) => {
++    const linear = hex.slice(1).match(/../g).map(c => {
++      const v = parseInt(c, 16) / 255;
++      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
++    });
++    return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
++  };
++  const a = luminance(input.accent), b = luminance(input.bg);
++  if (b > 0.20 || (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) < 3) return null;
++  return { accent: input.accent.toUpperCase(), bg: input.bg.toUpperCase() };
++}
++
++// Table d'extension seulement : les identités restent dans devices, leurs
++// secrets dans device_secrets. Le flag de test est vérifié AVANT toute DDL.
++async function ensureSchema(db) {
++  await db.prepare(`CREATE TABLE IF NOT EXISTS device_secrets (
++    mac TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, android_id TEXT,
++    updated_at INTEGER NOT NULL)`).run();
++  await db.prepare('CREATE TABLE IF NOT EXISTS app_config (key TEXT PRIMARY KEY, value TEXT)').run();
++  await db.prepare(`CREATE TABLE IF NOT EXISTS emotion_installations (
++    identifier TEXT PRIMARY KEY, device_id TEXT NOT NULL UNIQUE,
++    name TEXT NOT NULL, device_type TEXT NOT NULL, app_version TEXT NOT NULL,
++    association TEXT NOT NULL DEFAULT 'unpaired', associated_by TEXT,
++    paired_at INTEGER, last_sync_at INTEGER, revision INTEGER NOT NULL DEFAULT 0,
++    pair_hash TEXT, pair_expires_at INTEGER, pair_attempts INTEGER NOT NULL DEFAULT 0,
++    FOREIGN KEY(device_id) REFERENCES devices(id) ON DELETE CASCADE)`).run();
++  await db.prepare(`CREATE TABLE IF NOT EXISTS emotion_rate_limits (
++    bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, expires_at INTEGER NOT NULL)`).run();
++  schemaKnown.set(db, true);
++}
++
++// Limite stricte sur inscription/code. Aucun identifiant secret dans la clé
++// de quota. L'IP vient uniquement de Cloudflare ; le serveur local utilise
++// un bucket commun, suffisant pour les essais A/B.
++async function rateAllowed(db, request, kind, max, window = 60_000) {
++  const ip = request.headers.get('CF-Connecting-IP') || 'local';
++  const key = kind + ':' + ip.slice(0, 64);
++  const now = Date.now();
++  const row = await db.prepare(`INSERT INTO emotion_rate_limits(bucket, count, expires_at)
++    VALUES (?, 1, ?) ON CONFLICT(bucket) DO UPDATE SET
++    count = CASE WHEN expires_at <= ? THEN 1 ELSE count + 1 END,
++    expires_at = CASE WHEN expires_at <= ? THEN ? ELSE expires_at END
++    RETURNING count`).bind(key, now + window, now, now, now + window).first();
++  return row.count <= max;
++}
++
++async function bodyOf(request, limit = 4096) {
++  // Borne en OCTETS pendant la lecture, y compris sans Content-Length.
++  // Ne pas d'abord faire request.text() : un corps démesuré serait alors
++  // déjà chargé en mémoire avant son rejet.
++  const declared = request.headers.get('Content-Length');
++  if (declared && /^\d+$/.test(declared) && Number(declared) > limit) throw new InputTooLarge();
++  if (!request.body) return null;
++  const reader = request.body.getReader();
++  const decoder = new TextDecoder();
++  let bytes = 0, raw = '';
++  try {
++    for (;;) {
++      const { done, value } = await reader.read();
++      if (done) break;
++      bytes += value.byteLength;
++      if (bytes > limit) {
++        // Une requête clonée utilise un tee. Attendre cancel() ici pourrait
++        // attendre aussi la branche originale encore inutilisée.
++        void reader.cancel().catch(() => {});
++        throw new InputTooLarge();
++      }
++      raw += decoder.decode(value, { stream: true });
++    }
++    raw += decoder.decode();
++  } finally { reader.releaseLock(); }
++  try {
++    const body = JSON.parse(raw);
++    return body && typeof body === 'object' && !Array.isArray(body) ? body : null;
++  } catch { return null; }
++}
++
++async function rowFor(db, identifier) {
++  return db.prepare('SELECT * FROM emotion_installations WHERE identifier = ?').bind(identifier).first();
++}
++async function rowById(db, id) {
++  return db.prepare('SELECT * FROM emotion_installations WHERE device_id = ?').bind(id).first();
++}
++async function themeFor(db, row) {
++  const record = await db.prepare('SELECT value FROM app_config WHERE key = ?').bind(configKey(row.device_id)).first();
++  if (!record) return { ...DEFAULT_THEME };
++  // Une configuration corrompue ne doit pas écraser le dernier cache valide.
++  let theme;
++  try { theme = parseEmotionTheme(JSON.parse(record.value)); } catch { theme = null; }
++  if (!theme) throw new Error('invalid emotion configuration');
++  return theme;
++}
++async function deviceView(db, row, { allowInvalid = false } = {}) {
++  let theme, configurationAvailable = true;
++  try { theme = await themeFor(db, row); }
++  catch (error) {
++    // Atlas doit pouvoir afficher B et réparer A même si le thème de A est
++    // corrompu. L'app garde la lecture stricte (503) et son cache valide.
++    if (!allowInvalid) throw error;
++    theme = { ...DEFAULT_THEME };
++    configurationAvailable = false;
++  }
++  return {
++    id: row.device_id, identifier: row.identifier, name: row.name,
++    deviceType: row.device_type, appVersion: row.app_version,
++    association: row.association, lastSyncAt: row.last_sync_at ?? null,
++    revision: row.revision, config: { theme }, configurationAvailable,
++    configurationError: configurationAvailable ? null : 'Configuration indisponible. Enregistrez un thème valide pour la réparer.',
++  };
++}
++async function appView(db, row) {
++  const device = await deviceView(db, row);
++  return { identifier: device.identifier, association: device.association,
++    lastSyncAt: device.lastSyncAt, revision: device.revision,
++    config: device.config, capabilities: emotionCapabilities };
++}
++
++async function authenticate(db, request) {
++  const identifier = normalizeEmotionIdentifier(request.headers.get('X-Device-Id'));
++  const secret = request.headers.get('X-Device-Secret') || '';
++  if (!identifier || !acceptableDeviceSecret(secret)) return null;
++  const row = await rowFor(db, identifier);
++  if (!row) return null;
++  const stored = await db.prepare('SELECT secret_hash FROM device_secrets WHERE mac = ?').bind(identifier).first();
++  return stored && await secretMatches(secret, stored.secret_hash) ? row : null;
++}
++
++async function register(db, request) {
++  if (!await rateAllowed(db, request, 'register', 20)) return fail('rate_limited', 'Réessayez dans une minute.', 429);
++  const body = await bodyOf(request);
++  if (!body || Object.keys(body).some(k => !['identifier', 'secret', 'name', 'deviceType', 'appVersion'].includes(k))) {
++    return fail('invalid_request', 'Inscription invalide.');
++  }
++  const identifier = normalizeEmotionIdentifier(body.identifier);
++  const name = text(body.name, 80);
++  const version = text(body.appVersion, 80);
++  if (!identifier || !acceptableDeviceSecret(body.secret) || !name || !version
++    || !['mobile', 'tv'].includes(body.deviceType)) return fail('invalid_request', 'Identifiant ou appareil invalide.');
++  const now = Date.now();
++  let row = await rowFor(db, identifier);
++  if (row) {
++    const saved = await db.prepare('SELECT secret_hash FROM device_secrets WHERE mac = ?').bind(identifier).first();
++    if (!saved || !await secretMatches(body.secret, saved.secret_hash)) {
++      return fail('identifier_in_use', 'Identifiant déjà utilisé. Ne pas remplacer un autre appareil.', 409);
++    }
++    // Un redémarrage ou une mise à jour ne change ni l'association ni le thème.
++    // Le nom édité par Atlas est conservé après association.
++    await db.batch([
++      db.prepare(`UPDATE emotion_installations SET device_type = ?, app_version = ?,
++        name = CASE WHEN association = 'unpaired' THEN ? ELSE name END WHERE identifier = ?`)
++        .bind(body.deviceType, version, name, identifier),
++      db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').bind(now, row.device_id),
++    ]);
++    return reply(await appView(db, await rowFor(db, identifier)));
++  }
++  // Ne jamais capturer une ancienne identité 7 MOTION/Atlas, même si elle
++  // n'a pas encore de secret. L'app devra choisir une nouvelle identité.
++  const legacy = await db.prepare('SELECT id FROM devices WHERE mac = ?').bind(identifier).first();
++  const secretExists = await db.prepare('SELECT mac FROM device_secrets WHERE mac = ?').bind(identifier).first();
++  if (legacy || secretExists) return fail('identifier_in_use', 'Identifiant déjà utilisé.', 409);
++  const customerId = 'ec_' + crypto.randomUUID();
++  const deviceId = 'ed_' + crypto.randomUUID();
++  const secretHash = await hashDeviceSecret(body.secret);
++  try {
++    // D1 batch est atomique. Deux inscriptions concurrentes au même alias
++    // ne créent ni client orphelin ni remplacement du secret gagnant.
++    await db.batch([
++      db.prepare('INSERT INTO customers (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)')
++        .bind(customerId, 'Emotion — installation de test', now, now),
++      db.prepare('INSERT INTO devices (id, customer_id, mac, label, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)')
++        .bind(deviceId, customerId, identifier, name, now, now),
++      db.prepare('INSERT INTO device_secrets (mac, secret_hash, android_id, updated_at) VALUES (?, ?, NULL, ?)')
++        .bind(identifier, secretHash, now),
++      db.prepare(`INSERT INTO emotion_installations (identifier, device_id, name, device_type, app_version)
++        VALUES (?, ?, ?, ?, ?)`).bind(identifier, deviceId, name, body.deviceType, version),
++    ]);
++  } catch (error) {
++    // Cas concurrent : relecture du gagnant ; aucune rotation du secret.
++    row = await rowFor(db, identifier);
++    if (!row) throw error;
++    const winner = await db.prepare('SELECT secret_hash FROM device_secrets WHERE mac = ?').bind(identifier).first();
++    if (!winner || !await secretMatches(body.secret, winner.secret_hash)) {
++      return fail('identifier_in_use', 'Identifiant déjà utilisé.', 409);
++    }
++  }
++  return reply(await appView(db, await rowFor(db, identifier)), 201);
++}
++
++export async function handleEmotionDevice(request, env) {
++  if (!enabled(env)) return fail('not_found', 'Route indisponible.', 404);
++  if (!env.DB) return fail('unavailable', 'Configuration indisponible.', 503);
++  try {
++    await ensureSchema(env.DB);
++    const route = new URL(request.url).pathname;
++    if (route === '/api/emotion/device/register' && request.method === 'POST') return await register(env.DB, request);
++    if (!['/api/emotion/device/config', '/api/emotion/device/pair'].includes(route)) return fail('not_found', 'Route inconnue.', 404);
++    if ((route.endsWith('/config') && request.method !== 'GET') || (route.endsWith('/pair') && request.method !== 'POST')) {
++      return fail('method_not_allowed', 'Méthode refusée.', 405);
++    }
++    const row = await authenticate(env.DB, request);
++    if (!row) return fail('device_auth_required', 'Authentification de cet appareil requise.', 401);
++    if (route.endsWith('/pair')) {
++      if (row.association === 'paired') return fail('already_paired', 'Cet appareil est déjà associé.', 409);
++      if (!await rateAllowed(env.DB, request, 'pair', 12)) return fail('rate_limited', 'Réessayez dans une minute.', 429);
++      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
++      const bytes = crypto.getRandomValues(new Uint8Array(8));
++      const code = [...bytes].map(b => alphabet[b % alphabet.length]).join('');
++      const expiresAt = Date.now() + EMOTION_PAIR_TTL_MS;
++      const hash = await hashDeviceSecret(code);
++      await env.DB.prepare(`UPDATE emotion_installations SET pair_hash = ?, pair_expires_at = ?, pair_attempts = 0
++        WHERE identifier = ? AND association = 'unpaired'`).bind(hash, expiresAt, row.identifier).run();
++      return reply({ code, expiresAt });
++    }
++    const now = Date.now();
++    // Lire/valider avant de dater la réussite : une erreur de config ne doit
++    // pas être annoncée comme une synchronisation réussie.
++    const view = await appView(env.DB, row);
++    await env.DB.batch([
++      env.DB.prepare('UPDATE emotion_installations SET last_sync_at = ? WHERE identifier = ?').bind(now, row.identifier),
++      env.DB.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').bind(now, row.device_id),
++    ]);
++    return reply({ ...view, lastSyncAt: now });
++  } catch (error) {
++    if (error instanceof InputTooLarge) return fail('request_too_large', 'Corps de requête trop volumineux.', 413);
++    // Pas de message SQL, stack, corps, code ou secret dans la réponse/logs.
++    return fail('unavailable', 'Configuration indisponible. Dernière configuration locale conservée.', 503);
++  }
++}
++
++// Protection des identités Emotion contre les anciens chemins MAC seuls.
++// En particulier, un heartbeat forgé ne doit pas poser un android_id qui
++// permettrait ensuite de faire tourner le secret via /api/device-proof.
++// Les autres installations gardent strictement leur comportement existant.
++export async function guardEmotionLegacy(request, env) {
++  // Le routeur historique retire les segments vides. La garde doit utiliser
++  // exactement la même forme pour ne laisser aucune variante sans contrôle.
++  const path = '/' + new URL(request.url).pathname.split('/').filter(Boolean).join('/');
++  const matched = path.match(/^\/(?:config|api\/(?:device-source|self-source|backup|history|status)|api\/box\/(?:wait|ack))\/([^/]+)$/);
++  const bodyRoute = /^\/api\/(?:heartbeat|device-proof|source-pair)$/.test(path)
++    || path === '/api/blackbox' || path.startsWith('/api/blackbox/');
++  if (!matched && !bodyRoute) return null;
++  if (!env?.DB) return enabled(env) ? fail('unavailable', 'Configuration indisponible.', 503) : null;
++  if (!enabled(env) && schemaKnown.get(env.DB) !== true) {
++    if (schemaKnown.get(env.DB) === false) return null;
++    try {
++      const present = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'emotion_installations'").first();
++      schemaKnown.set(env.DB, !!present);
++      if (!present) return null;
++    } catch {
++      // Une panne ne prouve pas l'absence de l'extension et ne doit pas
++      // réouvrir une ancienne route sans contrôle.
++      return fail('unavailable', 'Configuration indisponible.', 503);
++    }
++  }
++  let identifier, presented = request.headers.get('X-Device-Secret') || '';
++  if (matched) {
++    try { identifier = normalizeEmotionIdentifier(decodeURIComponent(matched[1])); } catch { return null; }
++  } else {
++    let body;
++    // Les journaux historiques peuvent être plus longs que l'inscription.
++    // 64 Kio garde leurs métadonnées usuelles sans lecture mémoire illimitée.
++    try { body = await bodyOf(request.clone(), 64 * 1024); }
++    catch (error) {
++      return error instanceof InputTooLarge
++        ? fail('request_too_large', 'Corps de requête trop volumineux.', 413) : null;
++    }
++    // L'ancien handler convertit parfois avec String(mac). Une valeur non
++    // textuelle ne doit pas traverser la garde puis devenir une identité.
++    if (!body || typeof body.mac !== 'string') return fail('invalid_request', 'Identifiant invalide.');
++    identifier = normalizeEmotionIdentifier(body.mac);
++    if (path === '/api/device-proof') presented = body?.secret || '';
++  }
++  if (!identifier) return fail('invalid_request', 'Identifiant invalide.');
++  try {
++    const row = await rowFor(env.DB, identifier);
++    if (!row) return null;
++    const stored = await env.DB.prepare('SELECT secret_hash FROM device_secrets WHERE mac = ?').bind(identifier).first();
++    if (!stored || !await secretMatches(presented, stored.secret_hash)) {
++      return fail('device_auth_required', 'Authentification de cet appareil requise.', 401);
++    }
++    return null;
++  } catch (error) {
++    // L'extension n'existe pas dans les bases historiques : aucun changement.
++    if (/no such table: emotion_installations/i.test(String(error)) && schemaKnown.get(env.DB) !== true) return null;
++    return enabled(env) || schemaKnown.get(env.DB) === true
++      ? fail('unavailable', 'Configuration indisponible.', 503) : null;
++  }
++}
++
++export async function handleEmotionAdmin(request, env, user) {
++  if (!enabled(env)) return fail('not_found', 'Route indisponible.', 404);
++  if (!user || !['super_admin', 'admin'].includes(user.role)) return fail('forbidden', 'Administration Atlas requise.', 403);
++  if (!env.DB) return fail('unavailable', 'Configuration indisponible.', 503);
++  try {
++    const db = env.DB;
++    await ensureSchema(db);
++    const url = new URL(request.url);
++    const parts = url.pathname.split('/').filter(Boolean).slice(3);
++    if (parts.length === 0 && request.method === 'GET') {
++      const search = (url.searchParams.get('search') || '').trim().slice(0, 100);
++      const state = url.searchParams.get('state') || 'all';
++      if (!['all', 'paired', 'unpaired', 'offline'].includes(state)) return fail('invalid_state', 'État inconnu.');
++      const normalized = normalizeEmotionIdentifier(search);
++      const entries = (await db.prepare('SELECT * FROM emotion_installations ORDER BY name, identifier').all()).results || [];
++      const selected = entries.filter(row => {
++        if (state === 'offline' && row.last_sync_at && Date.now() - row.last_sync_at <= EMOTION_OFFLINE_MS) return false;
++        if (['paired', 'unpaired'].includes(state) && row.association !== state) return false;
++        if (!search) return true;
++        if (normalized) return row.identifier === normalized;
++        return row.name.toLowerCase().includes(search.toLowerCase())
++          || row.identifier.toLowerCase().includes(search.toLowerCase());
++      });
++      return reply({ devices: await Promise.all(selected.map(row => deviceView(db, row, { allowInvalid: true }))), capabilities: emotionCapabilities });
++    }
++    if (parts[0] === 'associate' && parts.length === 1 && request.method === 'POST') {
++      if (!await rateAllowed(db, request, 'associate', 20)) return fail('rate_limited', 'Trop de tentatives.', 429);
++      const body = await bodyOf(request);
++      const identifier = normalizeEmotionIdentifier(body?.identifier);
++      const code = typeof body?.code === 'string' ? body.code.trim().toUpperCase() : '';
++      if (!identifier || !/^[A-HJ-NP-Z2-9]{8}$/.test(code)) return fail('invalid_pair', 'Identifiant ou code invalide.');
++      const row = await rowFor(db, identifier);
++      if (!row) return fail('device_not_found', 'Appareil inconnu. Ouvrez sa fiche dans Emotion TV.', 404);
++      if (row.association === 'paired') return fail('already_paired', 'Appareil déjà associé.', 409);
++      const now = Date.now();
++      if (!row.pair_hash || row.pair_expires_at <= now || row.pair_attempts >= 5) {
++        return fail('pair_expired', 'Code expiré ou verrouillé. Générez un nouveau code dans l’app.', 410);
++      }
++      if (!await secretMatches(code, row.pair_hash)) {
++        await db.prepare('UPDATE emotion_installations SET pair_attempts = pair_attempts + 1 WHERE identifier = ?')
++          .bind(identifier).run();
++        return fail('invalid_pair', 'Code incorrect.', 403);
++      }
++      // Consommation atomique et unique : empêche deux associations du code.
++      const changed = await db.prepare(`UPDATE emotion_installations SET association = 'paired', associated_by = ?,
++        paired_at = ?, pair_hash = NULL, pair_expires_at = NULL, pair_attempts = 0, revision = revision + 1
++        WHERE identifier = ? AND association = 'unpaired' AND pair_hash = ? AND pair_expires_at > ? AND pair_attempts < 5`)
++        .bind(user.sub, now, identifier, row.pair_hash, now).run();
++      if (!changed.meta?.changes) return fail('pair_expired', 'Code déjà consommé ou expiré.', 410);
++      return reply({ device: await deviceView(db, await rowFor(db, identifier), { allowInvalid: true }) });
++    }
++    if (parts.length !== 2 || !['config', 'dissociate'].includes(parts[1])) return fail('not_found', 'Route inconnue.', 404);
++    if ((parts[1] === 'config' && request.method !== 'PATCH') || (parts[1] === 'dissociate' && request.method !== 'POST')) {
++      return fail('method_not_allowed', 'Méthode refusée.', 405);
++    }
++    const row = await rowById(db, parts[0]);
++    if (!row) return fail('device_not_found', 'Appareil inconnu.', 404);
++    const body = await bodyOf(request);
++    if (!body) return fail('invalid_request', 'Corps invalide.');
++    if (parts[1] === 'config') {
++      if (row.association !== 'paired') return fail('device_not_paired', 'Associez cet appareil avant de le configurer.', 409);
++      if (Object.keys(body).some(k => !['theme', 'name'].includes(k))) return fail('unsupported_option', 'Cette option n’est pas reliée à Emotion TV.');
++      const theme = parseEmotionTheme(body.theme);
++      const name = body.name === undefined ? row.name : text(body.name, 80);
++      if (!theme || !name) return fail('invalid_configuration', 'Thème sombre requis : fond de luminance ≤ 0,20 et contraste accent/fond ≥ 3.');
++      await db.batch([
++        db.prepare(`INSERT INTO app_config(key,value) SELECT ?, ? WHERE EXISTS
++          (SELECT 1 FROM emotion_installations WHERE device_id = ? AND association = 'paired')
++          ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
++          .bind(configKey(row.device_id), JSON.stringify(theme), row.device_id),
++        db.prepare(`UPDATE emotion_installations SET name = ?, revision = revision + 1 WHERE device_id = ? AND association = 'paired'`)
++          .bind(name, row.device_id),
++        db.prepare(`UPDATE devices SET label = ? WHERE id = ? AND EXISTS
++          (SELECT 1 FROM emotion_installations WHERE device_id = ? AND association = 'paired')`)
++          .bind(name, row.device_id, row.device_id),
++      ]);
++      if ((await rowById(db, row.device_id)).association !== 'paired') return fail('device_not_paired', 'L’appareil a été dissocié.', 409);
++    } else {
++      if (normalizeEmotionIdentifier(body.confirmIdentifier) !== row.identifier) return fail('confirmation_required', 'Confirmez l’identifiant exact.');
++      // Conserver l'identité/secret permet de réassocier cette installation.
++      // Le lien admin, le code et son thème sont révoqués ; aucune liste locale
++      // ne peut être effacée par cet endpoint.
++      await db.batch([
++        db.prepare(`UPDATE emotion_installations SET association = 'unpaired', associated_by = NULL,
++          paired_at = NULL, pair_hash = NULL, pair_expires_at = NULL, pair_attempts = 0,
++          revision = revision + 1 WHERE device_id = ?`).bind(row.device_id),
++        db.prepare('DELETE FROM app_config WHERE key = ?').bind(configKey(row.device_id)),
++      ]);
++    }
++    return reply({ device: await deviceView(db, await rowById(db, row.device_id), { allowInvalid: true }) });
++  } catch (error) {
++    if (error instanceof InputTooLarge) return fail('request_too_large', 'Corps de requête trop volumineux.', 413);
++    return fail('unavailable', 'Configuration indisponible.', 503);
++  }
++}
+diff --git a/android-app/cloudflare/emotion_devices.test.mjs b/android-app/cloudflare/emotion_devices.test.mjs
+new file mode 100644
+--- /dev/null
++++ b/android-app/cloudflare/emotion_devices.test.mjs
+@@ -0,0 +1,433 @@
++// Tests du vrai Worker avec SQLite isolée. Aucun appel réseau, aucun secret réel.
++import { test, after } from 'node:test';
++import assert from 'node:assert/strict';
++import { mkdtempSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import worker from './worker.js';
++import { openFictiveDb, d1, fictiveToken, FICTIVE_SECRET } from './fictive_d1.mjs';
++import { normalizeEmotionIdentifier, parseEmotionTheme } from './emotion_devices.js';
++
++const root = mkdtempSync(join(tmpdir(), 'emotion-device-tests-'));
++after(() => rmSync(root, { recursive: true, force: true }));
++let counter = 0;
++const A = { identifier: '02:00:00:00:00:A1', secret: 'a'.repeat(64), name: 'Mobile fictif A', deviceType: 'mobile', appVersion: '0.4.0-atlas-test.1' };
++const B = { identifier: '02:00:00:00:00:B2', secret: 'b'.repeat(64), name: 'TV fictive B', deviceType: 'tv', appVersion: '0.4.0-atlas-test.1' };
++const GREEN = { accent: '#55DD99', bg: '#101620' };
++const BLUE = { accent: '#66BBFF', bg: '#090D18' };
++
++function fixture() {
++  const file = join(root, String(++counter) + '.sqlite');
++  let sqlite = openFictiveDb(file, { seed: true });
++  const env = { ADMIN_SECRET: FICTIVE_SECRET, DB: d1(sqlite), EMOTION_DEVICE_TEST: 'true' };
++  const api = {
++    get sqlite() { return sqlite; }, env,
++    close() { sqlite.close(); },
++    reload() { sqlite.close(); sqlite = openFictiveDb(file); env.DB = d1(sqlite); },
++    async call(path, { method = 'GET', role, device, body, headers = {}, ...options } = {}) {
++      const requestHeaders = { 'Content-Type': 'application/json', ...headers };
++      if (role) requestHeaders.Authorization = 'Bearer ' + fictiveToken(role);
++      if (device) {
++        requestHeaders['X-Device-Id'] = device.identifier;
++        requestHeaders['X-Device-Secret'] = device.secret;
++      }
++      const response = await worker.fetch(new Request('https://atlas.fictif.test' + path, {
++        method, headers: requestHeaders,
++        body: body === undefined ? undefined : JSON.stringify(body),
++      }), { ...env, ...options.env }, { waitUntil() {} });
++      const text = await response.text();
++      let json;
++      try { json = JSON.parse(text); } catch { json = null; }
++      return { status: response.status, json, text, headers: response.headers };
++    },
++    async register(device = A) {
++      const r = await api.call('/api/emotion/device/register', { method: 'POST', body: device });
++      assert.equal(r.status, 201, r.text);
++      return r;
++    },
++    async pair(device = A) {
++      const issued = await api.call('/api/emotion/device/pair', { method: 'POST', body: {}, device });
++      assert.equal(issued.status, 200, issued.text);
++      const r = await api.call('/api/v1/emotion-devices/associate', {
++        method: 'POST', role: 'super_admin', body: { identifier: device.identifier, code: issued.json.code },
++      });
++      assert.equal(r.status, 200, r.text);
++      return r.json.device;
++    },
++    async config(device = A) { return api.call('/api/emotion/device/config', { device }); },
++    async set(device, theme, other = {}) {
++      return api.call(`/api/v1/emotion-devices/${device.id}/config`, {
++        method: 'PATCH', role: 'super_admin', body: { theme, ...other },
++      });
++    },
++  };
++  return api;
++}
++
++test('normalisation stricte : majuscules, compact, tirets, points et ancien MK', () => {
++  for (const raw of ['02:00:00:00:00:a1', '0200000000a1', '02-00-00-00-00-a1', '0200.0000.00a1', ' 02:00:00:00:00:A1 ']) {
++    assert.equal(normalizeEmotionIdentifier(raw), A.identifier, raw);
++  }
++  assert.equal(normalizeEmotionIdentifier('mk00000000a1'), 'MK:00:00:00:00:A1');
++  for (const raw of ['02:000:0:00:00:A1', '02:00-00:00:00:A1', '02:00:00:00:00:AZ', '0200000000A', '0200000000A11', '02 00 00 00 00 A1', '../../0200000000a1', '', null]) {
++    assert.equal(normalizeEmotionIdentifier(raw), null, String(raw));
++  }
++});
++
++test('thème sombre : format, contraste et fond vérifiés', () => {
++  assert.deepEqual(parseEmotionTheme(GREEN), GREEN);
++  assert.deepEqual(parseEmotionTheme({ accent: '#66bbff', bg: '#090d18' }), BLUE);
++  for (const theme of [{ accent: '#fff', bg: '#000000' }, { accent: '#101620', bg: '#101620' },
++    { accent: '#000000', bg: '#FFFFFF' }, { ...GREEN, url: 'https://fictif.test' }, null]) {
++    assert.equal(parseEmotionTheme(theme), null);
++  }
++});
++
++test('dormant sans flag : aucun schéma Emotion créé et aucune config servie', async () => {
++  const f = fixture();
++  delete f.env.EMOTION_DEVICE_TEST;
++  assert.equal((await f.call('/api/emotion/device/register', { method: 'POST', body: A })).status, 404);
++  assert.equal((await f.config()).status, 404);
++  assert.equal((await f.call('/api/v1/emotion-devices', { role: 'super_admin' })).status, 404);
++  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM sqlite_master WHERE name='emotion_installations'").get().n, 0);
++  f.close();
++});
++
++test('premier démarrage : identité, type, version et secret haché sans licence ni source', async () => {
++  const f = fixture();
++  const registered = await f.register();
++  assert.equal(registered.json.association, 'unpaired');
++  const list = await f.call('/api/v1/emotion-devices', { role: 'admin' });
++  assert.equal(list.status, 200, list.text);
++  assert.equal(list.json.devices.length, 1);
++  const row = list.json.devices[0];
++  assert.equal(row.deviceType, 'mobile');
++  assert.equal(row.appVersion, A.appVersion);
++  assert.equal(row.lastSyncAt, null);
++  assert.equal(f.sqlite.prepare('SELECT count(*) n FROM licenses').get().n, 0);
++  assert.equal(f.sqlite.prepare('SELECT count(*) n FROM device_sources').get().n, 0);
++  const hash = f.sqlite.prepare('SELECT secret_hash FROM device_secrets WHERE mac=?').get(A.identifier).secret_hash;
++  assert.equal(hash.length, 64);
++  assert.notEqual(hash, A.secret);
++  assert.ok(!list.text.includes(A.secret));
++  assert.ok(!list.text.includes(hash));
++  const config = await f.config();
++  assert.equal(config.status, 200);
++  assert.ok(config.json.lastSyncAt > 0);
++  assert.equal(config.headers.get('cache-control'), 'no-store');
++  f.close();
++});
++
++test('redémarrage/mise à jour : aucun doublon, nom Atlas et thème conservés après relecture SQLite', async () => {
++  const f = fixture(); await f.register(); const device = await f.pair();
++  assert.equal((await f.set(device, GREEN, { name: 'Salon Atlas' })).status, 200);
++  const before = (await f.config()).json;
++  f.reload();
++  const r = await f.call('/api/emotion/device/register', { method: 'POST', body: { ...A, identifier: '0200.0000.00a1', appVersion: '0.4.0-atlas-test.2' } });
++  assert.equal(r.status, 200, r.text);
++  assert.equal(r.json.association, 'paired');
++  assert.equal(r.json.revision, before.revision);
++  assert.deepEqual(r.json.config.theme, GREEN);
++  const list = (await f.call('/api/v1/emotion-devices', { role: 'super_admin' })).json.devices;
++  assert.equal(list.length, 1);
++  assert.equal(list[0].name, 'Salon Atlas');
++  assert.equal(list[0].appVersion, '0.4.0-atlas-test.2');
++  f.close();
++});
++
++test('inscription refuse MAC incorrecte, métadonnées invalides et options inattendues', async () => {
++  const f = fixture();
++  for (const body of [{ ...A, identifier: 'bad' }, { ...A, secret: 'short' }, { ...A, deviceType: 'desktop' },
++    { ...A, name: '\n<bad>' }, { ...A, appVersion: '' }, { ...A, adminKey: 'not-allowed' }, []]) {
++    assert.equal((await f.call('/api/emotion/device/register', { method: 'POST', body })).status, 400);
++  }
++  assert.equal(f.sqlite.prepare('SELECT count(*) n FROM emotion_installations').get().n, 0);
++  f.close();
++});
++
++test('alias normalisé déjà utilisé : refus de remplacer le secret ou capturer une ancienne box', async () => {
++  const f = fixture(); await f.register();
++  assert.equal((await f.call('/api/emotion/device/register', { method: 'POST', body: { ...A, identifier: '02-00-00-00-00-a1', secret: B.secret } })).status, 409);
++  assert.equal((await f.call('/api/emotion/device/register', { method: 'POST', body: { ...A, identifier: 'MK:00:00:00:00:A1' } })).status, 409);
++  assert.equal((await f.config()).status, 200);
++  assert.equal((await f.config({ ...A, secret: B.secret })).status, 401);
++  f.close();
++});
++
++test('deux inscriptions simultanées : un gagnant, aucun client orphelin et aucun écrasement', async () => {
++  const f = fixture();
++  const before = f.sqlite.prepare('SELECT count(*) n FROM customers').get().n;
++  const results = await Promise.all([A.secret, B.secret].map(secret => f.call('/api/emotion/device/register', {
++    method: 'POST', body: { ...A, secret },
++  })));
++  assert.deepEqual(results.map(r => r.status).sort(), [201, 409]);
++  assert.equal(f.sqlite.prepare('SELECT count(*) n FROM customers').get().n, before + 1);
++  assert.equal(f.sqlite.prepare('SELECT count(*) n FROM emotion_installations').get().n, 1);
++  const winner = results[0].status === 201 ? A.secret : B.secret;
++  assert.equal((await f.config({ ...A, secret: winner })).status, 200);
++  f.close();
++});
++
++test('erreur pendant batch d’inscription : retour 503 et rollback complet', async () => {
++  const f = fixture();
++  const before = f.sqlite.prepare('SELECT count(*) n FROM customers').get().n;
++  f.sqlite.exec("CREATE TRIGGER reject_test_device BEFORE INSERT ON devices BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
++  assert.equal((await f.call('/api/emotion/device/register', { method: 'POST', body: A })).status, 503);
++  assert.equal(f.sqlite.prepare('SELECT count(*) n FROM customers').get().n, before);
++  assert.equal(f.sqlite.prepare('SELECT count(*) n FROM device_secrets').get().n, 0);
++  f.close();
++});
++
++test('appareil inconnu/MAC seule/secret étranger : config et code refusés', async () => {
++  const f = fixture(); await f.register(); await f.register(B);
++  for (const device of [null, { identifier: A.identifier, secret: '' }, { identifier: A.identifier, secret: B.secret },
++    { identifier: '02:00:00:00:00:C3', secret: A.secret }]) {
++    assert.equal((await f.call('/api/emotion/device/config', { device })).status, 401);
++    assert.equal((await f.call('/api/emotion/device/pair', { method: 'POST', device, body: {} })).status, 401);
++  }
++  f.close();
++});
++
++test('A/B : deux associations, modification A visible seulement chez A', async () => {
++  const f = fixture(); await f.register(); await f.register(B);
++  const a = await f.pair(); const b = await f.pair(B);
++  assert.equal((await f.set(b, BLUE)).status, 200);
++  const bBefore = (await f.config(B)).json;
++  assert.equal((await f.set(a, GREEN)).status, 200);
++  assert.deepEqual((await f.config()).json.config.theme, GREEN);
++  const after = (await f.config(B)).json;
++  assert.deepEqual(after.config, bBefore.config);
++  assert.equal(after.revision, bBefore.revision);
++  const ignored = await f.call('/api/emotion/device/config?identifier=' + encodeURIComponent(B.identifier), { device: A });
++  assert.equal(ignored.json.identifier, A.identifier);
++  assert.deepEqual(ignored.json.config.theme, GREEN);
++  f.close();
++});
++
++test('droits Atlas : anonyme, revendeur, support et client ne peuvent gérer les appareils', async () => {
++  const f = fixture(); await f.register(); const device = await f.pair();
++  for (const role of [undefined, 'reseller', 'support', 'customer']) {
++    const status = role ? 403 : 401;
++    assert.equal((await f.call('/api/v1/emotion-devices', { role })).status, status);
++    assert.equal((await f.call(`/api/v1/emotion-devices/${device.id}/config`, { method: 'PATCH', role, body: { theme: GREEN } })).status, status);
++    assert.equal((await f.call(`/api/v1/emotion-devices/${device.id}/dissociate`, { method: 'POST', role, body: { confirmIdentifier: A.identifier } })).status, status);
++    assert.equal((await f.call('/api/v1/emotion-devices/associate', { method: 'POST', role, body: { identifier: B.identifier, code: 'AAAAAAAA' } })).status, status);
++  }
++  assert.equal((await f.call('/api/v1/emotion-devices', { device: A })).status, 401);
++  f.close();
++});
++
++test('association exige code : inconnu, code d’un autre appareil, code expiré et replay rejetés', async () => {
++  const f = fixture(); await f.register(); await f.register(B);
++  const p = await f.call('/api/emotion/device/pair', { method: 'POST', device: A, body: {} });
++  assert.equal(p.status, 200);
++  assert.equal(p.json.code.length, 8);
++  assert.ok(p.json.expiresAt > Date.now() && p.json.expiresAt <= Date.now() + 300_000);
++  const associate = (identifier, code = p.json.code) => f.call('/api/v1/emotion-devices/associate', { method: 'POST', role: 'super_admin', body: { identifier, code } });
++  assert.equal((await associate('02:00:00:00:00:C3')).status, 404);
++  assert.equal((await associate(B.identifier)).status, 410);
++  f.sqlite.prepare('UPDATE emotion_installations SET pair_expires_at = ? WHERE identifier=?').run(Date.now() - 1, A.identifier);
++  assert.equal((await associate(A.identifier)).status, 410);
++  const a = await f.pair();
++  assert.equal(a.association, 'paired');
++  assert.equal((await associate(A.identifier)).status, 409);
++  assert.equal((await f.call('/api/emotion/device/pair', { method: 'POST', device: A, body: {} })).status, 409);
++  f.close();
++});
++
++test('code haché, jamais listé ; cinq erreurs verrouillent et un nouveau code invalide l’ancien', async () => {
++  const f = fixture(); await f.register();
++  const issue = () => f.call('/api/emotion/device/pair', { method: 'POST', device: A, body: {} });
++  const old = (await issue()).json.code;
++  const current = (await issue()).json.code;
++  const row = f.sqlite.prepare('SELECT pair_hash FROM emotion_installations').get();
++  assert.equal(row.pair_hash.length, 64);
++  assert.notEqual(row.pair_hash, current);
++  const list = await f.call('/api/v1/emotion-devices', { role: 'super_admin' });
++  for (const privateValue of [old, current, row.pair_hash, A.secret]) assert.ok(!list.text.includes(privateValue));
++  for (let i = 0; i < 5; i++) {
++    assert.equal((await f.call('/api/v1/emotion-devices/associate', { method: 'POST', role: 'super_admin', body: { identifier: A.identifier, code: old } })).status, 403);
++  }
++  assert.equal((await f.call('/api/v1/emotion-devices/associate', { method: 'POST', role: 'super_admin', body: { identifier: A.identifier, code: current } })).status, 410);
++  assert.equal((await f.pair()).association, 'paired');
++  f.close();
++});
++
++test('configuration : refuse non associé, options non reliées, couleurs invalides et id inconnu', async () => {
++  const f = fixture(); await f.register();
++  const row = f.sqlite.prepare('SELECT device_id FROM emotion_installations').get();
++  assert.equal((await f.set({ id: row.device_id }, GREEN)).status, 409);
++  const device = await f.pair();
++  for (const body of [{ theme: { accent: '#000000', bg: '#000000' } }, { theme: GREEN, paywall: true },
++    { theme: { ...GREEN, playlist: 'https://fictif.test' } }, { theme: GREEN, name: '' }]) {
++    assert.equal((await f.call(`/api/v1/emotion-devices/${device.id}/config`, { method: 'PATCH', role: 'admin', body })).status, 400);
++  }
++  assert.equal((await f.set({ id: 'ed_inconnu' }, GREEN)).status, 404);
++  f.close();
++});
++
++test('recherche normalisée, filtre association et hors ligne indépendants', async () => {
++  const f = fixture(); await f.register(); await f.register(B); await f.pair(); await f.config();
++  for (const search of ['0200.0000.00a1', '02-00-00-00-00-a1', 'Mobile fictif']) {
++    const r = await f.call('/api/v1/emotion-devices?search=' + encodeURIComponent(search), { role: 'super_admin' });
++    assert.equal(r.json.devices.length, 1);
++    assert.equal(r.json.devices[0].identifier, A.identifier);
++  }
++  assert.equal((await f.call('/api/v1/emotion-devices?state=paired', { role: 'super_admin' })).json.devices.length, 1);
++  assert.equal((await f.call('/api/v1/emotion-devices?state=unpaired', { role: 'super_admin' })).json.devices[0].identifier, B.identifier);
++  assert.equal((await f.call('/api/v1/emotion-devices?state=offline', { role: 'super_admin' })).json.devices[0].identifier, B.identifier);
++  assert.equal((await f.call('/api/v1/emotion-devices?state=bogus', { role: 'super_admin' })).status, 400);
++  f.close();
++});
++
++test('dissociation confirmée : ancien code supprimé, thème révoqué, B intact, même installation réassociable', async () => {
++  const f = fixture(); await f.register(); await f.register(B);
++  const a = await f.pair(); const b = await f.pair(B);
++  await f.set(a, GREEN); await f.set(b, BLUE);
++  const route = `/api/v1/emotion-devices/${a.id}/dissociate`;
++  assert.equal((await f.call(route, { method: 'POST', role: 'super_admin', body: { confirmIdentifier: B.identifier } })).status, 400);
++  assert.equal((await f.config()).json.association, 'paired');
++  assert.equal((await f.call(route, { method: 'POST', role: 'super_admin', body: { confirmIdentifier: '0200000000a1' } })).status, 200);
++  const config = await f.config();
++  assert.equal(config.json.association, 'unpaired');
++  assert.notDeepEqual(config.json.config.theme, GREEN);
++  assert.deepEqual((await f.config(B)).json.config.theme, BLUE);
++  assert.equal((await f.set(a, GREEN)).status, 409);
++  assert.equal((await f.pair()).association, 'paired');
++  f.close();
++});
++
++test('DB indisponible ou config corrompue : 503 sans fausse synchronisation ni détail privé', async () => {
++  const f = fixture(); await f.register(); const device = await f.pair();
++  await f.set(device, GREEN);
++  const before = (await f.config()).json.lastSyncAt;
++  f.sqlite.prepare('UPDATE app_config SET value=? WHERE key=?').run('bad-json', 'emotion.device.theme.v1.' + device.id);
++  const corrupt = await f.config();
++  assert.equal(corrupt.status, 503);
++  assert.ok(!corrupt.text.includes('SQL') && !corrupt.text.includes(A.secret));
++  assert.equal(f.sqlite.prepare('SELECT last_sync_at FROM emotion_installations').get().last_sync_at, before);
++  assert.equal((await f.call('/api/emotion/device/config', { device: A, env: { DB: null } })).status, 503);
++  f.close();
++});
++
++test('routes historiques : MAC seule refuse lecture de source/config/historique et modification', async () => {
++  const f = fixture(); const old = { ...A, identifier: 'MK:11:22:33:44:A1' }; await f.register(old);
++  for (const id of [old.identifier, encodeURIComponent(old.identifier)]) {
++    for (const path of [`/config/${id}`, `/api/device-source/${id}`, `/api/self-source/${id}`, `/api/backup/${id}`, `/api/history/${id}`, `/api/status/${id}`]) {
++      const denied = await f.call(path);
++      assert.equal(denied.status, 401, path + ' ' + denied.text);
++    }
++  }
++  const routes = [
++    ['/api/heartbeat', { mac: old.identifier, androidId: 'attacker-android-id', appVersion: 'hijack' }],
++    ['/api/device-proof', { mac: old.identifier, secret: B.secret, androidId: 'attacker-android-id' }],
++    ['/api/source-pair', { mac: old.identifier, code: 'AAAA2222' }],
++    ['/api/blackbox', { mac: old.identifier, data: {} }],
++    [`/api/self-source/${old.identifier}`, { type: 'm3u', m3u_url: 'https://fixture.invalid/list.m3u' }],
++  ];
++  for (const [path, body] of routes) {
++    assert.equal((await f.call(path, { method: 'POST', body })).status, 401, path);
++    assert.equal((await f.call(path, { method: 'POST', body, device: B })).status, 401, path);
++  }
++  assert.equal((await f.config(old)).status, 200);
++  assert.equal((await f.config({ ...old, secret: B.secret })).status, 401);
++  // Le flag retire l'API Emotion, mais ne rouvre pas les anciennes routes d'une identité déjà protégée.
++  f.env.EMOTION_DEVICE_TEST = 'false';
++  assert.equal((await f.call('/api/heartbeat', { method: 'POST', body: { mac: old.identifier, androidId: 'spoof' } })).status, 401);
++  f.close();
++});
++
++test('base PR302 : route device-proof absente préservée et statut non Emotion inchangé', async () => {
++  const f = fixture(); const old = { ...A, identifier: 'MK:11:22:33:44:A1' }; await f.register(old);
++  const proof = await f.call('/api/device-proof', { method: 'POST', body: { mac: old.identifier, secret: old.secret, androidId: '' } });
++  // La PR302 0610d5c8 ne possède pas /api/device-proof. Ce delta
++  // ne réintroduit pas une route d'identité d'une autre branche.
++  assert.equal(proof.status, 404, proof.text);
++  const legacy = await f.call('/api/status/MK:00:00:00:00:A1');
++  assert.equal(legacy.status, 200, legacy.text);
++  f.close();
++});
++
++test('réinstallation : nouveau couple identité/secret, ancien identifiant ne récupère pas le compte', async () => {
++  const f = fixture(); await f.register(); await f.pair();
++  const replacement = { ...A, identifier: '02:00:00:00:00:C3', secret: 'c'.repeat(64) };
++  const created = await f.register(replacement);
++  assert.equal(created.json.association, 'unpaired');
++  assert.equal((await f.config({ ...A, secret: replacement.secret })).status, 401);
++  assert.equal((await f.pair(replacement)).association, 'paired');
++  assert.equal((await f.call('/api/v1/emotion-devices', { role: 'super_admin' })).json.devices.length, 2);
++  f.close();
++});
++
++test('aucun secret ni code d’appairage journalisé par le Worker', async () => {
++  const f = fixture();
++  const captured = [];
++  const originals = { log: console.log, warn: console.warn, error: console.error };
++  for (const key of Object.keys(originals)) console[key] = (...args) => captured.push(args.join(' '));
++  let code;
++  try {
++    await f.register();
++    code = (await f.call('/api/emotion/device/pair', { method: 'POST', device: A, body: {} })).json.code;
++    await f.call('/api/v1/emotion-devices/associate', { method: 'POST', role: 'super_admin', body: { identifier: A.identifier, code } });
++    await f.config();
++    await f.config({ ...A, secret: B.secret });
++  } finally { Object.assign(console, originals); }
++  const logs = captured.join('\n');
++  assert.ok(!logs.includes(A.secret) && !logs.includes(B.secret) && !logs.includes(code));
++  f.close();
++});
++
++test('garde et routeur partagent le même découpage des chemins', async () => {
++  const f = fixture(); await f.register();
++  // Le contrat du routeur accepte les segments vides ; la même identité doit
++  // donc rester protégée pour chaque forme admise, sans réseau externe.
++  for (const path of ['/api/heartbeat/', '/api//heartbeat', '//api/heartbeat']) {
++    const r = await f.call(path, { method: 'POST', body: { mac: A.identifier } });
++    assert.equal(r.status, 401, path);
++  }
++  for (const path of [`/api/status/${A.identifier}/`, `/api//status/${A.identifier}`]) {
++    assert.equal((await f.call(path)).status, 401, path);
++  }
++  assert.equal((await f.call('/api/blackbox/extra', { method: 'POST', body: { mac: A.identifier } })).status, 401);
++  for (const mac of [[A.identifier], { value: A.identifier }, null, 123]) {
++    assert.equal((await f.call('/api/device-proof', { method: 'POST', body: { mac, secret: B.secret } })).status, 400);
++  }
++  f.close();
++});
++
++test('garde connue conservée pendant une panne après retrait du flag de test', async () => {
++  const f = fixture(); await f.register();
++  f.env.EMOTION_DEVICE_TEST = 'false';
++  const prepare = f.env.DB.prepare;
++  f.env.DB.prepare = () => { throw new Error('test database unavailable'); };
++  assert.equal((await f.call(`/api/status/${A.identifier}`)).status, 503);
++  f.env.DB.prepare = prepare;
++  f.close();
++});
++
++test('un thème corrompu reste réparable sans cacher les autres appareils', async () => {
++  const f = fixture(); await f.register(); await f.register(B);
++  const a = await f.pair(); await f.pair(B);
++  await f.set(a, GREEN);
++  f.sqlite.prepare('UPDATE app_config SET value = ? WHERE key = ?')
++    .run('{invalide', 'emotion.device.theme.v1.' + a.id);
++  assert.equal((await f.config()).status, 503);
++  const list = await f.call('/api/v1/emotion-devices', { role: 'super_admin' });
++  assert.equal(list.status, 200);
++  assert.equal(list.json.devices.length, 2);
++  assert.equal(list.json.devices.find(d => d.identifier === A.identifier).configurationAvailable, false);
++  assert.equal(list.json.devices.find(d => d.identifier === B.identifier).configurationAvailable, true);
++  assert.equal((await f.set(a, BLUE)).status, 200);
++  assert.deepEqual((await f.config()).json.config.theme, BLUE);
++  f.close();
++});
++
++test('réponses admin Emotion gardent CORS et no-store, succès comme refus', async () => {
++  const f = fixture();
++  for (const role of ['super_admin', 'reseller']) {
++    const r = await f.call('/api/v1/emotion-devices', { role });
++    assert.equal(r.headers.get('Access-Control-Allow-Origin'), '*');
++    assert.equal(r.headers.get('Cache-Control'), 'no-store');
++  }
++  f.close();
++});
+diff --git a/android-app/cloudflare/device_guard.js b/android-app/cloudflare/device_guard.js
+new file mode 100644
+--- /dev/null
++++ b/android-app/cloudflare/device_guard.js
+@@ -0,0 +1,100 @@
++// =========================================================
++//  device_guard.js — Décisions d'accès (sans base de données)
++// =========================================================
++//  Le code affiché sur la télé (la MAC) ne doit plus suffire à lire
++//  ou à remplacer les codes IPTV. Ces fonctions disent OUI ou NON ;
++//  le Worker, lui, parle à D1.
++//
++//  Deux époques, pour ne pas couper les box déjà installées :
++//    1. La box a enregistré un secret à elle (`enrolled`) → sans ce
++//       secret, on ne donne RIEN (ni lecture, ni écriture).
++//    2. La box n'a pas encore le nouveau logiciel → on peut encore
++//       LIRE la source si la licence est lisible et jouable. On ne
++//       donne plus les codes quand la base tousse (avant, une panne
++//       ouvrait le verrou). La sauvegarde cloud, elle, est fermée
++//       tout de suite : un inconnu ne peut plus l'écraser.
++// =========================================================
++
++/// Comparaison en temps constant. Longueurs différentes → refus.
++export function safeEqual(a, b) {
++  if (typeof a !== 'string' || typeof b !== 'string') return false;
++  if (a.length !== b.length) return false;
++  let diff = 0;
++  for (let i = 0; i < a.length; i++) {
++    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
++  }
++  return diff === 0;
++}
++
++export async function hashDeviceSecret(secret) {
++  const buf = await crypto.subtle.digest(
++    'SHA-256',
++    new TextEncoder().encode(String(secret)),
++  );
++  return [...new Uint8Array(buf)]
++    .map((b) => b.toString(16).padStart(2, '0'))
++    .join('');
++}
++
++/// Le secret présenté correspond-il à l'empreinte stockée ?
++export async function secretMatches(presented, storedHash) {
++  if (!presented || !storedHash) return false;
++  const got = await hashDeviceSecret(presented);
++  return safeEqual(got, String(storedHash));
++}
++
++/// Licence jouable ? `status` vient de d1StatusForMac. null = box
++/// inconnue ou lecture avalée : on ne livre pas. `readFailed` = la
++/// lecture a planté. Sans base, on ne livre pas les codes.
++export function legacyCredentialsAllowed({ hasDb, readFailed, status }) {
++  if (!hasDb || readFailed || !status) return false;
++  if (status.expired || status.frozen || status.banned) return false;
++  return true;
++}
++
++/// Lecture device-source / config.
++///   deny  → ne pas mettre de mot de passe dans la réponse
++///   legacy → box pas encore enrôlée, licence OK
++///   ok → secret valide, la licence sera revérifiée par l'appelant
++export function deviceReadDecision({ enrolled, secretOk, legacyOk }) {
++  if (enrolled) {
++    if (!secretOk) return 'deny';
++    return legacyOk ? 'ok' : 'blocked';
++  }
++  return legacyOk ? 'legacy' : 'blocked';
++}
++
++/// Sauvegarde cloud : toujours un secret déjà enregistré ET présenté.
++export function backupAllowed({ enrolled, secretOk }) {
++  return !!(enrolled && secretOk);
++}
++
++/// Enrôlement / rotation.
++///   create  → première fois (ou android id pas encore connu)
++///   rotate  → réinstallation : l'android id déjà vu correspond
++///   idempotent → le même secret se représente
++///   deny → quelqu'un qui n'a que la MAC
++export function enrollDecision({
++  hasSecret,
++  presentedMatches,
++  knownAndroidId,
++  presentedAndroidId,
++}) {
++  const known = String(knownAndroidId || '').trim();
++  const presented = String(presentedAndroidId || '').trim();
++  if (hasSecret && presentedMatches) return 'idempotent';
++  if (known && presented && known === presented) {
++    return hasSecret ? 'rotate' : 'create';
++  }
++  if (!hasSecret && !known) return 'create';
++  return 'deny';
++}
++
++/// Un secret d'appareil acceptable : assez long, pas une MAC recopiée.
++export function acceptableDeviceSecret(secret) {
++  if (typeof secret !== 'string') return false;
++  const s = secret.trim();
++  if (s.length < 32 || s.length > 200) return false;
++  if (/^MK(?::[0-9A-F]{2}){5}$/i.test(s)) return false;
++  return true;
++}
+diff --git a/android-app/cloudflare/fictive_d1.mjs b/android-app/cloudflare/fictive_d1.mjs
+--- a/android-app/cloudflare/fictive_d1.mjs
++++ b/android-app/cloudflare/fictive_d1.mjs
+@@ -53,6 +53,12 @@
+ 
+ /// Enveloppe node:sqlite avec la petite API D1 utilisée par le Worker.
+ export function d1(sqlite) {
++  // D1 exécute batch() dans une transaction. La copie locale doit reproduire
++  // ce comportement, surtout pour deux inscriptions concurrentes au même ID.
++  const runNow = (sql, args) => {
++    const r = sqlite.prepare(sql).run(...args);
++    return { success: true, meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
++  };
+   const statement = (sql, args = []) => ({
+     bind: (...next) => statement(sql, next.map(value)),
+     async all() { return { results: sqlite.prepare(sql).all(...args), success: true, meta: {} }; },
+@@ -60,15 +66,23 @@
+       const row = sqlite.prepare(sql).get(...args) ?? null;
+       return column && row ? row[column] : row;
+     },
+-    async run() {
+-      const r = sqlite.prepare(sql).run(...args);
+-      return { success: true, meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+-    },
++    async run() { return runNow(sql, args); },
++    _runSync() { return runNow(sql, args); },
+     async raw() { return sqlite.prepare(sql).all(...args).map(Object.values); },
+   });
+   return {
+     prepare: (sql) => statement(sql),
+-    async batch(list) { const out = []; for (const s of list) out.push(await s.run()); return out; },
++    async batch(list) {
++      sqlite.exec('SAVEPOINT fictive_batch');
++      try {
++        const out = list.map(s => s._runSync());
++        sqlite.exec('RELEASE fictive_batch');
++        return out;
++      } catch (error) {
++        sqlite.exec('ROLLBACK TO fictive_batch; RELEASE fictive_batch');
++        throw error;
++      }
++    },
+     async exec(sql) { sqlite.exec(sql); return { count: 1 }; },
+   };
+ }
+diff --git a/android-app/admin-panel/src/lib/emotionDevice.ts b/android-app/admin-panel/src/lib/emotionDevice.ts
+new file mode 100644
+--- /dev/null
++++ b/android-app/admin-panel/src/lib/emotionDevice.ts
+@@ -0,0 +1,47 @@
++import { ApiError, type EmotionDevice } from './api';
++import { formatMacAddress } from './mac';
++
++/** Valide l'entrée entière AVANT le formateur commun qui tronque à 12 caractères.
++ * Une saisie trop longue ne doit jamais associer silencieusement un autre appareil.
++ * MK est l'ancien identifiant applicatif ; les nouvelles installations sont hex.
++ */
++export function canonicalEmotionIdentifier(input: string): string | null {
++  const raw = input.trim();
++  if (!raw || !/^[a-zA-Z0-9:.\- ]+$/.test(raw)) return null;
++  const compact = raw.replace(/[:.\- ]/g, '').toUpperCase();
++  if (!/^(?:[0-9A-F]{12}|MK[0-9A-F]{10})$/.test(compact)) return null;
++  return formatMacAddress(compact);
++}
++
++export function emotionOffline(device: EmotionDevice, now = Date.now()): boolean {
++  return device.lastSyncAt == null || now - device.lastSyncAt > 90_000;
++}
++
++/** Le lecteur de test conserve des textes clairs. Une surface claire ou un
++ * accent sans contraste ne constitue donc pas une configuration prise en charge. */
++export function emotionThemeIssue(accent: string, bg: string): string | null {
++  if (![accent, bg].every(v => /^#[0-9a-f]{6}$/i.test(v))) return 'Chaque couleur doit être un code hexadécimal complet, par exemple #FBBF24.';
++  const luminance = (hex: string) => {
++    const linear = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
++      .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
++    return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
++  };
++  const a = luminance(accent), b = luminance(bg);
++  if (b > 0.20) return 'Choisis une surface sombre pour conserver les textes lisibles dans l’app.';
++  if ((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) < 3) return 'L’accent doit rester bien visible sur la surface : choisis une couleur plus claire.';
++  return null;
++}
++
++export function emotionError(error: unknown): string {
++  if (!(error instanceof ApiError)) return 'Le serveur est injoignable. Réessaie lorsque la connexion revient.';
++  if (error.status === 401) return 'Session Atlas expirée. Reconnecte-toi.';
++  if (error.code === 'invalid_pair') return 'Identifiant ou code incorrect. Relis le code affiché sur l’appareil.';
++  if (error.code === 'pair_expired' || error.status === 410) return 'Code expiré, déjà utilisé ou verrouillé. Demande un nouveau code dans l’app.';
++  if (error.status === 403) return 'Cette action est réservée à un administrateur Atlas.';
++  if (error.status === 404) return 'Appareil inconnu ou connexion Emotion indisponible sur ce serveur de test.';
++  if (error.status === 409) return 'L’état de cet appareil a changé. Actualise sa fiche avant de réessayer.';
++  if (error.status === 429) return 'Trop de tentatives. Attends avant de réessayer.';
++  if (error.code === 'invalid_configuration') return 'Configuration refusée : utilise une surface sombre, un accent contrasté et un nom valide.';
++  if (error.status === 400 || error.status === 422) return 'Identifiant, code ou réglage invalide. Vérifie la saisie et utilise un code encore valable.';
++  return 'Le serveur n’a pas confirmé cette action. Actualise avant de réessayer.';
++}
+diff --git a/android-app/admin-panel/src/lib/emotionDevice.test.ts b/android-app/admin-panel/src/lib/emotionDevice.test.ts
+new file mode 100644
+--- /dev/null
++++ b/android-app/admin-panel/src/lib/emotionDevice.test.ts
+@@ -0,0 +1,16 @@
++import { describe, expect, it } from 'vitest';
++import { canonicalEmotionIdentifier } from './emotionDevice';
++
++describe('identifiant complet avant association Emotion', () => {
++  it('normalise sans créer de variantes liées à la casse ou au séparateur', () => {
++    for (const input of ['aa:bb:cc:dd:ee:ff', 'AA-BB-CC-DD-EE-FF', 'aabb.ccdd.eeff', 'aabbccddeeff', ' AA BB CC DD EE FF ']) {
++      expect(canonicalEmotionIdentifier(input)).toBe('AA:BB:CC:DD:EE:FF');
++    }
++    expect(canonicalEmotionIdentifier('mk-12-34-56-78-90')).toBe('MK:12:34:56:78:90');
++  });
++  it('refuse les caractères et longueurs invalides sans les effacer ni tronquer', () => {
++    for (const input of ['AA:BB:CC:DD:EE:FF:00', 'AABBCCDDEEFF0', 'AABBCCDDEEF', 'aabb_ccddeeff', 'aa!bbccddeeff', 'ZZ:BB:CC:DD:EE:FF', '', 'MK:GG:00:00:00:01']) {
++      expect(canonicalEmotionIdentifier(input)).toBeNull();
++    }
++  });
++});
+diff --git a/android-app/admin-panel/src/pages/EmotionDevicesSection.tsx b/android-app/admin-panel/src/pages/EmotionDevicesSection.tsx
+new file mode 100644
+--- /dev/null
++++ b/android-app/admin-panel/src/pages/EmotionDevicesSection.tsx
+@@ -0,0 +1,255 @@
++import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react';
++import { Link } from 'react-router-dom';
++import { ApiError, emotionDevicesApi, type EmotionCapabilities, type EmotionDevice } from '@/lib/api';
++import { canonicalEmotionIdentifier, emotionError, emotionOffline, emotionThemeIssue } from '@/lib/emotionDevice';
++import { formatDateTime } from '@/lib/utils';
++
++const field = 'w-full min-w-0 rounded-lg border border-white/15 bg-slate px-3 py-2.5 text-sm text-ink-primary outline-none focus-visible:ring-2 focus-visible:ring-amber-400';
++const button = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-white/15 px-3 py-2 text-sm hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 disabled:cursor-not-allowed disabled:opacity-40';
++const primary = button + ' border-amber-400/50 bg-amber-400 text-black hover:bg-amber-300';
++
++function DeviceIcon({ tv }: { tv: boolean }) {
++  return <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
++    {tv ? <><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></>
++      : <><rect x="6" y="2" width="12" height="20" rx="2" /><path d="M10 18h4" /></>}
++  </svg>;
++}
++
++/** Une fenêtre de confirmation garde le focus clavier à l'intérieur. Les appareils
++ * de test peuvent être administrés au clavier sans piège derrière le voile. */
++function DeviceDialog({ title, children, onClose, busy }: {
++  title: string; children: ReactNode; onClose: () => void; busy: boolean;
++}) {
++  const ref = useRef<HTMLDivElement>(null);
++  const latest = useRef({ busy, onClose });
++  latest.current = { busy, onClose };
++  useEffect(() => {
++    const previous = document.activeElement as HTMLElement | null;
++    const dialog = ref.current!;
++    const focusable = () => [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]')];
++    focusable()[0]?.focus();
++    function key(e: KeyboardEvent) {
++      if (e.key === 'Escape' && !latest.current.busy) { e.preventDefault(); latest.current.onClose(); }
++      if (e.key !== 'Tab') return;
++      const all = focusable();
++      if (!all.length) { e.preventDefault(); dialog.focus(); return; }
++      if (e.shiftKey && document.activeElement === all[0]) { e.preventDefault(); all[all.length - 1].focus(); }
++      else if (!e.shiftKey && document.activeElement === all[all.length - 1]) { e.preventDefault(); all[0].focus(); }
++    }
++    dialog.addEventListener('keydown', key);
++    return () => { dialog.removeEventListener('keydown', key); previous?.focus(); };
++  }, []);
++  useEffect(() => { if (busy) ref.current?.focus(); }, [busy]);
++  return <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/80 p-3 sm:p-6">
++    <div ref={ref} role="dialog" tabIndex={-1} aria-modal="true" aria-label={title} className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-white/15 bg-midnight p-5 shadow-2xl outline-none sm:p-6">
++      <div className="mb-5 flex items-center justify-between gap-3">
++        <h2 className="text-lg font-semibold">{title}</h2>
++        <button type="button" className={button} disabled={busy} onClick={onClose} aria-label="Fermer la fenêtre">×</button>
++      </div>
++      {children}
++    </div>
++  </div>;
++}
++
++const options: [keyof EmotionCapabilities, string, string][] = [
++  ['theme', 'Couleurs de l’app', 'Accents, fiches et cartes de cet appareil. Le fond bleu nuit de Chaînes reste indépendant.'],
++  ['activationAppearance', 'Apparence de l’activation', 'Rubrique Atlas existante ; aucun écran payant activé dans Emotion.'],
++  ['expiration', 'Expiration', 'Les échéances de licence ne bloquent pas les listes personnelles.'],
++  ['demo', 'Démo', 'Aucun essai limité imposé à ce lecteur de test.'],
++  ['notifications', 'Notifications', 'Les réglages Atlas existent ; réception Emotion non reliée.'],
++  ['backgrounds', 'Fonds cinéma', 'Service TMDB existant ; distinct des couleurs et de l’aperçu vidéo.'],
++];
++
++export function EmotionDevicesSection({ onLogout }: { onLogout: () => void }) {
++  const [devices, setDevices] = useState<EmotionDevice[]>([]);
++  const [capabilities, setCapabilities] = useState<EmotionCapabilities | null>(null);
++  const [search, setSearch] = useState('');
++  const [state, setState] = useState('all');
++  const [reload, setReload] = useState(0);
++  const [loading, setLoading] = useState(true);
++  const [error, setError] = useState('');
++  const [notice, setNotice] = useState('');
++  const [pairing, setPairing] = useState(false);
++  const [identifier, setIdentifier] = useState('');
++  const [code, setCode] = useState('');
++  const [editing, setEditing] = useState<EmotionDevice | null>(null);
++  const [removing, setRemoving] = useState<EmotionDevice | null>(null);
++  const [name, setName] = useState('');
++  const [accent, setAccent] = useState('#FBBF24');
++  const [bg, setBg] = useState('#0B1220');
++  const [busy, setBusy] = useState(false);
++  const [dialogError, setDialogError] = useState('');
++  const [now, setNow] = useState(Date.now());
++
++  useEffect(() => {
++    let cancelled = false;
++    setLoading(true);
++    const timer = setTimeout(async () => {
++      try {
++        // Une identité complète suit exactement la même normalisation que
++        // l'association, même si des séparateurs différents ont été collés.
++        // Les recherches par nom ou fragment restent transmises telles quelles.
++        const term = search.trim();
++        const result = await emotionDevicesApi.list(canonicalEmotionIdentifier(term) ?? term, state);
++        if (cancelled) return;
++        setDevices(result.devices); setCapabilities(result.capabilities); setError(''); setNow(Date.now());
++      } catch (e) {
++        if (cancelled) return;
++        setError(emotionError(e));
++        if (e instanceof ApiError && e.status === 401) onLogout();
++      } finally { if (!cancelled) setLoading(false); }
++    }, search ? 180 : 0);
++    return () => { cancelled = true; clearTimeout(timer); };
++  }, [search, state, reload, onLogout]);
++
++  // Aucun rafraîchissement ne réinitialise un formulaire ouvert. Les résultats
++  // d'une ancienne recherche sont ignorés (effet ci-dessus), même réseau lent.
++  useEffect(() => {
++    const timer = setInterval(() => { setNow(Date.now()); setReload(n => n + 1); }, 30_000);
++    return () => clearInterval(timer);
++  }, []);
++
++  function close() {
++    if (busy) return;
++    setPairing(false); setEditing(null); setRemoving(null); setCode(''); setDialogError('');
++  }
++  function startPair(device?: EmotionDevice) {
++    setIdentifier(device?.identifier || ''); setCode(''); setDialogError(''); setPairing(true);
++  }
++  function startEdit(device: EmotionDevice) {
++    setEditing(device); setName(device.name); setAccent(device.config.theme.accent); setBg(device.config.theme.bg); setDialogError('');
++  }
++  async function copy(device: EmotionDevice) {
++    try { await navigator.clipboard.writeText(device.identifier); setNotice(`Identifiant ${device.identifier} copié.`); }
++    catch { setError('Copie indisponible dans ce navigateur. Sélectionne l’identifiant affiché.'); }
++  }
++  function failed(e: unknown) {
++    setDialogError(emotionError(e));
++    if (e instanceof ApiError && e.status === 401) onLogout();
++  }
++  async function associate(e: FormEvent) {
++    e.preventDefault(); if (busy) return;
++    const canonical = canonicalEmotionIdentifier(identifier);
++    if (!canonical) { setDialogError('Identifiant invalide : saisis les 12 caractères affichés par l’app, sans en ajouter.'); return; }
++    if (!/^[A-HJ-NP-Z2-9]{8}$/i.test(code.trim())) { setDialogError('Recopie les 8 caractères du code affiché dans l’app.'); return; }
++    // Le code n'est conservé qu'en mémoire le temps de l'envoi, jamais dans l'URL
++    // ou dans localStorage. Il disparaît également après une erreur.
++    const oneTimeCode = code.trim().toUpperCase(); setCode(''); setBusy(true); setDialogError('');
++    try {
++      await emotionDevicesApi.associate(canonical, oneTimeCode);
++      setPairing(false); setNotice(`Appareil ${canonical} associé. Actualise sa configuration dans l’app.`); setReload(n => n + 1);
++    } catch (err) { failed(err); } finally { setBusy(false); }
++  }
++  async function save(e: FormEvent) {
++    e.preventDefault(); if (busy || !editing) return;
++    const issue = emotionThemeIssue(accent, bg);
++    if (issue) { setDialogError(issue); return; }
++    if (!name.trim()) { setDialogError('Indique un nom pour reconnaître cet appareil.'); return; }
++    setBusy(true); setDialogError('');
++    try {
++      await emotionDevicesApi.configure(editing.id, { accent, bg }, name.trim());
++      setNotice(`Réglages enregistrés pour ${editing.identifier}. Ils seront reçus à la prochaine actualisation de l’app.`);
++      setEditing(null); setReload(n => n + 1);
++    } catch (err) { failed(err); } finally { setBusy(false); }
++  }
++  async function dissociate() {
++    if (busy || !removing) return;
++    setBusy(true); setDialogError('');
++    try {
++      await emotionDevicesApi.dissociate(removing.id, removing.identifier);
++      setNotice(`Appareil ${removing.identifier} dissocié. Une nouvelle association exigera un nouveau code affiché dans l’app.`);
++      setRemoving(null); setReload(n => n + 1);
++    } catch (err) { failed(err); } finally { setBusy(false); }
++  }
++
++  return <section aria-label="Appareils Emotion TV" className="space-y-5">
++    <div className="flex flex-wrap items-start justify-between gap-4">
++      <div className="max-w-2xl">
++        <p className="text-xs font-semibold uppercase tracking-widest text-amber-300">Emotion TV · environnement de test</p>
++        <h2 className="mt-1 text-xl font-semibold">Association des appareils</h2>
++        <p className="mt-2 text-sm leading-relaxed text-ink-secondary">L’identifiant appartient à l’installation de l’app ; ce n’est pas une adresse réseau. L’association nécessite aussi le code temporaire affiché sur l’appareil.</p>
++      </div>
++      <button type="button" className={primary} onClick={() => startPair()}>Associer un appareil</button>
++    </div>
++
++    <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
++      <label className="min-w-0 flex-1 space-y-1.5 text-xs text-ink-secondary">Rechercher un identifiant ou un nom
++        <input aria-label="Rechercher un appareil Emotion" type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="AA:BB:CC:DD:EE:FF ou nom" autoCapitalize="none" autoCorrect="off" spellCheck={false} className={field} />
++      </label>
++      <label className="space-y-1.5 text-xs text-ink-secondary">État
++        <select aria-label="Filtrer les appareils Emotion" className={field} value={state} onChange={e => setState(e.target.value)}>
++          <option value="all">Tous</option><option value="paired">Associés</option><option value="unpaired">Non associés</option><option value="offline">Hors ligne</option>
++        </select>
++      </label>
++      <button type="button" className={button} onClick={() => setReload(n => n + 1)} disabled={loading}>Actualiser les appareils</button>
++    </div>
++    {error && <p role="alert" className="rounded-lg border border-red-400/40 bg-red-950/30 p-3 text-sm text-red-200">{error}</p>}
++    {notice && <p role="status" className="rounded-lg border border-amber-400/30 bg-amber-400/5 p-3 text-sm text-amber-200">{notice}</p>}
++    <div className="overflow-x-auto rounded-xl border border-white/10" aria-busy={loading}>
++      <table className="w-full min-w-[840px] text-left text-sm">
++        <thead className="bg-midnight text-xs text-ink-secondary"><tr>
++          <th className="p-4 font-medium">Identifiant de l’app</th><th className="p-4 font-medium">Nom / type</th><th className="p-4 font-medium">Version</th><th className="p-4 font-medium">Association</th><th className="p-4 font-medium">Dernière synchronisation</th><th className="p-4 font-medium">Actions</th>
++        </tr></thead>
++        <tbody className="divide-y divide-white/10">
++          {devices.map(device => <tr key={device.id} data-device-id={device.id} className="bg-obsidian">
++            <td className="p-4"><div className="flex items-center gap-2"><span className="select-text whitespace-nowrap font-mono text-amber-200">{device.identifier}</span>
++              <button type="button" className={button} onClick={() => copy(device)} aria-label={`Copier ${device.identifier}`} title="Copier l’identifiant complet"><svg aria-hidden="true" className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="8" y="8" width="12" height="13" rx="2" /><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3" /></svg></button>
++            </div><span className="mt-1 block text-xs text-ink-secondary">Alias applicatif</span></td>
++            <td className="p-4"><span className="block max-w-[180px] break-words font-medium">{device.name}</span><span className="mt-1 inline-flex items-center gap-2 text-xs text-ink-secondary"><DeviceIcon tv={device.deviceType === 'tv'} />{device.deviceType === 'tv' ? 'Android TV' : 'Android mobile'}</span></td>
++            <td className="p-4"><span className="block max-w-[150px] break-words text-xs">{device.appVersion || 'Non communiquée'}</span><span className="mt-1 block text-xs text-ink-secondary">Configuration v{device.revision}</span></td>
++            <td className="p-4"><span className={device.association === 'paired' ? 'text-emerald-300' : 'text-ink-secondary'}>{device.association === 'paired' ? 'Associé' : 'Non associé'}</span><span className="mt-1 block text-xs text-ink-secondary">{emotionOffline(device, now) ? 'Hors ligne' : 'Contact récent'}</span>{device.configurationAvailable === false && <span className="mt-2 block text-xs text-amber-200">Configuration indisponible</span>}</td>
++            <td className="p-4 text-xs text-ink-secondary">{device.lastSyncAt == null ? 'Jamais' : formatDateTime(device.lastSyncAt)}</td>
++            <td className="p-4"><div className="flex flex-wrap gap-2">{device.association === 'paired' ? <>
++              <button type="button" className={button} onClick={() => startEdit(device)} disabled={!capabilities?.theme} aria-label={`Configurer ${device.identifier}`}>Configurer</button>
++              <button type="button" className={button + ' text-red-200'} onClick={() => { setRemoving(device); setDialogError(''); }} aria-label={`Dissocier ${device.identifier}`}>Dissocier</button>
++            </> : <button type="button" className={button} onClick={() => startPair(device)} aria-label={`Associer ${device.identifier}`}>Associer</button>}</div></td>
++          </tr>)}
++          {!devices.length && <tr><td colSpan={6} className="p-8 text-center text-sm text-ink-secondary">{loading ? 'Chargement des appareils…' : error ? 'Liste indisponible.' : 'Aucun appareil dans cette recherche. Ouvre la fiche Appareil dans Emotion TV pour l’enregistrer.'}</td></tr>}
++        </tbody>
++      </table>
++    </div>
++    <p className="text-xs leading-relaxed text-ink-secondary">« Hors ligne » signifie aucun contact reçu depuis 90 secondes ; ce n’est pas un diagnostic du Wi-Fi. Une réinstallation peut créer un nouvel identifiant : dissocie l’ancienne fiche puis associe la nouvelle avec son code temporaire. L’ajout et la lecture d’une liste personnelle restent possibles sans association.</p>
++
++    <details className="rounded-xl border border-white/10 bg-midnight p-4">
++      <summary className="cursor-pointer text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400">Options réellement reliées à Emotion TV</summary>
++      <p className="my-3 text-xs leading-relaxed text-ink-secondary">Les couleurs du panel sont locales à cette interface de test. Les couleurs de l’app se règlent appareil par appareil. Les fonds cinéma utilisent leur service existant et ne remplacent jamais l’aperçu vidéo.</p>
++      <div className="divide-y divide-white/10">{options.map(([key, label, description]) => <div key={key} className="flex items-start justify-between gap-4 py-3">
++        <div><p className="text-sm font-medium">{label}</p><p className="mt-1 text-xs text-ink-secondary">{description}</p></div>
++        <span className={'shrink-0 rounded-full border px-2 py-1 text-xs ' + (capabilities?.[key] ? 'border-emerald-400/30 text-emerald-300' : 'border-white/10 text-ink-secondary')}>{capabilities == null ? 'À vérifier' : capabilities[key] ? 'Reliée' : 'Non reliée'}</span>
++      </div>)}</div>
++      <p className="mt-3 text-xs text-ink-secondary">Les autres rubriques restent accessibles dans <Link to="/atlas-settings" className="text-amber-200 underline">Configuration Atlas</Link>. Leurs réglages ne sont pas annoncés comme appliqués à Emotion lorsqu’ils sont marqués « Non reliée ».</p>
++    </details>
++
++    {pairing && <DeviceDialog title="Associer un appareil Emotion" busy={busy} onClose={close}>
++      <form onSubmit={associate} className="space-y-4" autoComplete="off">
++        <p className="text-sm leading-relaxed text-ink-secondary">Dans Emotion TV, ouvre Mes listes ou Réglages → Appareil. Demande un code d’association et saisis-le ici avant son expiration (5 minutes).</p>
++        <label className="block space-y-1.5 text-sm">Identifiant affiché dans l’app<input aria-label="Identifiant à associer" className={field + ' font-mono'} value={identifier} onChange={e => setIdentifier(e.target.value)} maxLength={40} autoCapitalize="characters" spellCheck={false} disabled={busy} /></label>
++        <label className="block space-y-1.5 text-sm">Code temporaire<input aria-label="Code temporaire" type="password" className={field + ' font-mono'} value={code} onChange={e => setCode(e.target.value)} maxLength={8} spellCheck={false} autoComplete="off" disabled={busy} /></label>
++        <p className="text-xs text-ink-secondary">L’identifiant seul ne permet pas l’association. Le code est distinct, à usage unique et masqué dans ce formulaire.</p>
++        {dialogError && <p role="alert" className="text-sm text-red-200">{dialogError}</p>}
++        <div className="flex flex-wrap justify-end gap-2"><button type="button" className={button} disabled={busy} onClick={close}>Annuler</button><button type="submit" className={primary} disabled={busy}>{busy ? 'Association…' : 'Confirmer l’association'}</button></div>
++      </form>
++    </DeviceDialog>}
++    {editing && <DeviceDialog title="Configuration de cet appareil" busy={busy} onClose={close}>
++      <form onSubmit={save} className="space-y-4">
++        <p className="font-mono text-sm text-amber-200">{editing.identifier}</p>
++        {editing.configurationAvailable === false && <p className="rounded-lg border border-amber-400/30 bg-amber-400/5 p-3 text-sm text-amber-200">Valeurs de secours : enregistrez pour réparer. L’app conserve sa dernière configuration valide jusqu’à réception d’un réglage corrigé.</p>}
++        <label className="block space-y-1.5 text-sm">Nom de l’appareil<input aria-label="Nom de l’appareil" className={field} value={name} onChange={e => setName(e.target.value)} maxLength={80} disabled={busy} /></label>
++        <fieldset disabled={busy} className="space-y-3"><legend className="mb-2 text-sm font-semibold">Couleurs de l’app Emotion TV</legend>
++          <label className="block space-y-1.5 text-sm">Accent<input aria-label="Couleur d’accent de l’app" className={field + ' font-mono'} value={accent} onChange={e => setAccent(e.target.value)} maxLength={7} spellCheck={false} /></label>
++          <label className="block space-y-1.5 text-sm">Surface des fiches et cartes<input aria-label="Couleur de surface de l’app" className={field + ' font-mono'} value={bg} onChange={e => setBg(e.target.value)} maxLength={7} spellCheck={false} /></label>
++          <div className="rounded-xl border border-white/20 p-4" aria-label="Aperçu des couleurs" style={{ backgroundColor: /^#[0-9a-f]{6}$/i.test(bg) ? bg : undefined }}><span style={{ color: /^#[0-9a-f]{6}$/i.test(accent) ? accent : undefined }} className="font-semibold">Emotion TV · Chaînes</span><p className="mt-2 text-xs text-white">Aperçu de couleurs uniquement. La vidéo reste dans son lecteur.</p></div>
++        </fieldset>
++        <p className="text-xs leading-relaxed text-ink-secondary">S’applique uniquement à cet appareil à sa prochaine actualisation. Cette version accepte une surface sombre et un accent contrasté. Le fond bleu nuit de Chaînes, les fonds cinéma et les couleurs du panel restent indépendants.</p>
++        {dialogError && <p role="alert" className="text-sm text-red-200">{dialogError}</p>}
++        <div className="flex flex-wrap justify-end gap-2"><button type="button" className={button} disabled={busy} onClick={close}>Annuler</button><button type="submit" className={primary} disabled={busy}>{busy ? 'Enregistrement…' : 'Enregistrer pour cet appareil'}</button></div>
++      </form>
++    </DeviceDialog>}
++    {removing && <DeviceDialog title="Dissocier cet appareil ?" busy={busy} onClose={close}>
++      <p className="mb-2 text-sm font-semibold">{removing.name}</p><p className="mb-4 font-mono text-sm text-amber-200">{removing.identifier}</p>
++      <p className="mb-4 text-sm leading-relaxed text-ink-secondary">La connexion de cette installation à Atlas sera retirée. Ses listes personnelles restent utilisables. Pour la reconnecter, il faudra générer un nouveau code sur cet appareil.</p>
++      {dialogError && <p role="alert" className="mb-4 text-sm text-red-200">{dialogError}</p>}
++      <div className="flex flex-wrap justify-end gap-2"><button type="button" className={button} onClick={close} disabled={busy}>Annuler</button><button type="button" className={button + ' border-red-400/40 text-red-200'} onClick={dissociate} disabled={busy}>{busy ? 'Dissociation…' : 'Confirmer la dissociation'}</button></div>
++    </DeviceDialog>}
++  </section>;
++}
+diff --git a/android-app/admin-panel/src/pages/EmotionDevicesSection.test.tsx b/android-app/admin-panel/src/pages/EmotionDevicesSection.test.tsx
+new file mode 100644
+--- /dev/null
++++ b/android-app/admin-panel/src/pages/EmotionDevicesSection.test.tsx
+@@ -0,0 +1,161 @@
++// @vitest-environment jsdom
++import { act } from 'react';
++import { createRoot } from 'react-dom/client';
++import { MemoryRouter } from 'react-router-dom';
++import { afterEach, expect, it, vi } from 'vitest';
++import { EmotionDevicesSection } from './EmotionDevicesSection';
++import type { EmotionDevice } from '@/lib/api';
++
++Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
++const capabilities = { theme: true, activationAppearance: false, expiration: false, demo: false, notifications: false, backgrounds: false };
++const fixture = (id: string, paired = true): EmotionDevice => ({
++  id, identifier: id === 'A' ? 'AA:00:00:00:00:01' : 'BB:00:00:00:00:02',
++  name: id === 'A' ? 'Mobile fictif' : 'TV fictive', deviceType: id === 'A' ? 'mobile' : 'tv',
++  appVersion: '0.4.0-atlas-test.1', association: paired ? 'paired' : 'unpaired',
++  lastSyncAt: Date.now(), revision: 1, config: { theme: { accent: '#FBBF24', bg: '#0B1220' } },
++});
++let cleanup: (() => Promise<void>) | undefined;
++afterEach(async () => { await cleanup?.(); cleanup = undefined; vi.unstubAllGlobals(); });
++async function setup(fetcher: ReturnType<typeof vi.fn>, onLogout = vi.fn()) {
++  vi.stubGlobal('fetch', fetcher);
++  const el = document.createElement('div'); document.body.append(el);
++  const root = createRoot(el);
++  cleanup = async () => { await act(async () => root.unmount()); el.remove(); };
++  await act(async () => { root.render(<MemoryRouter><EmotionDevicesSection onLogout={onLogout} /></MemoryRouter>); });
++  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
++  return {
++    el,
++    button: (label: string) => [...el.querySelectorAll<HTMLButtonElement>('button')].find(x => x.getAttribute('aria-label') === label || x.textContent === label)!,
++    input: (label: string) => el.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!,
++  };
++}
++async function fill(input: HTMLInputElement, value: string) {
++  await act(async () => {
++    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
++    input.dispatchEvent(new Event('input', { bubbles: true }));
++  });
++}
++const list = (devices = [fixture('A'), fixture('B')]) => Response.json({ devices, capabilities });
++
++it('affiche deux appareils distincts, copie le code complet et distingue les options non reliées', async () => {
++  const writeText = vi.fn().mockResolvedValue(undefined);
++  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
++  const { el, button } = await setup(vi.fn(async () => list()));
++  expect(el.textContent).toContain('Android mobile'); expect(el.textContent).toContain('Android TV');
++  expect(el.querySelectorAll('[data-device-id]')).toHaveLength(2);
++  await act(async () => { button('Copier AA:00:00:00:00:01').click(); });
++  expect(writeText).toHaveBeenCalledWith('AA:00:00:00:00:01');
++  expect(el.textContent).toContain('Couleurs de l’app');
++  expect(el.querySelector('details')?.textContent?.match(/Non reliée/g)?.length).toBeGreaterThanOrEqual(5);
++  expect(el.textContent).toContain('ce n’est pas une adresse réseau');
++});
++
++it('refuse une saisie MAC longue, masque et efface le code, associe uniquement l’identifiant normalisé', async () => {
++  const fetcher = vi.fn(async (_url: string, init?: RequestInit) => init?.method === 'POST' ? Response.json({ device: fixture('A') }) : list([fixture('A', false)]));
++  const { el, button, input } = await setup(fetcher);
++  await act(async () => { button('Associer un appareil').click(); });
++  await fill(input('Identifiant à associer'), 'AA000000000100');
++  await fill(input('Code temporaire'), '23456789');
++  expect(input('Code temporaire').type).toBe('password');
++  await act(async () => { el.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
++  expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
++  expect(el.textContent).toContain('Identifiant invalide');
++  await fill(input('Identifiant à associer'), 'aa-00-00-00-00-01');
++  input('Identifiant à associer').focus();
++  await fill(input('Identifiant à associer'), 'aa00.0000.0001');
++  expect(document.activeElement).toBe(input('Identifiant à associer'));
++  await act(async () => { el.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
++  const mutation = fetcher.mock.calls.find(([, init]) => init?.method === 'POST')!;
++  expect(mutation[0]).toBe('/api/v1/emotion-devices/associate');
++  expect(JSON.parse(String(mutation[1]?.body))).toEqual({ identifier: 'AA:00:00:00:00:01', code: '23456789' });
++  expect(el.querySelector('[role=dialog]')).toBeNull();
++  await act(async () => { button('Associer un appareil').click(); });
++  expect(input('Code temporaire').value).toBe('');
++});
++
++it('enregistre le thème pour A sans appeler B et n’annonce pas une application confirmée sur Android', async () => {
++  const fetcher = vi.fn(async (_url: string, init?: RequestInit) => init?.method === 'PATCH' ? Response.json({ device: fixture('A') }) : list());
++  const { el, button, input } = await setup(fetcher);
++  await act(async () => { button('Configurer AA:00:00:00:00:01').click(); });
++  await fill(input('Couleur d’accent de l’app'), '#22D3EE');
++  await act(async () => { el.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
++  const mutations = fetcher.mock.calls.filter(([, init]) => init?.method === 'PATCH');
++  expect(mutations).toHaveLength(1);
++  expect(mutations[0][0]).toBe('/api/v1/emotion-devices/A/config');
++  expect(JSON.parse(String(mutations[0][1]?.body))).toEqual({ name: 'Mobile fictif', theme: { accent: '#22D3EE', bg: '#0B1220' } });
++  expect(el.textContent).toContain('à la prochaine actualisation');
++  expect(el.textContent).toContain('BB:00:00:00:00:02');
++});
++
++it('annuler ne dissocie rien ; confirmer nomme précisément l’appareil visé', async () => {
++  const fetcher = vi.fn(async (_url: string, init?: RequestInit) => init?.method === 'POST' ? Response.json({ device: fixture('B', false) }) : list());
++  const { el, button } = await setup(fetcher);
++  await act(async () => { button('Dissocier BB:00:00:00:00:02').click(); });
++  const dialog = el.querySelector('[role=dialog]')!;
++  expect(dialog.textContent).toContain('TV fictive'); expect(dialog.textContent).toContain('BB:00:00:00:00:02');
++  await act(async () => { button('Annuler').click(); });
++  expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
++  await act(async () => { button('Dissocier BB:00:00:00:00:02').click(); });
++  await act(async () => { button('Confirmer la dissociation').click(); });
++  const mutation = fetcher.mock.calls.find(([, init]) => init?.method === 'POST')!;
++  expect(mutation[0]).toBe('/api/v1/emotion-devices/B/dissociate');
++  expect(JSON.parse(String(mutation[1]?.body))).toEqual({ confirmIdentifier: 'BB:00:00:00:00:02' });
++});
++
++it('recherche et filtres sont envoyés au backend ; une erreur réseau reste explicite', async () => {
++  const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => list());
++  const { el, input } = await setup(fetcher);
++  await fill(input('Rechercher un appareil Emotion'), 'aa00.0000.0001');
++  await act(async () => { await new Promise(resolve => setTimeout(resolve, 220)); });
++  expect(new URL(fetcher.mock.calls.at(-1)![0], 'http://local.test').searchParams.get('search')).toBe('AA:00:00:00:00:01');
++  const select = el.querySelector('select')!;
++  await act(async () => { select.value = 'unpaired'; select.dispatchEvent(new Event('change', { bubbles: true })); });
++  await act(async () => { await new Promise(resolve => setTimeout(resolve, 220)); });
++  expect(fetcher.mock.calls.at(-1)?.[0]).toContain('state=unpaired');
++  fetcher.mockRejectedValueOnce(new TypeError('network'));
++  await fill(input('Rechercher un appareil Emotion'), 'inconnu');
++  await act(async () => { await new Promise(resolve => setTimeout(resolve, 220)); });
++  expect(el.querySelector('[role=alert]')?.textContent).toContain('serveur est injoignable');
++});
++
++it('recherche une identité complète avec espaces ou séparateurs mélangés comme à l’association', async () => {
++  const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => list());
++  const { input } = await setup(fetcher);
++  for (const raw of [' aa 00 00 00 00 01 ', 'aa-00.00:00 00-01']) {
++    await fill(input('Rechercher un appareil Emotion'), raw);
++    await act(async () => { await new Promise(resolve => setTimeout(resolve, 220)); });
++    const sent = new URL(fetcher.mock.calls.at(-1)![0], 'http://local.test').searchParams.get('search');
++    expect(sent).toBe('AA:00:00:00:00:01');
++  }
++  for (const raw of ['Salon TV', 'aa00']) {
++    await fill(input('Rechercher un appareil Emotion'), raw);
++    await act(async () => { await new Promise(resolve => setTimeout(resolve, 220)); });
++    const sent = new URL(fetcher.mock.calls.at(-1)![0], 'http://local.test').searchParams.get('search');
++    expect(sent).toBe(raw);
++  }
++});
++
++it('serveur de test absent : ne prétend pas afficher un appareil connecté', async () => {
++  const { el } = await setup(vi.fn(async () => Response.json({ error: 'disabled' }, { status: 404 })));
++  expect(el.querySelector('[role=alert]')?.textContent).toContain('indisponible sur ce serveur de test');
++  expect(el.querySelectorAll('[data-device-id]')).toHaveLength(0);
++  expect(el.querySelector('tbody')?.textContent).toContain('Liste indisponible');
++});
++
++it('une configuration A indisponible reste réparable sans masquer B', async () => {
++  const damaged = { ...fixture('A'), configurationAvailable: false, configurationError: 'invalid_theme_internal' };
++  const fetcher = vi.fn(async (_url: string, init?: RequestInit) => init?.method === 'PATCH'
++    ? Response.json({ device: fixture('A') }) : list([damaged, fixture('B')]));
++  const { el, button } = await setup(fetcher);
++  expect(el.querySelectorAll('[data-device-id]')).toHaveLength(2);
++  expect(el.textContent).toContain('Configuration indisponible');
++  expect(el.textContent).not.toContain('invalid_theme_internal');
++  await act(async () => { button('Configurer AA:00:00:00:00:01').click(); });
++  expect(el.querySelector('[role=dialog]')?.textContent).toContain('Valeurs de secours : enregistrez pour réparer');
++  expect(button('Enregistrer pour cet appareil').disabled).toBe(false);
++  await act(async () => { el.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
++  const mutations = fetcher.mock.calls.filter(([, init]) => init?.method === 'PATCH');
++  expect(mutations).toHaveLength(1);
++  expect(mutations[0][0]).toBe('/api/v1/emotion-devices/A/config');
++  expect(el.textContent).toContain('BB:00:00:00:00:02');
++});
+diff --git a/android-app/cloudflare/worker.js b/android-app/cloudflare/worker.js
+--- a/android-app/cloudflare/worker.js
++++ b/android-app/cloudflare/worker.js
+@@ -55,6 +55,7 @@
+ // API v1 — App Licensing Platform (cf. cloudflare/api_v1.js)
+ // Routee depuis le bas du fetch() en haut de la chaine de match.
+ import { apiV1 } from './api_v1.js';
++import { guardEmotionLegacy, handleEmotionDevice } from './emotion_devices.js';
+ import { publicCinema } from './home_cinema.js';
+ import { publicLogin, readAtlasSettings } from './atlas_settings.js';
+ // Migration KV → D1 (cf. cloudflare/migrate_kv_to_d1.js) — exposee
+@@ -3390,6 +3391,15 @@
+ 
+     const url = new URL(request.url);
+ 
++    // Parcours Emotion isolé ; les autres installations gardent leurs règles.
++    if (url.pathname.startsWith('/api/emotion/device/')) {
++      return handleEmotionDevice(request, env);
++    }
++    const emotionLegacyGuard = await guardEmotionLegacy(request, env);
++    if (emotionLegacyGuard) return emotionLegacyGuard;
++
++
++
+     // ===== Liens de téléchargement « cool » (redirection masquée) =====
+     //  Problème résolu : quand on partage l'URL directe GitHub
+     //  (github.com/manzilionellm-dotcom/tvking/...), l'app Downloader
+diff --git a/android-app/cloudflare/api_v1.js b/android-app/cloudflare/api_v1.js
+--- a/android-app/cloudflare/api_v1.js
++++ b/android-app/cloudflare/api_v1.js
+@@ -72,6 +72,7 @@
+   'Cache-Control': 'no-store',
+ };
+ 
++import { handleEmotionAdmin } from './emotion_devices.js';
+ import { cinemaConfigKey, lookupCinema, parseCinema, readCinema, saveCinema, tmdbConfigured } from './home_cinema.js';
+ import { parseAtlasSettings, readAtlasSettings, validExpiry, writeAtlasSettings } from './atlas_settings.js';
+ 
+@@ -499,6 +500,16 @@
+   const isReseller = a.user.role === 'reseller';
+   const actor = { type: isReseller ? 'reseller' : 'admin', id: a.user.sub };
+ 
++  // Appareils Emotion : même session Atlas, portée de test explicite.
++  if (parts[0] === 'emotion-devices') {
++    const response = await handleEmotionAdmin(request, env, a.user);
++    // Même politique CORS que les autres écrans Atlas, y compris les refus.
++    // Les en-têtes privés du module (no-store, Vary) restent prioritaires.
++    const headers = new Headers(JSON_HEADERS);
++    for (const [key, value] of response.headers) headers.set(key, value);
++    return new Response(response.body, { status: response.status, headers });
++  }
++
+   // /stats/overview
+   if (parts[0] === 'stats' && parts[1] === 'overview') {
+     return handleStatsOverview(env, a.user);
+diff --git a/android-app/admin-panel/src/lib/api.ts b/android-app/admin-panel/src/lib/api.ts
+--- a/android-app/admin-panel/src/lib/api.ts
++++ b/android-app/admin-panel/src/lib/api.ts
+@@ -100,6 +100,48 @@
+   }
+   return json as T;
+ }
++
++// Appareils Emotion : ces routes de test utilisent la session Atlas existante.
++// L'identifiant public ne vaut jamais autorisation ; aucun secret d'installation,
++// URL de playlist ou code d'appairage ne figure dans les objets de lecture.
++export interface EmotionDevice {
++  id: string;
++  identifier: string;
++  name: string;
++  deviceType: 'mobile' | 'tv';
++  appVersion: string;
++  association: 'paired' | 'unpaired';
++  lastSyncAt: number | null;
++  revision: number;
++  config: { theme: { accent: string; bg: string } };
++  configurationAvailable?: boolean;
++  configurationError?: string | null;
++}
++export interface EmotionCapabilities {
++  theme: boolean;
++  activationAppearance: boolean;
++  expiration: boolean;
++  demo: boolean;
++  notifications: boolean;
++  backgrounds: boolean;
++}
++export const emotionDevicesApi = {
++  list: (search = '', state = 'all') => request<{
++    devices: EmotionDevice[]; capabilities: EmotionCapabilities;
++  }>('/api/v1/emotion-devices?' + new URLSearchParams({ search, state })),
++  associate: (identifier: string, code: string) => request<{ device: EmotionDevice }>(
++    '/api/v1/emotion-devices/associate', { method: 'POST', body: { identifier, code } },
++  ),
++  configure: (id: string, theme: EmotionDevice['config']['theme'], name: string) =>
++    request<{ device: EmotionDevice }>(`/api/v1/emotion-devices/${encodeURIComponent(id)}/config`, {
++      method: 'PATCH', body: { theme, name },
++    }),
++  dissociate: (id: string, confirmIdentifier: string) => request<{ device: EmotionDevice }>(
++    `/api/v1/emotion-devices/${encodeURIComponent(id)}/dissociate`, {
++      method: 'POST', body: { confirmIdentifier },
++    },
++  ),
++};
+ 
+ // =========================================================
+ //  Endpoints typees
+diff --git a/android-app/admin-panel/src/pages/DevicesPage.tsx b/android-app/admin-panel/src/pages/DevicesPage.tsx
+--- a/android-app/admin-panel/src/pages/DevicesPage.tsx
++++ b/android-app/admin-panel/src/pages/DevicesPage.tsx
+@@ -9,6 +9,7 @@
+ } from '@/lib/api';
+ import { formatDateTime } from '@/lib/utils';
+ import { displayMac, formatMacAddress, looksLikeMac } from '@/lib/mac';
++import { EmotionDevicesSection } from './EmotionDevicesSection';
+ 
+ /// Libellés FR lisibles des plans (clé technique → texte).
+ const PLAN_LABELS: Record<string, string> = {
+@@ -17,6 +18,22 @@
+ };
+ 
+ export function DevicesPage({ onLogout }: { onLogout: () => void }) {
++  // Le parcours Emotion est opt-in au build de test. Les autres builds et rôles
++  // gardent leur page existante ; une MAC Emotion n'ouvre jamais l'activation.
++  const review = import.meta.env.VITE_EMOTION_DEVICE_TEST === 'true';
++  const canReview = review && ['super_admin', 'admin'].includes(getCurrentUser()?.role || '');
++  const [scope, setScope] = useState(canReview ? 'emotion' : 'legacy');
++  const modes = canReview ? <div className="mb-6 flex flex-wrap gap-2" role="group" aria-label="Application des appareils">
++    <button type="button" aria-pressed={scope === 'emotion'} onClick={() => setScope('emotion')} className={'rounded-lg border px-4 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ' + (scope === 'emotion' ? 'border-amber-400/40 bg-amber-400/10 text-amber-200' : 'border-white/10 text-ink-secondary')}>Emotion TV (test)</button>
++    <button type="button" aria-pressed={scope === 'legacy'} onClick={() => setScope('legacy')} className={'rounded-lg border px-4 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ' + (scope === 'legacy' ? 'border-amber-400/40 bg-amber-400/10 text-amber-200' : 'border-white/10 text-ink-secondary')}>Autres applications</button>
++  </div> : null;
++  if (canReview && scope === 'emotion') return <AppLayout title="Appareils" subtitle="Emotion TV · association sécurisée" onLogout={onLogout}>
++    {modes}<EmotionDevicesSection onLogout={onLogout} />
++  </AppLayout>;
++  return <LegacyDevicesPage onLogout={onLogout} modes={modes} />;
++}
++
++function LegacyDevicesPage({ onLogout, modes }: { onLogout: () => void; modes: ReactNode }) {
+   const [items, setItems] = useState<Device[]>([]);
+   const [q, setQ] = useState('');
+   const [visibleMac, setVisibleMac] = useState<4 | 6 | 8 | 12>(12);
+@@ -49,7 +66,9 @@
+       .then(([r, rMac]) => {
+         const seen = new Set(r.items.map((d) => d.id));
+         const extra = (rMac?.items || []).filter((d) => !seen.has(d.id));
+-        setItems([...r.items, ...extra]);
++        const all = [...r.items, ...extra];
++        setItems(import.meta.env.VITE_EMOTION_DEVICE_TEST === 'true'
++          ? all.filter(d => !d.id.startsWith('ed_')) : all);
+         setErr(null);
+       })
+       .catch((e) => {
+@@ -85,6 +104,7 @@
+       subtitle={`${items.length} appareil(s)`}
+       onLogout={onLogout}
+     >
++      {modes}
+       <input
+         type="search"
+         value={q}
+diff --git a/android-app/cloudflare/preview_fictive_server.mjs b/android-app/cloudflare/preview_fictive_server.mjs
+--- a/android-app/cloudflare/preview_fictive_server.mjs
++++ b/android-app/cloudflare/preview_fictive_server.mjs
+@@ -16,7 +16,12 @@
+ const [dist, dbFile, portArg] = process.argv.slice(2);
+ const port = Number(portArg || 4173);
+ const sqlite = openFictiveDb(dbFile, { seed: !existsSync(dbFile) });
+-const env = { ADMIN_SECRET: FICTIVE_SECRET, DB: d1(sqlite) };
++const env = {
++  ADMIN_SECRET: FICTIVE_SECRET, DB: d1(sqlite),
++  // Activation explicite pour cette seule instance locale. Ne pas copier
++  // cette valeur dans une configuration de production.
++  EMOTION_DEVICE_TEST: process.env.EMOTION_DEVICE_TEST === 'true' ? 'true' : 'false',
++};
+ const types = {
+   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
+   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json',
+@@ -47,6 +52,6 @@
+     res.end(readFileSync(file));
+   } catch (error) {
+     res.writeHead(500, { 'Content-Type': 'text/plain' });
+-    res.end('erreur locale : ' + String(error));
++    res.end('Configuration locale indisponible.');
+   }
+ }).listen(port, '127.0.0.1', () => console.log(`PRÊT http://127.0.0.1:${port}`));

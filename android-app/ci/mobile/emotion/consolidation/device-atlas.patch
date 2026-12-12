@@ -1,0 +1,2240 @@
+diff --git a/lib/core/backend/backend_hosts.dart b/lib/core/backend/backend_hosts.dart
+--- a/lib/core/backend/backend_hosts.dart
++++ b/lib/core/backend/backend_hosts.dart
+@@ -22,13 +22,18 @@
+ import 'package:shared_preferences/shared_preferences.dart';
+ 
+ import '../observability/structured_logger.dart';
++import '../../features/emotion/data/emotion_atlas_config.dart';
+ 
+ abstract final class BackendHosts {
+   /// Domaine maison — TOUJOURS essayé en premier (auto-guérison).
+-  static const String primary = 'https://api.zuno8k.com';
++  // Les anciens services ne parlent à AUCUN panel dans l'APK de revue.
++  // Le nouveau client possède son endpoint de test explicite, sans fallback.
++  static const String primary = kEmotionAtlasTest
++      ? 'http://127.0.0.1:9' : 'https://api.zuno8k.com';
+ 
+   /// Autre domaine de production du même Worker et du même panel.
+-  static const String backup = 'https://app.7themotion.com';
++  static const String backup = kEmotionAtlasTest
++      ? 'http://127.0.0.1:9' : 'https://app.7themotion.com';
+ 
+   static const String _kPrefKey = 'backend.preferred_host';
+ 
+@@ -43,6 +48,7 @@
+   /// Mémorise l'hôte qui vient de répondre : bascule immédiate de toute
+   /// l'app + persistance pour le prochain démarrage. Best-effort.
+   static Future<void> markGood(String base) async {
++    if (kEmotionAtlasTest) return;
+     if (current == base) return;
+     current = base;
+     debugPrint('[BackendHosts] bascule sur $base');
+@@ -59,6 +65,7 @@
+   /// dernier lancement, on repart directement sur le secours — le retour
+   /// au domaine maison se fera tout seul au prochain heartbeat réussi).
+   static Future<void> loadPreferred() async {
++    if (kEmotionAtlasTest) return;
+     try {
+       final SharedPreferences prefs = await SharedPreferences.getInstance();
+       final String? saved = prefs.getString(_kPrefKey);
+diff --git a/lib/core/theme/app_theme.dart b/lib/core/theme/app_theme.dart
+--- a/lib/core/theme/app_theme.dart
++++ b/lib/core/theme/app_theme.dart
+@@ -15,6 +15,9 @@
+ import 'lumiere_tokens.dart';
+ import 'premium_page_transitions.dart';
+ import 'tv_palette.dart';
++import 'emotion_atlas_theme.dart';
++import '../../features/emotion/data/emotion_atlas_config.dart';
++import '../../features/emotion/data/emotion_atlas_repository.dart';
+ 
+ abstract final class AppTheme {
+   /// Identité mobile fixe : noir absolu, cartes anthracite, actions blanches.
+@@ -25,28 +28,57 @@
+         monochrome: true,
+       );
+ 
+-  static ThemeData get emotion => _buildTheme(
+-        brightness: Brightness.dark,
+-        palette: LumiereColors.cinema.copyWith(
+-          canvas: const Color(0xFF17111C),
+-          elevated: const Color(0xFF2C2229),
+-          glass: const Color(0xFF352522),
+-          overcast: const Color(0xFF412D29),
+-          accentEmber: const Color(0xFFFFC77F),
+-          emberGlow: const Color(0xFFFFE6B9),
+-          emberDeep: const Color(0xFFE9A857),
+-          emberHalo: const Color(0xFFFFC77F),
+-          textPrimary: const Color(0xFFFFF1D9),
+-          textSecondary: const Color(0xFFE3D0C6),
+-          border: const Color(0xFF6D5148),
+-          canvasGradient: const LinearGradient(
+-            begin: Alignment.topCenter,
+-            end: Alignment.bottomCenter,
+-            colors: <Color>[Color(0xFF251B2A), Color(0xFF17111C)],
+-          ),
+-        ),
+-        primaryOnAccent: const Color(0xFF271A0F),
++  static ThemeData get emotion => emotionWithAtlas(
++        kEmotionAtlasTest ? EmotionAtlasRepository.instance.theme : null,
+       );
++
++  static ThemeData emotionWithAtlas(EmotionAtlasTheme? remote) {
++    var palette = LumiereColors.cinema.copyWith(
++      canvas: const Color(0xFF17111C),
++      elevated: const Color(0xFF2C2229),
++      glass: const Color(0xFF352522),
++      overcast: const Color(0xFF412D29),
++      accentEmber: const Color(0xFFFFC77F),
++      emberGlow: const Color(0xFFFFE6B9),
++      emberDeep: const Color(0xFFE9A857),
++      emberHalo: const Color(0xFFFFC77F),
++      textPrimary: const Color(0xFFFFF1D9),
++      textSecondary: const Color(0xFFE3D0C6),
++      border: const Color(0xFF6D5148),
++      canvasGradient: const LinearGradient(
++        begin: Alignment.topCenter,
++        end: Alignment.bottomCenter,
++        colors: <Color>[Color(0xFF251B2A), Color(0xFF17111C)],
++      ),
++    );
++    if (remote != null) {
++      palette = palette.copyWith(
++        canvas: remote.background,
++        elevated: Color.alphaBlend(
++            Colors.white.withValues(alpha: .05), remote.background),
++        glass: Color.alphaBlend(
++            Colors.white.withValues(alpha: .08), remote.background),
++        accentEmber: remote.accent,
++        emberGlow:
++            Color.alphaBlend(Colors.white.withValues(alpha: .2), remote.accent),
++        emberDeep:
++            Color.alphaBlend(Colors.black.withValues(alpha: .2), remote.accent),
++        emberHalo: remote.accent,
++        canvasGradient: LinearGradient(
++            colors: <Color>[remote.background, remote.background]),
++      );
++    }
++    return _buildTheme(
++      brightness: Brightness.dark,
++      palette: palette,
++      primaryOnAccent: remote == null
++          ? const Color(0xFF271A0F)
++          : ThemeData.estimateBrightnessForColor(remote.accent) ==
++                  Brightness.light
++              ? AppColors.onAccent
++              : AppColors.textPrimary,
++    );
++  }
+ 
+   /// Compatibilité : une ancienne demande de mode clair garde la charte noire.
+   static ThemeData get daylight => cinema;
+@@ -233,7 +265,8 @@
+                 disabledForegroundColor: AppColors.textSecondary,
+                 elevation: 0,
+                 textStyle: AppTextStyles.button,
+-                minimumSize: const Size(CinematicSpacing.xxl, CinematicSpacing.xxl),
++                minimumSize:
++                    const Size(CinematicSpacing.xxl, CinematicSpacing.xxl),
+                 shape: RoundedRectangleBorder(
+                   borderRadius: BorderRadius.circular(CinematicSpacing.radiusM),
+                 ),
+@@ -251,7 +284,8 @@
+                 shadowColor: Colors.transparent,
+                 elevation: 0,
+                 textStyle: AppTextStyles.button,
+-                minimumSize: const Size(CinematicSpacing.xxl, CinematicSpacing.xxl),
++                minimumSize:
++                    const Size(CinematicSpacing.xxl, CinematicSpacing.xxl),
+                 shape: RoundedRectangleBorder(
+                   borderRadius: BorderRadius.circular(CinematicSpacing.radiusM),
+                 ),
+diff --git a/lib/core/theme/emotion_atlas_theme.dart b/lib/core/theme/emotion_atlas_theme.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/core/theme/emotion_atlas_theme.dart
+@@ -0,0 +1,41 @@
++import 'dart:math' as math;
++
++import 'package:flutter/material.dart';
++
++/// Palette distante limitée à l'interface Emotion. Elle n'ajoute ni image,
++/// ni écran d'activation, ni contrôle de licence, ni décoration du lecteur.
++@immutable
++class EmotionAtlasTheme {
++  const EmotionAtlasTheme({required this.accent, required this.background});
++  final Color accent;
++  final Color background;
++
++  static EmotionAtlasTheme? parse(Object? raw) {
++    if (raw is! Map) return null;
++    final accent = _color(raw['accent']);
++    final background = _color(raw['bg']);
++    if (accent == null || background == null) return null;
++    final a = accent.computeLuminance();
++    final b = background.computeLuminance();
++    final contrast = (math.max(a, b) + .05) / (math.min(a, b) + .05);
++    // Les autres écrans historiques sont sombres : refuser une consigne
++    // illisible au lieu de perdre leur contraste et le focus à la télécommande.
++    if (b > .20 || contrast < 3) return null;
++    return EmotionAtlasTheme(accent: accent, background: background);
++  }
++
++  static Color? _color(Object? raw) {
++    if (raw is! String || !RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(raw)) {
++      return null;
++    }
++    return Color(0xFF000000 | int.parse(raw.substring(1), radix: 16));
++  }
++
++  static String _hex(Color color) =>
++      '#${(color.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase()}';
++
++  Map<String, String> toJson() => <String, String>{
++        'accent': _hex(accent),
++        'bg': _hex(background),
++      };
++}
+diff --git a/lib/features/device/data/device_identity.dart b/lib/features/device/data/device_identity.dart
+--- a/lib/features/device/data/device_identity.dart
++++ b/lib/features/device/data/device_identity.dart
+@@ -26,6 +26,8 @@
+ import 'package:flutter/foundation.dart';
+ import 'package:flutter/services.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
++import '../../emotion/data/emotion_atlas_config.dart';
++import '../../emotion/data/emotion_installation_identity.dart';
+ 
+ class DeviceIdentity extends ChangeNotifier {
+   DeviceIdentity._();
+@@ -54,6 +56,11 @@
+   ///      Android), repli sur une MAC aléatoire (ancien comportement).
+   Future<String> get mac async {
+     if (_cached != null) return _cached!;
++    // Emotion revue : identité aléatoire d’installation, aucune empreinte
++    // matérielle. Une identité déjà enregistrée est réutilisée sans la tronquer.
++    if (kEmotionAtlasTest) {
++      return _cached = await EmotionInstallationIdentity.load();
++    }
+     final SharedPreferences prefs = await SharedPreferences.getInstance();
+     final String? stored = prefs.getString(_kKey);
+     if (stored != null && _isValid(stored)) {
+diff --git a/lib/features/emotion/data/emotion_atlas_config.dart b/lib/features/emotion/data/emotion_atlas_config.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/emotion/data/emotion_atlas_config.dart
+@@ -0,0 +1,50 @@
++import '../../../core/branding/emotion_brand.dart';
++
++/// Recette de revue seulement. Sans opt-in explicite, aucun appel Atlas.
++const bool kEmotionAtlasTest =
++    kEmotionBrand && bool.fromEnvironment('EMOTION_ATLAS_TEST');
++const String kEmotionAtlasBaseUrl =
++    String.fromEnvironment('EMOTION_ATLAS_BASE_URL');
++const String kEmotionAtlasPortalUrl =
++    String.fromEnvironment('EMOTION_ATLAS_PORTAL_URL');
++
++/// Le HTTP n'est admis que pour le serveur local de l'émulateur. Ni un lien
++/// contenant une clé, ni une URL de production connue ne devient un endpoint.
++Uri? emotionAtlasEndpoint(String raw) {
++  final uri = Uri.tryParse(raw.trim());
++  if (uri == null ||
++      uri.host.isEmpty ||
++      uri.userInfo.isNotEmpty ||
++      uri.hasQuery ||
++      uri.hasFragment ||
++      (uri.path.isNotEmpty && uri.path != '/')) {
++    return null;
++  }
++  if (<String>{
++    'api.zuno8k.com',
++    'app.7themotion.com',
++    'seven-motion-backend.workers.dev'
++  }.contains(uri.host.toLowerCase())) {
++    return null;
++  }
++  final local = <String>{'127.0.0.1', 'localhost', '::1', '10.0.2.2'}
++      .contains(uri.host.toLowerCase());
++  if (uri.scheme != 'https' && !(local && uri.scheme == 'http')) return null;
++  return uri.replace(path: '');
++}
++
++/// URL compilée et vérifiée : jamais le contenu d'une réponse serveur, jamais
++/// une clé d'association, jamais les identifiants d'une liste. Le QR reste
++/// absent lorsque le propriétaire n'a pas fourni un portail de test officiel.
++Uri? emotionAtlasPortal(String raw) {
++  final uri = Uri.tryParse(raw.trim());
++  if (uri == null ||
++      uri.scheme != 'https' ||
++      uri.host.isEmpty ||
++      uri.userInfo.isNotEmpty ||
++      uri.hasQuery ||
++      uri.hasFragment) {
++    return null;
++  }
++  return uri;
++}
+diff --git a/lib/features/emotion/data/emotion_atlas_repository.dart b/lib/features/emotion/data/emotion_atlas_repository.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/emotion/data/emotion_atlas_repository.dart
+@@ -0,0 +1,439 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:flutter/widgets.dart';
++import 'package:http/http.dart' as http;
++import 'package:package_info_plus/package_info_plus.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++
++import '../../../core/theme/emotion_atlas_theme.dart';
++import 'emotion_atlas_config.dart';
++import 'emotion_installation_identity.dart';
++
++enum EmotionAtlasStatus { unpaired, connected, offline, unavailable }
++
++@immutable
++class EmotionAtlasMetadata {
++  const EmotionAtlasMetadata(
++      {required this.deviceType, required this.appVersion});
++  final String deviceType;
++  final String appVersion;
++
++  static Future<EmotionAtlasMetadata> fromPlatform() async {
++    final tv = await EmotionInstallationCredentials.isTelevision();
++    final info = await PackageInfo.fromPlatform();
++    return EmotionAtlasMetadata(
++      deviceType: tv ? 'tv' : 'mobile',
++      appVersion: '${info.version}+${info.buildNumber}',
++    );
++  }
++}
++
++/// Cache limité au thème. Il ne contient jamais de secret, code d'association
++/// ou liste. La clé inclut l'endpoint ET l'identifiant : pas de reprise de A
++/// sur B, ni d'une base locale vers un autre environnement.
++abstract interface class EmotionAtlasCache {
++  Future<String?> read(String key);
++  Future<bool> write(String key, String value);
++  Future<void> remove(String key);
++}
++
++class PreferencesEmotionAtlasCache implements EmotionAtlasCache {
++  @override
++  Future<String?> read(String key) async =>
++      (await SharedPreferences.getInstance()).getString(key);
++  @override
++  Future<bool> write(String key, String value) async =>
++      (await SharedPreferences.getInstance()).setString(key, value);
++  @override
++  Future<void> remove(String key) async {
++    if (!await (await SharedPreferences.getInstance()).remove(key)) {
++      throw StateError('Cache non supprimé');
++    }
++  }
++}
++
++/// Client propre à la variante de test. L'inscription est authentifiée par
++/// la preuve d'installation ; une MAC copiée ne sert jamais de credential.
++/// Aucun Future de ce service n'est attendu avant l'ouverture de Chaînes.
++class EmotionAtlasRepository extends ChangeNotifier
++    with WidgetsBindingObserver {
++  EmotionAtlasRepository({
++    http.Client? client,
++    Future<String> Function()? identifierLoader,
++    Future<String> Function()? secretLoader,
++    Future<EmotionAtlasMetadata> Function()? metadataLoader,
++    EmotionAtlasCache? cache,
++    Uri? endpoint,
++    bool enabled = kEmotionAtlasTest,
++    DateTime Function()? clock,
++    this.requestTimeout = const Duration(seconds: 6),
++  })  : _client = client ?? http.Client(),
++        _identifierLoader =
++            identifierLoader ?? EmotionInstallationIdentity.load,
++        _secretLoader = secretLoader ?? EmotionInstallationCredentials.secret,
++        _metadataLoader = metadataLoader ?? EmotionAtlasMetadata.fromPlatform,
++        _cache = cache ?? PreferencesEmotionAtlasCache(),
++        _endpoint = endpoint ?? emotionAtlasEndpoint(kEmotionAtlasBaseUrl),
++        _enabled = enabled,
++        _clock = clock ?? DateTime.now;
++
++  static final instance = EmotionAtlasRepository();
++  final http.Client _client;
++  final Future<String> Function() _identifierLoader;
++  final Future<String> Function() _secretLoader;
++  final Future<EmotionAtlasMetadata> Function() _metadataLoader;
++  final EmotionAtlasCache _cache;
++  final Uri? _endpoint;
++  final bool _enabled;
++  final DateTime Function() _clock;
++  final Duration requestTimeout;
++
++  String? _identifier;
++  String? _secret;
++  EmotionAtlasMetadata? _metadata;
++  EmotionAtlasTheme? _theme;
++  int _revision = 0;
++  DateTime? _lastSync;
++  bool _paired = false;
++  bool _registered = false;
++  bool _loaded = false;
++  bool _disposed = false;
++  bool _observing = false;
++  bool _busy = false;
++  EmotionAtlasStatus _status = EmotionAtlasStatus.unpaired;
++  String? _pairCode;
++  DateTime? _pairExpiresAt;
++  Timer? _codeExpiry;
++  Timer? _refreshTimer;
++  Future<void>? _syncing;
++  Future<void>? _loading;
++  final Set<Completer<void>> _activeRequests = <Completer<void>>{};
++
++  String? get identifier => _identifier;
++  EmotionAtlasStatus get status => _status;
++  EmotionAtlasTheme? get theme => _theme;
++  EmotionAtlasMetadata? get metadata => _metadata;
++  bool get paired => _paired;
++  bool get busy => _busy;
++  int get revision => _revision;
++  DateTime? get lastSyncAt => _lastSync;
++  bool get configured => _enabled && _endpoint != null;
++  String? get pairCode =>
++      _pairExpiresAt != null && _pairExpiresAt!.isAfter(_clock())
++          ? _pairCode
++          : null;
++  DateTime? get pairExpiresAt => pairCode == null ? null : _pairExpiresAt;
++  Uri? get portal =>
++      configured ? emotionAtlasPortal(kEmotionAtlasPortalUrl) : null;
++  String? get _cacheKey => _identifier == null || _endpoint == null
++      ? null
++      : 'emotion.atlas.config.v1.${Uri.encodeComponent(_endpoint.origin)}.$_identifier';
++
++  void _changed() {
++    if (!_disposed) notifyListeners();
++  }
++
++  /// Installation de l'observateur APRÈS le premier frame, avec polling léger
++  /// seulement au premier plan. Le bouton Actualiser réutilise le même verrou.
++  Future<void> start() async {
++    if (!_enabled || _disposed) return;
++    if (!_observing) {
++      _observing = true;
++      WidgetsBinding.instance.addObserver(this);
++      _scheduleRefresh();
++    }
++    await sync();
++  }
++
++  void _scheduleRefresh() {
++    _refreshTimer?.cancel();
++    _refreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
++      unawaited(sync());
++    });
++  }
++
++  @override
++  void didChangeAppLifecycleState(AppLifecycleState state) {
++    if (state == AppLifecycleState.resumed) {
++      _scheduleRefresh();
++      unawaited(sync());
++    } else if (state == AppLifecycleState.paused ||
++        state == AppLifecycleState.hidden) {
++      _refreshTimer?.cancel();
++    }
++  }
++
++  /// Lecture locale indépendante du réseau. Le secret n'est jamais inscrit
++  /// en Dart sur disque et aucune exception réseau n'est journalisée.
++  Future<void> _load() =>
++      _loading ??= _loadInner().whenComplete(() => _loading = null);
++
++  Future<void> _loadInner() async {
++    if (_loaded) return;
++    final id = EmotionInstallationIdentity.normalize(await _identifierLoader());
++    if (id == null) throw const FormatException('identity');
++    _identifier = id;
++    _changed();
++    final key = _cacheKey;
++    if (key != null) {
++      try {
++        final value = await _cache.read(key);
++        if (value != null) {
++          final decoded = jsonDecode(value);
++          if (decoded is Map && decoded['endpoint'] == _endpoint!.origin) {
++            final snapshot = _snapshot(decoded['snapshot']);
++            _theme = snapshot.paired ? snapshot.theme : null;
++            _revision = snapshot.revision;
++            _lastSync = snapshot.lastSync;
++            _paired = snapshot.paired;
++            _status = EmotionAtlasStatus.offline;
++          }
++        }
++      } catch (_) {
++        // Cache corrompu : ne pas appliquer un thème partiel ou celui d'un autre ID.
++      }
++    }
++    _loaded = true;
++    _changed();
++  }
++
++  Future<void> sync() =>
++      _syncing ??= _sync().whenComplete(() => _syncing = null);
++
++  Future<void> _sync() async {
++    if (_disposed || !_enabled) return;
++    _busy = true;
++    _changed();
++    try {
++      await _load();
++      if (!configured) {
++        _status = EmotionAtlasStatus.unavailable;
++        return;
++      }
++      _secret ??= await _secretLoader();
++      if (_secret!.length < 32 || _secret!.length > 200) {
++        throw const FormatException('credential');
++      }
++      _metadata ??= await _metadataLoader();
++      if (!<String>{'mobile', 'tv'}.contains(_metadata!.deviceType)) {
++        throw const FormatException('type');
++      }
++      if (!_registered) {
++        final response = await _request('POST', '/api/emotion/device/register',
++            body: <String, Object>{
++              'identifier': _identifier!,
++              'secret': _secret!,
++              'name': _metadata!.deviceType == 'tv'
++                  ? 'Emotion TV — Télévision'
++                  : 'Emotion TV — Mobile',
++              'deviceType': _metadata!.deviceType,
++              'appVersion': _metadata!.appVersion,
++            });
++        await _accept(response);
++        _registered = true;
++      }
++      await _accept(await _request('GET', '/api/emotion/device/config'));
++    } on SocketException {
++      _status = EmotionAtlasStatus.offline;
++    } on http.ClientException {
++      _status = EmotionAtlasStatus.offline;
++    } on TimeoutException {
++      _status = EmotionAtlasStatus.offline;
++    } on _AtlasHttpFailure catch (failure) {
++      // Une preuve rejetée n'est pas réenrôlée silencieusement et ne change
++      // jamais l'identifiant. Un nouvel appairage nécessite une action humaine.
++      _status = EmotionAtlasStatus.unavailable;
++      if (failure.status == 401) _registered = false;
++    } catch (_) {
++      _status = EmotionAtlasStatus.unavailable;
++    } finally {
++      _busy = false;
++      _changed();
++    }
++  }
++
++  Future<void> requestPairCode() async {
++    if (_busy || _paired || !configured) return;
++    await sync();
++    if (!_registered || _paired || _status != EmotionAtlasStatus.unpaired) {
++      return;
++    }
++    _busy = true;
++    _changed();
++    try {
++      final response = await _request('POST', '/api/emotion/device/pair',
++          body: <String, Object>{});
++      if (response is! Map ||
++          response['code'] is! String ||
++          !RegExp(r'^[A-Z0-9]{8}$').hasMatch(response['code'] as String) ||
++          response['expiresAt'] is! int) {
++        throw const FormatException('pair');
++      }
++      final expires =
++          DateTime.fromMillisecondsSinceEpoch(response['expiresAt'] as int);
++      final remaining = expires.difference(_clock());
++      if (remaining <= Duration.zero ||
++          remaining > const Duration(minutes: 6)) {
++        throw const FormatException('pair expiry');
++      }
++      _pairCode = response['code'] as String;
++      _pairExpiresAt = expires;
++      _codeExpiry?.cancel();
++      _codeExpiry = Timer(remaining, () {
++        _pairCode = null;
++        _pairExpiresAt = null;
++        _changed();
++      });
++    } on SocketException {
++      _status = EmotionAtlasStatus.offline;
++    } on http.ClientException {
++      _status = EmotionAtlasStatus.offline;
++    } on TimeoutException {
++      _status = EmotionAtlasStatus.offline;
++    } catch (_) {
++      _status = EmotionAtlasStatus.unavailable;
++    } finally {
++      _busy = false;
++      _changed();
++    }
++  }
++
++  _AtlasSnapshot _snapshot(Object? raw) {
++    if (raw is! Map ||
++        raw['identifier'] != _identifier ||
++        !<String>{'paired', 'unpaired'}.contains(raw['association']) ||
++        raw['revision'] is! int ||
++        (raw['revision'] as int) < 0 ||
++        raw['config'] is! Map) {
++      throw const FormatException('snapshot');
++    }
++    final paired = raw['association'] == 'paired';
++    final config = raw['config'] as Map;
++    final theme = EmotionAtlasTheme.parse(config['theme']);
++    if (theme == null) throw const FormatException('theme');
++    final timestamp = raw['lastSyncAt'];
++    if (timestamp != null && (timestamp is! int || timestamp < 0)) {
++      throw const FormatException('sync time');
++    }
++    return _AtlasSnapshot(
++        paired,
++        theme,
++        raw['revision'] as int,
++        timestamp == null
++            ? null
++            : DateTime.fromMillisecondsSinceEpoch(timestamp as int));
++  }
++
++  Future<void> _accept(Object? raw) async {
++    final snapshot = _snapshot(raw);
++    // Le tombstone garde aussi sa révision : une réponse paired ancienne ne
++    // doit pas réassocier localement un appareil déjà dissocié.
++    if (snapshot.revision < _revision) {
++      throw const FormatException('stale revision');
++    }
++    final key = _cacheKey!;
++    // Une dissociation est aussi persistée. Ce tombstone « unpaired » remplace
++    // l'ancien snapshot : même si une suppression de clé échoue, un prochain
++    // redémarrage hors ligne ne peut ressusciter une association confirmée coupée.
++    // Écriture refusée = état indisponible, jamais une fausse confirmation.
++    final saved = await _cache.write(
++      key,
++      jsonEncode(<String, Object?>{
++        'endpoint': _endpoint!.origin,
++        'snapshot': <String, Object?>{
++          'identifier': _identifier,
++          'association': snapshot.paired ? 'paired' : 'unpaired',
++          'lastSyncAt': snapshot.lastSync?.millisecondsSinceEpoch,
++          'revision': snapshot.revision,
++          'config': <String, Object>{'theme': snapshot.theme.toJson()},
++        },
++      }),
++    );
++    if (!saved) throw StateError('cache unavailable');
++    // Aucun accès à PlaylistRepository : les listes personnelles restent locales.
++    _theme = snapshot.paired ? snapshot.theme : null;
++    _paired = snapshot.paired;
++    _revision = snapshot.revision;
++    _lastSync = snapshot.lastSync;
++    _status =
++        _paired ? EmotionAtlasStatus.connected : EmotionAtlasStatus.unpaired;
++    if (_paired) {
++      _pairCode = null;
++      _pairExpiresAt = null;
++      _codeExpiry?.cancel();
++    }
++    _changed();
++  }
++
++  Future<Object?> _request(String method, String path,
++      {Map<String, Object>? body}) async {
++    final abort = Completer<void>();
++    _activeRequests.add(abort);
++    final request = http.AbortableRequest(method, _endpoint!.resolve(path),
++        abortTrigger: abort.future);
++    // Une redirection ne doit jamais transférer nos headers à un autre hôte.
++    request.followRedirects = false;
++    request.headers.addAll(<String, String>{
++      'Accept': 'application/json',
++      'X-Device-Id': _identifier!,
++      'X-Device-Secret': _secret!,
++      if (body != null) 'Content-Type': 'application/json',
++    });
++    if (body != null) request.body = jsonEncode(body);
++    try {
++      // Une seule borne pour connexion ET corps ; le vrai IOClient annule
++      // aussi la requête, même si le serveur fait arriver le JSON au compte-gouttes.
++      return await (() async {
++        final response = await _client.send(request);
++        if (response.statusCode != 200 && response.statusCode != 201) {
++          await response.stream.listen(null).cancel();
++          throw _AtlasHttpFailure(response.statusCode);
++        }
++        if ((response.contentLength ?? 0) > 65536) {
++          await response.stream.listen(null).cancel();
++          throw const FormatException('response size');
++        }
++        final bytes = <int>[];
++        await for (final chunk in response.stream) {
++          if (bytes.length + chunk.length > 65536) {
++            throw const FormatException('response size');
++          }
++          bytes.addAll(chunk);
++        }
++        return jsonDecode(utf8.decode(bytes));
++      })()
++          .timeout(requestTimeout);
++    } finally {
++      if (!abort.isCompleted) abort.complete();
++      _activeRequests.remove(abort);
++    }
++  }
++
++  @override
++  void dispose() {
++    _disposed = true;
++    _refreshTimer?.cancel();
++    _codeExpiry?.cancel();
++    if (_observing) WidgetsBinding.instance.removeObserver(this);
++    for (final abort in _activeRequests) {
++      if (!abort.isCompleted) abort.complete();
++    }
++    _client.close();
++    super.dispose();
++  }
++}
++
++class _AtlasSnapshot {
++  const _AtlasSnapshot(this.paired, this.theme, this.revision, this.lastSync);
++  final bool paired;
++  final EmotionAtlasTheme theme;
++  final int revision;
++  final DateTime? lastSync;
++}
++
++class _AtlasHttpFailure implements Exception {
++  const _AtlasHttpFailure(this.status);
++  final int status;
++}
+diff --git a/lib/features/emotion/data/emotion_installation_identity.dart b/lib/features/emotion/data/emotion_installation_identity.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/emotion/data/emotion_installation_identity.dart
+@@ -0,0 +1,86 @@
++import 'dart:math';
++
++import 'package:flutter/foundation.dart';
++import 'package:flutter/services.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++
++/// Identifiant public d'installation, distinct du secret natif. Aucun accès
++/// aux MAC réseau, à l'ANDROID_ID ou à une empreinte matérielle.
++abstract final class EmotionInstallationIdentity {
++  static const key = 'emotion.atlas.identity.v1';
++  static Future<String>? _loading;
++
++  static String? normalize(String? raw) {
++    if (raw == null) return null;
++    final value = raw.trim().toUpperCase();
++    if (!RegExp(r'^[0-9A-FMK: .-]+$').hasMatch(value)) return null;
++    final compact = value.replaceAll(RegExp(r'[: .-]'), '');
++    if (RegExp(r'^MK[0-9A-F]{10}$').hasMatch(compact)) {
++      return 'MK:${_pairs(compact.substring(2))}';
++    }
++    if (!RegExp(r'^[0-9A-F]{12}$').hasMatch(compact)) return null;
++    return _pairs(compact);
++  }
++
++  static String _pairs(String value) => <String>[
++        for (var i = 0; i < value.length; i += 2) value.substring(i, i + 2),
++      ].join(':');
++
++  static Future<String> load() =>
++      _loading ??= _read().catchError((Object error) {
++        _loading = null;
++        throw error;
++      });
++
++  static Future<String> _read() async {
++    final prefs = await SharedPreferences.getInstance();
++    final stored = prefs.getString(key);
++    // Une corruption ne doit pas changer silencieusement l'appareil associé.
++    if (stored != null && normalize(stored) == null) {
++      throw StateError('Identifiant local indisponible');
++    }
++    final previous = normalize(stored) ??
++        normalize(prefs.getString('device.virtual_mac.v1'));
++    final random = Random.secure();
++    final bytes = List<int>.generate(6, (_) => random.nextInt(256));
++    // Bit local et bit unicast : cet alias ne représente aucune interface.
++    bytes[0] = (bytes[0] | 2) & 254;
++    final identifier = previous ??
++        bytes
++            .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
++            .join(':');
++    if (stored != identifier && !await prefs.setString(key, identifier)) {
++      throw StateError('Identifiant non enregistré');
++    }
++    return identifier;
++  }
++
++  @visibleForTesting
++  static void resetForTest() => _loading = null;
++}
++
++/// Le plugin natif conserve le secret sous chiffrement Android Keystore.
++/// Il ne régénère pas le secret en cas de corruption : l'association échoue
++/// proprement, tandis que le lecteur et les listes restent utilisables.
++abstract final class EmotionInstallationCredentials {
++  static const channel =
++      MethodChannel('com.manzilionellm.tvking/emotion_atlas');
++
++  static Future<String> secret() async {
++    final value = await channel
++        .invokeMethod<String>('getInstallationSecret')
++        .timeout(const Duration(seconds: 3));
++    if (value == null || !RegExp(r'^[0-9a-f]{64}$').hasMatch(value)) {
++      throw StateError('Preuve locale indisponible');
++    }
++    return value;
++  }
++
++  static Future<bool> isTelevision() async {
++    final value = await channel
++        .invokeMethod<bool>('isTelevision')
++        .timeout(const Duration(seconds: 3));
++    if (value == null) throw StateError('Type appareil indisponible');
++    return value;
++  }
++}
+diff --git a/lib/features/emotion/presentation/emotion_device_screen.dart b/lib/features/emotion/presentation/emotion_device_screen.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/emotion/presentation/emotion_device_screen.dart
+@@ -0,0 +1,350 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:qr_flutter/qr_flutter.dart';
++
++import '../../../core/branding/emotion_brand.dart';
++import '../../../core/theme/app_colors.dart';
++import '../../../core/theme/app_text_styles.dart';
++import '../../onboarding/data/device_class_repository.dart';
++import '../data/emotion_atlas_repository.dart';
++
++String emotionAtlasStatusText(
++        BuildContext context, EmotionAtlasStatus status) =>
++    switch (status) {
++      EmotionAtlasStatus.unpaired =>
++        emotionText(context, 'Non associé', 'Not paired'),
++      EmotionAtlasStatus.connected =>
++        emotionText(context, 'Connecté', 'Connected'),
++      EmotionAtlasStatus.offline =>
++        emotionText(context, 'Hors ligne', 'Offline'),
++      EmotionAtlasStatus.unavailable => emotionText(
++          context, 'Configuration indisponible', 'Configuration unavailable'),
++    };
++
++/// Résumé toujours visible dans Mes listes, y compris si aucune liste n'a
++/// été importée. Aucun bouton d'association n'est un préalable à l'ajout.
++class EmotionDeviceSummary extends StatefulWidget {
++  const EmotionDeviceSummary({super.key, this.repository});
++  final EmotionAtlasRepository? repository;
++
++  @override
++  State<EmotionDeviceSummary> createState() => _EmotionDeviceSummaryState();
++}
++
++class _EmotionDeviceSummaryState extends State<EmotionDeviceSummary> {
++  EmotionAtlasRepository get repo =>
++      widget.repository ?? EmotionAtlasRepository.instance;
++
++  @override
++  void initState() {
++    super.initState();
++    // Lectures disque/réseau après ce frame ; la navigation reste libre.
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (mounted) unawaited(repo.sync());
++    });
++  }
++
++  @override
++  Widget build(BuildContext context) => ListenableBuilder(
++        listenable: repo,
++        builder: (context, _) {
++          final palette = AppColors.lumiere(context);
++          return Card(
++            key: const ValueKey<String>('emotion-device-summary'),
++            color: palette.elevated,
++            child: Padding(
++              padding: const EdgeInsets.all(12),
++              child: Wrap(
++                spacing: 16,
++                runSpacing: 8,
++                crossAxisAlignment: WrapCrossAlignment.center,
++                children: <Widget>[
++                  Column(
++                    mainAxisSize: MainAxisSize.min,
++                    crossAxisAlignment: CrossAxisAlignment.start,
++                    children: <Widget>[
++                      Text(
++                          emotionText(context, 'Appareil · Atlas test',
++                              'Device · Atlas test'),
++                          style: AppTextStyles.bodyMedium
++                              .copyWith(color: palette.textSecondary)),
++                      Text(repo.identifier ?? '…',
++                          key: const ValueKey<String>(
++                              'emotion-device-identifier'),
++                          style: AppTextStyles.headlineMedium
++                              .copyWith(color: palette.textPrimary)),
++                      Text(emotionAtlasStatusText(context, repo.status),
++                          key: const ValueKey<String>('emotion-device-status'),
++                          style: AppTextStyles.bodyMedium
++                              .copyWith(color: palette.textSecondary)),
++                    ],
++                  ),
++                  _CopyIdentifier(repository: repo),
++                  OutlinedButton.icon(
++                    key: const ValueKey<String>('emotion-device-open'),
++                    onPressed: () => Navigator.of(context)
++                        .push<void>(MaterialPageRoute<void>(
++                      builder: (_) => EmotionDeviceScreen(repository: repo),
++                    )),
++                    icon: const Icon(Icons.devices_rounded),
++                    label: Text(emotionText(context, 'Appareil', 'Device')),
++                  ),
++                  if (repo.portal != null)
++                    _PortalQr(repository: repo, compact: true),
++                ],
++              ),
++            ),
++          );
++        },
++      );
++}
++
++class EmotionDeviceScreen extends StatefulWidget {
++  const EmotionDeviceScreen({super.key, this.repository});
++  final EmotionAtlasRepository? repository;
++
++  @override
++  State<EmotionDeviceScreen> createState() => _EmotionDeviceScreenState();
++}
++
++class _EmotionDeviceScreenState extends State<EmotionDeviceScreen> {
++  EmotionAtlasRepository get repo =>
++      widget.repository ?? EmotionAtlasRepository.instance;
++
++  @override
++  void initState() {
++    super.initState();
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (mounted) unawaited(repo.sync());
++    });
++  }
++
++  @override
++  Widget build(BuildContext context) => ListenableBuilder(
++        listenable: repo,
++        builder: (context, _) {
++          final palette = AppColors.lumiere(context);
++          final tv = DeviceClassRepository.instance.isTvFor(context);
++          final labelStyle =
++              (tv ? AppTextStyles.bodyLarge : AppTextStyles.bodyMedium)
++                  .copyWith(color: palette.textSecondary);
++          return Scaffold(
++            key: const ValueKey<String>('emotion-device-screen'),
++            backgroundColor: palette.canvas,
++            appBar:
++                AppBar(title: Text(emotionText(context, 'Appareil', 'Device'))),
++            body: FocusTraversalGroup(
++              policy: ReadingOrderTraversalPolicy(),
++              child: SingleChildScrollView(
++                padding: const EdgeInsets.all(20),
++                child: Align(
++                  alignment: Alignment.topCenter,
++                  child: ConstrainedBox(
++                    constraints: const BoxConstraints(maxWidth: 980),
++                    child: Column(
++                      crossAxisAlignment: CrossAxisAlignment.stretch,
++                      children: <Widget>[
++                        Text(
++                            emotionText(
++                                context,
++                                'Identifiant de cette installation',
++                                'This installation identifier'),
++                            style: labelStyle),
++                        SelectableText(repo.identifier ?? '…',
++                            key: const ValueKey<String>(
++                                'emotion-device-identifier'),
++                            style: AppTextStyles.headlineLarge
++                                .copyWith(color: palette.textPrimary)),
++                        const SizedBox(height: 8),
++                        Text(
++                            emotionText(
++                                context,
++                                'Alias applicatif — ce n’est pas une adresse réseau.',
++                                'Application alias — this is not a network address.'),
++                            style: labelStyle),
++                        const SizedBox(height: 12),
++                        Semantics(
++                          liveRegion: true,
++                          child: Text(
++                              emotionAtlasStatusText(context, repo.status),
++                              key: const ValueKey<String>(
++                                  'emotion-device-status'),
++                              style: AppTextStyles.headlineMedium
++                                  .copyWith(color: palette.accentEmber)),
++                        ),
++                        if (repo.metadata != null)
++                          Text(
++                            '${repo.metadata!.deviceType == 'tv' ? 'TV' : 'Mobile'} · ${repo.metadata!.appVersion}',
++                            style: labelStyle,
++                          ),
++                        if (repo.lastSyncAt != null)
++                          Text(
++                            '${emotionText(context, 'Dernière synchronisation', 'Last sync')} : '
++                            '${_date(repo.lastSyncAt!)} · ${emotionText(context, 'Révision', 'Revision')} ${repo.revision}',
++                            key: const ValueKey<String>(
++                                'emotion-device-sync-time'),
++                            style: labelStyle,
++                          ),
++                        const SizedBox(height: 16),
++                        Wrap(
++                          spacing: 12,
++                          runSpacing: 10,
++                          children: <Widget>[
++                            _CopyIdentifier(repository: repo, autofocus: true),
++                            FilledButton.icon(
++                              key: const ValueKey<String>(
++                                  'emotion-device-refresh'),
++                              onPressed: repo.busy
++                                  ? null
++                                  : () => unawaited(repo.sync()),
++                              icon: const Icon(Icons.refresh_rounded),
++                              label: Text(emotionText(
++                                  context, 'Actualiser', 'Refresh')),
++                            ),
++                            if (!repo.paired)
++                              OutlinedButton.icon(
++                                key: const ValueKey<String>(
++                                    'emotion-device-pair'),
++                                onPressed: repo.busy || !repo.configured
++                                    ? null
++                                    : () => unawaited(repo.requestPairCode()),
++                                icon: const Icon(Icons.link_rounded),
++                                label: Text(emotionText(context,
++                                    'Associer dans Atlas', 'Pair in Atlas')),
++                              ),
++                          ],
++                        ),
++                        if (repo.busy)
++                          Padding(
++                            padding: const EdgeInsets.only(top: 10),
++                            child: Text(
++                                emotionText(
++                                    context, 'Synchronisation…', 'Syncing…'),
++                                style: labelStyle),
++                          ),
++                        if (repo.pairCode != null)
++                          Card(
++                            child: Padding(
++                              padding: const EdgeInsets.all(16),
++                              child: Column(
++                                crossAxisAlignment: CrossAxisAlignment.start,
++                                children: <Widget>[
++                                  Text(
++                                      emotionText(
++                                          context,
++                                          'Code d’association temporaire',
++                                          'Temporary pairing code'),
++                                      style: labelStyle),
++                                  Text(repo.pairCode!,
++                                      key: const ValueKey<String>(
++                                          'emotion-device-pair-code'),
++                                      style: AppTextStyles.headlineLarge
++                                          .copyWith(
++                                              color: palette.accentEmber)),
++                                  Text(
++                                      '${emotionText(context, 'Expire à', 'Expires at')} ${_date(repo.pairExpiresAt!)}',
++                                      style: labelStyle),
++                                  Text(
++                                      emotionText(
++                                          context,
++                                          'Dans Atlas → Appareils, recherchez cet identifiant puis saisissez ce code. Actualisez ensuite ici.',
++                                          'In Atlas → Devices, find this identifier and enter this code. Then refresh here.'),
++                                      style: labelStyle),
++                                ],
++                              ),
++                            ),
++                          ),
++                        const SizedBox(height: 20),
++                        Text(
++                            emotionText(
++                                context,
++                                'Vos listes personnelles et Chaînes restent accessibles sans association. Hors ligne, la dernière configuration valide est conservée.',
++                                'Your own playlists and Channels stay available without pairing. Offline, the last valid configuration is kept.'),
++                            style: labelStyle),
++                        const SizedBox(height: 12),
++                        Text(
++                            emotionText(
++                                context,
++                                'Après réinstallation : un nouvel identifiant peut apparaître. Créez un nouveau code, associez cette installation dans Atlas, puis dissociez l’ancienne après vérification. La copie de l’identifiant seul n’autorise aucun accès.',
++                                'After reinstalling, a new identifier may appear. Generate a new code, pair this installation in Atlas, then unpair the old entry after checking it. Copying an identifier alone grants no access.'),
++                            style: labelStyle),
++                        if (!repo.configured)
++                          Padding(
++                            padding: const EdgeInsets.only(top: 12),
++                            child: Text(
++                                emotionText(
++                                    context,
++                                    'Aucun backend Atlas de test valide n’est configuré dans ce build.',
++                                    'No valid Atlas test backend is configured in this build.'),
++                                style: labelStyle),
++                          ),
++                        if (repo.portal != null)
++                          Padding(
++                            padding: const EdgeInsets.only(top: 16),
++                            child: _PortalQr(repository: repo),
++                          ),
++                      ],
++                    ),
++                  ),
++                ),
++              ),
++            ),
++          );
++        },
++      );
++}
++
++class _CopyIdentifier extends StatelessWidget {
++  const _CopyIdentifier({required this.repository, this.autofocus = false});
++  final EmotionAtlasRepository repository;
++  final bool autofocus;
++
++  @override
++  Widget build(BuildContext context) => OutlinedButton.icon(
++        key: const ValueKey<String>('emotion-device-copy'),
++        autofocus: autofocus,
++        onPressed: repository.identifier == null
++            ? null
++            : () async {
++                await Clipboard.setData(
++                    ClipboardData(text: repository.identifier!));
++                if (!context.mounted) return;
++                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
++                    content: Text(emotionText(
++                        context, 'Identifiant copié', 'Identifier copied'))));
++              },
++        icon: const Icon(Icons.copy_rounded),
++        label: Text(emotionText(context, 'Copier', 'Copy')),
++      );
++}
++
++class _PortalQr extends StatelessWidget {
++  const _PortalQr({required this.repository, this.compact = false});
++  final EmotionAtlasRepository repository;
++  final bool compact;
++
++  @override
++  Widget build(BuildContext context) => Column(
++        mainAxisSize: MainAxisSize.min,
++        children: <Widget>[
++          QrImageView(
++            key: const ValueKey<String>('emotion-device-portal-qr'),
++            data: repository.portal!.toString(),
++            size: compact ? 88 : 160,
++            backgroundColor: AppColors.textPrimary,
++            semanticsLabel: emotionText(
++                context, 'Portail Atlas de test', 'Atlas test portal'),
++          ),
++          Text(emotionText(context, 'Portail de test', 'Test portal')),
++        ],
++      );
++}
++
++String _date(DateTime date) {
++  final local = date.toLocal();
++  String two(int value) => value.toString().padLeft(2, '0');
++  return '${two(local.day)}/${two(local.month)}/${local.year} '
++      '${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
++}
+diff --git a/lib/features/playlists/presentation/free_player_sources.dart b/lib/features/playlists/presentation/free_player_sources.dart
+--- a/lib/features/playlists/presentation/free_player_sources.dart
++++ b/lib/features/playlists/presentation/free_player_sources.dart
+@@ -2,6 +2,8 @@
+ import 'package:flutter/services.dart';
+ 
+ import '../../../core/app/panel_live_wait.dart';
++import '../../emotion/data/emotion_atlas_config.dart';
++import '../../emotion/presentation/emotion_device_screen.dart';
+ import '../../../core/i18n/l10n_extension.dart';
+ import '../../device/data/device_identity.dart';
+ import 'm3u_login_sheet.dart';
+@@ -59,6 +61,7 @@
+ 
+   @override
+   Widget build(BuildContext context) {
++    if (kEmotionAtlasTest) return const EmotionDeviceSummary();
+     final DeviceIdentity identity = DeviceIdentity.instance;
+     return ExpansionTile(
+       title: Text(context.l10n.freePanelTitle),
+diff --git a/lib/features/playlists/presentation/playlists_screen.dart b/lib/features/playlists/presentation/playlists_screen.dart
+--- a/lib/features/playlists/presentation/playlists_screen.dart
++++ b/lib/features/playlists/presentation/playlists_screen.dart
+@@ -29,6 +29,8 @@
+ import 'm3u_login_sheet.dart';
+ import '../../emotion/presentation/emotion_decor.dart';
+ import '../../emotion/presentation/emotion_logo.dart';
++import '../../emotion/data/emotion_atlas_config.dart';
++import '../../emotion/presentation/emotion_device_screen.dart';
+ import '../../onboarding/data/device_class_repository.dart';
+ 
+ class PlaylistsScreen extends StatelessWidget {
+@@ -64,11 +66,12 @@
+             separatorBuilder: (BuildContext _, int __) =>
+                 const SizedBox(height: 8),
+             itemBuilder: (BuildContext context, int index) {
+-              if (index == 0) return Padding(
+-                padding: const EdgeInsets.symmetric(vertical: 12),
+-                child: Text(context.l10n.playlistsCombinedHint,
+-                    style: AppTextStyles.bodyMedium),
+-              );
++              if (index == 0)
++                return Padding(
++                  padding: const EdgeInsets.symmetric(vertical: 12),
++                  child: Text(context.l10n.playlistsCombinedHint,
++                      style: AppTextStyles.bodyMedium),
++                );
+               return _PlaylistTile(playlist: playlists[index - 1]);
+             },
+           );
+@@ -163,49 +166,64 @@
+             actions: <Widget>[
+               IconButton(
+                 icon: const Icon(Icons.add_rounded),
+-                tooltip: emotionText(context, 'Ajouter une liste', 'Add a playlist'),
++                tooltip:
++                    emotionText(context, 'Ajouter une liste', 'Add a playlist'),
+                 onPressed: () => showM3uLoginSheet(context),
+               ),
+             ],
+           ),
+-          body: StreamBuilder<List<Playlist>>(
+-            stream: PlaylistRepository.instance.playlistsStream,
+-            initialData: PlaylistRepository.instance.currentPlaylists,
+-            builder: (BuildContext context, AsyncSnapshot<List<Playlist>> snap) {
+-              final List<Playlist> playlists = snap.data ?? <Playlist>[];
+-              if (playlists.isEmpty) return const _EmotionWelcome();
+-              return Align(
+-                alignment: Alignment.topCenter,
+-                child: Padding(
+-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+-                  child: ConstrainedBox(
+-                    constraints: const BoxConstraints(maxWidth: 920),
+-                    child: EmotionVeilPanel(
+-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+-                      child: ListView.separated(
+-                        shrinkWrap: true,
+-                        padding: EdgeInsets.zero,
+-                        itemCount: playlists.length + 1,
+-                        separatorBuilder: (BuildContext _, int __) =>
+-                            const SizedBox(height: 8),
+-                        itemBuilder: (BuildContext context, int index) {
+-                          if (index == 0) {
+-                            return Padding(
+-                              padding: const EdgeInsets.symmetric(vertical: 8),
+-                              child: Text(
+-                                context.l10n.playlistsCombinedHint,
+-                                style: AppTextStyles.bodyMedium,
+-                              ),
+-                            );
+-                          }
+-                          return _PlaylistTile(playlist: playlists[index - 1]);
+-                        },
++          body: Column(
++            children: <Widget>[
++              if (kEmotionAtlasTest)
++                const Padding(
++                  padding: EdgeInsets.symmetric(horizontal: 12),
++                  child: EmotionDeviceSummary(),
++                ),
++              Expanded(
++                child: StreamBuilder<List<Playlist>>(
++                  stream: PlaylistRepository.instance.playlistsStream,
++                  initialData: PlaylistRepository.instance.currentPlaylists,
++                  builder: (BuildContext context,
++                      AsyncSnapshot<List<Playlist>> snap) {
++                    final List<Playlist> playlists = snap.data ?? <Playlist>[];
++                    if (playlists.isEmpty) return const _EmotionWelcome();
++                    return Align(
++                      alignment: Alignment.topCenter,
++                      child: Padding(
++                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
++                        child: ConstrainedBox(
++                          constraints: const BoxConstraints(maxWidth: 920),
++                          child: EmotionVeilPanel(
++                            padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
++                            child: ListView.separated(
++                              shrinkWrap: true,
++                              padding: EdgeInsets.zero,
++                              itemCount: playlists.length + 1,
++                              separatorBuilder: (BuildContext _, int __) =>
++                                  const SizedBox(height: 8),
++                              itemBuilder: (BuildContext context, int index) {
++                                if (index == 0) {
++                                  return Padding(
++                                    padding:
++                                        const EdgeInsets.symmetric(vertical: 8),
++                                    child: Text(
++                                      context.l10n.playlistsCombinedHint,
++                                      style: AppTextStyles.bodyMedium,
++                                    ),
++                                  );
++                                }
++                                return _PlaylistTile(
++                                    playlist: playlists[index - 1]);
++                              },
++                            ),
++                          ),
++                        ),
+                       ),
+-                    ),
+-                  ),
+-                ),
+-              );
+-            },
++                    );
++                  },
++                ),
++              ),
++            ],
+           ),
+         ),
+       ],
+@@ -272,7 +290,8 @@
+                       onPressed: () => showM3uLoginSheet(context),
+                       icon: const Icon(Icons.link_rounded),
+                       label: Text(
+-                        emotionText(context, 'Coller un lien M3U', 'Paste an M3U link'),
++                        emotionText(
++                            context, 'Coller un lien M3U', 'Paste an M3U link'),
+                       ),
+                     ),
+                     OutlinedButton.icon(
+@@ -280,7 +299,8 @@
+                       onPressed: () => showM3uLoginSheet(context, xtream: true),
+                       icon: const Icon(Icons.vpn_key_rounded),
+                       label: Text(
+-                        emotionText(context, 'Identifiants Xtream', 'Xtream login'),
++                        emotionText(
++                            context, 'Identifiants Xtream', 'Xtream login'),
+                       ),
+                     ),
+                   ],
+@@ -486,8 +506,7 @@
+             tooltip: playlist.isActive
+                 ? context.l10n.tvSleepDisable
+                 : context.l10n.playlistTapToActivate,
+-            onPressed:
+-                () => _activate(context),
++            onPressed: () => _activate(context),
+           ),
+           // « Optimiser la source » : calibration automatique (compte,
+           // format d'URL gagnant, signature, temps de démarrage). Or
+@@ -525,12 +544,14 @@
+   /// `setActivePlaylist`, qui recharge aussi les chaînes de l'accueil).
+   Future<void> _activate(BuildContext context) async {
+     if (playlist.id == null) return;
+-    await PlaylistRepository.instance.setPlaylistEnabled(playlist.id!, !playlist.isActive);
++    await PlaylistRepository.instance
++        .setPlaylistEnabled(playlist.id!, !playlist.isActive);
+     if (!context.mounted) return;
+     ScaffoldMessenger.of(context).showSnackBar(
+       SnackBar(
+         backgroundColor: AppColors.success,
+-        content: Text('${playlist.name} · ${playlist.isActive ? context.l10n.tvDisabled : context.l10n.tvEnabled}'),
++        content: Text(
++            '${playlist.name} · ${playlist.isActive ? context.l10n.tvDisabled : context.l10n.tvEnabled}'),
+       ),
+     );
+   }
+diff --git a/lib/features/settings/presentation/settings_screen.dart b/lib/features/settings/presentation/settings_screen.dart
+--- a/lib/features/settings/presentation/settings_screen.dart
++++ b/lib/features/settings/presentation/settings_screen.dart
+@@ -12,6 +12,8 @@
+ 
+ import '../../../core/i18n/l10n_extension.dart';
+ import '../../../core/branding/emotion_brand.dart';
++import '../../emotion/data/emotion_atlas_config.dart';
++import '../../emotion/presentation/emotion_device_screen.dart';
+ import '../../../core/profiles/profiles_repository.dart';
+ import '../../../core/update/update_prompt.dart';
+ import '../../../core/update/build_flags.dart';
+@@ -67,7 +69,15 @@
+             //  où il en est dans les 10j d'essai (ou si payé) + un
+             //  CTA pour acheter sur 7themotion.com (paiement externe,
+             //  pas d'in-app purchase Google Play).
+-            if (kIsPlayBuild) const FreePlayerPanelTile(),
++            if (kEmotionAtlasTest) _ActionTile(
++              icon: Icons.devices_rounded,
++              title: emotionText(context, 'Appareil', 'Device'),
++              subtitle: emotionText(context, 'Identifiant et association Atlas de test', 'Identifier and Atlas test pairing'),
++              onTap: () => Navigator.of(context).push<void>(MaterialPageRoute<void>(
++                builder: (_) => const EmotionDeviceScreen(),
++              )),
++            ),
++            if (kIsPlayBuild && !kEmotionAtlasTest) const FreePlayerPanelTile(),
+             if (!kIsPlayBuild) _SectionTitle(context.l10n.settingsMySubscription),
+             // JAMAIS dans le build Play Store (20/09/2026) : la carte mène
+             // à un achat hors facturation Google — motif de suspension,
+diff --git a/lib/features/subscription/data/subscription_state.dart b/lib/features/subscription/data/subscription_state.dart
+--- a/lib/features/subscription/data/subscription_state.dart
++++ b/lib/features/subscription/data/subscription_state.dart
+@@ -15,6 +15,7 @@
+ import 'dart:async';
+ 
+ import 'package:flutter/foundation.dart';
++import '../../emotion/data/emotion_atlas_config.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
+ 
+ import '../../../core/observability/structured_logger.dart';
+@@ -304,6 +305,8 @@
+   /// Le lecteur Play est gratuit pour les listes personnelles. Un gel ou un
+   /// bannissement explicite du panel s'applique aussi au lecteur déjà ouvert.
+   bool get shouldBlockUser {
++    // L’association Atlas de test ne commande aucun paywall.
++    if (kEmotionAtlasTest) return false;
+     if (kIsPlayBuild) {
+       final SubscriptionStatus current = status;
+       return current == SubscriptionStatus.frozen || current == SubscriptionStatus.banned;
+diff --git a/lib/main.dart b/lib/main.dart
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -32,6 +32,8 @@
+ import 'core/crash/crash_reporting.dart';
+ import 'core/branding/brand_config.dart';
+ import 'core/branding/emotion_brand.dart';
++import 'features/emotion/data/emotion_atlas_config.dart';
++import 'features/emotion/data/emotion_atlas_repository.dart';
+ import 'features/emotion/presentation/emotion_opening.dart';
+ import 'features/emotion/presentation/emotion_startup_gate.dart';
+ import 'features/emotion/presentation/emotion_lock_challenge.dart';
+@@ -206,6 +208,8 @@
+         });
+   }
+   unawaited(playlistsLoaded.then((_) {
++    // Cette revue ne lit/restaure aucune source de l'ancien panel.
++    if (kEmotionAtlasTest) return;
+     // Modèle « tout géré par le revendeur » : on récupère la source
+     // IPTV assignée à cet appareil par sa MAC (panel admin) et on la
+     // charge automatiquement. Le client n'a rien à saisir. Puis on purge
+@@ -255,9 +259,9 @@
+   // propriétaire colle UNE source et le serveur génère les cinq profils
+   // de la famille. Non bloquant : le `load()` ci-dessus a déjà servi la
+   // liste en cache, la réponse serveur ne fait que la corriger.
+-  unawaited(RemoteProfilesRepository.instance.syncSelf());
++  if (!kEmotionAtlasTest) unawaited(RemoteProfilesRepository.instance.syncSelf());
+   Timer.periodic(const Duration(minutes: 5), (_) {
+-    unawaited(RemoteProfilesRepository.instance.syncSelf());
++    if (!kEmotionAtlasTest) unawaited(RemoteProfilesRepository.instance.syncSelf());
+   });
+   // CONTRÔLE PARENTAL (Mode Enfants) : même appel que le boot TV (étape
+   // « 8 » de main_tv.dart). Fire-and-forget, ne throw jamais — l'état est
+@@ -340,6 +344,7 @@
+   // Retentes 2/10/30 min si le Wi-Fi a un creux au boot. Périodique
+   // 45 min (pas 6 h) : un ban panel coupe à la prochaine fenêtre,
+   // sans spammer une Firestick 1 Go (debounce 8 min dans syncIfStale).
++  if (!kEmotionAtlasTest) {
+   await BootDiagnostics.step(
+       'subscription', SubscriptionState.instance.initialize);
+   unawaited((() async {
+@@ -355,13 +360,15 @@
+     SubscriptionState.instance.syncIfStale();
+   });
+ 
++  }
++
+   // TEMPS RÉEL (WebSocket) : les actions du panel (activation, gel,
+   // source poussée, message…) arrivent en < 1 s quand l'app est en
+   // ligne, au lieu d'attendre les polls ci-dessus (qui RESTENT le filet
+   // de sécurité). Fire-and-forget : le service ne throw jamais et se
+   // reconnecte tout seul (backoff) — il ne retarde JAMAIS le démarrage.
+   // Voir docs/REALTIME-PROTOCOL.md + core/realtime/.
+-  unawaited(RealtimeSyncService.instance.start(platform: 'mobile'));
++  if (!kEmotionAtlasTest) unawaited(RealtimeSyncService.instance.start(platform: 'mobile'));
+ 
+   // NB : la "fixation à distance" (RemoteConfigRepository qui
+   // fetchait des playlists depuis un Gist toutes les 30 min) a
+@@ -397,7 +404,7 @@
+   // « retirer cette liste » — voyagent dans cette réponse, donc ce minuteur
+   // EST le délai que voit le client. Même cadence que la box et le PC.
+   Timer.periodic(const Duration(minutes: 1), (_) {
+-    if (!BootGuard.instance.safeMode) RemoteSourceRepository.sync();
++    if (!kEmotionAtlasTest && !BootGuard.instance.safeMode) RemoteSourceRepository.sync();
+   });
+ 
+   // CONTENU du panel (parité TV) : le sync ci-dessus n'AJOUTE que les
+@@ -407,7 +414,7 @@
+   // journée entière des chaînes que le revendeur avait retirées.
+   // Cadence 5 min (et non 1 min comme la box) : sur batterie, une requête
+   // par minute ne se justifie pas.
+-  if (!BootGuard.instance.safeMode) {
++  if (!kEmotionAtlasTest && !BootGuard.instance.safeMode) {
+     SourceContentWatch.instance.start(every: const Duration(minutes: 5));
+   }
+ 
+@@ -437,17 +444,17 @@
+   // « Thème ». Non bloquant : s'applique dès que la réponse arrive et
+   // RECONSTRUIT toute l'app (BrandConfig + AccentController sont dans le
+   // Listenable racine). Si rien n'est configuré ou réseau KO → défauts.
+-  unawaited(RemoteThemeRepository.fetchAndApply());
++  if (!kEmotionAtlasTest) unawaited(RemoteThemeRepository.fetchAndApply());
+ 
+   // Tarifs DISTANTS (à vie / 1 an / essai + promo) pilotés par le panel
+   // « Tarifs ». Non bloquant : le bloc « Nos offres » se met à jour dès
+   // que la réponse arrive (PricingRepository.notifier). Défauts maison
+   // sinon (à vie 9,9 € · 1 an 4,9 € · essai 7 jours).
+-  unawaited(PricingRepository.fetch());
++  if (!kEmotionAtlasTest) unawaited(PricingRepository.fetch());
+ 
+   // Invitation à laisser un avis (message piloté par le panel). Non
+   // bloquant : l'accueil affichera la feuille plus tard si elle est active.
+-  unawaited(FeedbackRepository.instance.initialize());
++  if (!kEmotionAtlasTest) unawaited(FeedbackRepository.instance.initialize());
+ 
+   // Classe d'appareil (Téléphone / TV / Auto). Chargée tôt pour que
+   // `_AppEntry` puisse décider immédiatement quel home afficher.
+@@ -463,7 +470,8 @@
+   // par AboutScreen / un toast plus tard. Si une build plus récente est
+   // dispo ET que l'utilisateur a laissé l'option "mise à jour" active,
+   // on pousse une notification (en plus de la fenêtre au démarrage).
+-  unawaited(UpdateChecker.instance.check().then((UpdateInfo? info) {
++  if (!kEmotionAtlasTest) {
++    unawaited(UpdateChecker.instance.check().then((UpdateInfo? info) {
+     if (info != null && info.hasUpdate) {
+       NotificationService.instance.notifyAppUpdate(
+         latestTs: info.latestTs,
+@@ -471,15 +479,22 @@
+       );
+     }
+   }));
++  }
+ 
+   // Annonces de l'équipe (poussées depuis le panel admin). Best-effort,
+   // gardé par l'interrupteur Réglages, ne notifie qu'une seule fois par
+   // annonce. Lancé après le boot pour ne pas concurrencer le 1er frame.
+   Future<void>.delayed(const Duration(seconds: 4), () {
+-    NotificationService.instance.checkAnnouncement();
++    if (!kEmotionAtlasTest) NotificationService.instance.checkAnnouncement();
+   });
+ 
+   startApp();
++  if (kEmotionAtlasTest) {
++    // Jamais attendu avant Chaînes : le cache et le réseau suivent le frame.
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      unawaited(EmotionAtlasRepository.instance.start());
++    });
++  }
+   if (kEmotionBrand) {
+     // Marqueur des tests sur émulateur : première image réellement affichée.
+     unawaited(
+@@ -505,6 +520,7 @@
+         LocaleRepository.instance,
+         AccentController.instance,
+         BrandConfig.instance,
++        if (kEmotionAtlasTest) EmotionAtlasRepository.instance,
+       ]),
+       builder: (BuildContext context, _) {
+         return MaterialApp(
+@@ -696,6 +712,12 @@
+ 
+   /// Résout la pub de démarrage SANS jamais bloquer l'accueil plus de 2,5 s.
+   Future<void> _resolveAd() async {
++    if (kEmotionAtlasTest) {
++      _adResolved = true;
++      _adShow = false;
++      _adDone = true;
++      return;
++    }
+     Timer(const Duration(milliseconds: 2500), () {
+       if (mounted && !_adResolved) setState(() => _adResolved = true);
+     });
+@@ -718,6 +740,7 @@
+   /// app est plus ancienne que le dernier build (kBuildTs < minBuildTs,
+   /// tout en SECONDES → plus de bug d'unités). Fail-open en cas d'erreur.
+   Future<void> _checkForcedUpdate() async {
++    if (kEmotionAtlasTest) return;
+     final bool must = await ForceUpdateChecker.instance.mustUpdate();
+     if (must && mounted) {
+       setState(() => _forceUpdate = true);
+@@ -756,6 +779,7 @@
+   }
+ 
+   Future<void> _maybeCheckUpdate() async {
++    if (kEmotionAtlasTest) return;
+     if (_updateChecking || !mounted) return;
+     _updateChecking = true;
+     try {
+@@ -926,7 +950,7 @@
+       // rangé dans une poche attendait le prochain tour du minuteur.
+       // Même service que la box et le PC (core/app/foreground_sync.dart),
+       // garde-fou anti-rafale compris.
+-      ForegroundSync.instance.syncNow();
++      if (!kEmotionAtlasTest) ForegroundSync.instance.syncNow();
+       // Thème immersif : si le jour a changé pendant l'arrière-plan, bascule
+       // sur la couleur du jour (sans effet en mode fixe). O(1).
+       AccentController.instance.refreshDailyIfNeeded();
+diff --git a/test/emotion/atlas_device_test.dart b/test/emotion/atlas_device_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/atlas_device_test.dart
+@@ -0,0 +1,596 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:google_fonts/google_fonts.dart';
++import 'package:http/http.dart' as http;
++import 'package:http/testing.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:tv_king/core/theme/app_theme.dart';
++import 'package:tv_king/core/theme/emotion_atlas_theme.dart';
++import 'package:tv_king/core/theme/lumiere_tokens.dart';
++import 'package:tv_king/features/emotion/data/emotion_atlas_config.dart';
++import 'package:tv_king/features/emotion/data/emotion_atlas_repository.dart';
++import 'package:tv_king/features/emotion/data/emotion_installation_identity.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_device_screen.dart';
++import 'package:tv_king/features/onboarding/data/device_class_repository.dart';
++import 'package:tv_king/l10n/generated/app_localizations.dart';
++
++class _Cache implements EmotionAtlasCache {
++  final values = <String, String>{};
++  bool writable = true;
++  bool removable = true;
++  int removeCalls = 0;
++  @override
++  Future<String?> read(String key) async => values[key];
++  @override
++  Future<bool> write(String key, String value) async {
++    if (writable) values[key] = value;
++    return writable;
++  }
++
++  @override
++  Future<void> remove(String key) async {
++    removeCalls++;
++    if (!removable) throw StateError('Suppression indisponible');
++    values.remove(key);
++  }
++}
++
++const _idA = '02:00:00:00:00:A1';
++const _idB = '02:00:00:00:00:B2';
++final _endpoint = Uri.parse('http://127.0.0.1:4173');
++final _now = DateTime.utc(2026, 12, 12, 12);
++
++Map<String, Object?> _snapshot(String id,
++        {bool paired = true,
++        String accent = '#FFB300',
++        String bg = '#101620',
++        int revision = 1}) =>
++    <String, Object?>{
++      'identifier': id,
++      'association': paired ? 'paired' : 'unpaired',
++      'lastSyncAt': _now.millisecondsSinceEpoch,
++      'revision': revision,
++      'config': <String, Object>{
++        'theme': <String, String>{'accent': accent, 'bg': bg}
++      },
++    };
++
++EmotionAtlasRepository _repo(
++        {String id = _idA,
++        _Cache? cache,
++        required FutureOr<http.Response> Function(http.Request) server,
++        Duration timeout = const Duration(milliseconds: 100)}) =>
++    EmotionAtlasRepository(
++      enabled: true,
++      endpoint: _endpoint,
++      identifierLoader: () async => id,
++      secretLoader: () async => 'a' * 64,
++      metadataLoader: () async => const EmotionAtlasMetadata(
++          deviceType: 'mobile', appVersion: '0.4.0-atlas-test+13'),
++      cache: cache ?? _Cache(),
++      client: MockClient((request) async => await server(request)),
++      clock: () => _now,
++      requestTimeout: timeout,
++    );
++
++Widget _app(Widget home, {EmotionAtlasRepository? repository}) =>
++    ListenableBuilder(
++      listenable: repository ?? ValueNotifier<int>(0),
++      builder: (context, _) => MaterialApp(
++        theme: AppTheme.emotionWithAtlas(repository?.theme),
++        locale: const Locale('fr'),
++        localizationsDelegates: AppLocalizations.localizationsDelegates,
++        supportedLocales: AppLocalizations.supportedLocales,
++        home: home,
++      ),
++    );
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  setUp(() {
++    GoogleFonts.config.allowRuntimeFetching = false;
++    SharedPreferences.setMockInitialValues(<String, Object>{});
++    EmotionInstallationIdentity.resetForTest();
++  });
++
++  test(
++      'identifiant aléatoire : même valeur après concurrence et redémarrage simulé',
++      () async {
++    final all = await Future.wait(List<Future<String>>.generate(
++        10, (_) => EmotionInstallationIdentity.load()));
++    expect(all.toSet().length, 1);
++    expect(
++        RegExp(r'^[0-9A-F]{2}(:[0-9A-F]{2}){5}$').hasMatch(all.first), isTrue);
++    expect(int.parse(all.first.substring(0, 2), radix: 16) & 3, 2);
++    EmotionInstallationIdentity.resetForTest();
++    expect(await EmotionInstallationIdentity.load(), all.first);
++  });
++
++  test('ancienne identité MK stockée : conserve tout le préfixe et les octets',
++      () async {
++    SharedPreferences.setMockInitialValues(
++        <String, Object>{'device.virtual_mac.v1': 'mk:01:23:45:67:89'});
++    expect(await EmotionInstallationIdentity.load(), 'MK:01:23:45:67:89');
++  });
++
++  test(
++      'deux installations même modèle : alias différents sans aucune lecture matérielle',
++      () async {
++    var calls = 0;
++    const channel = MethodChannel('com.manzilionellm.tvking/device');
++    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
++        .setMockMethodCallHandler(channel, (_) async {
++      calls++;
++      return <String, String>{'manufacturer': 'Fictif', 'model': 'Même modèle'};
++    });
++    addTearDown(() => TestDefaultBinaryMessengerBinding
++        .instance.defaultBinaryMessenger
++        .setMockMethodCallHandler(channel, null));
++    final a = await EmotionInstallationIdentity.load();
++    SharedPreferences.setMockInitialValues(<String, Object>{});
++    EmotionInstallationIdentity.resetForTest();
++    final b = await EmotionInstallationIdentity.load();
++    expect(a, isNot(b));
++    expect(calls, 0);
++  });
++
++  test('identifiant corrompu : ne régénère pas silencieusement une association',
++      () async {
++    SharedPreferences.setMockInitialValues(
++        <String, Object>{EmotionInstallationIdentity.key: 'invalid'});
++    await expectLater(EmotionInstallationIdentity.load(), throwsStateError);
++  });
++
++  test(
++      'normalisation accepte casse/séparateurs mais rejette caractères arbitraires',
++      () {
++    for (final value in <String>[
++      '02:00:00:00:00:a1',
++      '0200000000a1',
++      '02-00-00-00-00-a1',
++      '0200.0000.00a1'
++    ]) {
++      expect(EmotionInstallationIdentity.normalize(value), _idA);
++    }
++    expect(EmotionInstallationIdentity.normalize('MK-01-23-45-67-89'),
++        'MK:01:23:45:67:89');
++    for (final value in <String>[
++      'hello0200000000a1',
++      '02:00:00:00:00:GG',
++      '0200',
++      'http://02:00:00:00:00:A1'
++    ]) {
++      expect(EmotionInstallationIdentity.normalize(value), isNull);
++    }
++  });
++
++  test('endpoint et QR : HTTP local seulement, zéro query/credential/fragment',
++      () {
++    expect(emotionAtlasEndpoint('http://127.0.0.1:4173'), isNotNull);
++    expect(emotionAtlasEndpoint('http://10.0.2.2:4173'), isNotNull);
++    expect(
++        emotionAtlasEndpoint('https://atlas-preview.example.test'), isNotNull);
++    for (final bad in <String>[
++      'http://example.test',
++      'https://api.zuno8k.com',
++      'https://app.7themotion.com',
++      'https://user:pass@example.test',
++      'https://example.test?key=secret'
++    ]) {
++      expect(emotionAtlasEndpoint(bad), isNull);
++    }
++    expect(emotionAtlasPortal(''), isNull);
++    expect(emotionAtlasPortal('https://atlas-preview.example.test/associer'),
++        isNotNull);
++    for (final bad in <String>[
++      'http://example.test',
++      'https://example.test?code=secret',
++      'https://user:pass@example.test',
++      'https://example.test/#secret'
++    ]) {
++      expect(emotionAtlasPortal(bad), isNull);
++    }
++  });
++
++  test('secret natif : indisponibilité ne déclenche aucun réseau', () async {
++    var requests = 0;
++    final repo = EmotionAtlasRepository(
++        enabled: true,
++        endpoint: _endpoint,
++        identifierLoader: () async => _idA,
++        secretLoader: () => Future<String>.error(StateError('Keystore')),
++        client: MockClient((_) async {
++          requests++;
++          return http.Response('{}', 200);
++        }),
++        cache: _Cache());
++    addTearDown(repo.dispose);
++    await repo.sync();
++    expect(repo.identifier, _idA);
++    expect(repo.status, EmotionAtlasStatus.unavailable);
++    expect(requests, 0);
++  });
++
++  test(
++      'inscription/auth : preuve séparée, nom/type/version, aucune redirection',
++      () async {
++    final requests = <http.Request>[];
++    final repo = _repo(server: (request) {
++      requests.add(request);
++      expect(request.followRedirects, isFalse);
++      expect(request.url.origin, _endpoint.origin);
++      expect(request.headers['X-Device-Id'], _idA);
++      expect(request.headers['X-Device-Secret'], 'a' * 64);
++      if (request.url.path.endsWith('/register')) {
++        final body = jsonDecode(request.body) as Map;
++        expect(body['identifier'], _idA);
++        expect(body['secret'], 'a' * 64);
++        expect(body['deviceType'], 'mobile');
++        expect(body['appVersion'], contains('+13'));
++      }
++      return http.Response(jsonEncode(_snapshot(_idA)), 200);
++    });
++    addTearDown(repo.dispose);
++    await repo.sync();
++    expect(requests.length, 2);
++    expect(repo.status, EmotionAtlasStatus.connected);
++    expect(repo.theme!.toJson()['accent'], '#FFB300');
++  });
++
++  test('A et B : modification A ne change ni thème B ni cache B', () async {
++    final cache = _Cache();
++    var accentA = '#FFB300';
++    var revisionA = 1;
++    Future<http.Response> server(http.Request request) async {
++      final id = request.headers['X-Device-Id']!;
++      return http.Response(
++          jsonEncode(_snapshot(id,
++              accent: id == _idA ? accentA : '#50D890',
++              revision: id == _idA ? revisionA : 1)),
++          200);
++    }
++
++    final a = _repo(cache: cache, server: server);
++    final b = _repo(id: _idB, cache: cache, server: server);
++    addTearDown(a.dispose);
++    addTearDown(b.dispose);
++    await Future.wait(<Future<void>>[a.sync(), b.sync()]);
++    accentA = '#63C5FF';
++    revisionA = 2;
++    await a.sync();
++    expect(a.theme!.toJson()['accent'], '#63C5FF');
++    expect(b.theme!.toJson()['accent'], '#50D890');
++    expect(cache.values.length, 2);
++  });
++
++  test('réponse portant B reçue par A : rejet, dernier thème A conservé',
++      () async {
++    var wrong = false;
++    final repo = _repo(
++        server: (_) =>
++            http.Response(jsonEncode(_snapshot(wrong ? _idB : _idA)), 200));
++    addTearDown(repo.dispose);
++    await repo.sync();
++    wrong = true;
++    await repo.sync();
++    expect(repo.status, EmotionAtlasStatus.unavailable);
++    expect(repo.theme!.toJson()['accent'], '#FFB300');
++  });
++
++  test(
++      'perte réseau + redémarrage + retour : cache valide puis dernière révision',
++      () async {
++    final cache = _Cache();
++    var online = true;
++    var revision = 1;
++    Future<http.Response> server(http.Request _) async {
++      if (!online) throw const SocketException('réseau coupé');
++      return http.Response(
++          jsonEncode(_snapshot(_idA,
++              revision: revision,
++              accent: revision == 1 ? '#FFB300' : '#63C5FF')),
++          200);
++    }
++
++    final first = _repo(cache: cache, server: server);
++    await first.sync();
++    first.dispose();
++    online = false;
++    final restarted = _repo(cache: cache, server: server);
++    addTearDown(restarted.dispose);
++    await restarted.sync();
++    expect(restarted.status, EmotionAtlasStatus.offline);
++    expect(restarted.theme!.toJson()['accent'], '#FFB300');
++    online = true;
++    revision = 2;
++    await restarted.sync();
++    expect(restarted.status, EmotionAtlasStatus.connected);
++    expect(restarted.theme!.toJson()['accent'], '#63C5FF');
++  });
++
++  test(
++      'couleur invalide, contraste mauvais, ancienne révision : conservation atomique',
++      () async {
++    var response = _snapshot(_idA, revision: 3);
++    final cache = _Cache();
++    final repo = _repo(
++        cache: cache, server: (_) => http.Response(jsonEncode(response), 200));
++    addTearDown(repo.dispose);
++    await repo.sync();
++    final before = cache.values.values.single;
++    for (final bad in <Map<String, Object?>>[
++      _snapshot(_idA, accent: '#bad', revision: 4),
++      _snapshot(_idA, bg: '#FFFFFF', revision: 4),
++      _snapshot(_idA, accent: '#101620', revision: 4),
++      _snapshot(_idA, revision: 2),
++    ]) {
++      response = bad;
++      await repo.sync();
++      expect(repo.status, EmotionAtlasStatus.unavailable);
++      expect(repo.revision, 3);
++      expect(cache.values.values.single, before);
++    }
++  });
++
++  test('cache non inscriptible : aucun changement partiel de configuration',
++      () async {
++    final cache = _Cache();
++    var revision = 1;
++    final repo = _repo(
++        cache: cache,
++        server: (_) => http.Response(
++            jsonEncode(_snapshot(_idA,
++                revision: revision,
++                accent: revision == 1 ? '#FFB300' : '#63C5FF')),
++            200));
++    addTearDown(repo.dispose);
++    await repo.sync();
++    cache.writable = false;
++    revision = 2;
++    await repo.sync();
++    expect(repo.status, EmotionAtlasStatus.unavailable);
++    expect(repo.revision, 1);
++    expect(repo.theme!.toJson()['accent'], '#FFB300');
++  });
++
++  test('HTTP401/409/503/302 et JSON trop gros : indisponible sans régénérer ID',
++      () async {
++    for (final code in <int>[401, 409, 503, 302]) {
++      final repo = _repo(server: (_) => http.Response('{}', code));
++      await repo.sync();
++      expect(repo.status, EmotionAtlasStatus.unavailable);
++      expect(repo.identifier, _idA);
++      repo.dispose();
++    }
++    final large = _repo(server: (_) => http.Response('x' * 65537, 200));
++    addTearDown(large.dispose);
++    await large.sync();
++    expect(large.status, EmotionAtlasStatus.unavailable);
++  });
++
++  test(
++      'dissociation confirmée : supprime thème distant sans supprimer autre préférence',
++      () async {
++    var paired = true;
++    final cache = _Cache();
++    cache.values['personal-playlist'] = 'kept';
++    final repo = _repo(
++        cache: cache,
++        server: (_) =>
++            http.Response(jsonEncode(_snapshot(_idA, paired: paired)), 200));
++    addTearDown(repo.dispose);
++    await repo.sync();
++    paired = false;
++    await repo.sync();
++    expect(repo.status, EmotionAtlasStatus.unpaired);
++    expect(repo.theme, isNull);
++    expect(cache.values['personal-playlist'], 'kept');
++    final stored = cache.values.entries
++        .singleWhere((entry) => entry.key != 'personal-playlist');
++    expect((jsonDecode(stored.value) as Map)['snapshot']['association'],
++        'unpaired');
++  });
++
++  test(
++      'dissociation : suppression indisponible, tombstone confirmé puis redémarrage hors ligne',
++      () async {
++    final cache = _Cache()..removable = false;
++    var paired = true;
++    var online = true;
++    Future<http.Response> server(http.Request _) async {
++      if (!online) throw const SocketException('réseau coupé');
++      return http.Response(jsonEncode(_snapshot(_idA, paired: paired)), 200);
++    }
++
++    final first = _repo(cache: cache, server: server);
++    await first.sync();
++    paired = false;
++    await first.sync();
++    expect(first.paired, isFalse);
++    expect(first.theme, isNull);
++    expect(first.status, EmotionAtlasStatus.unpaired);
++    expect(cache.removeCalls, 0);
++    first.dispose();
++    online = false;
++    final restarted = _repo(cache: cache, server: server);
++    addTearDown(restarted.dispose);
++    await restarted.sync();
++    expect(restarted.status, EmotionAtlasStatus.offline);
++    expect(restarted.paired, isFalse);
++    expect(restarted.theme, isNull);
++  });
++
++  test(
++      'tombstone puis reboot : paired périmé refusé, nouvelle association N+1 acceptée',
++      () async {
++    final cache = _Cache();
++    var snapshot = _snapshot(_idA, revision: 1);
++    var online = true;
++    Future<http.Response> server(http.Request _) async {
++      if (!online) throw const SocketException('réseau coupé');
++      return http.Response(jsonEncode(snapshot), 200);
++    }
++
++    final first = _repo(cache: cache, server: server);
++    await first.sync();
++    snapshot = _snapshot(_idA, paired: false, revision: 2);
++    await first.sync();
++    first.dispose();
++    online = false;
++    final restarted = _repo(cache: cache, server: server);
++    addTearDown(restarted.dispose);
++    await restarted.sync();
++    expect(restarted.paired, isFalse);
++    expect(restarted.revision, 2);
++    final tombstone = cache.values.values.single;
++    online = true;
++    snapshot = _snapshot(_idA, paired: true, revision: 1);
++    await restarted.sync();
++    expect(restarted.status, EmotionAtlasStatus.unavailable);
++    expect(restarted.paired, isFalse);
++    expect(restarted.theme, isNull);
++    expect(cache.values.values.single, tombstone);
++    snapshot = _snapshot(_idA, paired: true, revision: 3);
++    await restarted.sync();
++    expect(restarted.status, EmotionAtlasStatus.connected);
++    expect(restarted.paired, isTrue);
++    expect(restarted.revision, 3);
++  });
++
++  test(
++      'tombstone non enregistré : ne prétend pas avoir confirmé la dissociation localement',
++      () async {
++    final cache = _Cache();
++    var paired = true;
++    final repo = _repo(
++        cache: cache,
++        server: (_) =>
++            http.Response(jsonEncode(_snapshot(_idA, paired: paired)), 200));
++    addTearDown(repo.dispose);
++    await repo.sync();
++    cache.writable = false;
++    paired = false;
++    await repo.sync();
++    expect(repo.status, EmotionAtlasStatus.unavailable);
++    expect(repo.theme, isNotNull);
++    expect(
++        (jsonDecode(cache.values.values.single) as Map)['snapshot']
++            ['association'],
++        'paired');
++  });
++
++  test('code temporaire séparé et jamais persisté dans cache/identifiant',
++      () async {
++    final cache = _Cache();
++    final repo = _repo(
++        cache: cache,
++        server: (request) => http.Response(
++            jsonEncode(request.url.path.endsWith('/pair')
++                ? <String, Object>{
++                    'code': 'AB12CD34',
++                    'expiresAt': _now
++                        .add(const Duration(minutes: 5))
++                        .millisecondsSinceEpoch,
++                  }
++                : _snapshot(_idA, paired: false)),
++            200));
++    addTearDown(repo.dispose);
++    await repo.requestPairCode();
++    expect(repo.pairCode, 'AB12CD34');
++    expect(repo.identifier, _idA);
++    expect(cache.values.values.join(), isNot(contains('AB12CD34')));
++    expect(cache.values.values.join(), isNot(contains('a' * 64)));
++  });
++
++  test('thème Atlas ne modifie que palette UI et ne crée aucun fond média', () {
++    final remote = EmotionAtlasTheme.parse(
++        <String, String>{'accent': '#63C5FF', 'bg': '#101620'})!;
++    final theme = AppTheme.emotionWithAtlas(remote);
++    expect(theme.extension<LumiereColors>()!.accentEmber, remote.accent);
++    expect(theme.extension<LumiereColors>()!.canvas, remote.background);
++    expect(theme.colorScheme.primary, remote.accent);
++    expect(
++        EmotionAtlasTheme.parse(
++            <String, String>{'accent': '#FFB300', 'bg': 'javascript:1'}),
++        isNull);
++  });
++
++  testWidgets(
++      'panel lent : écran libre et retour possible sans attendre réponse',
++      (tester) async {
++    final pending = Completer<http.Response>();
++    final repo = _repo(
++        server: (_) => pending.future, timeout: const Duration(seconds: 30));
++    await tester.pumpWidget(_app(Builder(
++      builder: (context) => Scaffold(
++          body: TextButton(
++        onPressed: () => Navigator.of(context).push<void>(
++            MaterialPageRoute<void>(
++                builder: (_) => EmotionDeviceScreen(repository: repo))),
++        child: const Text('Ouvrir appareil'),
++      )),
++    )));
++    await tester.tap(find.text('Ouvrir appareil'));
++    await tester.pump();
++    await tester.pump(const Duration(milliseconds: 400));
++    expect(find.byKey(const ValueKey<String>('emotion-device-screen')),
++        findsOneWidget);
++    await tester.tap(find.byType(BackButton));
++    await tester.pumpAndSettle();
++    expect(find.text('Ouvrir appareil'), findsOneWidget);
++    pending.complete(
++        http.Response(jsonEncode(_snapshot(_idA, paired: false)), 200));
++    await tester.pump();
++    await tester.pumpWidget(const SizedBox());
++    repo.dispose();
++  });
++
++  for (final tv in <bool>[false, true]) {
++    testWidgets(
++        '${tv ? 'TV' : 'mobile'} : identifier entier, copier D-pad et QR absent sans portail',
++        (tester) async {
++      await DeviceClassRepository.instance
++          .setChoice(tv ? DeviceClass.tv : DeviceClass.phone);
++      await tester.binding
++          .setSurfaceSize(tv ? const Size(1280, 720) : const Size(844, 390));
++      addTearDown(() => tester.binding.setSurfaceSize(null));
++      final repo = _repo(
++          server: (_) =>
++              http.Response(jsonEncode(_snapshot(_idA, paired: false)), 200));
++      await repo.sync();
++      String? clipboard;
++      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
++          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
++        if (call.method == 'Clipboard.setData')
++          clipboard = (call.arguments as Map)['text'] as String;
++        return null;
++      });
++      addTearDown(() => TestDefaultBinaryMessengerBinding
++          .instance.defaultBinaryMessenger
++          .setMockMethodCallHandler(SystemChannels.platform, null));
++      await tester.pumpWidget(
++          _app(EmotionDeviceScreen(repository: repo), repository: repo));
++      await tester.pumpAndSettle();
++      expect(find.text(_idA), findsOneWidget);
++      expect(find.text('Non associé'), findsOneWidget);
++      expect(find.byKey(const ValueKey<String>('emotion-device-portal-qr')),
++          findsNothing);
++      if (tv) {
++        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
++      } else {
++        await tester
++            .tap(find.byKey(const ValueKey<String>('emotion-device-copy')));
++      }
++      await tester.pump();
++      expect(clipboard, _idA);
++      expect(tester.takeException(), isNull);
++      await tester.pumpWidget(const SizedBox());
++      repo.dispose();
++    });
++  }
++}
+diff --git a/test/emotion/atlas_legacy_identity_reproduction_test.dart b/test/emotion/atlas_legacy_identity_reproduction_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/atlas_legacy_identity_reproduction_test.dart
+@@ -0,0 +1,41 @@
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:tv_king/features/device/data/device_identity.dart';
++import 'package:tv_king/features/emotion/data/emotion_atlas_config.dart';
++
++/// Reproduction UNITAIRE du fallback hérité seulement. Elle ne prétend pas
++/// reproduire le problème observé par le propriétaire sur son appareil.
++/// Exécuter SANS EMOTION_ATLAS_TEST pour observer l'ancien générateur.
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  test(
++      'ancien fallback sans ANDROID_ID : mêmes infos matériel produisent le même alias',
++      () async {
++    const channel = MethodChannel('com.manzilionellm.tvking/device');
++    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
++        .setMockMethodCallHandler(channel, (call) async {
++      if (call.method == 'getAndroidId') return null;
++      if (call.method == 'getDeviceInfo')
++        return <String, String>{
++          'manufacturer': 'Fictif',
++          'model': 'Modele identique',
++          'build': 'test-build',
++          'release': '11',
++          'sdk': '30',
++        };
++      return null;
++    });
++    addTearDown(() => TestDefaultBinaryMessengerBinding
++        .instance.defaultBinaryMessenger
++        .setMockMethodCallHandler(channel, null));
++    SharedPreferences.setMockInitialValues(<String, Object>{});
++    DeviceIdentity.instance.debugResetCache();
++    final a = await DeviceIdentity.instance.mac;
++    SharedPreferences.setMockInitialValues(<String, Object>{});
++    DeviceIdentity.instance.debugResetCache();
++    final b = await DeviceIdentity.instance.mac;
++    expect(a, b);
++    expect(a, startsWith('MK:'));
++  }, skip: kEmotionAtlasTest);
++}

@@ -1,0 +1,502 @@
+diff --git a/lib/features/cast/data/emotion_cast_availability.dart b/lib/features/cast/data/emotion_cast_availability.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/cast/data/emotion_cast_availability.dart
+@@ -0,0 +1,18 @@
++import '../../../core/branding/emotion_brand.dart';
++
++/// Aucun protocole n'est déclaré validé sans essai d'un récepteur réel.
++/// Cette politique est fermée dans l'assemblage Emotion ; elle ne lit ni
++/// préférence distante ni variable permettant une activation involontaire.
++abstract final class EmotionCastAvailability {
++  static const bool available = !kEmotionBrand;
++  static const bool remoteRelayAllowed = !kEmotionBrand;
++  static const String message = 'Cast indisponible dans cette version.';
++
++  static void requireAvailable() {
++    if (!available) throw StateError(message);
++  }
++
++  static void requireRemoteRelay() {
++    if (!remoteRelayAllowed) throw StateError(message);
++  }
++}
+diff --git a/lib/features/cast/data/cast_manager.dart b/lib/features/cast/data/cast_manager.dart
+--- a/lib/features/cast/data/cast_manager.dart
++++ b/lib/features/cast/data/cast_manager.dart
+@@ -12,6 +12,7 @@
+ //  se mettent à jour automatiquement.
+ // =========================================================
+ 
++import 'emotion_cast_availability.dart';
+ import 'dart:async';
+ import 'dart:convert';
+ import 'dart:io' show Socket;
+@@ -161,6 +162,7 @@
+   StreamSubscription<CastNativeMediaState>? _nativeMediaSub;
+ 
+   void _subscribeToNativeEvents() {
++    if (!EmotionCastAvailability.available) return;
+     _nativeSessionSub = GoogleCastApi.instance.sessionEventStream.listen(
+       _onNativeSessionEvent,
+       onError: (Object e) {
+@@ -184,6 +186,7 @@
+   }
+ 
+   void _onNativeSessionEvent(CastNativeSessionEvent evt) {
++    if (!EmotionCastAvailability.available) return;
+     // Une fermeture Google tardive ne concerne jamais le nouveau Roku/DLNA.
+     if (_device != null && _device!.kind != CastDeviceKind.chromecast && _device!.kind != CastDeviceKind.googleCast) return;
+     if (evt.kind == 'ended' && _state == CastState.connecting) return;
+@@ -280,6 +283,7 @@
+   }
+ 
+   void _onNativeMediaState(CastNativeMediaState state) {
++    if (!EmotionCastAvailability.available) return;
+     if (_device != null && _device!.kind != CastDeviceKind.chromecast && _device!.kind != CastDeviceKind.googleCast) return;
+     // L'etat Dart ne refait surface que pour les transitions
+     // play/pause utiles a l'UI. On n'a pas (encore) de mapping
+@@ -486,6 +490,7 @@
+     Duration timeout = const Duration(seconds: 5),
+     bool keepExisting = true,
+   }) async {
++    if (!EmotionCastAvailability.available) return;
+     if (_state == CastState.discovering) return;
+     if (!keepExisting) _discovered.clear();
+     _state = CastState.discovering;
+@@ -556,6 +561,7 @@
+     Duration initialDelay = const Duration(seconds: 2),
+     Duration interval = const Duration(seconds: 60),
+   }) {
++    if (!EmotionCastAvailability.available) return;
+     _warmupTimer?.cancel();
+     Future<void>.delayed(initialDelay, () {
+       if (_state != CastState.discovering &&
+@@ -592,6 +598,7 @@
+   /// `playChannel()` enverra automatiquement les chaînes vers ce
+   /// device tant qu'il n'est pas désélectionné via [clearTarget].
+   void selectDevice(CastDevice device) {
++    if (!EmotionCastAvailability.available) return;
+     _selectedDevice = device;
+     notifyListeners();
+   }
+@@ -611,6 +618,7 @@
+     String? channelGenre,
+     String? imageUrl,
+   }) async {
++    EmotionCastAvailability.requireAvailable();
+     final int mySeq = ++_sessionSeq;
+     final Duration timeout = _testTimeout ?? (device.kind == CastDeviceKind.dlna ? kCastTotalTimeoutDlna : kCastTotalTimeout);
+     try {
+@@ -1643,6 +1651,7 @@
+   /// Réservé au chemin Chromecast/QR ; cf. worker.js. NE PAS appeler en DLNA.
+   // ignore: unused_element
+   String _workerTsUrl(String upstreamUrl) {
++    EmotionCastAvailability.requireRemoteRelay();
+     final String b64 =
+         base64Url.encode(utf8.encode(upstreamUrl)).replaceAll('=', '');
+     return 'https://app.7themotion.com/cs/$b64.ts';
+diff --git a/lib/features/cast/data/cast_transport.dart b/lib/features/cast/data/cast_transport.dart
+--- a/lib/features/cast/data/cast_transport.dart
++++ b/lib/features/cast/data/cast_transport.dart
+@@ -12,6 +12,7 @@
+ //  la factory — sans toucher au reste de l'app.
+ // =========================================================
+ 
++import 'emotion_cast_availability.dart';
+ import '../domain/cast_device.dart';
+ import 'google_cast_transport.dart';
+ import 'roku_ecp_transport.dart';
+@@ -46,6 +47,7 @@
+   /// les connexions réseau sont établies au premier appel à
+   /// [playStream].
+   static CastTransport forDevice(CastDevice device) {
++    if (!EmotionCastAvailability.available) return _EmotionUnavailableCastTransport();
+     switch (device.kind) {
+       case CastDeviceKind.dlna:
+         return UpnpAvTransport(device);
+@@ -63,3 +65,17 @@
+     }
+   }
+ }
++
++/// Aucun constructeur de transport historique n'est appelé pour Emotion.
++class _EmotionUnavailableCastTransport implements CastTransport {
++  @override
++  Future<void> playStream({required String streamUrl, String title = 'Emotion TV', String? imageUrl}) async {
++    EmotionCastAvailability.requireAvailable();
++  }
++  @override
++  Future<void> pause() async => EmotionCastAvailability.requireAvailable();
++  @override
++  Future<void> resume() async => EmotionCastAvailability.requireAvailable();
++  @override
++  Future<void> stop() async {}
++}
+diff --git a/lib/features/cast/data/google_cast_transport.dart b/lib/features/cast/data/google_cast_transport.dart
+--- a/lib/features/cast/data/google_cast_transport.dart
++++ b/lib/features/cast/data/google_cast_transport.dart
+@@ -30,6 +30,7 @@
+ //  joue le .ts en direct.
+ // =========================================================
+ 
++import 'emotion_cast_availability.dart';
+ import 'dart:async';
+ import 'dart:convert';
+ import 'dart:io';
+@@ -86,7 +87,7 @@
+ ///        diag terrain 2026-07-06 : upstream=456) → relais HLS du téléphone
+ ///        envoyé au Default Media Receiver CC1AD845 (la page custom HTTPS ne
+ ///        peut pas fetch un relais HTTP — mixed content).
+-const bool kCastUseCustomReceiver = true;
++const bool kCastUseCustomReceiver = EmotionCastAvailability.remoteRelayAllowed;
+ 
+ /// App ID du récepteur custom « 7 MOTION TS » (page mpegts.js du Worker).
+ /// Doit rester aligné avec CUSTOM_RECEIVER_ID (CastOptionsProviderImpl.kt).
+@@ -212,6 +213,7 @@
+     String title = '7 MOTION',
+     String? imageUrl,
+   }) async {
++    EmotionCastAvailability.requireAvailable();
+     // Reset des marqueurs de diagnostic : evite d'afficher le chemin
+     // du cast precedent si celui-ci echoue avant la decision de routage.
+     lastCastPath = 'direct';
+@@ -1132,6 +1134,7 @@
+       _signedCastProxyUrl(upstreamUrl);
+ 
+   static Future<String?> _signedCastProxyUrl(String upstreamUrl) async {
++    if (!EmotionCastAvailability.remoteRelayAllowed) return null;
+     final HttpClient client = HttpClient()
+       ..connectionTimeout = const Duration(seconds: 6);
+     try {
+diff --git a/lib/features/cast/data/roku_ecp_transport.dart b/lib/features/cast/data/roku_ecp_transport.dart
+--- a/lib/features/cast/data/roku_ecp_transport.dart
++++ b/lib/features/cast/data/roku_ecp_transport.dart
+@@ -18,6 +18,7 @@
+ //  Documentation : https://developer.roku.com/docs/developer-program/dev-tools/external-control-api.md
+ // =========================================================
+ 
++import 'emotion_cast_availability.dart';
+ import 'package:flutter/foundation.dart';
+ import 'package:http/http.dart' as http;
+ 
+@@ -41,6 +42,7 @@
+     String title = '7 MOTION',
+     String? imageUrl,
+   }) async {
++    EmotionCastAvailability.requireAvailable();
+     final String videoFormat = _detectFormat(streamUrl);
+ 
+     // Phase 1+/G1 : Roku ECP `launch` accepte un parametre optionnel
+diff --git a/lib/features/cast/data/upnp_av_transport.dart b/lib/features/cast/data/upnp_av_transport.dart
+--- a/lib/features/cast/data/upnp_av_transport.dart
++++ b/lib/features/cast/data/upnp_av_transport.dart
+@@ -36,6 +36,7 @@
+ //       (CurrentURIMetaData vide — fallback ultime).
+ // =========================================================
+ 
++import 'emotion_cast_availability.dart';
+ import 'dart:async';
+ 
+ import 'package:flutter/foundation.dart';
+@@ -139,6 +140,7 @@
+     String? imageUrl,
+     bool assumeSuccessWhenUnknown = true,
+   }) async {
++    EmotionCastAvailability.requireAvailable();
+     // Phase 1+/G1 : DLNA pourrait porter `imageUrl` dans le DIDL-Lite
+     // via `upnp:albumArtURI`. Pas encore wire — la conformite varie
+     // beaucoup entre TVs et risquerait de re-casser le failover
+diff --git a/lib/features/cast/data/local_cast_server.dart b/lib/features/cast/data/local_cast_server.dart
+--- a/lib/features/cast/data/local_cast_server.dart
++++ b/lib/features/cast/data/local_cast_server.dart
+@@ -21,6 +21,7 @@
+ //                      zappe depuis le téléphone
+ // =========================================================
+ 
++import 'emotion_cast_availability.dart';
+ import 'dart:async';
+ import 'dart:convert';
+ import 'dart:io';
+@@ -796,6 +797,7 @@
+     required String upstreamUrl,
+     String title = '',
+   }) async {
++    if (!EmotionCastAvailability.available) return null;
+     await start();
+     // Une seule session navigateur à la fois : on remplace la précédente.
+     if (_browserToken != null) _relays.remove(_browserToken);
+diff --git a/lib/features/cast/presentation/cast_button.dart b/lib/features/cast/presentation/cast_button.dart
+--- a/lib/features/cast/presentation/cast_button.dart
++++ b/lib/features/cast/presentation/cast_button.dart
+@@ -19,6 +19,7 @@
+ //  une fois, ensuite tout tap de chaîne part vers la TV.
+ // =========================================================
+ 
++import '../data/emotion_cast_availability.dart';
+ import 'package:flutter/material.dart';
+ 
+ import '../../../core/i18n/l10n_extension.dart';
+@@ -32,6 +33,7 @@
+ 
+   @override
+   Widget build(BuildContext context) {
++    if (!EmotionCastAvailability.available) return const SizedBox.shrink();
+     return ListenableBuilder(
+       listenable: CastManager.instance,
+       builder: (BuildContext context, _) {
+diff --git a/lib/features/cast/presentation/emotion_cast_unavailable.dart b/lib/features/cast/presentation/emotion_cast_unavailable.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/cast/presentation/emotion_cast_unavailable.dart
+@@ -0,0 +1,17 @@
++import 'package:flutter/material.dart';
++import '../../../core/branding/emotion_brand.dart';
++
++Future<void> showEmotionCastUnavailable(BuildContext context) async {
++  await showDialog<void>(
++    context: context,
++    builder: (context) => AlertDialog(
++      title: Text(emotionText(context, 'Cast indisponible', 'Cast unavailable')),
++      content: Text(emotionText(context,
++        'La lecture sur cet appareil reste disponible.',
++        'Playback on this device remains available.')),
++      actions: <Widget>[
++        TextButton(onPressed: () => Navigator.pop(context), child: const Text('OK')),
++      ],
++    ),
++  );
++}
+diff --git a/lib/features/cast/presentation/cast_picker_sheet.dart b/lib/features/cast/presentation/cast_picker_sheet.dart
+--- a/lib/features/cast/presentation/cast_picker_sheet.dart
++++ b/lib/features/cast/presentation/cast_picker_sheet.dart
+@@ -16,6 +16,8 @@
+ //    - Le bouton "Rechercher à nouveau" relance la discovery.
+ // =========================================================
+ 
++import '../data/emotion_cast_availability.dart';
++import 'emotion_cast_unavailable.dart';
+ import 'dart:ui';
+ 
+ import 'package:flutter/material.dart';
+@@ -37,6 +39,7 @@
+   required String title,
+   String? imageUrl,
+ }) {
++  if (!EmotionCastAvailability.available) return showEmotionCastUnavailable(context);
+   return showModalBottomSheet<void>(
+     context: context,
+     backgroundColor: Colors.transparent,
+@@ -55,6 +58,7 @@
+ ///   Ensuite, dès que l'utilisateur tape sur une chaîne, le flux part
+ ///   automatiquement vers la TV (modèle YouTube/Netflix).
+ Future<void> showCastPickerGlobal(BuildContext context) {
++  if (!EmotionCastAvailability.available) return showEmotionCastUnavailable(context);
+   return showModalBottomSheet<void>(
+     context: context,
+     backgroundColor: Colors.transparent,
+diff --git a/lib/features/cast/presentation/screen_cast_sheet.dart b/lib/features/cast/presentation/screen_cast_sheet.dart
+--- a/lib/features/cast/presentation/screen_cast_sheet.dart
++++ b/lib/features/cast/presentation/screen_cast_sheet.dart
+@@ -14,6 +14,8 @@
+ //  en plus, branché sur le serveur local déjà présent.
+ // =========================================================
+ 
++import '../data/emotion_cast_availability.dart';
++import 'emotion_cast_unavailable.dart';
+ import 'dart:ui';
+ 
+ import 'package:flutter/material.dart';
+@@ -31,6 +33,7 @@
+   required String title,
+   VoidCallback? onActive,
+ }) {
++  if (!EmotionCastAvailability.available) return showEmotionCastUnavailable(context);
+   return showModalBottomSheet<void>(
+     context: context,
+     backgroundColor: Colors.transparent,
+diff --git a/lib/features/settings/presentation/settings_screen.dart b/lib/features/settings/presentation/settings_screen.dart
+--- a/lib/features/settings/presentation/settings_screen.dart
++++ b/lib/features/settings/presentation/settings_screen.dart
+@@ -8,6 +8,7 @@
+ //    - À propos (version, GitHub, mises à jour)
+ // =========================================================
+ 
++import '../../cast/data/emotion_cast_availability.dart';
+ import 'package:flutter/material.dart';
+ 
+ import '../../../core/i18n/l10n_extension.dart';
+@@ -350,7 +351,16 @@
+             //  lib/features/cast/COMPATIBILITY.md pour empiler
+             //  les données empiriques.
+             _SectionTitle(context.l10n.profileCast),
+-            _ActionTile(
++            if (!EmotionCastAvailability.available)
++              ListTile(
++                key: const ValueKey<String>('emotion-cast-unavailable'),
++                leading: const Icon(Icons.cast_rounded),
++                title: Text(emotionText(context, 'Cast indisponible', 'Cast unavailable')),
++                subtitle: Text(emotionText(context,
++                    'La lecture sur cet appareil reste disponible.',
++                    'Playback on this device remains available.')),
++              ),
++            if (EmotionCastAvailability.available) _ActionTile(
+               icon: Icons.troubleshoot_rounded,
+               title: context.l10n.settingsCastDiagTitle,
+               subtitle: context.l10n.settingsCastDiagSubtitle,
+diff --git a/test/emotion/cast_consolidation_privacy_test.dart b/test/emotion/cast_consolidation_privacy_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/cast_consolidation_privacy_test.dart
+@@ -0,0 +1,151 @@
++import 'dart:io';
++
++import 'package:flutter/foundation.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:tv_king/core/observability/structured_logger.dart';
++import 'package:tv_king/features/cast/data/cast_manager.dart';
++import 'package:tv_king/features/cast/data/cast_transport.dart';
++import 'package:tv_king/features/cast/data/emotion_cast_availability.dart';
++import 'package:tv_king/features/cast/data/google_cast_api.dart';
++import 'package:tv_king/features/cast/data/google_cast_transport.dart';
++import 'package:tv_king/features/cast/data/local_cast_server.dart';
++import 'package:tv_king/features/cast/data/roku_ecp_transport.dart';
++import 'package:tv_king/features/cast/data/upnp_av_transport.dart';
++import 'package:tv_king/features/cast/domain/cast_device.dart';
++import 'package:tv_king/features/cast/presentation/cast_button.dart';
++import 'package:tv_king/features/cast/presentation/cast_picker_sheet.dart';
++import 'package:tv_king/features/cast/presentation/screen_cast_sheet.dart';
++
++// Ce sont des témoins de refus/confidentialité. Ils ne prétendent pas
++// valider une vidéo, un codec, une compatibilité ou un récepteur matériel.
++const _marker = 'EMOTION_SYNTHETIC_SECRET_7F2A';
++const _syntheticSources = <String>[
++  'http://user_7F2A:password_7F2A@127.0.0.1:49191/live/$_marker/index.m3u8?token=$_marker',
++  'http://user_7F2A:password_7F2A@127.0.0.1:49191/live/$_marker/channel.ts?token=$_marker',
++];
++
++CastDevice _device(CastDeviceKind kind) => CastDevice(
++  id: 'synthetic-${kind.name}', name: 'Récepteur fictif', kind: kind,
++  host: '127.0.0.1', port: 49192,
++  controlUrl: 'http://127.0.0.1:49192/control',
++);
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  final logs = <String>[];
++  int nativeCalls = 0;
++  const channel = MethodChannel('com.manzilionellm.tvking/cast');
++
++  setUp(() {
++    logs.clear();
++    nativeCalls = 0;
++    StructuredLogger.instance.clearSinks();
++    StructuredLogger.instance.addSink(logs.add);
++    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
++      .setMockMethodCallHandler(channel, (_) async { nativeCalls++; return false; });
++    expect(EmotionCastAvailability.available, isFalse,
++      reason: 'Exécuter avec --dart-define=EMOTION_BRAND=true.');
++  });
++  tearDown(() {
++    StructuredLogger.instance.clearSinks();
++    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
++      .setMockMethodCallHandler(channel, null);
++  });
++
++  void captureDebugOutput() {
++    final previous = debugPrint;
++    debugPrint = (String? text, {int? wrapWidth}) { if (text != null) logs.add(text); };
++    addTearDown(() => debugPrint = previous);
++  }
++
++  for (final source in _syntheticSources) {
++    final format = source.contains('.m3u8') ? 'HLS' : 'TS';
++    test('$format synthétique : refus avant toute sortie réseau, native ou logs', () async {
++      captureDebugOutput();
++      var httpClients = 0;
++      await HttpOverrides.runZoned(() async {
++        final transports = <CastTransport>[
++          for (final kind in CastDeviceKind.values) CastTransport.forDevice(_device(kind)),
++          GoogleCastTransport(_device(CastDeviceKind.googleCast)),
++          RokuEcpTransport(_device(CastDeviceKind.roku)),
++          UpnpAvTransport(_device(CastDeviceKind.dlna)),
++        ];
++        for (final transport in transports) {
++          await expectLater(
++            transport.playStream(streamUrl: source, title: _marker, imageUrl: source),
++            throwsA(isA<StateError>().having((e) => e.message, 'message', EmotionCastAvailability.message)),
++          );
++        }
++        expect(await GoogleCastTransport.diagnosticSignedCastProxyUrl(source), isNull);
++        expect(await LocalCastServer.instance.serveBrowser(upstreamUrl: source, title: _marker), isNull);
++      }, createHttpClient: (_) {
++        httpClients++;
++        throw StateError('unexpected_http_attempt');
++      });
++      expect(httpClients, 0, reason: 'Aucun client HTTP, y compris vers un relais distant.');
++      expect(nativeCalls, 0);
++      final output = logs.join('\n');
++      for (final sensitive in [source, _marker, 'user_7F2A', 'password_7F2A']) {
++        expect(output, isNot(contains(sensitive)));
++      }
++    });
++
++    test('$format : manager refuse avant son probe, son transport et les diagnostics', () async {
++      captureDebugOutput();
++      var probes = 0;
++      var factories = 0;
++      final manager = CastManager.forTesting(
++        transportFactory: (_) { factories++; throw StateError('unexpected_transport'); },
++        probe: (_) async { probes++; throw StateError('unexpected_probe'); },
++      );
++      await manager.startDiscovery();
++      manager.startWarmup();
++      manager.selectDevice(_device(CastDeviceKind.googleCast));
++      expect(manager.hasTarget, isFalse);
++      await expectLater(manager.castTo(_device(CastDeviceKind.googleCast),
++        streamUrl: source, title: _marker), throwsStateError);
++      manager.debugNativeSessionEvent(const CastNativeSessionEvent('resumed_at_boot'));
++      expect(manager.isCasting, isFalse);
++      expect(manager.state, CastState.idle);
++      expect(probes, 0);
++      expect(factories, 0);
++      expect(nativeCalls, 0);
++      expect(logs.join('\n'), isNot(contains(_marker)));
++      manager.dispose();
++    });
++  }
++
++  testWidgets('bouton global masqué et ancien accès Cast honnête', (tester) async {
++    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Column(children: [
++      const CastButton(),
++      Builder(builder: (context) => TextButton(
++        onPressed: () => showCastPicker(context, streamUrl: _syntheticSources.first, title: _marker),
++        child: const Text('ancien accès'),
++      )),
++    ]))));
++    expect(find.byType(IconButton), findsNothing);
++    await tester.tap(find.text('ancien accès'));
++    await tester.pumpAndSettle();
++    expect(find.text('Cast unavailable'), findsOneWidget);
++    expect(find.byType(CastPickerSheet), findsNothing);
++    expect(nativeCalls, 0);
++    expect(logs.join('\n'), isNot(contains(_marker)));
++  });
++
++  testWidgets('ancien accès navigateur ne crée aucun serveur', (tester) async {
++    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(
++      builder: (context) => TextButton(
++        onPressed: () => showScreenCastSheet(context, streamUrl: _syntheticSources.last, title: _marker),
++        child: const Text('ancien écran'),
++      ),
++    ))));
++    await tester.tap(find.text('ancien écran'));
++    await tester.pumpAndSettle();
++    expect(find.text('Cast unavailable'), findsOneWidget);
++    expect(find.byType(ScreenCastSheet), findsNothing);
++    expect(nativeCalls, 0);
++    expect(logs.join('\n'), isNot(contains(_marker)));
++  });
++}

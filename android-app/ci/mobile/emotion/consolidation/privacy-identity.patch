@@ -1,0 +1,678 @@
+diff --git a/lib/features/about/data/update_checker.dart b/lib/features/about/data/update_checker.dart
+--- a/lib/features/about/data/update_checker.dart
++++ b/lib/features/about/data/update_checker.dart
+@@ -29,6 +29,7 @@
+ import 'package:package_info_plus/package_info_plus.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
+ 
++import '../../../core/branding/emotion_brand.dart';
+ import '../../../core/update/build_flags.dart';
+ 
+ class UpdateInfo {
+@@ -74,7 +75,9 @@
+   Future<UpdateInfo?> check(
+       {Duration timeout = const Duration(seconds: 8)}) async {
+     // Play Store : pas d'updater sideload GitHub (MAJ via le Store).
+-    if (kIsPlayBuild) return null;
++    // Emotion garde exclusivement sa fiche Play vérifiée : jamais le canal
++    // historique de 7 MOTION, y compris si cet écran est ouvert à la main.
++    if (kEmotionBrand || kIsPlayBuild) return null;
+     try {
+       final PackageInfo pkg = await PackageInfo.fromPlatform();
+       final String current = pkg.version;
+@@ -119,10 +122,9 @@
+         }
+       }
+       if (latestTs == 0) {
+-        latestTs =
+-            DateTime.tryParse(data['published_at']?.toString() ?? '')
+-                    ?.millisecondsSinceEpoch ??
+-                0;
++        latestTs = DateTime.tryParse(data['published_at']?.toString() ?? '')
++                ?.millisecondsSinceEpoch ??
++            0;
+       }
+ 
+       // Détection par acquittement.
+diff --git a/lib/features/about/presentation/about_screen.dart b/lib/features/about/presentation/about_screen.dart
+--- a/lib/features/about/presentation/about_screen.dart
++++ b/lib/features/about/presentation/about_screen.dart
+@@ -21,6 +21,9 @@
+ import '../../../core/theme/app_text_styles.dart';
+ import '../../../core/theme/cinematic_spacing.dart';
+ import '../../device/data/device_identity.dart';
++import '../../emotion/data/emotion_official_links.dart';
++import '../../emotion/presentation/emotion_privacy_screen.dart';
++import '../../onboarding/data/device_class_repository.dart';
+ import '../../player/presentation/stream_debug_screen.dart';
+ import '../data/update_checker.dart';
+ 
+@@ -78,6 +81,7 @@
+   }
+ 
+   Future<void> _checkForUpdates() async {
++    if (kEmotionBrand) return;
+     setState(() {
+       _checking = true;
+       _checkError = null;
+@@ -195,11 +199,20 @@
+               _linkTile(
+                 icon: Icons.privacy_tip_outlined,
+                 label: context.l10n.aboutPrivacyPolicy,
+-                onTap: () => _openUrl(
+-                  // Même politique et domaine que la fiche du store.
+-                  'https://7themotion.pages.dev/7motion-free/privacy/',
+-                ),
+-                external: true,
++                onTap: kEmotionBrand
++                    ? () => Navigator.of(context).push<void>(
++                          MaterialPageRoute<void>(
++                            builder: (_) => EmotionPrivacyScreen(
++                              isTv: DeviceClassRepository.instance
++                                  .isTvFor(context),
++                            ),
++                          ),
++                        )
++                    : () => _openUrl(
++                          // Politique historique : les autres apps restent identiques.
++                          'https://7themotion.pages.dev/7motion-free/privacy/',
++                        ),
++                external: !kEmotionBrand,
+               ),
+               const SizedBox(height: CinematicSpacing.l),
+               _detailsSection(
+@@ -258,7 +271,7 @@
+             const SizedBox(width: CinematicSpacing.s),
+             Expanded(
+               child: Text(
+-                FlavorConfig.current.appName,
++                kEmotionBrand ? kEmotionName : FlavorConfig.current.appName,
+                 style: AppTextStyles.headlineLarge.copyWith(
+                   color: palette.textPrimary,
+                 ),
+@@ -268,7 +281,10 @@
+         ),
+         const SizedBox(height: CinematicSpacing.s),
+         Text(
+-          FlavorConfig.current.appTagline,
++          kEmotionBrand
++              ? emotionText(
++                  context, 'Votre télé, vos listes', 'Your TV, your playlists')
++              : FlavorConfig.current.appTagline,
+           style: AppTextStyles.brandTagline,
+         ),
+         const SizedBox(height: CinematicSpacing.s),
+@@ -373,6 +389,36 @@
+ 
+   Widget _updateContent() {
+     final palette = AppColors.lumiere(context);
++    if (kEmotionBrand) {
++      final official = EmotionOfficialLinks.configured
++          .playUriForInstalledPackage(_pkg?.packageName ?? '');
++      return Column(
++        crossAxisAlignment: CrossAxisAlignment.stretch,
++        children: <Widget>[
++          Text(
++            emotionText(
++                context,
++                official == null
++                    ? 'Lien Google Play indisponible pour cette version.'
++                    : 'Mises à jour via Google Play.',
++                official == null
++                    ? 'Google Play link unavailable for this version.'
++                    : 'Updates are available through Google Play.'),
++            style:
++                AppTextStyles.bodyMedium.copyWith(color: palette.textSecondary),
++          ),
++          if (official != null) ...<Widget>[
++            const SizedBox(height: CinematicSpacing.m),
++            FilledButton.tonalIcon(
++              onPressed: () => _openUrl(official.toString()),
++              icon: const Icon(Icons.shop_outlined),
++              label: Text(emotionText(
++                  context, 'Ouvrir Google Play', 'Open Google Play')),
++            ),
++          ],
++        ],
++      );
++    }
+     return Column(
+       crossAxisAlignment: CrossAxisAlignment.stretch,
+       children: <Widget>[
+@@ -601,14 +647,14 @@
+   }
+ 
+   Widget _paragraph(String text) => Padding(
+-    padding: const EdgeInsets.only(bottom: CinematicSpacing.m),
+-    child: Text(
+-      text,
+-      style: AppTextStyles.bodyMedium.copyWith(
+-        color: AppColors.lumiere(context).textSecondary,
+-      ),
+-    ),
+-  );
++        padding: const EdgeInsets.only(bottom: CinematicSpacing.m),
++        child: Text(
++          text,
++          style: AppTextStyles.bodyMedium.copyWith(
++            color: AppColors.lumiere(context).textSecondary,
++          ),
++        ),
++      );
+ 
+   Widget _creditLine(String name, String role) {
+     final palette = AppColors.lumiere(context);
+diff --git a/lib/core/update/update_service.dart b/lib/core/update/update_service.dart
+--- a/lib/core/update/update_service.dart
++++ b/lib/core/update/update_service.dart
+@@ -35,6 +35,7 @@
+ import 'package:shared_preferences/shared_preferences.dart';
+ 
+ import '../app/app_platform.dart';
++import '../branding/emotion_brand.dart';
+ import '../observability/structured_logger.dart';
+ import '../security/update_digest.dart';
+ import 'build_flags.dart';
+@@ -182,6 +183,11 @@
+   /// distingue « à jour » d'une « erreur réseau » (afin d'afficher le bon
+   /// message). L'auto-MAJ passe par [check] et ne voit que `UpdateInfo?`.
+   Future<UpdateCheckResult> checkDetailed() async {
++    // Ne pas déclarer Emotion « à jour » sans avoir interrogé sa fiche Play.
++    // La page À propos propose uniquement son lien officiel vérifié.
++    if (kEmotionBrand) {
++      return const UpdateCheckResult(UpdateAvailability.unavailable);
++    }
+     // Play Store : les MAJ viennent du Store, jamais du sideload GitHub.
+     if (kIsPlayBuild) {
+       return const UpdateCheckResult(UpdateAvailability.upToDate);
+diff --git a/lib/features/tv/presentation/tv_legal_screen.dart b/lib/features/tv/presentation/tv_legal_screen.dart
+--- a/lib/features/tv/presentation/tv_legal_screen.dart
++++ b/lib/features/tv/presentation/tv_legal_screen.dart
+@@ -16,7 +16,9 @@
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+ 
++import '../../../core/branding/emotion_brand.dart';
+ import '../../../core/i18n/l10n_extension.dart';
++import '../../emotion/presentation/emotion_privacy_screen.dart';
+ import '../core/tv_dimens.dart';
+ import '../core/tv_tokens.dart';
+ 
+@@ -129,6 +131,9 @@
+ 
+   @override
+   Widget build(BuildContext context) {
++    // Les conditions historiques d'une autre app ne constituent pas une
++    // politique Emotion. La route TV conserve un affichage local explicite.
++    if (kEmotionBrand) return const EmotionPrivacyScreen(isTv: true);
+     return Focus(
+       focusNode: _focus,
+       autofocus: true,
+@@ -146,7 +151,8 @@
+             const SizedBox(height: 8),
+             Text(
+               context.l10n.tvLegalIntro,
+-              style: TextStyle(fontSize: TvDimens.body, color: TvTokens.mutedDim),
++              style:
++                  TextStyle(fontSize: TvDimens.body, color: TvTokens.mutedDim),
+             ),
+             const SizedBox(height: 24),
+             for (final (String title, String body) in _sections) ...<Widget>[
+diff --git a/lib/features/emotion/data/emotion_official_links.dart b/lib/features/emotion/data/emotion_official_links.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/emotion/data/emotion_official_links.dart
+@@ -0,0 +1,97 @@
++/// Liens publics propres à Emotion TV, issus de l'identité de sortie vérifiée.
++///
++/// Une valeur vide reste vide : aucune déduction depuis 7 MOTION, aucune URL
++/// de secours et aucun lien Play construit à partir du package de revue. Les
++/// confirmations sont injectées uniquement après contrôle de la fiche et de
++/// la politique par la recette de publication ; elles ne sont pas un contrôle
++/// d'identité à elles seules.
++class EmotionOfficialLinks {
++  const EmotionOfficialLinks({
++    this.privacyUrl = '',
++    this.privacyHost = '',
++    this.privacyVerified = false,
++    this.playUrl = '',
++    this.productionPackage = '',
++    this.playVerified = false,
++  });
++
++  static const configured = EmotionOfficialLinks(
++    privacyUrl: String.fromEnvironment('EMOTION_PRIVACY_URL'),
++    privacyHost: String.fromEnvironment('EMOTION_PRIVACY_HOST'),
++    privacyVerified: bool.fromEnvironment('EMOTION_PRIVACY_VERIFIED'),
++    playUrl: String.fromEnvironment('EMOTION_PLAY_URL'),
++    productionPackage: String.fromEnvironment('EMOTION_PRODUCTION_PACKAGE'),
++    playVerified: bool.fromEnvironment('EMOTION_PLAY_VERIFIED'),
++  );
++
++  final String privacyUrl;
++  final String privacyHost;
++  final bool privacyVerified;
++  final String playUrl;
++  final String productionPackage;
++  final bool playVerified;
++
++  static const _protectedPackages = <String>{
++    'com.manzilionellm.tvking',
++    'com.sevenmotion.tv.seven_tv',
++    'com.sevenmotion.novatube',
++    'com.sevenmotion.novatube.tv',
++  };
++
++  /// La liste des hôtes n'est pas élargie à partir d'une simple URL saisie.
++  /// L'hôte doit avoir été vérifié séparément, et le lien ne peut transmettre
++  /// ni identifiants dans l'autorité ni paramètres de requête.
++  Uri? get privacyUri {
++    if (!privacyVerified || privacyHost.isEmpty) return null;
++    final uri = _httpsUri(privacyUrl);
++    if (uri == null ||
++        uri.host.toLowerCase() != privacyHost.toLowerCase() ||
++        uri.query.isNotEmpty) {
++      return null;
++    }
++    return uri;
++  }
++
++  /// Seul le package effectivement installé peut ouvrir sa fiche vérifiée.
++  /// Une APK de revue ne pointe donc jamais vers une autre application,
++  /// même si quelqu'un lui a transmis une configuration de production.
++  Uri? playUriForInstalledPackage(String installedPackage) {
++    if (!playVerified ||
++        productionPackage.isEmpty ||
++        installedPackage != productionPackage ||
++        _protectedPackages.contains(productionPackage) ||
++        productionPackage.toLowerCase().contains('emotionreview')) {
++      return null;
++    }
++    final uri = _httpsUri(playUrl);
++    if (uri == null ||
++        uri.host != 'play.google.com' ||
++        uri.path != '/store/apps/details') {
++      return null;
++    }
++    final parameters = uri.queryParametersAll;
++    final identifiers = parameters['id'];
++    if (parameters.length != 1 ||
++        identifiers == null ||
++        identifiers.length != 1 ||
++        identifiers.single != productionPackage) {
++      return null;
++    }
++    return uri;
++  }
++
++  static Uri? _httpsUri(String raw) {
++    if (raw.isEmpty || raw.trim() != raw) return null;
++    final uri = Uri.tryParse(raw);
++    if (uri == null ||
++        uri.scheme != 'https' ||
++        !uri.hasAuthority ||
++        uri.host.isEmpty ||
++        uri.userInfo.isNotEmpty ||
++        uri.fragment.isNotEmpty ||
++        (uri.hasPort && uri.port != 443)) {
++      return null;
++    }
++    return uri;
++  }
++}
+diff --git a/lib/features/emotion/presentation/emotion_privacy_screen.dart b/lib/features/emotion/presentation/emotion_privacy_screen.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/emotion/presentation/emotion_privacy_screen.dart
+@@ -0,0 +1,125 @@
++import 'package:flutter/material.dart';
++import 'package:qr_flutter/qr_flutter.dart';
++import 'package:url_launcher/url_launcher.dart';
++
++import '../../../core/branding/emotion_brand.dart';
++import '../../../core/theme/app_colors.dart';
++import '../../../core/theme/app_text_styles.dart';
++import '../../../core/theme/cinematic_spacing.dart';
++import '../data/emotion_official_links.dart';
++
++/// Page propre à Emotion : l'absence de politique approuvée reste explicite.
++/// Sur TV, le lien vérifié est lisible et scannable sans lancer un navigateur
++/// externe. Le QR utilise la dépendance déjà présente dans l'application.
++class EmotionPrivacyScreen extends StatelessWidget {
++  const EmotionPrivacyScreen({
++    super.key,
++    this.isTv = false,
++    this.links = EmotionOfficialLinks.configured,
++  });
++
++  final bool isTv;
++  final EmotionOfficialLinks links;
++
++  Future<void> _open(BuildContext context, Uri uri) async {
++    bool opened = false;
++    try {
++      opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
++    } catch (_) {
++      // Une indisponibilité système ne déclenche aucun lien de secours.
++    }
++    if (!opened && context.mounted) {
++      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
++        content: Text(emotionText(context, 'Impossible d’ouvrir ce lien.',
++            'Unable to open this link.')),
++      ));
++    }
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final palette = AppColors.lumiere(context);
++    final uri = links.privacyUri;
++    return Scaffold(
++      backgroundColor: palette.canvas,
++      appBar: AppBar(
++        backgroundColor: palette.canvas,
++        foregroundColor: palette.textPrimary,
++        title: Text(emotionText(context, 'Confidentialité', 'Privacy')),
++      ),
++      body: SafeArea(
++        child: Center(
++          child: SingleChildScrollView(
++            padding: const EdgeInsets.all(CinematicSpacing.l),
++            child: Column(
++              mainAxisSize: MainAxisSize.min,
++              crossAxisAlignment: CrossAxisAlignment.center,
++              children: <Widget>[
++                Text('Emotion TV',
++                    style: AppTextStyles.headlineLarge.copyWith(
++                      color: palette.textPrimary,
++                    )),
++                const SizedBox(height: CinematicSpacing.l),
++                Text(
++                  emotionText(
++                    context,
++                    uri == null
++                        ? 'Politique de confidentialité indisponible.'
++                        : 'Politique de confidentialité',
++                    uri == null
++                        ? 'Privacy policy unavailable.'
++                        : 'Privacy policy',
++                  ),
++                  textAlign: TextAlign.center,
++                  style: AppTextStyles.bodyLarge.copyWith(
++                    color: palette.textPrimary,
++                  ),
++                ),
++                if (uri != null) ...<Widget>[
++                  const SizedBox(height: CinematicSpacing.m),
++                  if (isTv) ...<Widget>[
++                    Text(
++                      emotionText(
++                          context,
++                          'Scannez ce code avec votre téléphone.',
++                          'Scan this code with your phone.'),
++                      textAlign: TextAlign.center,
++                      style: AppTextStyles.bodyMedium.copyWith(
++                        color: palette.textSecondary,
++                      ),
++                    ),
++                    const SizedBox(height: CinematicSpacing.m),
++                    QrImageView(
++                      data: uri.toString(),
++                      size: CinematicSpacing.theater * 2,
++                      backgroundColor: AppColors.textPrimary,
++                      eyeStyle: const QrEyeStyle(color: AppColors.background),
++                      dataModuleStyle:
++                          const QrDataModuleStyle(color: AppColors.background),
++                    ),
++                  ] else
++                    FilledButton.icon(
++                      onPressed: () => _open(context, uri),
++                      icon: const Icon(Icons.open_in_new_rounded),
++                      label: Text(emotionText(
++                          context,
++                          'Ouvrir la politique de confidentialité',
++                          'Open the privacy policy')),
++                    ),
++                  const SizedBox(height: CinematicSpacing.m),
++                  SelectableText(
++                    uri.toString(),
++                    textAlign: TextAlign.center,
++                    style: AppTextStyles.bodyMedium.copyWith(
++                      color: palette.textSecondary,
++                    ),
++                  ),
++                ],
++              ],
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++}
+diff --git a/test/emotion/official_links_test.dart b/test/emotion/official_links_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/official_links_test.dart
+@@ -0,0 +1,130 @@
++import 'dart:io';
++
++import 'package:flutter_test/flutter_test.dart';
++import 'package:tv_king/core/branding/emotion_brand.dart';
++import 'package:tv_king/core/update/update_service.dart';
++import 'package:tv_king/features/about/data/force_update_checker.dart';
++import 'package:tv_king/features/about/data/update_checker.dart';
++import 'package:tv_king/features/emotion/data/emotion_official_links.dart';
++
++// Valeurs fictives : ces tests contrôlent le refus d'une mauvaise identité,
++// ils ne valident aucune fiche Play ni aucune politique accessible en ligne.
++const _fixturePackage = 'org.example.emotion';
++const _fixturePlay =
++    'https://play.google.com/store/apps/details?id=$_fixturePackage';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  test('aucun lien public sans preuve de configuration', () {
++    const empty = EmotionOfficialLinks();
++    const unverified = EmotionOfficialLinks(
++      productionPackage: _fixturePackage,
++      playUrl: _fixturePlay,
++      privacyUrl: 'https://legal.example.org/privacy',
++      privacyHost: 'legal.example.org',
++    );
++    expect(empty.privacyUri, isNull);
++    expect(empty.playUriForInstalledPackage(_fixturePackage), isNull);
++    expect(unverified.privacyUri, isNull);
++    expect(unverified.playUriForInstalledPackage(_fixturePackage), isNull);
++  });
++
++  test('Play exige concordance fiche, configuration et installation', () {
++    const links = EmotionOfficialLinks(
++      productionPackage: _fixturePackage,
++      playUrl: _fixturePlay,
++      playVerified: true,
++    );
++    expect(links.playUriForInstalledPackage(_fixturePackage)?.toString(),
++        _fixturePlay);
++    for (final installed in <String>[
++      '',
++      'com.manzilionellm.tvking.emotionreview3',
++      'com.manzilionellm.tvking',
++      'org.example.other',
++    ]) {
++      expect(links.playUriForInstalledPackage(installed), isNull);
++    }
++  });
++
++  test('une fiche protégée ou de revue reste refusée', () {
++    for (final package in <String>[
++      'com.manzilionellm.tvking',
++      'com.sevenmotion.tv.seven_tv',
++      'com.sevenmotion.novatube',
++      'com.sevenmotion.novatube.tv',
++      'com.manzilionellm.tvking.emotionreview3',
++    ]) {
++      final links = EmotionOfficialLinks(
++        productionPackage: package,
++        playUrl: 'https://play.google.com/store/apps/details?id=$package',
++        playVerified: true,
++      );
++      expect(links.playUriForInstalledPackage(package), isNull);
++    }
++  });
++
++  test('Play refuse hôte trompeur, autre id et paramètres ambigus', () {
++    for (final url in <String>[
++      'http://play.google.com/store/apps/details?id=$_fixturePackage',
++      'https://play.google.com.evil.example/store/apps/details?id=$_fixturePackage',
++      'https://play.google.com@evil.example/store/apps/details?id=$_fixturePackage',
++      'https://play.google.com:444/store/apps/details?id=$_fixturePackage',
++      'https://play.google.com/store/apps/details?id=org.example.other',
++      '$_fixturePlay&id=org.example.other',
++      '$_fixturePlay&referrer=fixture',
++      '$_fixturePlay#fragment',
++      'https://github.com/example/releases/download/app.apk',
++    ]) {
++      final links = EmotionOfficialLinks(
++        productionPackage: _fixturePackage,
++        playUrl: url,
++        playVerified: true,
++      );
++      expect(links.playUriForInstalledPackage(_fixturePackage), isNull,
++          reason: url);
++    }
++  });
++
++  test('confidentialité exige HTTPS et le seul hôte approuvé', () {
++    const valid = EmotionOfficialLinks(
++      privacyUrl: 'https://legal.example.org/privacy',
++      privacyHost: 'legal.example.org',
++      privacyVerified: true,
++    );
++    expect(valid.privacyUri?.toString(), 'https://legal.example.org/privacy');
++    for (final url in <String>[
++      '',
++      'http://legal.example.org/privacy',
++      'https://legal.example.org.evil.example/privacy',
++      'https://user:fixture@legal.example.org/privacy',
++      'https://legal.example.org/privacy?token=fixture',
++      'https://legal.example.org/privacy#fragment',
++      'https://7themotion.pages.dev/7motion-free/privacy/',
++    ]) {
++      final links = EmotionOfficialLinks(
++        privacyUrl: url,
++        privacyHost: 'legal.example.org',
++        privacyVerified: true,
++      );
++      expect(links.privacyUri, isNull, reason: url);
++    }
++  });
++
++  test('Emotion ne consulte aucun ancien canal et ne prétend pas être à jour',
++      () async {
++    var networkAttempts = 0;
++    await HttpOverrides.runZoned(() async {
++      expect(await UpdateChecker.instance.check(), isNull);
++      expect((await UpdateService.instance.checkDetailed()).status,
++          UpdateAvailability.unavailable);
++      expect(
++          await ForceUpdateChecker.instance.mustUpdate(strict: true), isFalse);
++    }, createHttpClient: (_) {
++      networkAttempts++;
++      throw StateError('Aucune requête de mise à jour attendue');
++    });
++    expect(networkAttempts, 0);
++  }, skip: !kEmotionBrand);
++}
+diff --git a/test/emotion/privacy_navigation_test.dart b/test/emotion/privacy_navigation_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/privacy_navigation_test.dart
+@@ -0,0 +1,86 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:google_fonts/google_fonts.dart';
++import 'package:package_info_plus/package_info_plus.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:tv_king/core/branding/emotion_brand.dart';
++import 'package:tv_king/core/flavor/flavor.dart';
++import 'package:tv_king/features/about/presentation/about_screen.dart';
++import 'package:tv_king/features/device/data/device_identity.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_privacy_screen.dart';
++import 'package:tv_king/features/tv/presentation/tv_legal_screen.dart';
++import 'package:tv_king/l10n/generated/app_localizations.dart';
++
++Widget _app(Widget child) => MaterialApp(
++      locale: const Locale('fr'),
++      localizationsDelegates: AppLocalizations.localizationsDelegates,
++      supportedLocales: AppLocalizations.supportedLocales,
++      home: child,
++    );
++
++void main() {
++  setUpAll(() => FlavorConfig.setCurrent(FlavorConfig.sevenMotion));
++  setUp(() {
++    GoogleFonts.config.allowRuntimeFetching = false;
++    SharedPreferences.setMockInitialValues(<String, Object>{
++      'device.virtual_mac.v1': 'MK:FA:00:00:00:09',
++    });
++    DeviceIdentity.instance.debugResetCache();
++    PackageInfo.setMockInitialValues(
++      appName: 'Emotion TV',
++      packageName: 'com.manzilionellm.tvking.emotionreview3',
++      version: '0.0.0-fixture',
++      buildNumber: '1',
++      buildSignature: '',
++    );
++  });
++
++  testWidgets('politique absente : information locale sans lien de secours',
++      (tester) async {
++    await tester.pumpWidget(_app(const EmotionPrivacyScreen()));
++    await tester.pumpAndSettle();
++    expect(find.text('Politique de confidentialité indisponible.'),
++        findsOneWidget);
++    expect(find.byType(SelectableText), findsNothing);
++    expect(find.byType(FilledButton), findsNothing);
++    expect(tester.takeException(), isNull);
++  });
++
++  testWidgets(
++      'la route légale TV Emotion ne montre pas les conditions 7 MOTION',
++      (tester) async {
++    await tester.pumpWidget(_app(const TvLegalScreen()));
++    await tester.pumpAndSettle();
++    expect(find.byType(EmotionPrivacyScreen), findsOneWidget);
++    expect(find.text('Politique de confidentialité indisponible.'),
++        findsOneWidget);
++    expect(find.textContaining('7themotion'), findsNothing);
++    expect(tester.takeException(), isNull);
++  }, skip: !kEmotionBrand);
++
++  testWidgets('À propos Emotion ouvre la page locale et n’affiche pas à jour',
++      (tester) async {
++    await tester.pumpWidget(_app(const AboutScreen()));
++    await tester.pumpAndSettle();
++    expect(find.text('Emotion TV'), findsOneWidget);
++    expect(find.text('7 MOTION'), findsNothing);
++    expect(find.text('NOT FOR EVERYONE.'), findsNothing);
++    await tester.scrollUntilVisible(
++      find.text('Lien Google Play indisponible pour cette version.'),
++      200,
++      scrollable: find.byType(Scrollable).first,
++    );
++    expect(find.text('Mises à jour via Google Play.'), findsNothing);
++    await tester.scrollUntilVisible(
++      find.text('Politique de confidentialité'),
++      200,
++      scrollable: find.byType(Scrollable).first,
++    );
++    await tester.tap(find.text('Politique de confidentialité'));
++    await tester.pumpAndSettle();
++    expect(find.byType(EmotionPrivacyScreen), findsOneWidget);
++    expect(find.text('Politique de confidentialité indisponible.'),
++        findsOneWidget);
++    expect(tester.takeException(), isNull);
++  }, skip: !kEmotionBrand);
++}

@@ -1,0 +1,681 @@
+diff --git a/lib/core/app/app_orientations.dart b/lib/core/app/app_orientations.dart
+--- a/lib/core/app/app_orientations.dart
++++ b/lib/core/app/app_orientations.dart
+@@ -1,18 +1,25 @@
+ import 'package:flutter/services.dart';
+ 
+ import '../branding/emotion_brand.dart';
++import '../../features/onboarding/data/device_class_repository.dart';
+ 
+ /// Orientations permises à l'écran, en UN seul endroit.
+ ///
+-/// Emotion TV reste TOUJOURS en paysage, comme IBO Pro Player — décision du
+-/// propriétaire (12/12/2026) : sur téléphone, l'accueil, Chaînes et le
+-/// lecteur ne passent jamais en portrait, même rotation automatique coupée.
+-/// L'activité Android démarre déjà en paysage (`sensorLandscape` dans le
+-/// manifeste de la recette Emotion) : l'ouverture animée ne pivote pas.
++/// Une seule app : le téléphone peut tourner entre portrait et paysage ;
++/// l'interface TV garde son cadre paysage et sa navigation à la télécommande.
++/// Le manifeste Emotion autorise aussi ces rotations. Changer seulement
++/// le manifeste serait insuffisant : ces appels le verrouillaient à nouveau
++/// au démarrage et après chaque fermeture du lecteur.
+ ///
+ /// 7 MOTION garde exactement ses règles : chaque appelant passe la liste
+ /// qu'il utilisait, et elle lui est rendue telle quelle hors Emotion.
+ const List<DeviceOrientation> kEmotionOrientations = <DeviceOrientation>[
++  DeviceOrientation.portraitUp,
++  DeviceOrientation.landscapeLeft,
++  DeviceOrientation.landscapeRight,
++];
++
++const List<DeviceOrientation> kEmotionTvOrientations = <DeviceOrientation>[
+   DeviceOrientation.landscapeLeft,
+   DeviceOrientation.landscapeRight,
+ ];
+@@ -20,10 +27,17 @@
+ /// La liste à demander au système : celle d'Emotion si la marque est
+ /// active, sinon [motion], la liste historique de l'appelant.
+ List<DeviceOrientation> appOrientations(List<DeviceOrientation> motion) =>
+-    emotionOrientations(motion, emotion: kEmotionBrand);
++    emotionOrientations(
++      motion,
++      emotion: kEmotionBrand,
++      tv: DeviceClassRepository.instance.isForcedTv ||
++          DeviceClassRepository.instance.choice == DeviceClass.tv,
++    );
+ 
+ /// Même règle, la marque passée explicitement (testable sans `--dart-define`).
+ List<DeviceOrientation> emotionOrientations(
+   List<DeviceOrientation> motion, {
+   required bool emotion,
+-}) => emotion ? kEmotionOrientations : motion;
++  bool tv = false,
++}) =>
++    emotion ? (tv ? kEmotionTvOrientations : kEmotionOrientations) : motion;
+diff --git a/lib/core/playback/stream_slot.dart b/lib/core/playback/stream_slot.dart
+--- a/lib/core/playback/stream_slot.dart
++++ b/lib/core/playback/stream_slot.dart
+@@ -30,9 +30,9 @@
+ //  multi-connexions pour ça) tout en démontant l'aperçu et les
+ //  téléchargements comme n'importe quel autre détenteur.
+ //
+-//  Tout est fail-open : un démontage qui échoue ou traîne ne doit JAMAIS
+-//  empêcher la lecture suivante (mieux vaut un refus serveur qu'un écran
+-//  noir définitif). D'où le plafond [_kTeardownBudget].
++//  Les éditions historiques gardent leur reprise après délai. Emotion
++//  exige une fermeture confirmée : un délai laisse la navigation disponible
++//  mais n'accorde jamais un second flux réseau.
+ // =========================================================
+ import 'dart:async';
+ 
+@@ -62,11 +62,41 @@
+   /// Une demande déjà en file avant la révocation ne peut pas reprendre
+   /// le créneau après elle, même si son écran est toujours inscrit/monté.
+   int generation = 0;
++
++  /// Emotion mémorise une fermeture engagée : un Retry ne doit pas appeler
++  /// une seconde fois stop/dispose sur le même détenteur encore en cours.
++  Future<void>? closing;
+ }
+ 
+ class StreamSlot {
+   StreamSlot._();
+   static final StreamSlot instance = StreamSlot._();
++
++  // La compilation des autres éditions conserve sa politique historique.
++  static const bool _strictRelease = bool.fromEnvironment('EMOTION_BRAND');
++
++  /// Ces futures survivent au retrait du widget et au délai d'interface.
++  /// Une réussite tardive rend le créneau ; une erreur le garde interdit
++  /// jusqu'au redémarrage, car nous n'avons aucune preuve de fermeture.
++  final Set<Future<void>> _unconfirmedReleases = <Future<void>>{};
++  bool get hasUnconfirmedRelease => _unconfirmedReleases.isNotEmpty;
++
++  void _trackRelease(Future<void> release) {
++    if (!_strictRelease || !_unconfirmedReleases.add(release)) return;
++    unawaited(release.then<void>((_) {
++      _unconfirmedReleases.remove(release);
++    }, onError: (Object _, StackTrace __) {
++      // Observer l'erreur évite une exception asynchrone non gérée. La
++      // future reste conservée : la prochaine lecture est refusée.
++    }));
++  }
++
++  Future<void> _releaseHolder(_Holder holder) {
++    if (!_strictRelease) return Future<void>.sync(holder.teardown);
++    final release = holder.closing ??= Future<void>.sync(holder.teardown);
++    _trackRelease(release);
++    return release;
++  }
+ 
+   /// Groupe par défaut : « je suis seul à jouer ». Deux détenteurs de ce
+   /// groupe ne peuvent jamais coexister.
+@@ -161,6 +191,25 @@
+   void handOff(Object owner, Future<void> shutdown, {String label = ''}) {
+     _lastHandOffAt = DateTime.now();
+     unregister(owner);
++    if (_strictRelease) {
++      // Emotion n'efface jamais une fermeture inconnue après dix secondes.
++      // Le prochain claim attend un délai borné puis laisse Retry disponible,
++      // sans accorder le droit d'ouvrir une autre source entre-temps.
++      _trackRelease(shutdown);
++      final token = Object();
++      final holder = _Holder(
++        token,
++        groupSolo,
++        () => shutdown,
++        label.isEmpty ? 'fermeture en cours' : label,
++        isHandOff: true,
++      )..closing = shutdown;
++      _holders[token] = holder;
++      unawaited(shutdown.then<void>((_) {
++        _holders.remove(token);
++      }, onError: (Object _, StackTrace __) {}));
++      return;
++    }
+     // Les erreurs de fermeture sont avalées : un stop raté ne doit jamais
+     // casser la chaîne des réclamations (même règle que _claimNow). Et une
+     // fermeture qui ne répond JAMAIS (thread lecteur natif bloqué) ne doit
+@@ -226,8 +275,13 @@
+     if (!_canProceed(holder, holder?.generation, isCancelled)) {
+       return Future<void>.value();
+     }
+-    if (_pendingClaims == 0 && !_hasOthers(owner)) {
+-      if (holder != null) holder.ownsSlot = true;
++    if (_pendingClaims == 0 &&
++        !_hasOthers(owner) &&
++        (!_strictRelease || !hasUnconfirmedRelease)) {
++      if (holder != null) {
++        holder.closing = null;
++        holder.ownsSlot = true;
++      }
+       return null;
+     }
+     return claim(owner, isCancelled: isCancelled);
+@@ -294,21 +348,35 @@
+     // Une fois leurs droits révoqués, leurs connexions doivent être
+     // fermées même si le demandeur est annulé pendant un callback.
+ 
+-    await Future.wait(
+-      others.map((_Holder h) async {
++    final outstanding = _strictRelease
++        ? _unconfirmedReleases.toList(growable: false)
++        : <Future<void>>[];
++    var confirmed = true;
++    await Future.wait<void>(<Future<void>>[
++      for (final release in outstanding)
++        () async {
++          try {
++            await release.timeout(_kHandOffBudget);
++          } catch (_) {
++            confirmed = false;
++          }
++        }(),
++      ...others.map((_Holder h) async {
+         try {
+-          await h
+-              .teardown()
++          await _releaseHolder(h)
+               .timeout(h.isHandOff ? _kHandOffBudget : _kTeardownBudget);
+           if (kDebugMode) debugPrint('[Slot] démonté: ${h.label}');
+         } catch (e) {
+-          // Fail-open ASSUMÉ : on préfère un refus du panel (message clair,
+-          // « Réessayer ») à un écran qui ne s'ouvre jamais.
++          confirmed = false;
++          // Hors Emotion, reprise historique après délai. Dans Emotion,
++          // confirmed=false empêchera tout octroi après cette attente.
+           if (kDebugMode) debugPrint('[Slot] démontage KO (${h.label}): $e');
+         }
+       }),
+-    );
++    ]);
++    if (_strictRelease && (!confirmed || hasUnconfirmedRelease)) return;
+     if (me != null && _canProceed(me, generation, isCancelled)) {
++      me.closing = null;
+       me.ownsSlot = true;
+     }
+   }
+@@ -321,6 +389,7 @@
+   @visibleForTesting
+   void resetForTest() {
+     _holders.clear();
++    _unconfirmedReleases.clear();
+     _chain = Future<void>.value();
+     _pendingClaims = 0;
+     _lastHandOffAt = null;
+diff --git a/lib/features/player/presentation/video_player_screen.dart b/lib/features/player/presentation/video_player_screen.dart
+--- a/lib/features/player/presentation/video_player_screen.dart
++++ b/lib/features/player/presentation/video_player_screen.dart
+@@ -27,6 +27,7 @@
+ import 'package:media_kit/media_kit.dart';
+ 
+ import '../../../core/app/app_orientations.dart';
++import '../../../core/branding/emotion_brand.dart';
+ import '../../../core/playback/stream_slot.dart';
+ import '../../../core/privacy/privacy_shield.dart';
+ import '../../../core/playback/vod_pause_release_policy.dart';
+@@ -43,6 +44,7 @@
+ import '../../../core/theme/app_text_styles.dart';
+ import '../../../core/widgets/live_badge.dart';
+ import '../../cast/data/cast_manager.dart';
++import '../../cast/data/emotion_cast_availability.dart';
+ import '../../cast/data/cast_url_resolver.dart';
+ import '../../cast/data/local_cast_server.dart';
+ import '../../cast/presentation/cast_picker_sheet.dart';
+@@ -52,6 +54,7 @@
+ import '../../channels/domain/channel.dart';
+ import '../../channels/presentation/widgets/channel_logo.dart';
+ import '../../epg/presentation/widgets/mini_epg_now_next.dart';
++import '../../emotion/data/emotion_preview_release.dart';
+ import '../../onboarding/data/device_class_repository.dart';
+ import '../../subscription/data/now_playing.dart';
+ import '../../subscription/data/subscription_state.dart';
+@@ -858,7 +861,10 @@
+   /// La fermeture du relais est lancée ici, AVANT toute attente : sa liste
+   /// de sessions et son intention de lecture appartiennent encore à cet
+   /// écran. Une fin de stop tardive ne ferme jamais le prochain relais.
+-  Future<void> _stopPlaybackNetwork({required bool closeRelay}) {
++  Future<void> _stopPlaybackNetwork({
++    required bool closeRelay,
++    bool requireConfirmation = false,
++  }) {
+     final Player stoppedPlayer = _player;
+     final Future<void> relayClosed = closeRelay
+         ? LocalStreamRelay.instance.closeOtherPlaybacks('')
+@@ -868,6 +874,7 @@
+         try {
+           await stoppedPlayer.stop().timeout(const Duration(seconds: 5));
+         } catch (e) {
++          if (requireConfirmation) rethrow;
+           StreamDiagnostics.instance.recordEvent(
+               'player', 'Arrêt du moteur incomplet : $e',
+               level: 'warn');
+@@ -875,6 +882,7 @@
+       }(),
+       relayClosed,
+     ]).then<void>((_) {}).catchError((Object e) {
++      if (requireConfirmation) throw e;
+       StreamDiagnostics.instance.recordEvent(
+           'player', 'Fermeture réseau incomplète : $e', level: 'warn');
+     });
+@@ -1059,6 +1067,12 @@
+     try {
+       await old.dispose().timeout(const Duration(seconds: 5));
+     } catch (_) {
++      // Emotion n'ouvre pas le remplaçant si la fermeture de l'ancienne
++      // instance est inconnue. Le catch de _openMedia affichera Réessayer.
++      if (kEmotionBrand) {
++        unawaited(EmotionPreviewRelease.instance.track(old, () async => false));
++        rethrow;
++      }
+       // Idem : un dispose() qui expire = instance mpv qui traîne
+       // (RAM/fd). On ne bloque pas le zap, mais on TRACE.
+       StructuredLogger.instance.warn(
+@@ -1529,9 +1543,33 @@
+     final DateTime claimStart = DateTime.now();
+     _openChain = _openChain.then((_) async {
+       if (_openCancelled(gen)) return;
++      if (kEmotionBrand) {
++        final released = await EmotionPreviewRelease.instance.wait();
++        if (_openCancelled(gen)) return;
++        if (!released) {
++          setState(() {
++            _hasError = true;
++            _isBuffering = false;
++            _errorMessage = 'Lecture indisponible : fermeture précédente non '
++                'confirmée. Réessayez ou redémarrez l’application.';
++          });
++          return;
++        }
++      }
+       await StreamSlot.instance
+           .claim(this, isCancelled: () => _openCancelled(gen));
+-      if (_openCancelled(gen) || !_ownsPlayback) return;
++      if (_openCancelled(gen)) return;
++      if (!_ownsPlayback) {
++        if (kEmotionBrand && StreamSlot.instance.hasUnconfirmedRelease) {
++          setState(() {
++            _hasError = true;
++            _isBuffering = false;
++            _errorMessage = 'Lecture indisponible : fermeture précédente non '
++                'confirmée. Réessayez ou redémarrez l’application.';
++          });
++        }
++        return;
++      }
+       final int waitedMs = DateTime.now().difference(claimStart).inMilliseconds;
+       if (waitedMs > 50) {
+         StreamDiagnostics.instance.recordEvent('creneau',
+@@ -2582,14 +2620,27 @@
+     // global actuel. La fermeture de sa propre session a été capturée
+     // synchroniquement lors du transfert de propriété.
+     final Future<void> networkClosed = wasOwner
+-        ? _stopPlaybackNetwork(closeRelay: true)
+-        : _slotShutdown.then((_) => _stopPlaybackNetwork(closeRelay: false));
++        ? _stopPlaybackNetwork(
++            closeRelay: true, requireConfirmation: kEmotionBrand)
++        : _slotShutdown.then((_) => _stopPlaybackNetwork(
++            closeRelay: false, requireConfirmation: kEmotionBrand));
+     final Future<void> shutdown = () async {
+-      await networkClosed;
++      var networkConfirmed = true;
++      try {
++        await networkClosed;
++      } catch (_) {
++        networkConfirmed = false;
++      }
++      // Même si stop/relais échoue, tenter toujours la libération native.
++      // Elle reste nécessaire pour ne pas abandonner un décodeur actif.
+       try {
+         await player.dispose().timeout(const Duration(seconds: 5));
+       } catch (_) {
++        if (kEmotionBrand) rethrow;
+         // instance mpv qui traîne : déjà tracé par le patron _recyclePlayer.
++      }
++      if (kEmotionBrand && !networkConfirmed) {
++        throw StateError('Fermeture de lecture non confirmée');
+       }
+       StreamDiagnostics.instance.recordEvent(
+         'creneau',
+@@ -2598,6 +2649,19 @@
+             '(stop mpv + session relais + dispose)',
+       );
+     }();
++    if (kEmotionBrand) {
++      // Le retour vers l'aperçu attend aussi le lecteur plein écran, même
++      // lorsque son widget et son détenteur StreamSlot ont déjà disparu.
++      // Aucun callback playing/position ne peut confirmer cette fermeture.
++      unawaited(EmotionPreviewRelease.instance.track(player, () async {
++        try {
++          await shutdown;
++          return true;
++        } catch (_) {
++          return false;
++        }
++      }));
++    }
+     if (wasOwner) {
+       StreamSlot.instance
+           .handOff(this, shutdown, label: 'fermeture lecteur quitté');
+@@ -2606,7 +2670,8 @@
+     }
+     // Le verrou des téléchargements se lève quand la ligne est VRAIMENT
+     // rendue — jamais avant. Filet : même si le shutdown échoue, on lève.
+-    unawaited(shutdown.whenComplete(() => _releaseDownloadHolds(holds)));
++    unawaited(shutdown.then<void>((_) => _releaseDownloadHolds(holds),
++        onError: (Object _, StackTrace __) => _releaseDownloadHolds(holds)));
+     if (controlsOwner) WakelockPlus.disable();
+     // À la sortie du lecteur, on dit au natif "plus de playback"
+     // pour qu'un futur appui HOME ne déclenche pas le PiP par erreur
+@@ -2616,8 +2681,8 @@
+     if (controlsOwner) {
+       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+       // Restaure portrait-only en quittant le player (l'accueil et les
+-      // autres écrans sont conçus en portrait). Emotion TV, lui, reste en
+-      // paysage : sans ce détour, fermer une chaîne le bloquait en portrait.
++      // autres écrans sont conçus en portrait). Emotion retrouve toutes
++      // les orientations de son appareil, y compris le portrait mobile.
+       SystemChrome.setPreferredOrientations(appOrientations(<DeviceOrientation>[
+         DeviceOrientation.portraitUp,
+       ]));
+@@ -3216,6 +3281,7 @@
+   }
+ 
+   Future<void> _openCastPicker() async {
++    if (!EmotionCastAvailability.available) return;
+     final String url = _effectiveUrl;
+     final String title = widget.overrideTitle ?? _currentChannel.cleanName;
+     // Phase 1+/G1 : on transmet le logo de la chaine pour que le
+@@ -4052,27 +4118,25 @@
+                   // l'user). Le cast passe désormais uniquement par
+                   // Google Cast (Chromecast / Google TV / SHIELD) et
+                   // DLNA / Roku.
+-                  ListenableBuilder(
+-                    listenable: CastManager.instance,
+-                    builder: (BuildContext context, _) {
+-                      final bool casting =
+-                          CastManager.instance.isCasting;
+-                      return IconButton(
+-                        icon: Icon(
+-                          casting
+-                              ? Icons.cast_connected_rounded
+-                              : Icons.cast_rounded,
+-                          color: casting
+-                              ? AppColors.accent
+-                              : Colors.white,
+-                        ),
+-                        tooltip: casting
+-                            ? context.l10n.tooltipCastingManage
+-                            : context.l10n.tooltipSendToTv,
+-                        onPressed: _openCastPicker,
+-                      );
+-                    },
+-                  ),
++                  if (EmotionCastAvailability.available)
++                    ListenableBuilder(
++                      listenable: CastManager.instance,
++                      builder: (BuildContext context, _) {
++                        final bool casting = CastManager.instance.isCasting;
++                        return IconButton(
++                          icon: Icon(
++                            casting
++                                ? Icons.cast_connected_rounded
++                                : Icons.cast_rounded,
++                            color: casting ? AppColors.accent : Colors.white,
++                          ),
++                          tooltip: casting
++                              ? context.l10n.tooltipCastingManage
++                              : context.l10n.tooltipSendToTv,
++                          onPressed: _openCastPicker,
++                        );
++                      },
++                    ),
+                   IconButton(
+                     icon: const Icon(
+                       Icons.refresh_rounded,
+@@ -4933,6 +4997,7 @@
+ 
+   @override
+   Widget build(BuildContext context) {
++    if (!EmotionCastAvailability.available) return const SizedBox.shrink();
+     return ListenableBuilder(
+       listenable: CastManager.instance,
+       builder: (BuildContext context, _) {
+diff --git a/lib/features/tv/presentation/tv_live_preview.dart b/lib/features/tv/presentation/tv_live_preview.dart
+--- a/lib/features/tv/presentation/tv_live_preview.dart
++++ b/lib/features/tv/presentation/tv_live_preview.dart
+@@ -701,6 +701,13 @@
+         return;
+       }
+     }
++    if (widget.showFailureActions &&
++        StreamSlot.instance.hasUnconfirmedRelease) {
++      // Le résolveur peut déjà toucher au relais : ne pas l'appeler si le
++      // lecteur précédent n'a pas rendu son créneau après le délai borné.
++      _fail(session);
++      return;
++    }
+     TvPreviewSource? src;
+     try {
+       if (widget.resolver != null) {
+@@ -926,7 +933,8 @@
+               textAlign: TextAlign.center,
+               style: AppTextStyles.bodyLarge,
+             ),
+-            if (EmotionPreviewRelease.instance.hasUnconfirmedRelease)
++            if (EmotionPreviewRelease.instance.hasUnconfirmedRelease ||
++                StreamSlot.instance.hasUnconfirmedRelease)
+               Text(
+                 'Redémarrez l’application : la fermeture de la lecture précédente n’est pas confirmée.',
+                 textAlign: TextAlign.center,
+diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_screen_test.dart
+--- a/test/emotion/channels_screen_test.dart
++++ b/test/emotion/channels_screen_test.dart
+@@ -493,6 +493,43 @@
+     expect(emotionChannelsWide(const Size(700, 400), tv: true), isFalse);
+   });
+ 
++  testWidgets('rotation mobile : même chaîne et contrôles accessibles',
++      (tester) async {
++    await _size(tester, DeviceClass.phone);
++    final semantics = tester.ensureSemantics();
++    try {
++      await tester.pumpWidget(_host());
++      await _frames(tester);
++      await tester.tap(_row('2'));
++      await _frames(tester);
++      for (final size in <Size>[
++        const Size(844, 390),
++        const Size(390, 844),
++        const Size(360, 800),
++      ]) {
++        tester.view.physicalSize = size;
++        await _frames(tester);
++        expect(tester.takeException(), isNull,
++            reason: 'aucun débordement à $size');
++        expect(tester.getSemantics(_row('2')).hasFlag(SemanticsFlag.isSelected),
++            isTrue,
++            reason: 'la rotation ne choisit pas une ancienne chaîne');
++        expect(
++            tester.widget<TvLivePreview>(find.byType(TvLivePreview)).channel.id,
++            '2');
++        expect(
++            find
++                .byKey(const ValueKey<String>('emotion-channel-fullscreen'))
++                .hitTestable(),
++            findsOneWidget);
++        expect(_row('1').hitTestable(), findsOneWidget);
++      }
++    } finally {
++      await tester.pumpWidget(const SizedBox.shrink());
++      semantics.dispose();
++    }
++  });
++
+   testWidgets(
+     'téléphone portrait : groupes, chaînes et aperçu sur le même écran',
+     (tester) async {
+diff --git a/test/emotion/featured_film_test.dart b/test/emotion/featured_film_test.dart
+--- a/test/emotion/featured_film_test.dart
++++ b/test/emotion/featured_film_test.dart
+@@ -19,24 +19,33 @@
+     );
+ 
+ void main() {
+-  test('Emotion reste en paysage ; 7 MOTION garde ses orientations', () {
++  test('Emotion téléphone tourne ; TV paysage ; 7 MOTION inchangé', () {
+     const motion = <DeviceOrientation>[
+       DeviceOrientation.portraitUp,
+       DeviceOrientation.landscapeLeft,
+       DeviceOrientation.landscapeRight,
+     ];
+     expect(emotionOrientations(motion, emotion: true), <DeviceOrientation>[
++      DeviceOrientation.portraitUp,
+       DeviceOrientation.landscapeLeft,
+       DeviceOrientation.landscapeRight,
+     ]);
+     expect(emotionOrientations(motion, emotion: false), motion);
+-    // Sortie du lecteur : 7 MOTION revient en portrait, Emotion jamais.
++    // Sortie du lecteur : le mobile peut revenir en portrait, et le TV
++    // conserve les deux sens paysage. Les autres éditions ne changent pas.
+     expect(
+       emotionOrientations(const <DeviceOrientation>[
+         DeviceOrientation.portraitUp,
+       ], emotion: true),
+-      isNot(contains(DeviceOrientation.portraitUp)),
++      contains(DeviceOrientation.portraitUp),
+     );
++    expect(
++        emotionOrientations(motion, emotion: true, tv: true),
++        <DeviceOrientation>[
++          DeviceOrientation.landscapeLeft,
++          DeviceOrientation.landscapeRight,
++        ]);
++    expect(emotionOrientations(motion, emotion: false, tv: true), motion);
+   });
+ 
+   test(
+diff --git a/test/emotion/preview_render_state_test.dart b/test/emotion/preview_render_state_test.dart
+--- a/test/emotion/preview_render_state_test.dart
++++ b/test/emotion/preview_render_state_test.dart
+@@ -113,6 +113,26 @@
+   });
+ 
+   testWidgets(
++      'fermeture échouée : aperçu en erreur, Retry sans nouvelle source',
++      (tester) async {
++    final resolved = <String>[];
++    StreamSlot.instance.handOff(
++        Object(), Future<void>.error(StateError('synthetic release failure')));
++    await tester.pumpWidget(host('B', resolved));
++    await settle(tester);
++    expect(resolved, isEmpty);
++    expect(find.text('Lecture indisponible'), findsOneWidget);
++    expect(find.text('En direct'), findsNothing);
++    await tester.tap(find.text('Réessayer'));
++    await settle(tester);
++    expect(resolved, isEmpty,
++        reason: 'Retry ne contourne pas une fermeture non confirmée');
++    expect(find.text('Lecture indisponible'), findsOneWidget);
++    await tester.pumpWidget(const SizedBox.shrink());
++    await tester.pump();
++  });
++
++  testWidgets(
+       'ready et position ne sont pas une image ; le vrai callback retire le logo',
+       (tester) async {
+     final states = <TvPreviewPresentation>[];
+diff --git a/test/emotion/strict_release_test.dart b/test/emotion/strict_release_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/strict_release_test.dart
+@@ -0,0 +1,89 @@
++import 'dart:async';
++
++import 'package:fake_async/fake_async.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:tv_king/core/playback/stream_slot.dart';
++
++// Le vrai gestionnaire de créneau est exercé avec des fermetures contrôlées.
++// Aucun lecteur natif ou flux réseau n'est simulé comme une preuve vidéo.
++void main() {
++  final slot = StreamSlot.instance;
++  setUp(slot.resetForTest);
++  tearDown(slot.resetForTest);
++  const strict = bool.fromEnvironment('EMOTION_BRAND');
++
++  test('fermeture échouée : refus Emotion, politique historique conservée',
++      () async {
++    final old = Object();
++    final next = Object();
++    slot.register(old,
++        teardown: () async => throw StateError('synthetic close failure'));
++    slot.register(next, teardown: () async {});
++    await slot.claim(next);
++    expect(slot.owns(next), !strict);
++    expect(slot.hasUnconfirmedRelease, strict);
++    slot.unregister(old);
++    await slot.claimIfNeeded(next);
++    expect(slot.owns(next), !strict,
++        reason: 'retirer le widget ne prouve pas sa fermeture');
++  });
++
++  test('handoff au-delà de dix secondes : pas de deuxième ouverture', () {
++    fakeAsync((clock) {
++      slot.resetForTest(); // La file doit être créée dans la même horloge.
++      final done = Completer<void>();
++      final old = Object();
++      final next = Object();
++      slot.handOff(old, done.future);
++      slot.register(next, teardown: () async {});
++      var returned = false;
++      slot.claim(next).then((_) => returned = true);
++      clock.flushMicrotasks();
++      clock.elapse(const Duration(seconds: 12));
++      expect(returned, isTrue, reason: 'l’interface ne reste pas bloquée');
++      expect(slot.owns(next), !strict);
++      expect(slot.hasUnconfirmedRelease, strict);
++      slot.claimIfNeeded(next);
++      clock.flushMicrotasks();
++      if (strict) expect(slot.owns(next), isFalse);
++      done.complete();
++      clock.flushMicrotasks();
++      slot.claim(next);
++      clock.flushMicrotasks();
++      expect(slot.owns(next), isTrue,
++          reason: 'une fermeture tardive prouvée permet un nouveau Retry');
++      expect(slot.hasUnconfirmedRelease, isFalse);
++    });
++  });
++
++  test('retry attend la même fermeture, puis permet une autre session', () {
++    fakeAsync((clock) {
++      slot.resetForTest(); // La file doit être créée dans la même horloge.
++      final done = Completer<void>();
++      final old = Object();
++      final next = Object();
++      var stops = 0;
++      slot.register(old, teardown: () {
++        stops++;
++        return done.future;
++      });
++      slot.register(next, teardown: () async {});
++      slot.claim(next);
++      clock.flushMicrotasks();
++      clock.elapse(const Duration(seconds: 2));
++      slot.claim(next);
++      clock.flushMicrotasks();
++      if (strict) expect(stops, 1);
++      done.complete();
++      clock.flushMicrotasks();
++      expect(slot.owns(next), isTrue);
++      slot.claim(old);
++      clock.flushMicrotasks();
++      expect(slot.owns(old), isTrue);
++      slot.claim(next);
++      clock.flushMicrotasks();
++      expect(stops, strict ? 2 : 3,
++          reason: 'une nouvelle session doit aussi être fermée');
++    });
++  });
++}
