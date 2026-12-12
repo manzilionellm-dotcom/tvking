@@ -1,0 +1,452 @@
+diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/lib/features/emotion/presentation/emotion_channels_screen.dart
+--- a/lib/features/emotion/presentation/emotion_channels_screen.dart
++++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
+@@ -113,9 +113,11 @@
+   static const _favorites = 'favorites';
+   static const _adult = 'adult';
+ 
+-  /// Style des lignes : lisible à 3 m sur TV, plus serré au toucher.
++  /// Style des lignes : même corps qu'à 3 m sur TV et au toucher, texte
++  /// principal (et non secondaire) et graisse moyenne, comme les listes de
++  /// la capture de référence ; la hauteur reste celle des « lignes serrées ».
+   TextStyle get _rowStyle =>
+-      _tv ? AppTextStyles.bodyLarge : AppTextStyles.bodyMedium;
++      AppTextStyles.bodyLarge.copyWith(fontWeight: FontWeight.w500, height: 1.25);
+ 
+   /// Hauteur FIXE d'une ligne (itemExtent) : elle permet de sauter
+   /// directement à la ligne N sans mesurer les précédentes, même avec des
+@@ -777,39 +779,101 @@
+       (label: 'Films', action: () => _openDestination(widget.onMovies)),
+       (label: 'Séries', action: () => _openDestination(widget.onSeries)),
+     ];
+-    Widget tabs() => Row(
+-      children: <Widget>[
+-        for (var i = 0; i < destinations.length; i++)
+-          Expanded(
+-            child: Padding(
+-              padding: const EdgeInsets.symmetric(
+-                horizontal: CinematicSpacing.micro,
+-              ),
+-              child: _EmotionChoiceButton(
+-                key: ValueKey<String>('emotion-channels-menu:$i'),
+-                label: destinations[i].label,
+-                selected: i == 1,
+-                dense: !_tv,
+-                focusNode: i == 1 ? _chainsFocus : null,
+-                onPressed: destinations[i].action,
+-                // Écran étroit (320 dp) : le libellé rétrécit légèrement au
+-                // lieu d'être tronqué (« Chaîn… »).
+-                child: FittedBox(
+-                  fit: BoxFit.scaleDown,
+-                  child: Text(
+-                    destinations[i].label,
+-                    maxLines: 1,
+-                    softWrap: false,
+-                    style: _tv
+-                        ? AppTextStyles.headlineMedium
+-                        : AppTextStyles.bodyMedium,
+-                  ),
+-                ),
++    final palette = AppColors.lumiere(context);
++    // Trait vertical entre deux onglets (« Accueil | Chaînes | Films »).
++    Widget separator() => Padding(
++      padding: const EdgeInsets.symmetric(horizontal: CinematicSpacing.micro),
++      child: SizedBox(
++        width: 1,
++        height: _tv ? CinematicSpacing.l : CinematicSpacing.m,
++        child: ColoredBox(color: palette.border),
++      ),
++    );
++    // Onglets texte, sans cadre : l'onglet courant est écrit en ambre. Le
++    // tout rétrécit légèrement plutôt que de tronquer un libellé (320 dp).
++    Widget tabs() => FittedBox(
++      fit: BoxFit.scaleDown,
++      alignment: AlignmentDirectional.centerStart,
++      child: Row(
++        mainAxisSize: MainAxisSize.min,
++        children: <Widget>[
++          for (var i = 0; i < destinations.length; i++) ...<Widget>[
++            if (i > 0) separator(),
++            _EmotionChoiceButton(
++              key: ValueKey<String>('emotion-channels-menu:$i'),
++              label: destinations[i].label,
++              selected: i == 1,
++              dense: !_tv,
++              look: _EmotionChoiceLook.tab,
++              focusNode: i == 1 ? _chainsFocus : null,
++              onPressed: destinations[i].action,
++              child: Text(
++                destinations[i].label,
++                maxLines: 1,
++                softWrap: false,
++                style:
++                    (_tv ? AppTextStyles.headlineMedium : AppTextStyles.bodyLarge)
++                        .copyWith(
++                          fontWeight: i == 1 ? FontWeight.w700 : FontWeight.w500,
++                          color: i == 1
++                              ? palette.accentEmber
++                              : palette.textPrimary,
++                        ),
+               ),
+             ),
++          ],
++        ],
++      ),
++    );
++    // Écran large : vrai champ de recherche (comme la référence). Un seul
++    // libellé d'accessibilité, « Recherche », identique à l'ancienne icône.
++    Widget searchBox() => Semantics(
++      button: true,
++      label: 'Recherche',
++      excludeSemantics: true,
++      child: OutlinedButton.icon(
++        onPressed: () => _openDestination(widget.onSearch),
++        icon: const Icon(Icons.search_rounded),
++        label: Text(
++          'Rechercher une chaîne, un film…',
++          maxLines: 1,
++          overflow: TextOverflow.ellipsis,
++          style: AppTextStyles.bodyMedium.copyWith(color: palette.textTertiary),
++        ),
++        style: ButtonStyle(
++          alignment: AlignmentDirectional.centerStart,
++          foregroundColor: WidgetStatePropertyAll(palette.textPrimary),
++          backgroundColor: WidgetStateProperty.resolveWith(
++            (states) => states.contains(WidgetState.focused)
++                ? palette.accentEmber.withValues(alpha: 0.22)
++                : palette.glass.withValues(alpha: 0.35),
+           ),
+-      ],
++          side: WidgetStateProperty.resolveWith(
++            (states) => BorderSide(
++              color: states.contains(WidgetState.focused)
++                  ? palette.emberGlow
++                  : palette.border,
++              width: states.contains(WidgetState.focused) ? 2 : 1,
++            ),
++          ),
++          shape: const WidgetStatePropertyAll<OutlinedBorder>(StadiumBorder()),
++          minimumSize: WidgetStatePropertyAll<Size>(
++            Size(0, _tv ? CinematicSpacing.xxl : CinematicSpacing.xl),
++          ),
++          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
++          padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
++            EdgeInsets.symmetric(horizontal: CinematicSpacing.m),
++          ),
++        ),
++      ),
+     );
++    Widget mascotButton() => widget.onSettings != null
++        ? IconButton(
++            tooltip: 'Réglages',
++            onPressed: () => _openDestination(widget.onSettings!),
++            icon: _mascot(),
++          )
++        : Semantics(label: 'Emotion TV', image: true, child: _mascot());
+     final tools = Row(
+       mainAxisSize: MainAxisSize.min,
+       children: <Widget>[
+@@ -819,14 +883,7 @@
+           icon: const Icon(Icons.search_rounded),
+         ),
+         const SizedBox(width: CinematicSpacing.xs),
+-        if (widget.onSettings != null)
+-          IconButton(
+-            tooltip: 'Réglages',
+-            onPressed: () => _openDestination(widget.onSettings!),
+-            icon: _mascot(),
+-          )
+-        else
+-          Semantics(label: 'Emotion TV', image: true, child: _mascot()),
++        mascotButton(),
+       ],
+     );
+     // Barre supérieure compacte : une seule rangée dès que l'écran est
+@@ -836,9 +893,11 @@
+       child: _wide
+           ? Row(
+               children: <Widget>[
+-                Expanded(child: tabs()),
++                Flexible(child: tabs()),
+                 const SizedBox(width: CinematicSpacing.l),
+-                tools,
++                Expanded(child: searchBox()),
++                const SizedBox(width: CinematicSpacing.m),
++                mascotButton(),
+               ],
+             )
+           : Column(
+@@ -856,7 +915,7 @@
+                     tools,
+                   ],
+                 ),
+-                tabs(),
++                Align(alignment: AlignmentDirectional.centerStart, child: tabs()),
+               ],
+             ),
+     );
+@@ -1118,9 +1177,11 @@
+     final panel = Container(
+       key: key,
+       decoration: BoxDecoration(
+-        color: palette.elevated.withValues(alpha: 0.60),
++        // Plus transparents : le fond (affiche TMDB quand Atlas la fournit)
++        // se devine derrière les listes, comme sur la référence.
++        color: palette.elevated.withValues(alpha: 0.45),
+         border: Border.all(color: palette.border),
+-        borderRadius: BorderRadius.circular(CinematicSpacing.radiusL),
++        borderRadius: BorderRadius.circular(CinematicSpacing.radiusM),
+       ),
+       clipBehavior: Clip.antiAlias,
+       child: Column(
+@@ -1174,13 +1235,16 @@
+     padding: const EdgeInsets.symmetric(horizontal: CinematicSpacing.xs),
+     itemBuilder: (context, index) {
+       final group = _groups[index];
++      final palette = AppColors.lumiere(context);
++      final chosen = group.id == _group;
+       return Padding(
+-        padding: const EdgeInsets.only(bottom: CinematicSpacing.micro),
++        padding: EdgeInsets.zero,
+         child: _EmotionChoiceButton(
+           key: ValueKey<String>('emotion-group:${group.id}'),
+           label: '${group.label} · ${group.channels.length}',
+-          selected: group.id == _group,
++          selected: chosen,
+           dense: !_tv,
++          look: _EmotionChoiceLook.row,
+           onNode: (node, attached) {
+             // Une ligne retirée en fin d'image ne doit pas effacer le nœud
+             // de la ligne qui la remplace pour le même identifiant.
+@@ -1233,13 +1297,17 @@
+                   group.label,
+                   maxLines: 1,
+                   overflow: TextOverflow.ellipsis,
+-                  style: _rowStyle,
++                  style: _rowStyle.copyWith(
++                    color: chosen ? palette.accentEmber : palette.textPrimary,
++                  ),
+                 ),
+               ),
+               const SizedBox(width: CinematicSpacing.xs),
+               Text(
+                 '${group.channels.length}',
+-                style: _tv ? AppTextStyles.bodyMedium : AppTextStyles.bodySmall,
++                style: _rowStyle.copyWith(
++                  color: chosen ? palette.accentEmber : palette.textSecondary,
++                ),
+               ),
+             ],
+           ),
+@@ -1272,12 +1340,13 @@
+       itemBuilder: (context, index) {
+         final channel = _shown[index];
+         return Padding(
+-          padding: const EdgeInsets.only(bottom: CinematicSpacing.micro),
++          padding: EdgeInsets.zero,
+           child: _EmotionChoiceButton(
+             key: ValueKey<String>('emotion-channel:${channel.sourceScopedId}'),
+             label: 'Chaîne ${index + 1} · ${channel.cleanName}',
+             selected: channel.sourceScopedId == _channelId,
+             dense: !_tv,
++            look: _EmotionChoiceLook.row,
+             onNode: (node, attached) {
+               // Changer de groupe déplace une chaîne d'une ligne à l'autre :
+               // l'ancienne ligne est détruite APRÈS la création de la
+@@ -1298,12 +1367,12 @@
+             child: Row(
+               children: <Widget>[
+                 SizedBox(
+-                  width: _tv ? CinematicSpacing.xl : CinematicSpacing.l,
++                  width: _tv ? CinematicSpacing.xxl : CinematicSpacing.xl,
+                   child: Text(
+                     '${index + 1}',
+-                    style: _tv
+-                        ? AppTextStyles.bodyMedium
+-                        : AppTextStyles.bodySmall,
++                    style: _rowStyle.copyWith(
++                      color: AppColors.lumiere(context).textSecondary,
++                    ),
+                   ),
+                 ),
+                 SizedBox(
+@@ -1322,7 +1391,11 @@
+                     channel.cleanName,
+                     maxLines: 1,
+                     overflow: TextOverflow.ellipsis,
+-                    style: _rowStyle,
++                    style: _rowStyle.copyWith(
++                      color: channel.sourceScopedId == _channelId
++                          ? AppColors.lumiere(context).accentEmber
++                          : AppColors.lumiere(context).textPrimary,
++                    ),
+                   ),
+                 ),
+               ],
+@@ -1648,6 +1721,10 @@
+   );
+ }
+ 
++/// Apparence d'un choix : pastille (puces du portrait), ligne plate avec
++/// filet (listes de groupes et de chaînes) ou onglet texte (barre du haut).
++enum _EmotionChoiceLook { pill, row, tab }
++
+ /// Bouton Material, donc Select/Entrée et toucher partagent la même action.
+ /// Chaque ligne possède son focus uniquement pendant qu'elle est montée :
+ /// une grande playlist ne crée pas des milliers de FocusNode en mémoire.
+@@ -1663,8 +1740,10 @@
+     this.onFocused,
+     this.onKey,
+     this.dense = false,
++    this.look = _EmotionChoiceLook.pill,
+   });
+   final String label;
++  final _EmotionChoiceLook look;
+   final bool selected;
+   // Toucher : hauteur minimale et marges réduites (« lignes serrées »).
+   final bool dense;
+@@ -1717,6 +1796,79 @@
+   @override
+   Widget build(BuildContext context) {
+     final palette = AppColors.lumiere(context);
++    final row = widget.look == _EmotionChoiceLook.row;
++    final flat = widget.look != _EmotionChoiceLook.pill;
++    final clear = palette.canvas.withValues(alpha: 0);
++    final button = TextButton(
++      focusNode: _focus,
++      onPressed: widget.onPressed,
++      style: ButtonStyle(
++        minimumSize: WidgetStatePropertyAll<Size>(
++          Size(
++            0,
++            flat || widget.dense ? CinematicSpacing.xl : CinematicSpacing.xxl,
++          ),
++        ),
++        tapTargetSize: widget.dense || flat
++            ? MaterialTapTargetSize.shrinkWrap
++            : MaterialTapTargetSize.padded,
++        alignment: row ? AlignmentDirectional.centerStart : null,
++        padding: WidgetStatePropertyAll<EdgeInsetsGeometry>(
++          EdgeInsets.symmetric(
++            horizontal: row ? CinematicSpacing.s : CinematicSpacing.xs,
++            vertical: widget.dense || flat
++                ? CinematicSpacing.micro
++                : CinematicSpacing.xs,
++          ),
++        ),
++        foregroundColor: WidgetStatePropertyAll(
++          flat && widget.selected ? palette.accentEmber : palette.textPrimary,
++        ),
++        backgroundColor: WidgetStateProperty.resolveWith((states) {
++          final focused = states.contains(WidgetState.focused);
++          if (flat) {
++            // Lignes et onglets plats : rien au repos, voile ambre léger
++            // sur le choix courant, ambre franc sous la télécommande.
++            if (focused) return palette.accentEmber.withValues(alpha: 0.28);
++            if (row && widget.selected) {
++              return palette.accentEmber.withValues(alpha: 0.10);
++            }
++            return clear;
++          }
++          return focused
++              ? palette.accentEmber.withValues(alpha: 0.35)
++              : widget.selected
++              ? palette.accentEmber.withValues(alpha: 0.16)
++              : palette.glass.withValues(alpha: 0.45);
++        }),
++        side: WidgetStateProperty.resolveWith((states) {
++          final focused = states.contains(WidgetState.focused);
++          if (flat) {
++            return focused
++                ? BorderSide(color: palette.emberGlow, width: 2)
++                : BorderSide.none;
++          }
++          return BorderSide(
++            color: focused
++                ? palette.emberGlow
++                : widget.selected
++                ? palette.accentEmber
++                : palette.border,
++            width: focused ? 3 : 1,
++          );
++        }),
++        shape: WidgetStatePropertyAll<OutlinedBorder>(
++          RoundedRectangleBorder(
++            borderRadius: BorderRadius.all(
++              Radius.circular(
++                flat ? CinematicSpacing.radiusS : CinematicSpacing.radiusM,
++              ),
++            ),
++          ),
++        ),
++      ),
++      child: widget.child,
++    );
+     return Semantics(
+       label: widget.label,
+       selected: widget.selected,
+@@ -1730,52 +1882,19 @@
+         skipTraversal: true,
+         onKeyEvent: (_, event) =>
+             widget.onKey?.call(event) ?? KeyEventResult.ignored,
+-        child: TextButton(
+-          focusNode: _focus,
+-          onPressed: widget.onPressed,
+-          style: ButtonStyle(
+-            minimumSize: WidgetStatePropertyAll<Size>(
+-              Size(0, widget.dense ? CinematicSpacing.xl : CinematicSpacing.xxl),
+-            ),
+-            tapTargetSize: widget.dense
+-                ? MaterialTapTargetSize.shrinkWrap
+-                : MaterialTapTargetSize.padded,
+-            padding: WidgetStatePropertyAll<EdgeInsetsGeometry>(
+-              EdgeInsets.symmetric(
+-                horizontal: CinematicSpacing.xs,
+-                vertical: widget.dense
+-                    ? CinematicSpacing.micro
+-                    : CinematicSpacing.xs,
+-              ),
+-            ),
+-            foregroundColor: WidgetStatePropertyAll(palette.textPrimary),
+-            backgroundColor: WidgetStateProperty.resolveWith(
+-              (states) => states.contains(WidgetState.focused)
+-                  ? palette.accentEmber.withValues(alpha: 0.35)
+-                  : widget.selected
+-                  ? palette.accentEmber.withValues(alpha: 0.16)
+-                  : palette.glass.withValues(alpha: 0.45),
+-            ),
+-            side: WidgetStateProperty.resolveWith(
+-              (states) => BorderSide(
+-                color: states.contains(WidgetState.focused)
+-                    ? palette.emberGlow
+-                    : widget.selected
+-                    ? palette.accentEmber
+-                    : palette.border,
+-                width: states.contains(WidgetState.focused) ? 3 : 1,
+-              ),
+-            ),
+-            shape: const WidgetStatePropertyAll<OutlinedBorder>(
+-              RoundedRectangleBorder(
+-                borderRadius: BorderRadius.all(
+-                  Radius.circular(CinematicSpacing.radiusM),
++        // Lignes serrées : un filet fin sépare deux lignes, sans espace.
++        child: row
++            ? DecoratedBox(
++                decoration: BoxDecoration(
++                  border: Border(
++                    bottom: BorderSide(
++                      color: palette.border.withValues(alpha: 0.55),
++                    ),
++                  ),
+                 ),
+-              ),
+-            ),
+-          ),
+-          child: widget.child,
+-        ),
++                child: button,
++              )
++            : button,
+       ),
+     );
+   }

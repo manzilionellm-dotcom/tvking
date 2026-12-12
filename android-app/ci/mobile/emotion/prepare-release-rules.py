@@ -25,8 +25,8 @@ application_ids = re.findall(
 application = ET.parse(manifest).getroot().find("application")
 if application_ids != [expected_id] or application is None:
     raise SystemExit("Règles R8 réservées au package Emotion de revue")
-if application.get(f"{{{android}}}label") != "Emotion TV (test 4)":
-    raise SystemExit("Libellé Emotion TV (test 4) attendu avant la copie R8")
+if application.get(f"{{{android}}}label") != "Emotion TV (test 5)":
+    raise SystemExit("Libellé Emotion TV (test 5) attendu avant la copie R8")
 
 source = root / "ci/proguard-rules.pro"
 rules = {
