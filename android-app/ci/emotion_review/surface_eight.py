@@ -1,5 +1,8 @@
 """Contrôle du compositeur sans screenrecord. Aucun nom de surface n'est exporté."""
 import json
+import os
+import io
+from PIL import Image, ImageChops
 from pathlib import Path
 import re
 import sys
@@ -8,7 +11,7 @@ from smoke import Smoke, ADD, FULLSCREEN, PLAYLIST_URL
 from hd_video import marker
 
 
-def collect(s, video, frame):
+def collect(s, video, frame, pid):
     # La seconde colonne de --latency est l'horodatage de présentation.
     # Les buffers circulaires sont dédoublonnés. Un trou n'est pas attribué
     # au décodeur si le buffer manque ou si le compositeur ne le publie pas.
@@ -25,7 +28,18 @@ def collect(s, video, frame):
     read('--timestats', '-clear', '-enable')
     start = time.monotonic()
     polls = []
-    while time.monotonic()-start < 65:
+    long_run = os.getenv('EMOTION_EIGHT_STABILITY') == '1'
+    duration = 1800 if long_run else 65
+    samples = []
+    base_requests = s.media_count('sports.ts')
+
+    def thumb(raw):
+        with Image.open(io.BytesIO(raw)) as im:
+            return im.convert('RGB').resize((160, 90))
+
+    previous = thumb(frame)
+    next_sample = start + 30
+    while time.monotonic()-start < duration or (long_run and len(samples) < 60):
         for i, layer in enumerate(valid):
             raw = read('--latency', "'" + layer + "'")
             for row in raw.splitlines():
@@ -36,6 +50,22 @@ def collect(s, video, frame):
                 if actual > 0 and actual < 2**63-1:
                     times[i].add(actual)
         polls.append(round(1000*(time.monotonic()-start)))
+        if long_run and time.monotonic() >= next_sample:
+            image = s.adb('exec-out', 'screencap', '-p', binary=True)
+            small = thumb(image)
+            delta = ImageChops.difference(small, previous)
+            changed = sum(max(rgb) > 28 for rgb in delta.getdata()) / (160*90)
+            previous = small
+            alive = s.adb('shell', 'pidof', s.package, check=False).strip().split(' ')[0] == pid
+            samples.append(dict(t=round(time.monotonic()-start, 3), sameProcess=alive,
+                                marker=marker(image, None), changed=round(changed, 5),
+                                newRequests=s.media_count('sports.ts') - base_requests))
+            if len(samples) in (1, 30, 60):
+                (s.out/f'surface-check-{len(samples)}.png').write_bytes(image)
+            (s.out/'surface-stability.json').write_text(json.dumps(samples))
+            next_sample += 30
+            if not alive:
+                break
         time.sleep(1.0)
     summary = read('--timestats', '-dump')
     read('--timestats', '-disable')
@@ -55,7 +85,7 @@ def collect(s, video, frame):
     # Retenir seulement la partie centrale de la fenêtre lors de l'analyse.
     snapshot = s.adb('exec-out', 'screencap', '-p', binary=True)
     (s.out/f'surface-{video}-after.png').write_bytes(snapshot)
-    return dict(aggregates=aggregates, pollsMs=polls, matchingLayers=len(layers),
+    return dict(samples=samples, aggregates=aggregates, pollsMs=polls, matchingLayers=len(layers),
                 presentationNs=[sorted(t) for t in times],
                 markerBefore=marker(frame, None), markerAfter=marker(snapshot, None))
 
@@ -98,7 +128,7 @@ def main():
     data['http'] = s.media_count('sports.ts') > before
     save()
     pid = s.require_alive()
-    data['full'] = collect(s, 1080, frame)
+    data['full'] = collect(s, 1080, frame, pid)
     data['alive'] = s.require_alive() == pid
     save()
     s.key('KEYCODE_BACK')
@@ -117,6 +147,10 @@ def main():
             numbers.append(counters)
     data['counters'] = numbers
     save()
+    if os.getenv('EMOTION_EIGHT_STABILITY') == '1':
+        samples = data['full']['samples']
+        if len(samples) != 60 or not all(v['sameProcess'] and v['marker'] == 1 for v in samples):
+            sys.exit(1)
     if not data['alive'] or not data['http'] or data['marker'] != 1 or data['full']['markerAfter'] != 1:
         sys.exit(1)
 
