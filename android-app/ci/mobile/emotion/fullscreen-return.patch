@@ -1,0 +1,253 @@
+diff --git a/lib/main.dart b/lib/main.dart
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -10,6 +10,7 @@
+ 
+ import 'dart:async';
+ 
++import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+ import 'package:flutter_localizations/flutter_localizations.dart';
+@@ -135,6 +136,21 @@
+ /// partir d'ici.
+ Future<void> bootApp() async {
+   WidgetsFlutterBinding.ensureInitialized();
++  if (kEmotionBrand && defaultTargetPlatform == TargetPlatform.android) {
++    // Les lecteurs natifs conservent leur SurfaceView Media3. Éviter de
++    // basculer aussi la racine Flutter sur un ImageReader à chaque entrée
++    // et sortie de la vue Android. Après la veille, la liste pouvait rester
++    // noire alors que la ligne sélectionnée était dans l'arbre accessible.
++    try {
++      await SystemChannels.platform_views.invokeMethod<void>(
++        'synchronizeToNativeViewHierarchy', false,
++      );
++    } on MissingPluginException {
++      // Moteur dépourvu du réglage, conserver son comportement normal.
++    } on PlatformException {
++      // Ne pas retenir le premier écran si ce moteur refuse l'option.
++    }
++  }
+ 
+   // Enregistrements → MP4 galerie : on branche le convertisseur FFmpeg (fiable
+   // sur nos flux TS/HLS). C'est fait ICI, dans l'entrée MOBILE uniquement : le
+diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/lib/features/emotion/presentation/emotion_channels_screen.dart
+--- a/lib/features/emotion/presentation/emotion_channels_screen.dart
++++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
+@@ -184,6 +184,22 @@
+   bool _adultUnlocked = false;
+   bool _askingAdult = false;
+   bool _opening = false;
++  bool _pendingLive = false;
++  bool _cancelLive = false;
++
++  // La route Android peut recevoir Retour pendant le retrait de l'aperçu,
++  // avant que le lecteur soit en haut de la pile. Dans cet intervalle,
++  // annuler uniquement cette ouverture et laisser le finally rendre le focus.
++  void _backWhileOpening(bool popped, Object? result) {
++    if (popped || !mounted || !widget.active || !_tv) return;
++    if (_pendingLive) {
++      _cancelLive = true;
++      return;
++    }
++    if (!_covered && !_opening && ModalRoute.of(context)?.isCurrent == true) {
++      unawaited(SystemNavigator.pop());
++    }
++  }
+   bool _covered = false;
+   bool _background = false;
+   bool _touched = false;
+@@ -343,7 +359,11 @@
+       _accessGeneration++;
+       if (mounted) setState(_rebuildGroups);
+     } else if (state == AppLifecycleState.resumed) {
+-      if (mounted) setState(() => _background = false);
++      if (mounted) {
++        setState(() => _background = false);
++        if (widget.active && !_covered && !_opening) _restoreChannelFocus();
++        WidgetsBinding.instance.scheduleFrame();
++      }
+       if (!_ready) unawaited(_loadAccessAndChoice());
+     }
+   }
+@@ -556,19 +576,24 @@
+     final playlist = List<Channel>.of(_shown.where(_allowed));
+     _saveTimer?.cancel();
+     _writeChoice();
++    _pendingLive = true;
++    _cancelLive = false;
+     setState(() => _opening = true);
+     try {
+       // enabled:false est peint avant de pousser le plein écran. Le lecteur
+       // d'aperçu rend son créneau natif ; le vrai lecteur garde sa logique.
+       await WidgetsBinding.instance.endOfFrame;
+-      if (!mounted || !_allowed(channel) || generation != _accessGeneration)
++      if (!mounted || _cancelLive || !_allowed(channel) || generation != _accessGeneration)
+         return;
+       if (widget.player != null) {
+         await widget.player!(context, channel, playlist);
+       } else {
+-        await playChannel(context, channel, zapPlaylist: playlist);
++        await playChannel(context, channel, zapPlaylist: playlist,
++          cancelBeforePush: () => !mounted || _cancelLive ||
++              generation != _accessGeneration || !_allowed(channel));
+       }
+     } finally {
++      _pendingLive = false;
+       if (mounted) {
+         setState(() {
+           _opening = false;
+@@ -797,7 +822,13 @@
+       _wide = emotionChannelsWide(bounds.biggest, tv: _tv);
+       _observeFirstRow();
+       final palette = AppColors.lumiere(context);
+-      return ExcludeFocus(
++      // Déclarer l'interception avant OK, dès que Chaînes est la racine.
++      // Le lecteur et les dialogues au-dessus gèrent leur propre Retour.
++      return PopScope<Object?>(
++        canPop: !_tv || !widget.active || _covered ||
++            ModalRoute.of(context)?.isFirst != true,
++        onPopInvokedWithResult: _backWhileOpening,
++        child: ExcludeFocus(
+         excluding: !widget.active,
+         child: Material(
+           color: kEmotionChannelsNight,
+@@ -843,6 +874,7 @@
+               ),
+             ],
+           ),
++        ),
+         ),
+       );
+     },
+diff --git a/lib/features/player/presentation/play_channel.dart b/lib/features/player/presentation/play_channel.dart
+--- a/lib/features/player/presentation/play_channel.dart
++++ b/lib/features/player/presentation/play_channel.dart
+@@ -47,6 +47,7 @@
+   List<Channel>? zapPlaylist,
+   String? overrideUrl,
+   String? overrideTitle,
++  bool Function()? cancelBeforePush,
+ }) async {
+   // Une ancienne tuile ne doit pas ouvrir du 18+ après activation Kids.
+   bool denied() => ParentalControls.instance.kidsMode.value &&
+@@ -60,6 +61,7 @@
+   if (!await guardCellularPlayback(context)) return;
+   if (!context.mounted || denied()) return;
+ 
++  if (cancelBeforePush?.call() == true) return;
+   final CastManager mgr = CastManager.instance;
+   final CastDevice? target = mgr.selectedDevice;
+   if (target != null) {
+@@ -112,7 +114,7 @@
+   // orientations autorisées pour que ça tourne tout seul au moindre
+   // mouvement du capteur — y compris quand l'auto-rotate système
+   // Android est désactivé.
+-  if (!context.mounted) return;
++  if (!context.mounted || cancelBeforePush?.call() == true) return;
+   await Navigator.of(context).push<void>(
+     MaterialPageRoute<void>(
+       builder: (_) => VideoPlayerScreen(
+diff --git a/android_overlay/google_cast/MainActivity.kt b/android_overlay/google_cast/MainActivity.kt
+--- a/android_overlay/google_cast/MainActivity.kt
++++ b/android_overlay/google_cast/MainActivity.kt
+@@ -31,6 +31,34 @@
+ import io.flutter.plugin.common.MethodChannel
+ 
+ class MainActivity : FlutterFragmentActivity() {
++    // La pile Android ne sait pas encore que Flutter va présenter le lecteur
++    // si Retour suit immédiatement OK. Sur TV, router cette touche une seule
++    // fois vers le Navigator. Les boîtes de dialogue gardent leur fenêtre.
++    private var lastSelectAt = -5000L
++    private var pendingBack = false
++    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
++        val down = event.action == android.view.KeyEvent.ACTION_DOWN
++        val up = event.action == android.view.KeyEvent.ACTION_UP
++        if (down && (event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
++                    event.keyCode == android.view.KeyEvent.KEYCODE_ENTER)) {
++            lastSelectAt = event.eventTime
++        }
++        if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK) {
++            if (down && event.repeatCount == 0) {
++                pendingBack = event.eventTime - lastSelectAt in 0L..1000L &&
++                    isTvDevice() && flutterEngine != null
++            }
++            if (pendingBack) {
++                if (up) {
++                    pendingBack = false
++                    lastSelectAt = -5000L
++                    if (!event.isCanceled) flutterEngine?.navigationChannel?.popRoute()
++                }
++                return true
++            }
++        }
++        return super.dispatchKeyEvent(event)
++    }
+ 
+     companion object {
+         private const val TAG = "MainActivity"
+diff --git a/lib/features/player/presentation/video_player_screen.dart b/lib/features/player/presentation/video_player_screen.dart
+--- a/lib/features/player/presentation/video_player_screen.dart
++++ b/lib/features/player/presentation/video_player_screen.dart
+@@ -3765,7 +3765,25 @@
+                 if (!_hasError &&
+                     !_audioOnly &&
+                     _playedChannelId != _currentChannel.id)
+-                  _ZapSplash(channel: _currentChannel),
++                  // Au premier démarrage natif la surface est neuve. Un
++                  // repère discret suffit, les pixels déjà décodés doivent
++                  // rester visibles si l'acquittement Dart prend du temps.
++                  // Pour les zaps internes, masquer encore l'ancien canal.
++                  if (_phoneVideo != null && _playerEpoch == 1 &&
++                      _openGeneration == 1 && _currentChannel.isLive)
++                    const IgnorePointer(
++                      child: SafeArea(
++                        child: Align(
++                          alignment: Alignment.bottomLeft,
++                          child: Padding(
++                            padding: EdgeInsets.all(20),
++                            child: Chip(label: Text('Connexion…')),
++                          ),
++                        ),
++                      ),
++                    )
++                  else
++                    _ZapSplash(channel: _currentChannel),
+ 
+                 // ----- 1bis. Badge discret "● REC" -----
+                 //  L'enregistrement passe par le mini-relais (1 connexion)
+diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_screen_test.dart
+--- a/test/emotion/channels_screen_test.dart
++++ b/test/emotion/channels_screen_test.dart
+@@ -149,6 +149,31 @@
+   });
+   tearDown(() => TvLivePreview.debugDisableAutoStart = false);
+ 
++  testWidgets('TV : Retour avant la fin du retrait de la miniature', (tester) async {
++    await _size(tester, DeviceClass.tv);
++    final semantics = tester.ensureSemantics();
++    try {
++      final opened = <String>[];
++      await tester.pumpWidget(_host(
++        player: (_, channel, __) async => opened.add(channel.id),
++      ));
++      await _frames(tester);
++      await _expectFocus(tester, '1');
++      await tester.sendKeyEvent(LogicalKeyboardKey.select);
++      // Aucun pump entre OK et Retour, le plein écran est encore en attente.
++      await tester.binding.handlePopRoute();
++      await _frames(tester);
++      expect(opened, isEmpty);
++      await _expectFocus(tester, '1');
++      await tester.sendKeyEvent(LogicalKeyboardKey.select);
++      await _frames(tester);
++      expect(opened, ['1']);
++    } finally {
++      await tester.pumpWidget(const SizedBox());
++      semantics.dispose();
++    }
++  });
++
+   testWidgets('TV : 22/27/51, OK direct, retour au groupe et à la ligne', (
+     tester,
+   ) async {

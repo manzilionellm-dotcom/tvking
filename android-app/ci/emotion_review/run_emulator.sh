@@ -8,7 +8,10 @@ profile="${3:?phone ou tv requis}"
 expected_code="${EMOTION_EXPECTED_VERSION_CODE:-12}"
 expected_version=0.4.0-emotion-test.8
 expected_label='Emotion TV (test 8)'
-if [[ "$expected_code" == 12009 && "${EMOTION_VIDEO_QA:-0}" == 1 && -n "${EMOTION_FOCUS_TEST:-}" ]]; then
+if [[ "$expected_code" == 12010 && "${EMOTION_VIDEO_QA:-0}" == 1 && -n "${EMOTION_FOCUS_TEST:-}" ]]; then
+  expected_version=0.4.0-emotion-test.8-video.3
+  expected_label='Emotion TV (test 8 vidéo 3)'
+elif [[ "$expected_code" == 12009 && "${EMOTION_VIDEO_QA:-0}" == 1 && -n "${EMOTION_FOCUS_TEST:-}" ]]; then
   expected_version=0.4.0-emotion-test.8-video.2
   expected_label='Emotion TV (test 8 vidéo 2)'
 elif [[ "$expected_code" == 12008 && "${EMOTION_VIDEO_QA:-0}" == 1 ]]; then
