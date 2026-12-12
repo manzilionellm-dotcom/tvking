@@ -60,6 +60,13 @@ def collect(s, video, frame, pid):
             samples.append(dict(t=round(time.monotonic()-start, 3), sameProcess=alive,
                                 marker=marker(image, None), changed=round(changed, 5),
                                 newRequests=s.media_count('sports.ts') - base_requests))
+            if os.environ.get('EMOTION_FOCUS_TEST') == 'long' and alive:
+                # Le PID reste local. Lire uniquement les nombres en ko.
+                mem = s.adb('shell','dumpsys','meminfo',s.package,check=False)
+                for name, pattern in [('rssKb',r'TOTAL RSS:\s*(\d+)'),('pssKb',r'TOTAL PSS:\s*(\d+)')]:
+                    match = re.search(pattern, mem)
+                    if match:
+                        samples[-1][name]=int(match[1])
             if len(samples) in (1, 30, 60):
                 (s.out/f'surface-check-{len(samples)}.png').write_bytes(image)
             (s.out/'surface-stability.json').write_text(json.dumps(samples))

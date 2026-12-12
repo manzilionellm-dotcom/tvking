@@ -256,6 +256,9 @@ def main():
     if mode=='stress':
         from fullscreen_stress import run
         return run(sys.modules[__name__])
+    if mode=='formats':
+        from fullscreen_formats import run
+        return run(sys.modules[__name__])
     if mode=='additional':
         from fullscreen_mobile_tv import run
         return run(sys.modules[__name__])
@@ -286,7 +289,7 @@ def main():
         return len(data['trials'])==3 and all(r['passed'] for r in data['trials'])
     if mode=='remaining':
         first=int(os.environ['EMOTION_FIRST_TRIAL'])
-        assert 2 <= first <= 10
+        assert 1 <= first <= 10
         for i in range(first,11):
             trial(i)
             row=data['trials'][-1]

@@ -1,0 +1,77 @@
+name: Emotion TV — 12010, 20 démarrages et navigation
+on:
+  push:
+    branches: [test/emotion-eight-video-qa-20261212]
+    paths: ['.github/workflows/emotion-v3-other.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  android:
+    name: APK déjà signé — émulateur ${{ matrix.profile }}
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [phone, tv]
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 43
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Vérifier la demande et les protections
+        run: node .github/app-release-guard.mjs
+        env:
+          APP_OPERATION: build
+          APP_PUBLISH: 'false'
+          APP_TEST_BOX: 'false'
+          APP_PLAY_AAB: 'false'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Emotion-TV-Test-8-Video-3-universal
+          run-id: '49041076174'
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Vérifier les octets et la provenance
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, json, pathlib
+          root = pathlib.Path('candidate')
+          data = json.loads((root / 'build.json').read_text())
+          file = root / 'Emotion-TV-Test-8-Video-3.apk'
+          digest = hashlib.sha256(file.read_bytes()).hexdigest()
+          assert digest == data['sha256']
+          assert data['sourceCommit'] == 'a7812c53f2c024579c677fb4c644b8deca0b1a39'
+          assert str(data['runId']) == '49041076174'
+          assert data['package'] == 'com.manzilionellm.tvking.emotionreview3'
+          assert data['versionCode'] == 12010
+          assert digest == '64387ed972e691da207f80a9e03e270b19291545344944c707110f19895f1d29'
+          PYTHON
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Préparer KVM et les mires locales
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0 ffmpeg python3-pil
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Rejouer le parcours sur le binaire installé
+        env:
+          EMOTION_HD_QA: '1'
+          EMOTION_VIDEO_QA: '1'
+          EMOTION_EXPECTED_VERSION_CODE: '12010'
+          EMOTION_FOCUS_TEST: 'additional'
+          EMOTION_EIGHT_STABILITY: '0'
+        run: bash android-app/ci/emotion_review/run_emulator.sh candidate/Emotion-TV-Test-8-Video-3.apk evidence ${{ matrix.profile }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: Emotion-12010-additional-${{ matrix.profile }}
+          path: evidence/proof/
+          retention-days: 7
+          if-no-files-found: warn

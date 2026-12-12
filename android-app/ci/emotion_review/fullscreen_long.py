@@ -42,7 +42,16 @@ def run(c):
     (proof/'last.png').write_bytes(last)
     data.update(last=summary,requestDelta=c.counts()[1]-before[1],
                 sampleCount=len(samples), motionSamples=sum(x['changed']>.005 for x in samples))
-    c.s.key('KEYCODE_BACK')
+    # Preuve de fin avant Retour. Aucun logcat brut ni nom de processus.
+    status = s.adb('shell','dumpsys','activity','exit-info',s.package,check=False)
+    data['exitCodeHints'] = [int(x) for x in re.findall(r'\breason=(\d+)',status)[:4]]
+    crash=s.adb('logcat','-d','-b','crash',check=False)
+    data['packageInCrashBuffer']=s.package in crash
+    data['oomHint']=s.package in crash and 'OutOfMemoryError' in crash
+    data['nativeFaultHint']=s.package in crash and 'signal ' in crash
+    c.save()
+    if samples and samples[-1]['sameProcess']:
+        c.s.key('KEYCODE_BACK')
     c.logs()
     # Compteurs du système sans identifiant de session, d'appareil ni adresse.
     raw = s.adb('shell','dumpsys','media.metrics',check=False)
