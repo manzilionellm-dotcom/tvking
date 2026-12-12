@@ -57,7 +57,7 @@ diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/li
 diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/features/emotion/presentation/emotion_opening.dart
 --- a/lib/features/emotion/presentation/emotion_opening.dart
 +++ b/lib/features/emotion/presentation/emotion_opening.dart
-@@ -1,59 +1,199 @@
+@@ -1,59 +1,210 @@
  import 'dart:async';
  
 +import 'package:connectivity_plus/connectivity_plus.dart';
@@ -175,9 +175,11 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
      super.didChangeDependencies();
      if (_handled) {
 -      if (MediaQuery.disableAnimationsOf(context) && _visible) _finish();
-+      // Le mouvement réduit activé pendant l'animation l'arrête aussitôt.
++      // Android transmet souvent le réglage « animations désactivées » APRÈS
++      // la première image. Le mouvement réduit arrête aussitôt l'animation
++      // et montre le logo fixe bref, au lieu de couper l'ouverture.
 +      if (_visible && !_still && MediaQuery.disableAnimationsOf(context)) {
-+        _finish();
++        _goStill();
 +      }
        return;
      }
@@ -221,16 +223,25 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
 +    } catch (_) {
 +      // Une image ou la connectivité illisible ne doit jamais bloquer.
 +    }
-+    if (!mounted || !_visible) return;
++    // Déjà passé au logo fixe pendant le décodage : rien à relancer.
++    if (!mounted || !_visible || _still) return;
++    if (reduced || !connected || MediaQuery.disableAnimationsOf(context)) {
++      _goStill();
++      return;
++    }
++    setState(() => _decided = true);
++    unawaited(_anim.forward());
++  }
++
++  /// Logo fixe pendant [kEmotionOpeningStill], puis Chaînes.
++  void _goStill() {
++    _anim.stop();
++    _stillTimer?.cancel();
 +    setState(() {
 +      _decided = true;
-+      _still = reduced || !connected;
++      _still = true;
 +    });
-+    if (_still) {
-+      _stillTimer = Timer(kEmotionOpeningStill, _finish);
-+    } else {
-+      unawaited(_anim.forward());
-+    }
++    _stillTimer = Timer(kEmotionOpeningStill, _finish);
 +  }
 +
 +  /// Hors ligne = aucune interface réseau. Réponse inconnue ou lente (plus
@@ -274,7 +285,7 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
      _anim.dispose();
      super.dispose();
    }
-@@ -62,6 +202,9 @@
+@@ -62,6 +213,9 @@
    Widget build(BuildContext context) => Stack(
      fit: StackFit.expand,
      children: <Widget>[
@@ -284,7 +295,7 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
        ExcludeFocus(
          excluding: _visible,
          child: ExcludeSemantics(excluding: _visible, child: widget.child),
-@@ -76,6 +219,7 @@
+@@ -76,6 +230,7 @@
                      LogicalKeyboardKey.enter,
                      LogicalKeyboardKey.select,
                      LogicalKeyboardKey.escape,
@@ -292,7 +303,7 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
                    }.contains(event.logicalKey)) {
                  _finish();
                  return KeyEventResult.handled;
-@@ -85,49 +229,296 @@
+@@ -85,49 +240,296 @@
              child: GestureDetector(
                onTap: _finish,
                behavior: HitTestBehavior.opaque,
@@ -402,14 +413,14 @@ diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/featur
 +                                  style: nameStyle.copyWith(
 +                                    color: palette.textPrimary,
 +                                  ),
-+                                ),
+                                 ),
+-                              ),
 +                                TextSpan(
 +                                  text: 'TV',
 +                                  style: nameStyle.copyWith(
 +                                    color: palette.accentEmber,
 +                                  ),
-                                 ),
--                              ),
++                                ),
 +                              ],
                              ),
 +                            semanticsLabel: kEmotionName,
@@ -658,7 +669,7 @@ diff --git a/test/emotion/opening_test.dart b/test/emotion/opening_test.dart
 new file mode 100644
 --- /dev/null
 +++ b/test/emotion/opening_test.dart
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,196 @@
 +import 'package:flutter/material.dart';
 +import 'package:flutter_test/flutter_test.dart';
 +import 'package:tv_king/features/emotion/presentation/emotion_opening.dart';
@@ -749,6 +760,47 @@ new file mode 100644
 +      },
 +    );
 +  }
++
++  testWidgets(
++    'mouvement réduit signalé après la première image : logo fixe, sans coupure',
++    (tester) async {
++      var reduced = false;
++      late StateSetter setReduced;
++      await tester.pumpWidget(
++        MaterialApp(
++          builder: (context, child) => StatefulBuilder(
++            builder: (context, setState) {
++              setReduced = setState;
++              return MediaQuery(
++                data: MediaQuery.of(
++                  context,
++                ).copyWith(disableAnimations: reduced),
++                child: child!,
++              );
++            },
++          ),
++          home: EmotionOpening(
++            online: () async => true,
++            child: const Scaffold(body: Text('Chaînes prêtes')),
++          ),
++        ),
++      );
++      // Android transmet le réglage d'accessibilité après la première image.
++      setReduced(() => reduced = true);
++      await tester.pump();
++      expect(_skip, findsOneWidget);
++      await _decided(tester);
++      expect(_key('emotion-opening-still'), findsOneWidget);
++      expect(_key('emotion-opening-animated'), findsNothing);
++      expect(_key('emotion-opening-wink'), findsNothing);
++      await tester.pump(const Duration(milliseconds: 460));
++      await tester.pump();
++      expect(_skip, findsNothing);
++      expect(find.text('Chaînes prêtes'), findsOneWidget);
++      expect(emotionOpeningDone.value, isTrue);
++      expect(tester.takeException(), isNull);
++    },
++  );
 +
 +  testWidgets(
 +    'aucune répétition au retour du plein écran ni à la reconstruction',
