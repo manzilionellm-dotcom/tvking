@@ -149,6 +149,7 @@ adb -s "$serial" reverse tcp:18472 tcp:18472
 if [[ "${EMOTION_HD_QA:-0}" == 1 ]]; then
   probe=hd_video.py
   if [[ "${EMOTION_EIGHT_REPLAY:-0}" == 1 ]]; then probe=probe_eight.py; fi
+  if [[ "${EMOTION_EIGHT_SURFACE:-0}" == 1 ]]; then probe=surface_eight.py; fi
   /usr/bin/python3 "$scripts/$probe" "$serial" "$out" "$profile" >"$RUNNER_TEMP/qa-ui.txt" 2>&1 || {
     grep -E '^  File .+line [0-9]+, in [a-zA-Z_]+$' "$RUNNER_TEMP/qa-ui.txt" | sed -E 's#^.*[/]##' | tail -6
     exit 1
