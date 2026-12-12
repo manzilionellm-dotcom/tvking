@@ -1,0 +1,154 @@
+name: Emotion TV — candidat consolidé interne
+on:
+  push:
+    branches: [feature/emotion-official-consolidation-20261212]
+    paths:
+      - '.github/workflows/build-emotion-consolidated.yml'
+      - 'android-app/ci/mobile/emotion/**'
+      - 'android-app/ci/emotion_consolidation/**'
+permissions:
+  contents: read
+env:
+  FLUTTER_SUPPRESS_ANALYTICS: 'true'
+  DASH__SUPPRESS_ANALYTICS: 'true'
+jobs:
+  candidate:
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: mission
+          persist-credentials: false
+      - run: node .github/app-release-guard.mjs
+        working-directory: mission
+        env:
+          APP_OPERATION: build
+          APP_PUBLISH: 'false'
+          APP_TEST_BOX: 'false'
+          APP_PLAY_AAB: 'false'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 37fdf3305c5de9d35e20fd6567df38008fc7a7ee
+          path: phone
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8ea5a55075d8b5ad334643b780067c486a917f61
+          path: reviewed
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: false
+          pub-cache: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Préparer Android
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+      - name: Assembler les sources récentes sans clé de production
+        run: bash mission/android-app/ci/mobile/emotion/consolidation/assemble.sh "$GITHUB_WORKSPACE/phone" "$GITHUB_WORKSPACE/reviewed"
+      - name: Préparer la seule identité de recette interne
+        working-directory: phone
+        run: |
+          set -euo pipefail
+          recipe="$GITHUB_WORKSPACE/mission/android-app/ci/mobile"
+          cp pubspec.lock "$RUNNER_TEMP/emotion-consolidated.lock"
+          flutter create --no-pub --platforms=android --org com.manzilionellm.tvking --project-name tv_king .
+          cp "$RUNNER_TEMP/emotion-consolidated.lock" pubspec.lock
+          gradle_file=android/app/build.gradle.kts
+          manifest=android/app/src/main/AndroidManifest.xml
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/' "$gradle_file"
+          sed -i 's|<application|<application android:usesCleartextTraffic="true" android:allowBackup="false"|' "$manifest"
+          bash android_overlay/google_cast/apply_cast_patch.sh
+          sed -i '/compileOptions {/a\        isCoreLibraryDesugaringEnabled = true' "$gradle_file"
+          printf '\n%s\n' 'dependencies { coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4") }' >> "$gradle_file"
+          sed -i 's|android:name=".MainActivity"|android:name=".MainActivity" android:supportsPictureInPicture="true" android:resizeableActivity="true"|' "$manifest"
+          python3 -m venv "$RUNNER_TEMP/emotion-build-python"
+          "$RUNNER_TEMP/emotion-build-python/bin/python" -m pip install --only-binary=:all: numpy==2.4.0
+          "$RUNNER_TEMP/emotion-build-python/bin/python" "$recipe/prepare_notifications.py"
+          python3 "$recipe/prepare_play.py"
+          python3 "$recipe/emotion/prepare-native-review.py" "$PWD"
+          python3 "$recipe/emotion/consolidation/prepare_native.py" "$PWD"
+          EMOTION_REVIEW_LABEL='Emotion TV' python3 "$recipe/emotion/prepare-release-rules.py" "$PWD"
+          python3 "$recipe/emotion/consolidation/verify_native_consolidation.py" "$PWD"
+          python3 "$recipe/emotion/consolidation/prepare-native-consolidation.py" "$PWD"
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run flutter_launcher_icons -f emotion_launcher_review.yaml
+      - name: Tests du candidat complet
+        working-directory: phone
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/Emotion-TV-internal-candidate"
+          flutter test --no-pub --concurrency=1 --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true test/emotion test/free_play 2>&1 | tee "$RUNNER_TEMP/Emotion-TV-internal-candidate/flutter-tests.txt"
+      - name: Compiler un APK mobile et TV à partir du même commit
+        working-directory: phone
+        run: |
+          set -euo pipefail
+          flutter build apk --no-pub --release --no-tree-shake-icons --target-platform android-arm,android-arm64,android-x64 --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true --build-name=0.4.0-consolidation.1 --build-number=14
+          deliverable="$RUNNER_TEMP/Emotion-TV-internal-candidate"
+          cp build/app/outputs/flutter-apk/app-release.apk "$deliverable/Emotion-TV-internal-candidate.apk"
+          python3 "$GITHUB_WORKSPACE/mission/android-app/ci/emotion_consolidation/verify_apk.py" --apk "$deliverable/Emotion-TV-internal-candidate.apk" --out "$deliverable" --mission "$GITHUB_WORKSPACE/mission" --build-tools "$ANDROID_HOME/build-tools/36.0.0"
+      - name: Conserver le candidat et les preuves sans le diffuser
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Emotion-TV-internal-candidate
+          path: ${{ runner.temp }}/Emotion-TV-internal-candidate/
+          retention-days: 14
+          if-no-files-found: warn
+  moving_preview:
+    name: Aperçu exact — ${{ matrix.profile }}
+    needs: candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [phone, tv]
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Emotion-TV-internal-candidate
+          path: candidate
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Emotion-TV-Test-7-universal
+          run-id: 48946893023
+          github-token: ${{ github.token }}
+          path: baseline
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Préparer les deux profils et des mires originales
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0 ffmpeg python3-pil python3-numpy
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Vérifier les images en mouvement et filmer le parcours
+        env:
+          QA_PROFILE: ${{ matrix.profile }}
+        run: bash android-app/ci/emotion_consolidation/run_avd.sh candidate baseline evidence "$QA_PROFILE"
+      - name: Conserver aussi les échecs et les limites
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Emotion-TV-consolidation-${{ matrix.profile }}-evidence
+          path: evidence/
+          retention-days: 14
+          if-no-files-found: warn

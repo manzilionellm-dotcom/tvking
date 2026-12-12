@@ -7,6 +7,7 @@ par JNI et retire les signatures génériques des notifications Gson.
 """
 
 import hashlib
+import os
 import re
 import shutil
 import sys
@@ -25,8 +26,13 @@ application_ids = re.findall(
 application = ET.parse(manifest).getroot().find("application")
 if application_ids != [expected_id] or application is None:
     raise SystemExit("Règles R8 réservées au package Emotion de revue")
-if application.get(f"{{{android}}}label") != "Emotion TV (test 8)":
-    raise SystemExit("Libellé Emotion TV (test 8) attendu avant la copie R8")
+# La consolidation garde le libellé public sans transformer ce package de
+# revue en package officiel. Le contrôle d'identité ci-dessus reste obligatoire.
+expected_label = os.environ.get("EMOTION_REVIEW_LABEL", "Emotion TV (test 8)")
+if expected_label not in ("Emotion TV (test 8)", "Emotion TV"):
+    raise SystemExit("Libellé de revue Emotion non autorisé")
+if application.get(f"{{{android}}}label") != expected_label:
+    raise SystemExit("Libellé Emotion attendu avant la copie R8")
 
 source = root / "ci/proguard-rules.pro"
 rules = {
