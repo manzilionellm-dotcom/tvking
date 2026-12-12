@@ -1,0 +1,135 @@
+name: Emotion TV — benchmark Direct Test7 / Test9
+
+on:
+  push:
+    branches: [test/emotion-live-private-20261212]
+    paths:
+      - '.github/workflows/benchmark-emotion-live.yml'
+      - 'android-app/ci/emotion_live_benchmark/**'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: emotion-live-benchmark-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    # Distinct existing-APK test channel, as verify-emotion-existing-apk.
+    # No build/signature/publication operation and no modification of the
+    # client-release guard. Only public synthetic evidence is uploaded.
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.event_name == 'push' && github.ref == 'refs/heads/test/emotion-live-private-20261212'
+    name: Test7 exact / Test9 — ${{ matrix.profile }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      # Each runner owns a different synthetic source; one player/source at
+      # a time within each runner. No shared provider or private playlist.
+      max-parallel: 2
+      matrix:
+        profile: [phone, tv]
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Vérifier les identités exactes des deux artifacts
+        id: artifacts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          /usr/bin/python3 android-app/ci/emotion_live_benchmark/ci_verify_inputs.py
+          --config android-app/ci/emotion_live_benchmark/ci-config.json
+          --out "$RUNNER_TEMP/emotion-live-evidence/inputs"
+          --metadata-only
+      - name: Télécharger Test7 exact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.artifacts.outputs.baseline_artifact_id }}
+          run-id: ${{ steps.artifacts.outputs.baseline_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/emotion-apks/baseline
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Télécharger le candidat Test9 exact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.artifacts.outputs.candidate_artifact_id }}
+          run-id: ${{ steps.artifacts.outputs.candidate_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/emotion-apks/candidate
+          merge-multiple: true
+          digest-mismatch: error
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Préparer KVM, la capture et le lecteur de référence officiel
+        env:
+          QA_PROFILE: ${{ matrix.profile }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg python3-pil python3-numpy pulseaudio pulseaudio-utils libpulse0
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          if [ "$QA_PROFILE" = phone ]; then
+            qa_image='system-images;android-30;google_apis;x86_64'
+          else
+            qa_image='system-images;android-36;android-tv;x86_64'
+          fi
+          sdkmanager 'platform-tools' 'emulator' 'build-tools;36.0.0' "$qa_image"
+          printf '%s\n' "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/emotion-apks/reference"
+          curl --fail --location --silent --show-error --retry 2 --max-time 180 \
+            'https://github.com/mpv-android/mpv-android/releases/download/2026-09-17/app-default-x86_64-release.apk' \
+            --output "$RUNNER_TEMP/emotion-apks/reference/mpv.apk"
+      - name: Vérifier SHA-256, signatures, manifestes et provenance
+        run: >-
+          /usr/bin/python3 android-app/ci/emotion_live_benchmark/ci_verify_inputs.py
+          --config android-app/ci/emotion_live_benchmark/ci-config.json
+          --out "$RUNNER_TEMP/emotion-live-evidence/inputs"
+          --verify-local
+          --baseline-dir "$RUNNER_TEMP/emotion-apks/baseline"
+          --candidate-dir "$RUNNER_TEMP/emotion-apks/candidate"
+          --reference-apk "$RUNNER_TEMP/emotion-apks/reference/mpv.apk"
+          --build-tools "$ANDROID_HOME/build-tools/36.0.0"
+      - name: Qualifier puis mesurer en série sur les seules mires locales
+        env:
+          QA_PROFILE: ${{ matrix.profile }}
+        run: >-
+          /usr/bin/python3 android-app/ci/emotion_live_benchmark/ci_benchmark_runner.py
+          --config android-app/ci/emotion_live_benchmark/ci-config.json
+          --profile "$QA_PROFILE"
+          --baseline-dir "$RUNNER_TEMP/emotion-apks/baseline"
+          --candidate-dir "$RUNNER_TEMP/emotion-apks/candidate"
+          --reference-apk "$RUNNER_TEMP/emotion-apks/reference/mpv.apk"
+          --work "$RUNNER_TEMP/emotion-live-work"
+          --out "$RUNNER_TEMP/emotion-live-evidence"
+      - name: Contrôler le contenu public des preuves avant export
+        if: always()
+        run: >-
+          /usr/bin/python3 android-app/ci/emotion_live_benchmark/ci_export_evidence.py
+          --source "$RUNNER_TEMP/emotion-live-evidence"
+          --out "$RUNNER_TEMP/emotion-live-public-evidence"
+      - name: Conserver les preuves synthétiques, même en cas d'échec
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Emotion-Live-Test7-Test9-${{ matrix.profile }}
+          path: ${{ runner.temp }}/emotion-live-public-evidence/
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Résumé des observations
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/emotion-live-public-evidence/decision.md" ]; then
+            cat "$RUNNER_TEMP/emotion-live-public-evidence/decision.md" >> "$GITHUB_STEP_SUMMARY"
+          fi

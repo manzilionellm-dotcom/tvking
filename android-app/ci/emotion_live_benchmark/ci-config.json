@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "repository": "manzilionellm-dotcom/tvking",
+  "branch": "test/emotion-live-private-20261212",
+  "baseline": {
+    "run_id": 48946893023,
+    "artifact_id": 16604943800,
+    "artifact_name": "Emotion-TV-Test-7-universal",
+    "app_commit": "441e53b37a3d7ba71e26f814af13c2bb584003e5",
+    "apk_filename": "Emotion-TV-Test-7.apk",
+    "apk_sha256": "6a2b73677762cec43e97325cfb2bbe4360aeeaa58c0a05202a6a500719131208",
+    "version_name": "0.4.0-emotion-test.7",
+    "version_code": 11
+  },
+  "candidate": {
+    "run_id": 48965435013,
+    "artifact_id": 16612653674,
+    "artifact_name": "Emotion-TV-Test-9-universal",
+    "app_commit": "009ca4098ef934e8729afa4f97b8fa02772faa99",
+    "apk_filename": "Emotion-TV-Test-9.apk",
+    "apk_sha256": "de6c7ee4ef7d340e6ec255281e38f943bb38fc36a2f1dfd25d2d402e0102dd4b",
+    "version_name": "0.4.0-emotion-test.9",
+    "version_code": 13
+  },
+  "reference": {
+    "release_asset_url": "https://github.com/mpv-android/mpv-android/releases/download/2026-09-17/app-default-x86_64-release.apk",
+    "apk_sha256": "347cef5d0c2fe76ec95e19685597ad5d208e5309cc0642d51ae656b125ce1d07",
+    "package": "is.xyz.mpv",
+    "version_name": "2026-09-17-release",
+    "version_code": 4048
+  },
+  "measurements": {
+    "repetitions": 20,
+    "block_size": 5,
+    "timeout_seconds": 20,
+    "ui_repetitions": 20,
+    "soak_seconds": 600,
+    "outage_at_seconds": 45,
+    "outage_seconds": 20,
+    "extra_channels": 600,
+    "idle_first": true,
+    "stop_warm_after_unavailable_anchor": true
+  }
+}
