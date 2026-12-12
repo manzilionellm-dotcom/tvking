@@ -6,6 +6,14 @@ apk="$(readlink -f "${1:?APK requis}")"
 out="$(mkdir -p "${2:?preuves requises}" && readlink -f "$2")"
 profile="${3:?phone ou tv requis}"
 expected_code="${EMOTION_EXPECTED_VERSION_CODE:-12}"
+expected_version=0.4.0-emotion-test.8
+expected_label='Emotion TV (test 8)'
+if [[ "$expected_code" == 12008 && "${EMOTION_VIDEO_QA:-0}" == 1 ]]; then
+  expected_version=0.4.0-emotion-test.8-video.1
+  expected_label='Emotion TV (test 8 vidéo 1)'
+elif [[ "$expected_code" != 12 || "${EMOTION_VIDEO_QA:-0}" == 1 ]]; then
+  exit 2
+fi
 candidate_package=com.manzilionellm.tvking.emotionreview3
 baseline_package=com.manzilionellm.tvking.emotionreview2
 [[ "$expected_code" =~ ^[0-9]+$ ]] || { echo "Code de version attendu non numérique" >&2; exit 2; }
@@ -51,8 +59,8 @@ sdkmanager platform-tools emulator 'build-tools;36.0.0' "$image" \
   </dev/null > "$out/sdk-install.txt" 2>&1
 "$sdk/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" > "$out/signature.txt"
 "$sdk/build-tools/36.0.0/aapt2" dump badging "$apk" > "$out/badging.txt"
-grep -Fq "name='$candidate_package' versionCode='$expected_code' versionName='0.4.0-emotion-test.8'" "$out/badging.txt"
-grep -Fq "application-label:'Emotion TV (test 8)'" "$out/badging.txt"
+grep -Fq "name='$candidate_package' versionCode='$expected_code' versionName='$expected_version'" "$out/badging.txt"
+grep -Fq "application-label:'$expected_label'" "$out/badging.txt"
 grep -Fq 'leanback-launchable-activity:' "$out/badging.txt"
 sha256sum "$apk" > "$out/apk-sha256.txt"
 printf 'no\n' | avdmanager create avd --force --name emotion_review \
@@ -150,6 +158,7 @@ if [[ "${EMOTION_HD_QA:-0}" == 1 ]]; then
   probe=hd_video.py
   if [[ "${EMOTION_EIGHT_REPLAY:-0}" == 1 ]]; then probe=probe_eight.py; fi
   if [[ "${EMOTION_EIGHT_SURFACE:-0}" == 1 ]]; then probe=surface_eight.py; fi
+  if [[ "${EMOTION_VIDEO_QA:-0}" == 1 ]]; then probe=video_regression.py; fi
   /usr/bin/python3 "$scripts/$probe" "$serial" "$out" "$profile" >"$RUNNER_TEMP/qa-ui.txt" 2>&1 || {
     grep -E '^  File .+line [0-9]+, in [a-zA-Z_]+$' "$RUNNER_TEMP/qa-ui.txt" | sed -E 's#^.*[/]##' | tail -6
     exit 1
