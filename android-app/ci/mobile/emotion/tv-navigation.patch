@@ -1,0 +1,544 @@
+diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib/features/simple_home/presentation/simple_home_screen.dart
+--- a/lib/features/simple_home/presentation/simple_home_screen.dart
++++ b/lib/features/simple_home/presentation/simple_home_screen.dart
+@@ -28,6 +28,7 @@
+ import '../../../core/branding/brand_config.dart';
+ import '../../../core/branding/emotion_brand.dart';
+ import '../../emotion/presentation/emotion_hero.dart';
++import '../../emotion/presentation/emotion_navigation.dart';
+ import '../../vod/presentation/cinema_screen.dart';
+ import '../../playlists/presentation/playlists_screen.dart';
+ import '../../../core/flavor/flavor.dart';
+@@ -75,27 +76,65 @@
+ 
+ class _SimpleHomeScreenState extends State<SimpleHomeScreen> {
+   final GlobalKey _emotionDirectAnchor = GlobalKey();
+-
+-  void _showEmotionDirect() {
+-    final target = _emotionDirectAnchor.currentContext;
+-    if (target != null) {
+-      final reduce = MediaQuery.disableAnimationsOf(context);
+-      unawaited(Scrollable.ensureVisible(target,
+-          duration: reduce ? Duration.zero : const Duration(milliseconds: 220)));
+-    }
+-  }
+-
+-  Future<void> _openEmotionPage(Widget child) =>
+-      _openFromBottomBar(() => Navigator.of(context)
+-          .push<void>(MaterialPageRoute<void>(builder: (_) => child)));
+-
+-  Widget _emotionHome() => EmotionHero(shortcuts: <({String label, IconData icon, VoidCallback run})>[
+-    (label: context.l10n.navDirect, icon: Icons.live_tv_rounded, run: _showEmotionDirect),
+-    (label: context.l10n.sectionMovies, icon: Icons.movie_outlined, run: () => unawaited(_openEmotionPage(const CinemaScreen(initialTab: 0)))),
+-    (label: context.l10n.sectionSeries, icon: Icons.video_library_outlined, run: () => unawaited(_openEmotionPage(const CinemaScreen(initialTab: 1)))),
+-    (label: context.l10n.navSport, icon: Icons.sports_soccer_outlined, run: () => unawaited(_openEmotionPage(const SportScreen()))),
+-    (label: context.l10n.playlistsTitle, icon: Icons.playlist_play_rounded, run: () => unawaited(_openEmotionPage(const PlaylistsScreen()))),
+-  ]);
++  final ValueNotifier<int> _emotionDirectRequests = ValueNotifier<int>(0);
++
++  // Le navigateur existant revient au Direct, même depuis une catégorie.
++  // La notification ne touche ni les sources ni le lecteur en cours.
++  void _showEmotionDirect() => _emotionDirectRequests.value++;
++
++  Future<void> _openEmotionPage(Widget child) => _openFromBottomBar(
++    () =>
++        Navigator.of(context)
++            .push<void>(MaterialPageRoute<void>(builder: (_) => child)),
++  );
++
++  List<EmotionShortcut> _emotionShortcuts() => <EmotionShortcut>[
++    (
++      label: context.l10n.navDirect,
++      icon: Icons.live_tv_rounded,
++      run: _showEmotionDirect,
++    ),
++    (
++      label: context.l10n.sectionMovies,
++      icon: Icons.movie_outlined,
++      run: () => unawaited(_openEmotionPage(const CinemaScreen(initialTab: 0))),
++    ),
++    (
++      label: context.l10n.sectionSeries,
++      icon: Icons.video_library_outlined,
++      run: () => unawaited(_openEmotionPage(const CinemaScreen(initialTab: 1))),
++    ),
++    (
++      label: emotionText(context, 'Sports', 'Sports'),
++      icon: Icons.sports_soccer_outlined,
++      run: () => unawaited(_openEmotionPage(const SportScreen())),
++    ),
++    (
++      label: emotionText(context, 'Mes listes', context.l10n.playlistsTitle),
++      icon: Icons.playlist_play_rounded,
++      run: () => unawaited(_openEmotionPage(const PlaylistsScreen())),
++    ),
++  ];
++
++  Widget _emotionHome() => const EmotionHero(shortcuts: <EmotionShortcut>[]);
++
++  Widget _catalogue(List<Channel> channels) => CategoryBrowserView(
++    channels: channels,
++    cinemaHeader: kEmotionBrand ? _emotionHome() : null,
++    directAnchor: kEmotionBrand ? _emotionDirectAnchor : null,
++    directRequests: kEmotionBrand ? _emotionDirectRequests : null,
++    // Les annonces et le catalogue défilent ; le menu Emotion reste fixé.
++    discoveryHeader: Column(
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      children: <Widget>[
++        const AnnouncementBanner(),
++        const RadioEntry(),
++        if (!kIsPlayBuild)
++          _GuestEntryBar(onTap: () => openGuestScreen(context)),
++      ],
++    ),
++  );
++
+   /// Sondage SILENCIEUX de la source assignée par le revendeur. Tant que
+   /// l'app n'a pas de chaînes (écran d'activation affiché), on interroge
+   /// le backend toutes les 6 s. Dès que le revendeur a poussé la MAC dans
+@@ -218,6 +257,7 @@
+   @override
+   void dispose() {
+     _activationPoll?.cancel();
++    _emotionDirectRequests.dispose();
+     RemoteSourceRepository.pushedTick.removeListener(_onSourcePushed);
+     EngagementService.instance.removeListener(_maybeCelebrate);
+     super.dispose();
+@@ -319,32 +359,20 @@
+             decoration: BoxDecoration(gradient: colors.canvasGradient),
+             child: SafeArea(
+               bottom: channels.isEmpty,
+-              child: channels.isEmpty
++              child: kEmotionBrand
++                  ? EmotionHomeLayout(
++                      header: _buildHeader(),
++                      shortcuts: _emotionShortcuts(),
++                      child: channels.isEmpty
++                          ? _buildActivationEntry(context)
++                          : _catalogue(channels),
++                    )
++                  : channels.isEmpty
+                   ? _buildActivationEntry(context)
+                   : Column(
+                       children: <Widget>[
+                         _buildHeader(),
+-                        Expanded(
+-                          child: CategoryBrowserView(
+-                            channels: channels,
+-                            cinemaHeader: kEmotionBrand ? _emotionHome() : null,
+-                            directAnchor: kEmotionBrand ? _emotionDirectAnchor : null,
+-                            // Une seule zone défilante : les annonces, la
+-                            // reprise et les radios ne compriment plus la
+-                            // liste des chaînes.
+-                            discoveryHeader: Column(
+-                              crossAxisAlignment: CrossAxisAlignment.stretch,
+-                              children: <Widget>[
+-                                const AnnouncementBanner(),
+-                                const RadioEntry(),
+-                                if (!kIsPlayBuild)
+-                                  _GuestEntryBar(
+-                                    onTap: () => openGuestScreen(context),
+-                                  ),
+-                              ],
+-                            ),
+-                          ),
+-                        ),
++                        Expanded(child: _catalogue(channels)),
+                       ],
+                     ),
+             ),
+diff --git a/lib/features/simple_home/presentation/widgets/category_browser_view.dart b/lib/features/simple_home/presentation/widgets/category_browser_view.dart
+--- a/lib/features/simple_home/presentation/widgets/category_browser_view.dart
++++ b/lib/features/simple_home/presentation/widgets/category_browser_view.dart
+@@ -119,6 +119,7 @@
+     this.discoveryHeader,
+     this.cinemaHeader,
+     this.directAnchor,
++    this.directRequests,
+   });
+ 
+   /// Les destinations et annonces défilent avec le catalogue. Le contenu
+@@ -127,6 +128,7 @@
+   final Widget? discoveryHeader;
+   final Widget? cinemaHeader;
+   final GlobalKey? directAnchor;
++  final Listenable? directRequests;
+ 
+   /// Toutes les chaînes de la playlist active, DANS L'ORDRE de la
+   /// playlist (le repository les renvoie triées par ordre d'insertion).
+@@ -139,6 +141,29 @@
+ class _CategoryBrowserViewState extends State<CategoryBrowserView> {
+   /// Catégorie ouverte (`null` = on est sur la liste des catégories).
+   String? _selected;
++  final FocusNode _emotionDirectFocus = FocusNode(debugLabel: 'Emotion Direct');
++
++  // Le raccourci fixé revient au rayon TV et ferme toute autorisation adulte.
++  // Il réutilise le navigateur existant, sans recréer de source ou de lecteur.
++  void _onDirectRequest() {
++    _onAccessContextChanged();
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (!mounted) return;
++      final target = widget.directAnchor?.currentContext;
++      if (target == null) return;
++      unawaited(
++        Scrollable.ensureVisible(
++          target,
++          duration: MediaQuery.disableAnimationsOf(context)
++              ? Duration.zero
++              : const Duration(milliseconds: 220),
++        ),
++      );
++      _emotionDirectFocus.requestFocus();
++    });
++  }
++
++
+ 
+   // Les catégories ont leur propre pile : le retour de la liste remonte
+   // d'un niveau sans quitter l'accueil. Les vraies routes permettent aussi
+@@ -249,6 +274,7 @@
+   @override
+   void initState() {
+     super.initState();
++    widget.directRequests?.addListener(_onDirectRequest);
+     // ignore: discarded_futures
+     CategoryOrderStore.instance.ensureLoaded();
+     CategoryOrderStore.instance.addListener(_onOrderChanged);
+@@ -277,6 +303,10 @@
+   @override
+   void didUpdateWidget(covariant CategoryBrowserView old) {
+     super.didUpdateWidget(old);
++    if (old.directRequests != widget.directRequests) {
++      old.directRequests?.removeListener(_onDirectRequest);
++      widget.directRequests?.addListener(_onDirectRequest);
++    }
+     // Playlist rafraîchie / changée : les candidats « Pour vous » aussi.
+     if (!identical(old.channels, widget.channels)) {
+       // ignore: discarded_futures
+@@ -286,6 +316,8 @@
+ 
+   @override
+   void dispose() {
++    widget.directRequests?.removeListener(_onDirectRequest);
++    _emotionDirectFocus.dispose();
+     CategoryOrderStore.instance.removeListener(_onOrderChanged);
+     HiddenCategoriesStore.instance.removeListener(_onOrderChanged);
+     ParentalControls.instance.kidsMode.removeListener(_onAccessContextChanged);
+@@ -1031,8 +1063,10 @@
+             children: <Widget>[
+               if (effective != _Bucket.adult && widget.cinemaHeader != null)
+                 widget.cinemaHeader!,
+-              KeyedSubtree(key: widget.directAnchor,
+-                  child: _buildFilterBar(ordered, effective)),
++              KeyedSubtree(
++                key: widget.directAnchor,
++                child: _buildFilterBar(ordered, effective),
++              ),
+               if (effective == _Bucket.adult)
+                 Padding(
+                   padding: const EdgeInsets.symmetric(
+@@ -1179,6 +1213,9 @@
+         itemBuilder: (BuildContext context, int i) {
+           final _Bucket b = ordered[i];
+           return _FilterChip(
++            focusNode: widget.directRequests != null && b == _Bucket.tv
++                ? _emotionDirectFocus
++                : null,
+             label: b.label(context),
+             semanticsLabel: b == _Bucket.adult
+                 ? context.l10n.homeTabAdult
+@@ -1342,7 +1379,9 @@
+     required this.active,
+     required this.onTap,
+     this.semanticsLabel,
++    this.focusNode,
+   });
++  final FocusNode? focusNode;
+   final String label;
+   final String? semanticsLabel;
+   final bool active;
+@@ -1362,6 +1401,7 @@
+         borderRadius: BorderRadius.circular(14),
+         child: PremiumPress(
+           onTap: onTap,
++          focusNode: focusNode,
+           borderRadius: BorderRadius.circular(14),
+           child: Container(
+             constraints: const BoxConstraints(minHeight: 48),
+diff --git a/lib/features/emotion/presentation/emotion_navigation.dart b/lib/features/emotion/presentation/emotion_navigation.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/emotion/presentation/emotion_navigation.dart
+@@ -0,0 +1,139 @@
++import 'package:flutter/material.dart';
++
++import '../../../core/theme/app_colors.dart';
++import '../../../core/theme/app_text_styles.dart';
++import '../../../core/theme/cinematic_spacing.dart';
++
++typedef EmotionShortcut = ({String label, IconData icon, VoidCallback run});
++
++/// Les commandes sont en dehors du catalogue défilant et du carrousel.
++/// Changer de fond ou parcourir une longue liste ne déplace donc ni le menu,
++/// ni son focus. Le lecteur, les routes et leurs retours restent inchangés.
++class EmotionHomeLayout extends StatelessWidget {
++  const EmotionHomeLayout({
++    super.key,
++    required this.header,
++    required this.shortcuts,
++    required this.child,
++  });
++
++  final Widget header;
++  final List<EmotionShortcut> shortcuts;
++  final Widget child;
++
++  @override
++  Widget build(BuildContext context) => Column(
++    children: <Widget>[
++      header,
++      EmotionNavigation(shortcuts: shortcuts),
++      Expanded(child: child),
++    ],
++  );
++}
++
++/// Cinq destinations stables, utilisables au toucher et à la télécommande.
++/// Les boutons natifs Flutter conservent leurs raccourcis Entrée/Select et
++/// le parcours directionnel, y compris vers le contenu sous le menu.
++class EmotionNavigation extends StatelessWidget {
++  const EmotionNavigation({super.key, required this.shortcuts});
++
++  final List<EmotionShortcut> shortcuts;
++
++  @override
++  Widget build(BuildContext context) {
++    final palette = AppColors.lumiere(context);
++    return Padding(
++      padding: const EdgeInsets.fromLTRB(
++        CinematicSpacing.m,
++        CinematicSpacing.micro,
++        CinematicSpacing.m,
++        CinematicSpacing.s,
++      ),
++      child: FocusTraversalGroup(
++        policy: ReadingOrderTraversalPolicy(),
++        child: LayoutBuilder(
++          builder: (context, bounds) {
++            final wide = bounds.maxWidth >= 620;
++            final columns = wide ? 5 : 3;
++            final width =
++                (bounds.maxWidth - CinematicSpacing.xs * (columns - 1)) /
++                columns;
++            return Wrap(
++              key: const ValueKey<String>('emotion-fixed-navigation'),
++              spacing: CinematicSpacing.xs,
++              runSpacing: CinematicSpacing.xs,
++              children: <Widget>[
++                for (var index = 0; index < shortcuts.length; index++)
++                  SizedBox(
++                    width: width,
++                    child: FilledButton(
++                      key: ValueKey<String>('emotion-menu:$index'),
++                      autofocus: index == 0,
++                      onPressed: shortcuts[index].run,
++                      style: ButtonStyle(
++                        textStyle: WidgetStatePropertyAll<TextStyle>(
++                          wide
++                              ? AppTextStyles.headlineMedium
++                              : AppTextStyles.bodyMedium.copyWith(
++                                  fontWeight: FontWeight.w600,
++                                ),
++                        ),
++                        minimumSize: const WidgetStatePropertyAll<Size>(
++                          Size(0, CinematicSpacing.hero),
++                        ),
++                        padding:
++                            const WidgetStatePropertyAll<EdgeInsetsGeometry>(
++                              EdgeInsets.symmetric(
++                                vertical: CinematicSpacing.xs,
++                                horizontal: CinematicSpacing.micro,
++                              ),
++                            ),
++                        backgroundColor: WidgetStateProperty.resolveWith(
++                          (states) => states.contains(WidgetState.focused)
++                              ? palette.accentEmber
++                              : palette.glass,
++                        ),
++                        foregroundColor: WidgetStateProperty.resolveWith(
++                          (states) => states.contains(WidgetState.focused)
++                              ? Theme.of(context).colorScheme.onPrimary
++                              : palette.textPrimary,
++                        ),
++                        side: WidgetStateProperty.resolveWith(
++                          (states) => BorderSide(
++                            color: states.contains(WidgetState.focused)
++                                ? palette.emberGlow
++                                : palette.border,
++                            width: states.contains(WidgetState.focused) ? 3 : 1,
++                          ),
++                        ),
++                        shape: const WidgetStatePropertyAll<OutlinedBorder>(
++                          RoundedRectangleBorder(
++                            borderRadius: BorderRadius.all(
++                              Radius.circular(CinematicSpacing.radiusM),
++                            ),
++                          ),
++                        ),
++                      ),
++                      child: Column(
++                        mainAxisSize: MainAxisSize.min,
++                        children: <Widget>[
++                          Icon(shortcuts[index].icon),
++                          const SizedBox(height: CinematicSpacing.micro),
++                          Text(
++                            shortcuts[index].label,
++                            maxLines: 2,
++                            overflow: TextOverflow.ellipsis,
++                            textAlign: TextAlign.center,
++                          ),
++                        ],
++                      ),
++                    ),
++                  ),
++              ],
++            );
++          },
++        ),
++      ),
++    );
++  }
++}
+diff --git a/test/emotion/navigation_remote_test.dart b/test/emotion/navigation_remote_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/navigation_remote_test.dart
+@@ -0,0 +1,128 @@
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:google_fonts/google_fonts.dart';
++import 'package:tv_king/core/theme/app_theme.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_hero.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_navigation.dart';
++
++const _labels = <String>['Direct', 'Films', 'Séries', 'Sports', 'Mes listes'];
++
++Widget _home({
++  required ValueChanged<int> onOpen,
++  double textScale = 1,
++  ScrollController? scroll,
++}) => MaterialApp(
++  theme: AppTheme.emotion,
++  builder: (context, child) => MediaQuery(
++    data: MediaQuery.of(context)
++        .copyWith(textScaler: TextScaler.linear(textScale)),
++    child: child!,
++  ),
++  home: Scaffold(
++    body: EmotionHomeLayout(
++      header: const SizedBox(height: 48, child: Text('Emotion TV')),
++      shortcuts: <EmotionShortcut>[
++        for (var index = 0; index < _labels.length; index++)
++          (
++            label: _labels[index],
++            icon: Icons.live_tv,
++            run: () => onOpen(index),
++          ),
++      ],
++      child: ListView(
++        key: const ValueKey<String>('catalogue-scroll'),
++        controller: scroll,
++        children: <Widget>[
++          const EmotionHero(fetchRemote: false, shortcuts: <EmotionShortcut>[]),
++          for (var i = 0; i < 30; i++)
++            TextButton(onPressed: () {}, child: Text('Catégorie de test $i')),
++        ],
++      ),
++    ),
++  ),
++);
++
++Finder _button(int index) =>
++    find.byKey(ValueKey<String>('emotion-menu:$index'));
++
++bool _hasFocus(WidgetTester tester, int index) => Focus.of(
++  tester.element(
++    find.descendant(of: _button(index), matching: find.byType(Text)),
++  ),
++).hasFocus;
++
++void main() {
++  setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
++
++  testWidgets(
++    '320 px et texte à 200 % : cinq boutons visibles, aucun débordement',
++    (tester) async {
++      await tester.binding.setSurfaceSize(const Size(320, 740));
++      addTearDown(() => tester.binding.setSurfaceSize(null));
++      final opened = <int>[];
++      await tester.pumpWidget(_home(onOpen: opened.add, textScale: 2));
++      await tester.pump();
++      for (var i = 0; i < _labels.length; i++) {
++        expect(_button(i).hitTestable(), findsOneWidget);
++        await tester.tap(_button(i));
++      }
++      expect(opened, <int>[0, 1, 2, 3, 4]);
++      expect(tester.takeException(), isNull);
++      await tester.pumpWidget(const SizedBox());
++    },
++  );
++
++  testWidgets(
++    'TV 1920×1080 : D-pad et Select atteignent les cinq destinations',
++    (tester) async {
++      await tester.binding.setSurfaceSize(const Size(1920, 1080));
++      addTearDown(() => tester.binding.setSurfaceSize(null));
++      final opened = <int>[];
++      await tester.pumpWidget(_home(onOpen: opened.add));
++      await tester.pump();
++      expect(_hasFocus(tester, 0), isTrue);
++      final top = tester.getTopLeft(_button(0)).dy;
++      for (var i = 0; i < _labels.length; i++) {
++        expect(tester.getTopLeft(_button(i)).dy, top);
++        expect(_hasFocus(tester, i), isTrue);
++        await tester.sendKeyEvent(LogicalKeyboardKey.select);
++        await tester.pump();
++        if (i < _labels.length - 1) {
++          await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
++          await tester.pump();
++        }
++      }
++      expect(opened, <int>[0, 1, 2, 3, 4]);
++      // Changer le visuel ne déplace ni le bouton ni son focus.
++      await tester.pump(const Duration(seconds: 8));
++      await tester.pump(const Duration(milliseconds: 530));
++      expect(_hasFocus(tester, 4), isTrue);
++      expect(tester.getTopLeft(_button(4)).dy, top);
++      expect(tester.takeException(), isNull);
++      await tester.pumpWidget(const SizedBox());
++    },
++  );
++
++  testWidgets('le catalogue défile sous le menu, qui garde sa position', (
++    tester,
++  ) async {
++    await tester.binding.setSurfaceSize(const Size(390, 844));
++    addTearDown(() => tester.binding.setSurfaceSize(null));
++    final controller = ScrollController();
++    await tester.pumpWidget(_home(onOpen: (_) {}, scroll: controller));
++    await tester.pump();
++    final before = tester.getRect(_button(0));
++    await tester.drag(
++      find.byKey(const ValueKey<String>('catalogue-scroll')),
++      const Offset(0, -450),
++    );
++    await tester.pump(const Duration(milliseconds: 500));
++    expect(controller.offset, greaterThan(0));
++    expect(tester.getRect(_button(0)), before);
++    expect(_button(4).hitTestable(), findsOneWidget);
++    expect(tester.takeException(), isNull);
++    await tester.pumpWidget(const SizedBox());
++    controller.dispose();
++  });
++}

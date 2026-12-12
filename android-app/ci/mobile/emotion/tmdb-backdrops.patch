@@ -1,0 +1,3116 @@
+diff --git a/lib/features/vod/domain/vod_movie.dart b/lib/features/vod/domain/vod_movie.dart
+--- a/lib/features/vod/domain/vod_movie.dart
++++ b/lib/features/vod/domain/vod_movie.dart
+@@ -21,6 +21,7 @@
+     required this.streamUrl,
+     required this.containerExt,
+     this.posterUrl,
++    this.tmdbId,
+     this.rating,
+     this.year,
+     this.addedEpoch,
+@@ -43,6 +44,9 @@
+   /// Affiche/poster du film (TMDB-like, fourni par le serveur).
+   final String? posterUrl;
+ 
++  /// ID TMDB explicite de la source, jamais déduit du nom ou de l’ID Xtream.
++  final int? tmdbId;
++
+   /// Note (ex. « 7.4 ») si fournie.
+   final String? rating;
+ 
+@@ -60,28 +64,30 @@
+   //  caractère économisé compte sur le fichier de cache.
+ 
+   Map<String, dynamic> toJson() => <String, dynamic>{
+-        'i': id,
+-        'n': name,
+-        'c': category,
+-        'u': streamUrl,
+-        'e': containerExt,
+-        if (posterUrl != null) 'p': posterUrl,
+-        if (rating != null) 'r': rating,
+-        if (year != null) 'y': year,
+-        if (addedEpoch != null) 'a': addedEpoch,
+-      };
++    'i': id,
++    'n': name,
++    'c': category,
++    'u': streamUrl,
++    'e': containerExt,
++    if (posterUrl != null) 'p': posterUrl,
++    if (tmdbId != null) 't': tmdbId,
++    if (rating != null) 'r': rating,
++    if (year != null) 'y': year,
++    if (addedEpoch != null) 'a': addedEpoch,
++  };
+ 
+   factory VodMovie.fromJson(Map<String, dynamic> j) => VodMovie(
+-        id: j['i'] as String,
+-        name: j['n'] as String,
+-        category: (j['c'] as String?) ?? '',
+-        streamUrl: j['u'] as String,
+-        containerExt: (j['e'] as String?) ?? 'mp4',
+-        posterUrl: j['p'] as String?,
+-        rating: j['r'] as String?,
+-        year: j['y'] as String?,
+-        // Ancien cache sans 'a' → null : la rangée « Derniers ajouts »
+-        // réapparaît au prochain rafraîchissement du catalogue.
+-        addedEpoch: (j['a'] as num?)?.toInt(),
+-      );
++    id: j['i'] as String,
++    name: j['n'] as String,
++    category: (j['c'] as String?) ?? '',
++    streamUrl: j['u'] as String,
++    containerExt: (j['e'] as String?) ?? 'mp4',
++    posterUrl: j['p'] as String?,
++    tmdbId: j['t'] is int && (j['t'] as int) > 0 ? j['t'] as int : null,
++    rating: j['r'] as String?,
++    year: j['y'] as String?,
++    // Ancien cache sans 'a' → null : la rangée « Derniers ajouts »
++    // réapparaît au prochain rafraîchissement du catalogue.
++    addedEpoch: (j['a'] as num?)?.toInt(),
++  );
+ }
+diff --git a/lib/features/vod/domain/vod_series.dart b/lib/features/vod/domain/vod_series.dart
+--- a/lib/features/vod/domain/vod_series.dart
++++ b/lib/features/vod/domain/vod_series.dart
+@@ -19,6 +19,7 @@
+     required this.name,
+     required this.category,
+     this.posterUrl,
++    this.tmdbId,
+     this.plot,
+     this.rating,
+     this.year,
+@@ -29,6 +30,9 @@
+   final String name;
+   final String category;
+   final String? posterUrl;
++
++  /// ID TMDB explicite de la source, jamais déduit du nom ou de l’ID Xtream.
++  final int? tmdbId;
+   final String? plot;
+   final String? rating;
+   final String? year;
+@@ -36,24 +40,26 @@
+   // ----- Sérialisation (cache disque du catalogue, façon Netflix) -----
+ 
+   Map<String, dynamic> toJson() => <String, dynamic>{
+-        'i': id,
+-        'n': name,
+-        'c': category,
+-        if (posterUrl != null) 'p': posterUrl,
+-        if (plot != null) 'd': plot,
+-        if (rating != null) 'r': rating,
+-        if (year != null) 'y': year,
+-      };
++    'i': id,
++    'n': name,
++    'c': category,
++    if (posterUrl != null) 'p': posterUrl,
++    if (tmdbId != null) 't': tmdbId,
++    if (plot != null) 'd': plot,
++    if (rating != null) 'r': rating,
++    if (year != null) 'y': year,
++  };
+ 
+   factory VodSeries.fromJson(Map<String, dynamic> j) => VodSeries(
+-        id: j['i'] as String,
+-        name: j['n'] as String,
+-        category: (j['c'] as String?) ?? '',
+-        posterUrl: j['p'] as String?,
+-        plot: j['d'] as String?,
+-        rating: j['r'] as String?,
+-        year: j['y'] as String?,
+-      );
++    id: j['i'] as String,
++    name: j['n'] as String,
++    category: (j['c'] as String?) ?? '',
++    posterUrl: j['p'] as String?,
++    tmdbId: j['t'] is int && (j['t'] as int) > 0 ? j['t'] as int : null,
++    plot: j['d'] as String?,
++    rating: j['r'] as String?,
++    year: j['y'] as String?,
++  );
+ }
+ 
+ /// Un épisode jouable (déjà résolu en URL de fichier).
+diff --git a/lib/features/vod/presentation/cinema_screen.dart b/lib/features/vod/presentation/cinema_screen.dart
+--- a/lib/features/vod/presentation/cinema_screen.dart
++++ b/lib/features/vod/presentation/cinema_screen.dart
+@@ -27,6 +27,8 @@
+ import '../../../core/theme/app_colors.dart';
+ import '../../../core/branding/emotion_brand.dart';
+ import '../../emotion/presentation/emotion_content_press.dart';
++import '../../emotion/presentation/emotion_backdrop.dart';
++import '../../emotion/data/emotion_tmdb_service.dart';
+ import '../../channels/domain/channel.dart';
+ import '../../player/presentation/play_channel.dart';
+ import '../data/playback_position_repository.dart';
+@@ -72,7 +74,10 @@
+ class _CinemaScreenState extends State<CinemaScreen>
+     with SingleTickerProviderStateMixin {
+   late final TabController _tabs = TabController(
+-      length: 3, vsync: this, initialIndex: widget.initialTab.clamp(0, 2));
++    length: 3,
++    vsync: this,
++    initialIndex: widget.initialTab.clamp(0, 2),
++  );
+ 
+   List<VodMovie> _movies = const <VodMovie>[];
+   List<VodSeries> _series = const <VodSeries>[];
+@@ -84,11 +89,25 @@
+     if (!widget.adultOnly || !mounted) return;
+     if (ParentalControls.instance.kidsMode.value ||
+         ProfilesRepository.instance.active.id != _openedProfile) {
+-      setState(() { _adultAccessValid = false; _movies = const <VodMovie>[]; _series = const <VodSeries>[]; });
++      setState(() {
++        _adultAccessValid = false;
++        _movies = const <VodMovie>[];
++        _series = const <VodSeries>[];
++      });
+       Navigator.of(context).maybePop();
+     }
+   }
+ 
++  int? _emotionTab;
++  void _clearEmotionSelection() {
++    if (_emotionTab == _tabs.index) return;
++    _emotionTab = _tabs.index;
++    EmotionCinemaSelection.instance.select(
++      _tabs.index == 1 ? 'tv' : 'movie',
++      null,
++    );
++  }
++
+   /// Squelette PROPRE à l'onglet Séries : les films s'affichent sans
+   /// l'attendre (cf. [_load]), donc les deux états sont désormais distincts.
+   bool _seriesLoading = true;
+@@ -100,6 +119,13 @@
+   @override
+   void initState() {
+     super.initState();
++    if (kEmotionBrand) {
++      EmotionCinemaSelection.instance.select(
++        widget.initialTab == 1 ? 'tv' : 'movie',
++        null,
++      );
++      _tabs.addListener(_clearEmotionSelection);
++    }
+     _openedProfile = ProfilesRepository.instance.active.id;
+     ParentalControls.instance.kidsMode.addListener(_checkAdultAccess);
+     ProfilesRepository.instance.addListener(_checkAdultAccess);
+@@ -152,15 +178,26 @@
+       });
+     }
+     // Départs SIMULTANÉS : on ne sérialise plus trois attentes réseau.
+-    final Future<List<VodSeries>> seriesFuture =
+-        SeriesRepository.instance.fetchSeries();
+-    final Future<void> positionsFuture =
+-        PlaybackPositionRepository.instance.ensureLoaded();
++    final Future<List<VodSeries>> seriesFuture = SeriesRepository.instance
++        .fetchSeries();
++    final Future<void> positionsFuture = PlaybackPositionRepository.instance
++        .ensureLoaded();
+     final List<VodMovie> movies = await VodRepository.instance.fetchMovies();
+-    if (!mounted || (widget.adultOnly && (!_adultAccessValid || ParentalControls.instance.kidsMode.value))) return;
++    if (!mounted ||
++        (widget.adultOnly &&
++            (!_adultAccessValid || ParentalControls.instance.kidsMode.value)))
++      return;
+     // 1er rendu dès les FILMS : l'onglet ouvert n'attend plus les séries.
+     setState(() {
+-      _movies = movies.where((VodMovie m) => ContentPartition.visible(m.name, m.category, adultOnly: widget.adultOnly)).toList(growable: false);
++      _movies = movies
++          .where(
++            (VodMovie m) => ContentPartition.visible(
++              m.name,
++              m.category,
++              adultOnly: widget.adultOnly,
++            ),
++          )
++          .toList(growable: false);
+       _loading = false;
+     });
+     final int nowMs = DateTime.now().millisecondsSinceEpoch;
+@@ -168,8 +205,8 @@
+     VodNoveltyService.instance
+         .reconcileMovies(movies.map((VodMovie m) => m.id), nowMs: nowMs)
+         .then((Set<String> f) {
+-      if (mounted) setState(() => _newMovieIds = f);
+-    });
++          if (mounted) setState(() => _newMovieIds = f);
++        });
+     // Séries : elles se posent quand elles arrivent (aucun blocage de l'UI).
+     // Fail-open : un catalogue séries en erreur ne doit pas figer l'écran.
+     List<VodSeries> series = const <VodSeries>[];
+@@ -183,30 +220,48 @@
+     } catch (_) {
+       // idem : les reprises manquantes ne bloquent pas l'affichage.
+     }
+-    if (!mounted || (widget.adultOnly && (!_adultAccessValid || ParentalControls.instance.kidsMode.value))) return;
++    if (!mounted ||
++        (widget.adultOnly &&
++            (!_adultAccessValid || ParentalControls.instance.kidsMode.value)))
++      return;
+     setState(() {
+-      _series = series.where((VodSeries item) => ContentPartition.visible(item.name, item.category, adultOnly: widget.adultOnly)).toList(growable: false);
++      _series = series
++          .where(
++            (VodSeries item) => ContentPartition.visible(
++              item.name,
++              item.category,
++              adultOnly: widget.adultOnly,
++            ),
++          )
++          .toList(growable: false);
+       _seriesLoading = false;
+     });
+     VodNoveltyService.instance
+         .reconcileSeries(series.map((VodSeries s) => s.id), nowMs: nowMs)
+         .then((Set<String> f) {
+-      if (mounted) setState(() => _newSeriesIds = f);
+-    });
++          if (mounted) setState(() => _newSeriesIds = f);
++        });
+   }
+ 
+   @override
+   Widget build(BuildContext context) {
+-    if (widget.adultOnly && (!_adultAccessValid || ParentalControls.instance.kidsMode.value)) {
++    if (widget.adultOnly &&
++        (!_adultAccessValid || ParentalControls.instance.kidsMode.value)) {
+       return const Scaffold(body: SizedBox.shrink());
+     }
+     return Scaffold(
+       backgroundColor: AppColors.background,
+       appBar: AppBar(
+         backgroundColor: AppColors.background,
+-        title: Text(widget.adultOnly ? context.l10n.homeTabAdult : context.l10n.catFilterMovies,
+-            style: const TextStyle(
+-                fontWeight: FontWeight.w800, color: AppColors.textPrimary)),
++        title: Text(
++          widget.adultOnly
++              ? context.l10n.homeTabAdult
++              : context.l10n.catFilterMovies,
++          style: const TextStyle(
++            fontWeight: FontWeight.w800,
++            color: AppColors.textPrimary,
++          ),
++        ),
+         bottom: TabBar(
+           controller: _tabs,
+           indicatorColor: AppColors.accent,
+@@ -219,16 +274,38 @@
+           ],
+         ),
+       ),
+-      body: TabBarView(
+-        controller: _tabs,
++      body: Stack(
++        fit: StackFit.expand,
+         children: <Widget>[
+-          _FilmsTab(
+-              movies: _movies, loading: _loading, newIds: _newMovieIds),
+-          // Squelette PROPRE aux séries : le Cinéma s'affiche sans les
+-          // attendre, cet onglet garde le sien le temps qu'elles arrivent.
+-          _SeriesTab(
+-              series: _series, loading: _seriesLoading, newIds: _newSeriesIds),
+-          _DownloadsTab(adultOnly: widget.adultOnly),
++          if (kEmotionBrand) ...<Widget>[
++            ListenableBuilder(
++              listenable: EmotionCinemaSelection.instance,
++              builder: (_, __) => EmotionBackdrop(
++                allowCatalogue: false,
++                mediaType: EmotionCinemaSelection.instance.type,
++                tmdbId: EmotionCinemaSelection.instance.id,
++              ),
++            ),
++            ColoredBox(color: AppColors.background.withValues(alpha: .70)),
++          ],
++          TabBarView(
++            controller: _tabs,
++            children: <Widget>[
++              _FilmsTab(
++                movies: _movies,
++                loading: _loading,
++                newIds: _newMovieIds,
++              ),
++              // Squelette PROPRE aux séries : le Cinéma s'affiche sans les
++              // attendre, cet onglet garde le sien le temps qu'elles arrivent.
++              _SeriesTab(
++                series: _series,
++                loading: _seriesLoading,
++                newIds: _newSeriesIds,
++              ),
++              _DownloadsTab(adultOnly: widget.adultOnly),
++            ],
++          ),
+         ],
+       ),
+     );
+@@ -240,10 +317,11 @@
+ // ---------------------------------------------------------------------------
+ 
+ class _FilmsTab extends StatelessWidget {
+-  const _FilmsTab(
+-      {required this.movies,
+-      required this.loading,
+-      this.newIds = const <String>{}});
++  const _FilmsTab({
++    required this.movies,
++    required this.loading,
++    this.newIds = const <String>{},
++  });
+   final List<VodMovie> movies;
+   final bool loading;
+ 
+@@ -274,8 +352,7 @@
+     // les épisodes vivent dans l'onglet Téléchargés et la fiche série).
+     final List<VodMovie> downloaded = <VodMovie>[
+       for (final VodDownload d in VodDownloadService.instance.all)
+-        if (d.isComplete && !d.isEpisode && byId.containsKey(d.id))
+-          byId[d.id]!,
++        if (d.isComplete && !d.isEpisode && byId.containsKey(d.id)) byId[d.id]!,
+     ];
+ 
+     // Rangées par catégorie (ordre d'apparition du catalogue).
+@@ -288,8 +365,7 @@
+       (byCat[c] ??= (() {
+         cats.add(c);
+         return <VodMovie>[];
+-      })())
+-          .add(m);
++      })()).add(m);
+     }
+ 
+     // NOUVEAUTÉS (parité TV).
+@@ -302,8 +378,10 @@
+ 
+     // AFFINITÉ (goût) depuis l'historique de reprise → score « % pour vous »
+     // et rangée « Parce que vous avez regardé ».
+-    final Map<String, double> affinity =
+-        VodTaste.affinity(recent: resume, watchlist: const <VodMovie>[]);
++    final Map<String, double> affinity = VodTaste.affinity(
++      recent: resume,
++      watchlist: const <VodMovie>[],
++    );
+     final double maxAffinity = affinity.isEmpty
+         ? 0
+         : affinity.values.reduce((double a, double b) => a > b ? a : b);
+@@ -333,26 +411,29 @@
+           ),
+         if (newMovies.isNotEmpty)
+           _PosterRail(
+-              title: context.l10n.tvRailNew,
+-              movies: newMovies,
+-              newIds: newIds,
+-              affinity: affinity,
+-              maxAffinity: maxAffinity),
++            title: context.l10n.tvRailNew,
++            movies: newMovies,
++            newIds: newIds,
++            affinity: affinity,
++            maxAffinity: maxAffinity,
++          ),
+         if (because.isNotEmpty)
+           _PosterRail(
+-              title: becauseTitle,
+-              movies: because,
+-              affinity: affinity,
+-              maxAffinity: maxAffinity),
++            title: becauseTitle,
++            movies: because,
++            affinity: affinity,
++            maxAffinity: maxAffinity,
++          ),
+         if (downloaded.isNotEmpty)
+           _PosterRail(title: context.l10n.tvDlRail, movies: downloaded),
+         for (final String c in cats)
+           _PosterRail(
+-              title: c,
+-              movies: byCat[c]!,
+-              newIds: newIds,
+-              affinity: affinity,
+-              maxAffinity: maxAffinity),
++            title: c,
++            movies: byCat[c]!,
++            newIds: newIds,
++            affinity: affinity,
++            maxAffinity: maxAffinity,
++          ),
+       ],
+     );
+   }
+@@ -385,14 +466,17 @@
+       children: <Widget>[
+         Padding(
+           padding: const EdgeInsets.fromLTRB(16, 18, 16, 10),
+-          child: Text(title.toUpperCase(),
+-              maxLines: 1,
+-              overflow: TextOverflow.ellipsis,
+-              style: const TextStyle(
+-                  fontSize: 13,
+-                  fontWeight: FontWeight.w700,
+-                  letterSpacing: 1.4,
+-                  color: AppColors.textTertiary)),
++          child: Text(
++            title.toUpperCase(),
++            maxLines: 1,
++            overflow: TextOverflow.ellipsis,
++            style: const TextStyle(
++              fontSize: 13,
++              fontWeight: FontWeight.w700,
++              letterSpacing: 1.4,
++              color: AppColors.textTertiary,
++            ),
++          ),
+         ),
+         SizedBox(
+           height: posterH + 32,
+@@ -404,8 +488,11 @@
+               movie: movies[i],
+               progress: progressFor?.call(movies[i]),
+               isNew: newIds.contains(movies[i].id),
+-              matchPercent: VodTaste.matchPercent(movies[i],
+-                  affinity: affinity, maxAffinity: maxAffinity),
++              matchPercent: VodTaste.matchPercent(
++                movies[i],
++                affinity: affinity,
++                maxAffinity: maxAffinity,
++              ),
+             ),
+           ),
+         ),
+@@ -415,11 +502,12 @@
+ }
+ 
+ class _PosterCard extends StatelessWidget {
+-  const _PosterCard(
+-      {required this.movie,
+-      this.progress,
+-      this.isNew = false,
+-      this.matchPercent});
++  const _PosterCard({
++    required this.movie,
++    this.progress,
++    this.isNew = false,
++    this.matchPercent,
++  });
+   final VodMovie movie;
+   final double? progress;
+   final bool isNew;
+@@ -432,9 +520,12 @@
+     final double posterW = _posterWidth(context);
+     final double posterH = _posterHeight(posterW);
+     return EmotionContentPress(
++      onFocused: () =>
++          EmotionCinemaSelection.instance.select('movie', movie.tmdbId),
+       onTap: () => Navigator.of(context).push(
+         MaterialPageRoute<void>(
+-            builder: (_) => MovieDetailScreen(movie: movie)),
++          builder: (_) => MovieDetailScreen(movie: movie),
++        ),
+       ),
+       child: Padding(
+         padding: const EdgeInsets.symmetric(horizontal: 4),
+@@ -449,22 +540,26 @@
+                 child: Stack(
+                   fit: StackFit.expand,
+                   children: <Widget>[
+-                    _poster(movie.posterUrl,
+-                        title: movie.name,
+-                        memCacheWidth: DeviceMemory.posterCacheWidth(posterW)),
++                    _poster(
++                      movie.posterUrl,
++                      title: movie.name,
++                      memCacheWidth: DeviceMemory.posterCacheWidth(posterW),
++                    ),
+                     // Filet de progression (repère « entamé », comme la TV).
+                     if (progress != null)
+                       Align(
+                         alignment: Alignment.bottomCenter,
+                         child: SizedBox(
+                           height: 4,
+-                          child: Stack(children: <Widget>[
+-                            Container(color: Colors.white24),
+-                            FractionallySizedBox(
+-                              widthFactor: progress!.clamp(0.04, 1.0),
+-                              child: Container(color: AppColors.accent),
+-                            ),
+-                          ]),
++                          child: Stack(
++                            children: <Widget>[
++                              Container(color: Colors.white24),
++                              FractionallySizedBox(
++                                widthFactor: progress!.clamp(0.04, 1.0),
++                                child: Container(color: AppColors.accent),
++                              ),
++                            ],
++                          ),
+                         ),
+                       ),
+                     // Pastille NOUVEAU (parité TV).
+@@ -474,16 +569,21 @@
+                         left: 5,
+                         child: Container(
+                           padding: const EdgeInsets.symmetric(
+-                              horizontal: 5, vertical: 1),
++                            horizontal: 5,
++                            vertical: 1,
++                          ),
+                           decoration: BoxDecoration(
+                             color: AppColors.accent,
+                             borderRadius: BorderRadius.circular(4),
+                           ),
+-                          child: Text(context.l10n.tvBadgeNew,
+-                              style: TextStyle(
+-                                  fontSize: 8,
+-                                  fontWeight: FontWeight.w900,
+-                                  color: AppColors.onAccent)),
++                          child: Text(
++                            context.l10n.tvBadgeNew,
++                            style: TextStyle(
++                              fontSize: 8,
++                              fontWeight: FontWeight.w900,
++                              color: AppColors.onAccent,
++                            ),
++                          ),
+                         ),
+                       ),
+                   ],
+@@ -494,21 +594,28 @@
+             if (matchPercent != null)
+               SizedBox(
+                 width: posterW,
+-                child: Text(context.l10n.tvMatchPercent(matchPercent!),
+-                    maxLines: 1,
+-                    overflow: TextOverflow.ellipsis,
+-                    style: TextStyle(
+-                        fontSize: 10,
+-                        fontWeight: FontWeight.w800,
+-                        color: AppColors.accent)),
++                child: Text(
++                  context.l10n.tvMatchPercent(matchPercent!),
++                  maxLines: 1,
++                  overflow: TextOverflow.ellipsis,
++                  style: TextStyle(
++                    fontSize: 10,
++                    fontWeight: FontWeight.w800,
++                    color: AppColors.accent,
++                  ),
++                ),
+               ),
+             SizedBox(
+               width: posterW,
+-              child: Text(VodTitles.clean(movie.name),
+-                  maxLines: 1,
+-                  overflow: TextOverflow.ellipsis,
+-                  style: const TextStyle(
+-                      fontSize: 12, color: AppColors.textSecondary)),
++              child: Text(
++                VodTitles.clean(movie.name),
++                maxLines: 1,
++                overflow: TextOverflow.ellipsis,
++                style: const TextStyle(
++                  fontSize: 12,
++                  color: AppColors.textSecondary,
++                ),
++              ),
+             ),
+           ],
+         ),
+@@ -526,32 +633,42 @@
+ /// — corrige les rangées « Nouveautés » qui semblaient vides).
+ Widget _poster(String? url, {String? title, int memCacheWidth = 192}) {
+   Widget fallback() => ColoredBox(
+-        color: AppColors.surface,
+-        child: (title == null || title.isEmpty)
+-            ? const Center(
+-                child: Icon(Icons.movie_outlined,
+-                    size: 28, color: AppColors.textMuted))
+-            : Padding(
+-                padding: const EdgeInsets.all(8),
+-                child: Column(
+-                  mainAxisAlignment: MainAxisAlignment.center,
+-                  children: <Widget>[
+-                    const Icon(Icons.movie_outlined,
+-                        size: 20, color: AppColors.textMuted),
+-                    const SizedBox(height: 6),
+-                    Text(VodTitles.clean(title),
+-                        maxLines: 4,
+-                        overflow: TextOverflow.ellipsis,
+-                        textAlign: TextAlign.center,
+-                        style: const TextStyle(
+-                            fontSize: 11,
+-                            height: 1.2,
+-                            fontWeight: FontWeight.w600,
+-                            color: AppColors.textSecondary)),
+-                  ],
++    color: AppColors.surface,
++    child: (title == null || title.isEmpty)
++        ? const Center(
++            child: Icon(
++              Icons.movie_outlined,
++              size: 28,
++              color: AppColors.textMuted,
++            ),
++          )
++        : Padding(
++            padding: const EdgeInsets.all(8),
++            child: Column(
++              mainAxisAlignment: MainAxisAlignment.center,
++              children: <Widget>[
++                const Icon(
++                  Icons.movie_outlined,
++                  size: 20,
++                  color: AppColors.textMuted,
+                 ),
+-              ),
+-      );
++                const SizedBox(height: 6),
++                Text(
++                  VodTitles.clean(title),
++                  maxLines: 4,
++                  overflow: TextOverflow.ellipsis,
++                  textAlign: TextAlign.center,
++                  style: const TextStyle(
++                    fontSize: 11,
++                    height: 1.2,
++                    fontWeight: FontWeight.w600,
++                    color: AppColors.textSecondary,
++                  ),
++                ),
++              ],
++            ),
++          ),
++  );
+   if (url == null || url.isEmpty) return fallback();
+   return CachedNetworkImage(
+     imageUrl: url,
+@@ -568,10 +685,11 @@
+ // ---------------------------------------------------------------------------
+ 
+ class _SeriesTab extends StatelessWidget {
+-  const _SeriesTab(
+-      {required this.series,
+-      required this.loading,
+-      this.newIds = const <String>{}});
++  const _SeriesTab({
++    required this.series,
++    required this.loading,
++    this.newIds = const <String>{},
++  });
+   final List<VodSeries> series;
+   final bool loading;
+ 
+@@ -593,8 +711,7 @@
+       (byCat[c] ??= (() {
+         cats.add(c);
+         return <VodSeries>[];
+-      })())
+-          .add(s);
++      })()).add(s);
+     }
+     // Taille d'affiche adaptative (96 dp téléphone / 124 dp tablette,
+     // plafonnée) — même règle que l'onglet Films, voir _posterWidth.
+@@ -609,14 +726,17 @@
+             children: <Widget>[
+               Padding(
+                 padding: const EdgeInsets.fromLTRB(16, 18, 16, 10),
+-                child: Text(TitleCurator.curateCategory(c).toUpperCase(),
+-                    maxLines: 1,
+-                    overflow: TextOverflow.ellipsis,
+-                    style: const TextStyle(
+-                        fontSize: 13,
+-                        fontWeight: FontWeight.w700,
+-                        letterSpacing: 1.4,
+-                        color: AppColors.textTertiary)),
++                child: Text(
++                  TitleCurator.curateCategory(c).toUpperCase(),
++                  maxLines: 1,
++                  overflow: TextOverflow.ellipsis,
++                  style: const TextStyle(
++                    fontSize: 13,
++                    fontWeight: FontWeight.w700,
++                    letterSpacing: 1.4,
++                    color: AppColors.textTertiary,
++                  ),
++                ),
+               ),
+               SizedBox(
+                 height: posterH + 32,
+@@ -627,14 +747,17 @@
+                   itemBuilder: (BuildContext context, int i) {
+                     final VodSeries s = byCat[c]![i];
+                     return EmotionContentPress(
++                      onFocused: () => EmotionCinemaSelection.instance.select(
++                        'tv',
++                        s.tmdbId,
++                      ),
+                       onTap: () => Navigator.of(context).push(
+                         MaterialPageRoute<void>(
+-                            builder: (_) =>
+-                                SeriesDetailScreen(series: s)),
++                          builder: (_) => SeriesDetailScreen(series: s),
++                        ),
+                       ),
+                       child: Padding(
+-                        padding:
+-                            const EdgeInsets.symmetric(horizontal: 4),
++                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                         child: Column(
+                           crossAxisAlignment: CrossAxisAlignment.start,
+                           children: <Widget>[
+@@ -646,26 +769,37 @@
+                                 child: Stack(
+                                   fit: StackFit.expand,
+                                   children: <Widget>[
+-                                    _poster(s.posterUrl,
+-                                        title: s.name,
+-                                        memCacheWidth: DeviceMemory.posterCacheWidth(posterW)),
++                                    _poster(
++                                      s.posterUrl,
++                                      title: s.name,
++                                      memCacheWidth:
++                                          DeviceMemory.posterCacheWidth(
++                                            posterW,
++                                          ),
++                                    ),
+                                     if (newIds.contains(s.id))
+                                       Positioned(
+                                         top: 5,
+                                         left: 5,
+                                         child: Container(
+                                           padding: const EdgeInsets.symmetric(
+-                                              horizontal: 5, vertical: 1),
++                                            horizontal: 5,
++                                            vertical: 1,
++                                          ),
+                                           decoration: BoxDecoration(
+                                             color: AppColors.accent,
+-                                            borderRadius:
+-                                                BorderRadius.circular(4),
++                                            borderRadius: BorderRadius.circular(
++                                              4,
++                                            ),
++                                          ),
++                                          child: Text(
++                                            context.l10n.tvBadgeNew,
++                                            style: TextStyle(
++                                              fontSize: 8,
++                                              fontWeight: FontWeight.w900,
++                                              color: AppColors.onAccent,
++                                            ),
+                                           ),
+-                                          child: Text(context.l10n.tvBadgeNew,
+-                                              style: TextStyle(
+-                                                  fontSize: 8,
+-                                                  fontWeight: FontWeight.w900,
+-                                                  color: AppColors.onAccent)),
+                                         ),
+                                       ),
+                                   ],
+@@ -675,12 +809,15 @@
+                             const SizedBox(height: 6),
+                             SizedBox(
+                               width: posterW,
+-                              child: Text(VodTitles.clean(s.name),
+-                                  maxLines: 1,
+-                                  overflow: TextOverflow.ellipsis,
+-                                  style: const TextStyle(
+-                                      fontSize: 12,
+-                                      color: AppColors.textSecondary)),
++                              child: Text(
++                                VodTitles.clean(s.name),
++                                maxLines: 1,
++                                overflow: TextOverflow.ellipsis,
++                                style: const TextStyle(
++                                  fontSize: 12,
++                                  color: AppColors.textSecondary,
++                                ),
++                              ),
+                             ),
+                           ],
+                         ),
+@@ -726,17 +863,19 @@
+ 
+   void _playOffline(VodDownload d) {
+     if (widget.adultOnly && ParentalControls.instance.kidsMode.value) return;
+-    unawaited(playChannel(
+-      context,
+-      Channel(
+-        id: d.id, // id d'ORIGINE : reprise partagée online/hors-ligne
+-        name: d.name,
+-        category: d.category,
+-        streamUrl: Uri.file(d.filePath).toString(),
+-        isLive: false,
+-        logoUrl: d.posterUrl,
++    unawaited(
++      playChannel(
++        context,
++        Channel(
++          id: d.id, // id d'ORIGINE : reprise partagée online/hors-ligne
++          name: d.name,
++          category: d.category,
++          streamUrl: Uri.file(d.filePath).toString(),
++          isLive: false,
++          logoUrl: d.posterUrl,
++        ),
+       ),
+-    ));
++    );
+   }
+ 
+   void _onTap(VodDownload d) {
+@@ -760,9 +899,15 @@
+       listenable: VodDownloadService.instance,
+       builder: (BuildContext context, _) {
+         final VodDownloadService dl = VodDownloadService.instance;
+-        final List<VodDownload> items = dl.all.where((VodDownload d) =>
+-            ContentPartition.visible(d.name, d.category,
+-                adultOnly: widget.adultOnly)).toList(growable: false);
++        final List<VodDownload> items = dl.all
++            .where(
++              (VodDownload d) => ContentPartition.visible(
++                d.name,
++                d.category,
++                adultOnly: widget.adultOnly,
++              ),
++            )
++            .toList(growable: false);
+         return ListView(
+           padding: const EdgeInsets.all(16),
+           children: <Widget>[
+@@ -772,17 +917,24 @@
+               onChanged: (bool v) => dl.setSmartEnabled(v),
+               activeTrackColor: AppColors.accent,
+               contentPadding: EdgeInsets.zero,
+-              title: Text(context.l10n.tvDlSmart,
+-                  style: const TextStyle(
+-                      fontWeight: FontWeight.w700,
+-                      color: AppColors.textPrimary)),
++              title: Text(
++                context.l10n.tvDlSmart,
++                style: const TextStyle(
++                  fontWeight: FontWeight.w700,
++                  color: AppColors.textPrimary,
++                ),
++              ),
+               subtitle: Text(
+-                  _freeBytes == null
+-                      ? context.l10n.tvDlSmartOn
+-                      : context.l10n
+-                          .tvDlFree(VodDownloadService.fmtBytes(_freeBytes!)),
+-                  style: const TextStyle(
+-                      fontSize: 12, color: AppColors.textTertiary)),
++                _freeBytes == null
++                    ? context.l10n.tvDlSmartOn
++                    : context.l10n.tvDlFree(
++                        VodDownloadService.fmtBytes(_freeBytes!),
++                      ),
++                style: const TextStyle(
++                  fontSize: 12,
++                  color: AppColors.textTertiary,
++                ),
++              ),
+             ),
+             // « Télécharger pendant que je regarde » (façon YouTube) : OFF par
+             // défaut car cela ouvre une 2ᵉ connexion réseau.
+@@ -791,16 +943,22 @@
+               onChanged: (bool v) => dl.setWatchAndSaveEnabled(v),
+               activeTrackColor: AppColors.accent,
+               contentPadding: EdgeInsets.zero,
+-              title: Text(context.l10n.tvDlWatchSave,
+-                  style: const TextStyle(
+-                      fontWeight: FontWeight.w700,
+-                      color: AppColors.textPrimary)),
++              title: Text(
++                context.l10n.tvDlWatchSave,
++                style: const TextStyle(
++                  fontWeight: FontWeight.w700,
++                  color: AppColors.textPrimary,
++                ),
++              ),
+               subtitle: Text(
+-                  dl.watchAndSaveEnabled
+-                      ? context.l10n.tvDlWatchSaveOn
+-                      : context.l10n.tvDlWatchSaveOff,
+-                  style: const TextStyle(
+-                      fontSize: 12, color: AppColors.textTertiary)),
++                dl.watchAndSaveEnabled
++                    ? context.l10n.tvDlWatchSaveOn
++                    : context.l10n.tvDlWatchSaveOff,
++                style: const TextStyle(
++                  fontSize: 12,
++                  color: AppColors.textTertiary,
++                ),
++              ),
+             ),
+             const Divider(color: AppColors.ash, height: 24),
+             if (items.isEmpty)
+@@ -825,8 +983,11 @@
+ }
+ 
+ class _DownloadTile extends StatelessWidget {
+-  const _DownloadTile(
+-      {required this.d, required this.onTap, required this.onDelete});
++  const _DownloadTile({
++    required this.d,
++    required this.onTap,
++    required this.onDelete,
++  });
+   final VodDownload d;
+   final VoidCallback onTap;
+   final VoidCallback onDelete;
+@@ -835,8 +996,9 @@
+   Widget build(BuildContext context) {
+     final int pct = (d.progress * 100).round();
+     final String sub = switch (d.status) {
+-      VodDownloadStatus.done => context.l10n
+-          .tvDownloadReady(VodDownloadService.fmtBytes(d.totalBytes)),
++      VodDownloadStatus.done => context.l10n.tvDownloadReady(
++        VodDownloadService.fmtBytes(d.totalBytes),
++      ),
+       VodDownloadStatus.downloading => context.l10n.tvDownloadInProgress(pct),
+       VodDownloadStatus.paused => context.l10n.tvDownloadPausedAt(pct),
+       VodDownloadStatus.error => context.l10n.tvDownloadFailed,
+@@ -851,19 +1013,23 @@
+         child: SizedBox(width: 46, height: 64, child: _poster(d.posterUrl)),
+       ),
+       title: Text(
+-          d.isEpisode && d.groupName.isNotEmpty
+-              ? '${VodTitles.clean(d.groupName)} — ${d.name}'
+-              : VodTitles.clean(d.name),
+-          maxLines: 1,
+-          overflow: TextOverflow.ellipsis,
+-          style: const TextStyle(
+-              fontWeight: FontWeight.w600, color: AppColors.textPrimary)),
++        d.isEpisode && d.groupName.isNotEmpty
++            ? '${VodTitles.clean(d.groupName)} — ${d.name}'
++            : VodTitles.clean(d.name),
++        maxLines: 1,
++        overflow: TextOverflow.ellipsis,
++        style: const TextStyle(
++          fontWeight: FontWeight.w600,
++          color: AppColors.textPrimary,
++        ),
++      ),
+       subtitle: Column(
+         crossAxisAlignment: CrossAxisAlignment.start,
+         children: <Widget>[
+-          Text(sub,
+-              style: const TextStyle(
+-                  fontSize: 12, color: AppColors.textTertiary)),
++          Text(
++            sub,
++            style: const TextStyle(fontSize: 12, color: AppColors.textTertiary),
++          ),
+           if (d.status == VodDownloadStatus.downloading ||
+               d.status == VodDownloadStatus.paused) ...<Widget>[
+             const SizedBox(height: 6),
+@@ -871,21 +1037,25 @@
+               borderRadius: BorderRadius.circular(3),
+               child: SizedBox(
+                 height: 4,
+-                child: Stack(children: <Widget>[
+-                  Container(color: Colors.white12),
+-                  FractionallySizedBox(
+-                    widthFactor: d.progress,
+-                    child: Container(color: AppColors.accent),
+-                  ),
+-                ]),
++                child: Stack(
++                  children: <Widget>[
++                    Container(color: Colors.white12),
++                    FractionallySizedBox(
++                      widthFactor: d.progress,
++                      child: Container(color: AppColors.accent),
++                    ),
++                  ],
++                ),
+               ),
+             ),
+           ],
+         ],
+       ),
+       trailing: IconButton(
+-        icon: const Icon(Icons.delete_outline_rounded,
+-            color: AppColors.textTertiary),
++        icon: const Icon(
++          Icons.delete_outline_rounded,
++          color: AppColors.textTertiary,
++        ),
+         onPressed: onDelete,
+       ),
+     );
+@@ -908,13 +1078,20 @@
+         child: Column(
+           mainAxisSize: MainAxisSize.min,
+           children: <Widget>[
+-            const Icon(Icons.movie_outlined,
+-                size: 44, color: AppColors.textMuted),
++            const Icon(
++              Icons.movie_outlined,
++              size: 44,
++              color: AppColors.textMuted,
++            ),
+             const SizedBox(height: 12),
+-            Text(text,
+-                textAlign: TextAlign.center,
+-                style: const TextStyle(
+-                    fontSize: 14, color: AppColors.textTertiary)),
++            Text(
++              text,
++              textAlign: TextAlign.center,
++              style: const TextStyle(
++                fontSize: 14,
++                color: AppColors.textTertiary,
++              ),
++            ),
+           ],
+         ),
+       ),
+@@ -936,31 +1113,34 @@
+       children: <Widget>[
+         for (int r = 0; r < 3; r++) ...<Widget>[
+           Container(
+-              width: 120,
+-              height: 12,
+-              margin: const EdgeInsets.only(top: 18, bottom: 12),
+-              decoration: BoxDecoration(
+-                  color: AppColors.surface,
+-                  borderRadius: BorderRadius.circular(6))),
+-          SizedBox(
+-            height: 150,
+-            child: _posterRail(),
++            width: 120,
++            height: 12,
++            margin: const EdgeInsets.only(top: 18, bottom: 12),
++            decoration: BoxDecoration(
++              color: AppColors.surface,
++              borderRadius: BorderRadius.circular(6),
++            ),
+           ),
++          SizedBox(height: 150, child: _posterRail()),
+         ],
+       ],
+     );
+   }
+ 
+   Widget _posterRail() {
+-    final Widget row = Row(children: <Widget>[
+-      for (int i = 0; i < 4; i++)
+-        Container(
++    final Widget row = Row(
++      children: <Widget>[
++        for (int i = 0; i < 4; i++)
++          Container(
+             width: 96,
+             margin: const EdgeInsets.only(right: 10),
+             decoration: BoxDecoration(
+-                color: AppColors.surface,
+-                borderRadius: BorderRadius.circular(10))),
+-    ]);
++              color: AppColors.surface,
++              borderRadius: BorderRadius.circular(10),
++            ),
++          ),
++      ],
++    );
+     // Les affiches de chargement restent à leur taille naturelle ; sur mobile
+     // Emotion, le rail défile comme le catalogue au lieu de déborder de l'écran.
+     return kEmotionBrand
+diff --git a/lib/features/emotion/presentation/emotion_content_press.dart b/lib/features/emotion/presentation/emotion_content_press.dart
+--- a/lib/features/emotion/presentation/emotion_content_press.dart
++++ b/lib/features/emotion/presentation/emotion_content_press.dart
+@@ -13,17 +13,28 @@
+     super.key,
+     required this.onTap,
+     required this.child,
++    this.onFocused,
+   });
+ 
+   final VoidCallback onTap;
++  final VoidCallback? onFocused;
+   final Widget child;
+ 
+   @override
+   Widget build(BuildContext context) => kEmotionBrand
+-      ? PremiumPress(
+-          onTap: onTap,
+-          borderRadius: BorderRadius.circular(CinematicSpacing.radiusM),
+-          child: child,
++      ? Focus(
++          skipTraversal: true,
++          onFocusChange: (focused) {
++            if (focused) onFocused?.call();
++          },
++          child: PremiumPress(
++            onTap: () {
++              onFocused?.call();
++              onTap();
++            },
++            borderRadius: BorderRadius.circular(CinematicSpacing.radiusM),
++            child: child,
++          ),
+         )
+       : GestureDetector(onTap: onTap, child: child);
+ }
+diff --git a/lib/features/about/presentation/about_screen.dart b/lib/features/about/presentation/about_screen.dart
+--- a/lib/features/about/presentation/about_screen.dart
++++ b/lib/features/about/presentation/about_screen.dart
+@@ -12,6 +12,8 @@
+ 
+ import '../../../core/app/build_info.dart' show kBuildLabel;
+ import '../../../core/branding/brand_logo.dart';
++import '../../../core/branding/emotion_brand.dart';
++import '../../vod/data/tmdb_meta_service.dart' show kTmdbAttribution;
+ import '../../../core/flavor/flavor.dart';
+ import '../../../core/i18n/l10n_extension.dart';
+ import '../../../core/support/support_choice_sheet.dart';
+@@ -139,6 +141,37 @@
+             physics: const BouncingScrollPhysics(),
+             children: <Widget>[
+               _brandHeader(),
++              if (kEmotionBrand) ...<Widget>[
++                const SizedBox(height: CinematicSpacing.l),
++                _section(
++                  icon: Icons.photo_library_outlined,
++                  title: 'The Movie Database (TMDB)',
++                  child: Column(
++                    crossAxisAlignment: CrossAxisAlignment.start,
++                    children: <Widget>[
++                      Image.asset(
++                        'assets/emotion/tmdb-logo.png',
++                        width: 118,
++                        semanticLabel: 'TMDB',
++                        errorBuilder: (_, __, ___) => const Text('TMDB'),
++                      ),
++                      const SizedBox(height: CinematicSpacing.s),
++                      _paragraph(kTmdbAttribution),
++                      _paragraph(
++                        emotionText(
++                          context,
++                          'Données et images TMDB, lorsqu’activées. Décors locaux de repli : illustrations originales, sans film associé.',
++                          'TMDB data and images when enabled. Local fallback scenery: original illustrations, not film artwork.',
++                        ),
++                      ),
++                      TextButton(
++                        onPressed: () => _openUrl('https://www.themoviedb.org'),
++                        child: const Text('themoviedb.org'),
++                      ),
++                    ],
++                  ),
++                ),
++              ],
+               const SizedBox(height: CinematicSpacing.xl),
+               _section(
+                 icon: Icons.fingerprint_rounded,
+@@ -192,12 +225,18 @@
+                   children: <Widget>[
+                     _creditLine('Flutter', context.l10n.aboutCreditFlutter),
+                     _creditLine(
+-                        'media_kit · libmpv', context.l10n.aboutCreditMediaKit),
++                      'media_kit · libmpv',
++                      context.l10n.aboutCreditMediaKit,
++                    ),
+                     _creditLine('sqflite', context.l10n.aboutCreditSqflite),
+                     _creditLine(
+-                        'cached_network_image', context.l10n.aboutCreditCache),
++                      'cached_network_image',
++                      context.l10n.aboutCreditCache,
++                    ),
+                     _creditLine(
+-                        'Google Fonts (Inter)', context.l10n.aboutCreditFonts),
++                      'Google Fonts (Inter)',
++                      context.l10n.aboutCreditFonts,
++                    ),
+                   ],
+                 ),
+               ),
+@@ -228,14 +267,14 @@
+           ],
+         ),
+         const SizedBox(height: CinematicSpacing.s),
+-        Text(FlavorConfig.current.appTagline,
+-            style: AppTextStyles.brandTagline),
++        Text(
++          FlavorConfig.current.appTagline,
++          style: AppTextStyles.brandTagline,
++        ),
+         const SizedBox(height: CinematicSpacing.s),
+         Text(
+           context.l10n.aboutPremiumPlayer,
+-          style: AppTextStyles.bodyLarge.copyWith(
+-            color: palette.textSecondary,
+-          ),
++          style: AppTextStyles.bodyLarge.copyWith(color: palette.textSecondary),
+         ),
+       ],
+     );
+@@ -262,7 +301,7 @@
+                 style: AppTextStyles.headlineMedium.copyWith(
+                   color: palette.textPrimary,
+                   fontFeatures: const <FontFeature>[
+-                    FontFeature.tabularFigures()
++                    FontFeature.tabularFigures(),
+                   ],
+                   letterSpacing: 0.6,
+                 ),
+@@ -273,8 +312,10 @@
+               onPressed: _mac == null ? null : _copyIdentity,
+               tooltip: context.l10n.buttonCopy,
+               style: IconButton.styleFrom(
+-                minimumSize:
+-                    const Size(CinematicSpacing.xxl, CinematicSpacing.xxl),
++                minimumSize: const Size(
++                  CinematicSpacing.xxl,
++                  CinematicSpacing.xxl,
++                ),
+                 backgroundColor: palette.textPrimary.withValues(alpha: 0.06),
+                 foregroundColor: palette.textPrimary,
+               ),
+@@ -356,8 +397,10 @@
+           const SizedBox(height: CinematicSpacing.s),
+           OutlinedButton.icon(
+             onPressed: () => _openUrl(_update!.releaseUrl),
+-            icon:
+-                const Icon(Icons.open_in_new_rounded, size: CinematicSpacing.l),
++            icon: const Icon(
++              Icons.open_in_new_rounded,
++              size: CinematicSpacing.l,
++            ),
+             label: Text(context.l10n.aboutSeeReleaseNotes),
+             style: OutlinedButton.styleFrom(
+               foregroundColor: palette.textPrimary,
+@@ -370,8 +413,11 @@
+           Row(
+             crossAxisAlignment: CrossAxisAlignment.start,
+             children: <Widget>[
+-              Icon(Icons.check_circle_outline_rounded,
+-                  color: palette.statusSuccess, size: CinematicSpacing.l),
++              Icon(
++                Icons.check_circle_outline_rounded,
++                color: palette.statusSuccess,
++                size: CinematicSpacing.l,
++              ),
+               const SizedBox(width: CinematicSpacing.xs),
+               Expanded(
+                 child: Text(
+@@ -403,9 +449,11 @@
+                   child: CircularProgressIndicator(strokeWidth: 2),
+                 )
+               : const Icon(Icons.refresh_rounded, size: CinematicSpacing.l),
+-          label: Text(_checking
+-              ? context.l10n.aboutChecking
+-              : context.l10n.aboutCheckUpdates),
++          label: Text(
++            _checking
++                ? context.l10n.aboutChecking
++                : context.l10n.aboutCheckUpdates,
++          ),
+           style: FilledButton.styleFrom(
+             foregroundColor: palette.textPrimary,
+             backgroundColor: palette.textPrimary.withValues(alpha: 0.08),
+@@ -530,12 +578,12 @@
+   }) {
+     final palette = AppColors.lumiere(context);
+     return Theme(
+-      data: Theme.of(context).copyWith(
+-        dividerColor: palette.canvas.withValues(alpha: 0),
+-      ),
++      data: Theme.of(context)
++          .copyWith(dividerColor: palette.canvas.withValues(alpha: 0)),
+       child: ExpansionTile(
+-        tilePadding:
+-            const EdgeInsets.symmetric(horizontal: CinematicSpacing.micro),
++        tilePadding: const EdgeInsets.symmetric(
++          horizontal: CinematicSpacing.micro,
++        ),
+         childrenPadding: const EdgeInsets.only(top: CinematicSpacing.s),
+         iconColor: palette.textSecondary,
+         collapsedIconColor: palette.textSecondary,
+@@ -553,14 +601,14 @@
+   }
+ 
+   Widget _paragraph(String text) => Padding(
+-        padding: const EdgeInsets.only(bottom: CinematicSpacing.m),
+-        child: Text(
+-          text,
+-          style: AppTextStyles.bodyMedium.copyWith(
+-            color: AppColors.lumiere(context).textSecondary,
+-          ),
+-        ),
+-      );
++    padding: const EdgeInsets.only(bottom: CinematicSpacing.m),
++    child: Text(
++      text,
++      style: AppTextStyles.bodyMedium.copyWith(
++        color: AppColors.lumiere(context).textSecondary,
++      ),
++    ),
++  );
+ 
+   Widget _creditLine(String name, String role) {
+     final palette = AppColors.lumiere(context);
+diff --git a/lib/features/playlists/data/xtream_client.dart b/lib/features/playlists/data/xtream_client.dart
+--- a/lib/features/playlists/data/xtream_client.dart
++++ b/lib/features/playlists/data/xtream_client.dart
+@@ -1147,6 +1147,7 @@
+     final int? added = int.tryParse(item['added']?.toString() ?? '');
+     movies.add(VodMovie(
+       id: 'vod-$streamId',
++      tmdbId: int.tryParse((item['tmdb_id'] ?? item['tmdb'] ?? '').toString()),
+       name: name,
+       category: category.isEmpty ? 'Autres' : category,
+       streamUrl: '$baseUrl/movie/$userEnc/$passEnc/$streamId.$ext',
+@@ -1283,6 +1284,7 @@
+     out.add(
+       VodSeries(
+         id: seriesId,
++        tmdbId: int.tryParse((item['tmdb_id'] ?? item['tmdb'] ?? '').toString()),
+         name: name,
+         category: category.isEmpty ? 'Autres' : category,
+         posterUrl: (cover == null || cover.isEmpty) ? null : cover,
+diff --git a/lib/features/vod/presentation/movie_detail_screen.dart b/lib/features/vod/presentation/movie_detail_screen.dart
+--- a/lib/features/vod/presentation/movie_detail_screen.dart
++++ b/lib/features/vod/presentation/movie_detail_screen.dart
+@@ -14,12 +14,15 @@
+ import 'package:cached_network_image/cached_network_image.dart';
+ import 'package:flutter/material.dart';
+ 
++import '../../../core/branding/emotion_brand.dart';
+ 
+ import '../../../core/i18n/l10n_extension.dart';
+ import '../../../core/i18n/l10n_now.dart';
+ import '../../../core/theme/app_colors.dart';
+ import '../../emotion/presentation/emotion_content_press.dart';
+ import '../data/tmdb_meta_service.dart';
++import '../../emotion/presentation/emotion_backdrop.dart';
++import '../../emotion/data/emotion_tmdb_service.dart';
+ import '../../channels/domain/channel.dart';
+ import '../../player/presentation/play_channel.dart';
+ import '../data/playback_position_repository.dart';
+@@ -53,7 +56,14 @@
+     // Fiche enrichie (synopsis/backdrop/casting) en arrière-plan — l'écran
+     // s'affiche IMMÉDIATEMENT avec ce que le catalogue sait déjà.
+     VodRepository.instance.fetchInfo(widget.movie.id).then((VodInfo? info) {
+-      if (mounted && info != null) setState(() => _info = info);
++      if (mounted && info != null) {
++        setState(() => _info = info);
++        if (kEmotionBrand)
++          EmotionCinemaSelection.instance.select(
++            'movie',
++            widget.movie.tmdbId ?? int.tryParse(info.tmdbId ?? ''),
++          );
++      }
+       // Puis TMDb COMPLÈTE les trous (parité avec la fiche TV). Sur mobile
+       // le catalogue se parcourt de PRÈS, affiches en grand : une fiche
+       // pauvre s'y voit bien plus que sur un écran à 3 mètres.
+@@ -66,6 +76,9 @@
+   /// n'a pas remplis. Le panel reste prioritaire, et l'absence de clé TMDb
+   /// (ou une panne réseau) laisse simplement la fiche telle quelle.
+   Future<void> _maybeEnrichFromTmdb(VodInfo? info) async {
++    // Emotion consomme le service commun Atlas par identité explicite.
++    // L'ancien enrichissement par premier titre trouvé reste aux autres éditions.
++    if (kEmotionBrand) return;
+     final bool needsPlot = (info?.plot ?? '').trim().isEmpty;
+     final bool needsCast = (info?.cast ?? '').trim().isEmpty;
+     final String rating = (info?.rating ?? '').trim();
+@@ -86,7 +99,8 @@
+         director: info?.director,
+         genre: (info?.genre ?? '').trim().isEmpty ? meta.genres : info?.genre,
+         releaseDate: info?.releaseDate ?? meta.year,
+-        durationSecs: info?.durationSecs ??
++        durationSecs:
++            info?.durationSecs ??
+             (meta.runtimeMin != null ? meta.runtimeMin! * 60 : null),
+         backdropUrl: needsBackdrop ? meta.backdropUrl : info?.backdropUrl,
+         tmdbId: info?.tmdbId,
+@@ -102,10 +116,16 @@
+     if (!mounted) return;
+     setState(() {
+       _similar = all
+-          .where((VodMovie m) =>
+-              m.category == widget.movie.category && m.id != widget.movie.id &&
+-              ContentPartition.isAdult(m.name, m.category) ==
+-                  ContentPartition.isAdult(widget.movie.name, widget.movie.category))
++          .where(
++            (VodMovie m) =>
++                m.category == widget.movie.category &&
++                m.id != widget.movie.id &&
++                ContentPartition.isAdult(m.name, m.category) ==
++                    ContentPartition.isAdult(
++                      widget.movie.name,
++                      widget.movie.category,
++                    ),
++          )
+           .take(12)
+           .toList(growable: false);
+     });
+@@ -115,22 +135,25 @@
+     RecentVodRepository.instance.add(widget.movie);
+     // HORS-LIGNE D'ABORD : film téléchargé → fichier local (démarrage
+     // instantané, zéro connexion fournisseur). Sinon URL distante.
+-    final String? local =
+-        VodDownloadService.instance.localFile(widget.movie.id);
++    final String? local = VodDownloadService.instance.localFile(
++      widget.movie.id,
++    );
+     final String url = (local != null && File(local).existsSync())
+         ? Uri.file(local).toString()
+         : widget.movie.streamUrl;
+-    unawaited(playChannel(
+-      context,
+-      Channel(
+-        id: widget.movie.id,
+-        name: widget.movie.name,
+-        category: widget.movie.category,
+-        streamUrl: url,
+-        isLive: false,
+-        logoUrl: widget.movie.posterUrl,
++    unawaited(
++      playChannel(
++        context,
++        Channel(
++          id: widget.movie.id,
++          name: widget.movie.name,
++          category: widget.movie.category,
++          streamUrl: url,
++          isLive: false,
++          logoUrl: widget.movie.posterUrl,
++        ),
+       ),
+-    ));
++    );
+   }
+ 
+   @override
+@@ -145,8 +168,9 @@
+     ].join('   ·   ');
+ 
+     // Position de reprise → le bouton principal devient « Reprendre ».
+-    final Duration? resume =
+-        PlaybackPositionRepository.instance.positionFor(m.id);
++    final Duration? resume = PlaybackPositionRepository.instance.positionFor(
++      m.id,
++    );
+ 
+     return Scaffold(
+       backgroundColor: AppColors.background,
+@@ -158,8 +182,14 @@
+             children: <Widget>[
+               AspectRatio(
+                 aspectRatio: 16 / 9,
+-                child: (_info?.backdropUrl != null &&
+-                        _info!.backdropUrl!.isNotEmpty)
++                child: kEmotionBrand
++                    ? EmotionBackdrop(
++                        allowCatalogue: false,
++                        mediaType: 'movie',
++                        tmdbId: m.tmdbId ?? int.tryParse(_info?.tmdbId ?? ''),
++                      )
++                    : (_info?.backdropUrl != null &&
++                          _info!.backdropUrl!.isNotEmpty)
+                     ? CachedNetworkImage(
+                         imageUrl: _info!.backdropUrl!,
+                         fit: BoxFit.cover,
+@@ -173,18 +203,17 @@
+                             const ColoredBox(color: AppColors.surface),
+                       )
+                     : (m.posterUrl == null || m.posterUrl!.isEmpty)
+-                        ? const ColoredBox(color: AppColors.surface)
+-                        : CachedNetworkImage(
+-                            imageUrl: m.posterUrl!,
+-                            fit: BoxFit.cover,
+-                            memCacheWidth: 960,
+-                            fadeInDuration:
+-                                const Duration(milliseconds: 200),
+-                            placeholder: (_, __) =>
+-                                const ColoredBox(color: AppColors.surface),
+-                            errorWidget: (_, __, ___) =>
+-                                const ColoredBox(color: AppColors.surface),
+-                          ),
++                    ? const ColoredBox(color: AppColors.surface)
++                    : CachedNetworkImage(
++                        imageUrl: m.posterUrl!,
++                        fit: BoxFit.cover,
++                        memCacheWidth: 960,
++                        fadeInDuration: const Duration(milliseconds: 200),
++                        placeholder: (_, __) =>
++                            const ColoredBox(color: AppColors.surface),
++                        errorWidget: (_, __, ___) =>
++                            const ColoredBox(color: AppColors.surface),
++                      ),
+               ),
+               // Voile bas → le titre reste lisible sur toute image.
+               Positioned.fill(
+@@ -208,8 +237,10 @@
+                 top: MediaQuery.paddingOf(context).top + 4,
+                 left: 4,
+                 child: IconButton(
+-                  icon: const Icon(Icons.arrow_back_rounded,
+-                      color: AppColors.textPrimary),
++                  icon: const Icon(
++                    Icons.arrow_back_rounded,
++                    color: AppColors.textPrimary,
++                  ),
+                   onPressed: () => Navigator.of(context).maybePop(),
+                 ),
+               ),
+@@ -220,16 +251,23 @@
+             child: Column(
+               crossAxisAlignment: CrossAxisAlignment.start,
+               children: <Widget>[
+-                Text(VodTitles.clean(m.name),
+-                    style: const TextStyle(
+-                        fontSize: 24,
+-                        fontWeight: FontWeight.w800,
+-                        color: AppColors.textPrimary)),
++                Text(
++                  VodTitles.clean(m.name),
++                  style: const TextStyle(
++                    fontSize: 24,
++                    fontWeight: FontWeight.w800,
++                    color: AppColors.textPrimary,
++                  ),
++                ),
+                 if (meta.isNotEmpty) ...<Widget>[
+                   const SizedBox(height: 6),
+-                  Text(meta,
+-                      style: const TextStyle(
+-                          fontSize: 13, color: AppColors.textTertiary)),
++                  Text(
++                    meta,
++                    style: const TextStyle(
++                      fontSize: 13,
++                      color: AppColors.textTertiary,
++                    ),
++                  ),
+                 ],
+                 const SizedBox(height: 16),
+                 // ----- REGARDER / REPRENDRE + TÉLÉCHARGER -----
+@@ -240,8 +278,7 @@
+                         style: FilledButton.styleFrom(
+                           backgroundColor: AppColors.accent,
+                           foregroundColor: AppColors.onAccent,
+-                          padding:
+-                              const EdgeInsets.symmetric(vertical: 14),
++                          padding: const EdgeInsets.symmetric(vertical: 14),
+                         ),
+                         onPressed: _play,
+                         icon: const Icon(Icons.play_arrow_rounded),
+@@ -249,8 +286,7 @@
+                           resume != null
+                               ? context.l10n.tvResume
+                               : context.l10n.tvWatch,
+-                          style:
+-                              const TextStyle(fontWeight: FontWeight.w700),
++                          style: const TextStyle(fontWeight: FontWeight.w700),
+                         ),
+                       ),
+                     ),
+@@ -260,19 +296,26 @@
+                 ),
+                 if (plot != null && plot.isNotEmpty) ...<Widget>[
+                   const SizedBox(height: 18),
+-                  Text(plot,
+-                      style: const TextStyle(
+-                          fontSize: 14,
+-                          height: 1.5,
+-                          color: AppColors.textSecondary)),
++                  Text(
++                    plot,
++                    style: const TextStyle(
++                      fontSize: 14,
++                      height: 1.5,
++                      color: AppColors.textSecondary,
++                    ),
++                  ),
+                 ],
+                 if (_info?.cast != null && _info!.cast!.isNotEmpty) ...<Widget>[
+                   const SizedBox(height: 12),
+-                  Text(_info!.cast!,
+-                      maxLines: 2,
+-                      overflow: TextOverflow.ellipsis,
+-                      style: const TextStyle(
+-                          fontSize: 12, color: AppColors.textTertiary)),
++                  Text(
++                    _info!.cast!,
++                    maxLines: 2,
++                    overflow: TextOverflow.ellipsis,
++                    style: const TextStyle(
++                      fontSize: 12,
++                      color: AppColors.textTertiary,
++                    ),
++                  ),
+                 ],
+                 // MENTION TMDb — exigée par leurs conditions dès qu'on
+                 // affiche leurs données (usage COMMERCIAL). Texte officiel,
+@@ -280,19 +323,26 @@
+                 // si TMDb a réellement complété la fiche.
+                 if (_usedTmdb) ...<Widget>[
+                   const SizedBox(height: 10),
+-                  const Text(kTmdbAttribution,
+-                      style: TextStyle(
+-                          fontSize: 10, color: AppColors.textTertiary)),
++                  const Text(
++                    kTmdbAttribution,
++                    style: TextStyle(
++                      fontSize: 10,
++                      color: AppColors.textTertiary,
++                    ),
++                  ),
+                 ],
+                 // ----- Dans le même genre -----
+                 if (_similar.isNotEmpty) ...<Widget>[
+                   const SizedBox(height: 24),
+-                  Text(context.l10n.tvSimilar.toUpperCase(),
+-                      style: const TextStyle(
+-                          fontSize: 13,
+-                          fontWeight: FontWeight.w700,
+-                          letterSpacing: 1.4,
+-                          color: AppColors.textTertiary)),
++                  Text(
++                    context.l10n.tvSimilar.toUpperCase(),
++                    style: const TextStyle(
++                      fontSize: 13,
++                      fontWeight: FontWeight.w700,
++                      letterSpacing: 1.4,
++                      color: AppColors.textTertiary,
++                    ),
++                  ),
+                   const SizedBox(height: 10),
+                   SizedBox(
+                     height: 168,
+@@ -304,21 +354,20 @@
+                         return EmotionContentPress(
+                           onTap: () => Navigator.of(context).pushReplacement(
+                             MaterialPageRoute<void>(
+-                                builder: (_) =>
+-                                    MovieDetailScreen(movie: s)),
++                              builder: (_) => MovieDetailScreen(movie: s),
++                            ),
+                           ),
+                           child: Padding(
+-                            padding:
+-                                const EdgeInsets.only(right: 8),
++                            padding: const EdgeInsets.only(right: 8),
+                             child: ClipRRect(
+                               borderRadius: BorderRadius.circular(10),
+                               child: SizedBox(
+                                 width: 96,
+                                 height: 140,
+-                                child: (s.posterUrl == null ||
++                                child:
++                                    (s.posterUrl == null ||
+                                         s.posterUrl!.isEmpty)
+-                                    ? const ColoredBox(
+-                                        color: AppColors.surface)
++                                    ? const ColoredBox(color: AppColors.surface)
+                                     : CachedNetworkImage(
+                                         imageUrl: s.posterUrl!,
+                                         fit: BoxFit.cover,
+@@ -326,13 +375,16 @@
+                                         // Même fade que les tuiles du
+                                         // cinéma (150 ms) — uniformité V1.
+                                         fadeInDuration: const Duration(
+-                                            milliseconds: 150),
++                                          milliseconds: 150,
++                                        ),
+                                         placeholder: (_, __) =>
+                                             const ColoredBox(
+-                                                color: AppColors.surface),
++                                              color: AppColors.surface,
++                                            ),
+                                         errorWidget: (_, __, ___) =>
+                                             const ColoredBox(
+-                                                color: AppColors.surface),
++                                              color: AppColors.surface,
++                                            ),
+                                       ),
+                               ),
+                             ),
+@@ -366,8 +418,8 @@
+         final VodDownload? d = VodDownloadService.instance.byId(movie.id);
+         IconData icon = Icons.download_rounded;
+         String label = context.l10n.tvDownload;
+-        VoidCallback onTap =
+-            () => VodDownloadService.instance.downloadMovie(movie);
++        VoidCallback onTap = () =>
++            VodDownloadService.instance.downloadMovie(movie);
+         if (d != null) {
+           switch (d.status) {
+             case VodDownloadStatus.done:
+@@ -391,8 +443,7 @@
+           style: OutlinedButton.styleFrom(
+             foregroundColor: AppColors.textPrimary,
+             side: const BorderSide(color: AppColors.ash),
+-            padding: const EdgeInsets.symmetric(
+-                horizontal: 14, vertical: 14),
++            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+           ),
+           onPressed: onTap,
+           icon: Icon(icon, size: 20),
+diff --git a/lib/features/vod/presentation/series_detail_screen.dart b/lib/features/vod/presentation/series_detail_screen.dart
+--- a/lib/features/vod/presentation/series_detail_screen.dart
++++ b/lib/features/vod/presentation/series_detail_screen.dart
+@@ -15,6 +15,8 @@
+ import 'package:cached_network_image/cached_network_image.dart';
+ import 'package:flutter/material.dart';
+ 
++import '../../../core/branding/emotion_brand.dart';
++import '../../emotion/presentation/emotion_backdrop.dart';
+ import '../../../core/i18n/l10n_extension.dart';
+ import '../../../core/theme/app_colors.dart';
+ import '../../channels/domain/channel.dart';
+@@ -50,10 +52,11 @@
+   /// figée sur le squelette si la source répondait mal (bug terrain
+   /// 2026-07-18 : « ça bugue sur série »).
+   Future<void> _loadEpisodes() async {
+-    if (mounted) setState(() {
+-      _loading = true;
+-      _failed = false;
+-    });
++    if (mounted)
++      setState(() {
++        _loading = true;
++        _failed = false;
++      });
+     try {
+       final List<VodEpisode> eps = await SeriesRepository.instance
+           .fetchEpisodes(widget.series.id)
+@@ -105,16 +108,18 @@
+     final VodDownloadService dl = VodDownloadService.instance;
+     final VodDownload? d = dl.byId(e.id);
+     if (d == null) {
+-      unawaited(dl.enqueue(
+-        id: e.id,
+-        name: '${e.tag} · ${e.title}',
+-        streamUrl: e.streamUrl,
+-        posterUrl: e.posterUrl ?? widget.series.posterUrl,
+-        containerExt: e.containerExt,
+-        category: widget.series.category,
+-        isEpisode: true,
+-        groupName: widget.series.name,
+-      ));
++      unawaited(
++        dl.enqueue(
++          id: e.id,
++          name: '${e.tag} · ${e.title}',
++          streamUrl: e.streamUrl,
++          posterUrl: e.posterUrl ?? widget.series.posterUrl,
++          containerExt: e.containerExt,
++          category: widget.series.category,
++          isEpisode: true,
++          groupName: widget.series.name,
++        ),
++      );
+     } else if (d.isComplete) {
+       unawaited(dl.remove(e.id));
+     } else if (d.status == VodDownloadStatus.downloading ||
+@@ -130,21 +135,24 @@
+     final VodDownloadService dl = VodDownloadService.instance;
+     for (final VodEpisode e in seasonEps) {
+       final VodDownload? existing = dl.byId(e.id);
+-      final bool retryable = existing == null ||
++      final bool retryable =
++          existing == null ||
+           existing.status == VodDownloadStatus.paused ||
+           existing.status == VodDownloadStatus.error ||
+           existing.status == VodDownloadStatus.noSpace;
+       if (!retryable) continue;
+-      unawaited(dl.enqueue(
+-        id: e.id,
+-        name: '${e.tag} · ${e.title}',
+-        streamUrl: e.streamUrl,
+-        posterUrl: e.posterUrl ?? widget.series.posterUrl,
+-        containerExt: e.containerExt,
+-        category: widget.series.category,
+-        isEpisode: true,
+-        groupName: widget.series.name,
+-      ));
++      unawaited(
++        dl.enqueue(
++          id: e.id,
++          name: '${e.tag} · ${e.title}',
++          streamUrl: e.streamUrl,
++          posterUrl: e.posterUrl ?? widget.series.posterUrl,
++          containerExt: e.containerExt,
++          category: widget.series.category,
++          isEpisode: true,
++          groupName: widget.series.name,
++        ),
++      );
+     }
+   }
+ 
+@@ -153,8 +161,7 @@
+     // Saisons présentes, triées ; la saison affichée = choisie ou première.
+     final List<int> seasons =
+         _episodes.map((VodEpisode e) => e.season).toSet().toList()..sort();
+-    final int currentSeason =
+-        _season ?? (seasons.isEmpty ? 1 : seasons.first);
++    final int currentSeason = _season ?? (seasons.isEmpty ? 1 : seasons.first);
+     final List<VodEpisode> seasonEps = _episodes
+         .where((VodEpisode e) => e.season == currentSeason)
+         .toList(growable: false);
+@@ -163,162 +170,204 @@
+       backgroundColor: AppColors.background,
+       appBar: AppBar(
+         backgroundColor: AppColors.background,
+-        title: Text(VodTitles.clean(widget.series.name),
+-            maxLines: 1,
+-            overflow: TextOverflow.ellipsis,
+-            style: const TextStyle(
+-                fontWeight: FontWeight.w800, color: AppColors.textPrimary)),
++        title: Text(
++          VodTitles.clean(widget.series.name),
++          maxLines: 1,
++          overflow: TextOverflow.ellipsis,
++          style: const TextStyle(
++            fontWeight: FontWeight.w800,
++            color: AppColors.textPrimary,
++          ),
++        ),
+       ),
+-      body: _loading
+-          ? const Center(
+-              child: Padding(
+-                padding: EdgeInsets.all(24),
+-                // Squelette minimal (pas de spinner central géant) : trois
+-                // lignes fantômes le temps du get_series_info.
+-                child: _EpisodesSkeleton(),
++      body: Stack(
++        children: <Widget>[
++          if (kEmotionBrand)
++            Positioned.fill(
++              child: EmotionBackdrop(
++                mediaType: 'tv',
++                tmdbId: widget.series.tmdbId,
++                allowCatalogue: false,
+               ),
+-            )
+-          : _episodes.isEmpty
+-              // ÉTAT VIDE / ÉCHEC (jamais figé sur le squelette) : message
+-              // clair + bouton Réessayer. _failed distingue une erreur
+-              // réseau d'une série réellement sans épisodes.
+-              ? Center(
+-                  child: Padding(
+-                    padding: const EdgeInsets.all(32),
+-                    child: Column(
+-                      mainAxisSize: MainAxisSize.min,
+-                      children: <Widget>[
+-                        Icon(
++            ),
++          if (kEmotionBrand)
++            Positioned.fill(
++              child: ColoredBox(
++                color: AppColors.background.withValues(alpha: .82),
++              ),
++            ),
++          Positioned.fill(
++            child: _loading
++                ? const Center(
++                    child: Padding(
++                      padding: EdgeInsets.all(24),
++                      // Squelette minimal (pas de spinner central géant) : trois
++                      // lignes fantômes le temps du get_series_info.
++                      child: _EpisodesSkeleton(),
++                    ),
++                  )
++                : _episodes.isEmpty
++                // ÉTAT VIDE / ÉCHEC (jamais figé sur le squelette) : message
++                // clair + bouton Réessayer. _failed distingue une erreur
++                // réseau d'une série réellement sans épisodes.
++                ? Center(
++                    child: Padding(
++                      padding: const EdgeInsets.all(32),
++                      child: Column(
++                        mainAxisSize: MainAxisSize.min,
++                        children: <Widget>[
++                          Icon(
+                             _failed
+                                 ? Icons.wifi_off_rounded
+                                 : Icons.video_library_outlined,
+                             size: 46,
+-                            color: AppColors.textMuted),
+-                        const SizedBox(height: 14),
++                            color: AppColors.textMuted,
++                          ),
++                          const SizedBox(height: 14),
++                          Text(
++                            _failed
++                                ? context.l10n.tvSeriesLoadFailed
++                                : context.l10n.tvNoSeries,
++                            textAlign: TextAlign.center,
++                            style: const TextStyle(
++                              fontSize: 15,
++                              color: AppColors.textSecondary,
++                            ),
++                          ),
++                          if (_failed) ...<Widget>[
++                            const SizedBox(height: 18),
++                            FilledButton.icon(
++                              onPressed: _loadEpisodes,
++                              icon: const Icon(Icons.refresh_rounded),
++                              label: Text(context.l10n.tvRetry),
++                              style: FilledButton.styleFrom(
++                                backgroundColor: AppColors.accent,
++                              ),
++                            ),
++                          ],
++                        ],
++                      ),
++                    ),
++                  )
++                : ListView(
++                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
++                    children: <Widget>[
++                      if (widget.series.plot != null &&
++                          widget.series.plot!.isNotEmpty) ...<Widget>[
+                         Text(
+-                          _failed
+-                              ? context.l10n.tvSeriesLoadFailed
+-                              : context.l10n.tvNoSeries,
+-                          textAlign: TextAlign.center,
++                          widget.series.plot!,
++                          maxLines: 4,
++                          overflow: TextOverflow.ellipsis,
+                           style: const TextStyle(
+-                              fontSize: 15, color: AppColors.textSecondary),
++                            fontSize: 13,
++                            height: 1.5,
++                            color: AppColors.textSecondary,
++                          ),
+                         ),
+-                        if (_failed) ...<Widget>[
+-                          const SizedBox(height: 18),
+-                          FilledButton.icon(
+-                            onPressed: _loadEpisodes,
+-                            icon: const Icon(Icons.refresh_rounded),
+-                            label: Text(context.l10n.tvRetry),
+-                            style: FilledButton.styleFrom(
+-                                backgroundColor: AppColors.accent),
++                        const SizedBox(height: 14),
++                      ],
++                      if (seasons.length > 1) ...<Widget>[
++                        SizedBox(
++                          height: 40,
++                          child: ListView.separated(
++                            scrollDirection: Axis.horizontal,
++                            itemCount: seasons.length,
++                            separatorBuilder: (_, __) =>
++                                const SizedBox(width: 8),
++                            itemBuilder: (BuildContext context, int i) {
++                              final int s = seasons[i];
++                              final bool sel = s == currentSeason;
++                              return ChoiceChip(
++                                label: Text(context.l10n.tvSeriesSeason(s)),
++                                selected: sel,
++                                selectedColor: AppColors.accent,
++                                labelStyle: TextStyle(
++                                  color: sel
++                                      ? AppColors.onAccent
++                                      : AppColors.textSecondary,
++                                ),
++                                onSelected: (_) => setState(() => _season = s),
++                              );
++                            },
+                           ),
+-                        ],
++                        ),
++                        const SizedBox(height: 12),
+                       ],
+-                    ),
+-                  ),
+-                )
+-              : ListView(
+-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+-              children: <Widget>[
+-                if (widget.series.plot != null &&
+-                    widget.series.plot!.isNotEmpty) ...<Widget>[
+-                  Text(widget.series.plot!,
+-                      maxLines: 4,
+-                      overflow: TextOverflow.ellipsis,
+-                      style: const TextStyle(
+-                          fontSize: 13,
+-                          height: 1.5,
+-                          color: AppColors.textSecondary)),
+-                  const SizedBox(height: 14),
+-                ],
+-                if (seasons.length > 1) ...<Widget>[
+-                  SizedBox(
+-                    height: 40,
+-                    child: ListView.separated(
+-                      scrollDirection: Axis.horizontal,
+-                      itemCount: seasons.length,
+-                      separatorBuilder: (_, __) =>
+-                          const SizedBox(width: 8),
+-                      itemBuilder: (BuildContext context, int i) {
+-                        final int s = seasons[i];
+-                        final bool sel = s == currentSeason;
+-                        return ChoiceChip(
+-                          label: Text(context.l10n.tvSeriesSeason(s)),
+-                          selected: sel,
+-                          selectedColor: AppColors.accent,
+-                          labelStyle: TextStyle(
+-                              color: sel
+-                                  ? AppColors.onAccent
+-                                  : AppColors.textSecondary),
+-                          onSelected: (_) =>
+-                              setState(() => _season = s),
+-                        );
+-                      },
+-                    ),
+-                  ),
+-                  const SizedBox(height: 12),
+-                ],
+-                // ----- MODE VOYAGE : la saison en un geste -----
+-                ListenableBuilder(
+-                  listenable: VodDownloadService.instance,
+-                  builder: (BuildContext context, _) {
+-                    final int remaining = seasonEps
+-                        .where((VodEpisode e) => !(VodDownloadService
+-                                .instance
+-                                .byId(e.id)
+-                                ?.isComplete ??
+-                            false))
+-                        .length;
+-                    final bool done = remaining == 0;
+-                    return OutlinedButton.icon(
+-                      style: OutlinedButton.styleFrom(
+-                        foregroundColor: done
+-                            ? AppColors.textMuted
+-                            : AppColors.accent,
+-                        side: BorderSide(
+-                            color: done
+-                                ? AppColors.ash
+-                                : AppColors.accent),
+-                        padding: const EdgeInsets.symmetric(vertical: 12),
++                      // ----- MODE VOYAGE : la saison en un geste -----
++                      ListenableBuilder(
++                        listenable: VodDownloadService.instance,
++                        builder: (BuildContext context, _) {
++                          final int remaining = seasonEps
++                              .where(
++                                (VodEpisode e) =>
++                                    !(VodDownloadService.instance
++                                            .byId(e.id)
++                                            ?.isComplete ??
++                                        false),
++                              )
++                              .length;
++                          final bool done = remaining == 0;
++                          return OutlinedButton.icon(
++                            style: OutlinedButton.styleFrom(
++                              foregroundColor: done
++                                  ? AppColors.textMuted
++                                  : AppColors.accent,
++                              side: BorderSide(
++                                color: done ? AppColors.ash : AppColors.accent,
++                              ),
++                              padding: const EdgeInsets.symmetric(vertical: 12),
++                            ),
++                            onPressed: done
++                                ? null
++                                : () => _downloadSeason(seasonEps),
++                            icon: Icon(
++                              done
++                                  ? Icons.download_done_rounded
++                                  : Icons.download_for_offline_rounded,
++                            ),
++                            label: Text(
++                              done
++                                  ? context.l10n.tvDlSeasonDone
++                                  : context.l10n.tvDlSeason(remaining),
++                            ),
++                          );
++                        },
+                       ),
+-                      onPressed:
+-                          done ? null : () => _downloadSeason(seasonEps),
+-                      icon: Icon(done
+-                          ? Icons.download_done_rounded
+-                          : Icons.download_for_offline_rounded),
+-                      label: Text(done
+-                          ? context.l10n.tvDlSeasonDone
+-                          : context.l10n.tvDlSeason(remaining)),
+-                    );
+-                  },
+-                ),
+-                const SizedBox(height: 8),
+-                Text(context.l10n.tvDlEpisodeHint,
+-                    style: const TextStyle(
+-                        fontSize: 11, color: AppColors.textMuted)),
+-                const SizedBox(height: 8),
+-                // ----- Épisodes -----
+-                ListenableBuilder(
+-                  listenable: VodDownloadService.instance,
+-                  builder: (BuildContext context, _) => Column(
+-                    children: <Widget>[
+-                      for (int i = 0; i < seasonEps.length; i++)
+-                        _EpisodeTile(
+-                          episode: seasonEps[i],
+-                          fallbackPoster: widget.series.posterUrl,
+-                          progress: PlaybackPositionRepository.instance
+-                              .progressFor(seasonEps[i].id),
+-                          download: VodDownloadService.instance
+-                              .byId(seasonEps[i].id),
+-                          onTap: () => _playEpisode(seasonEps, i),
+-                          onLongPress: () =>
+-                              _toggleEpisodeDownload(seasonEps[i]),
++                      const SizedBox(height: 8),
++                      Text(
++                        context.l10n.tvDlEpisodeHint,
++                        style: const TextStyle(
++                          fontSize: 11,
++                          color: AppColors.textMuted,
++                        ),
++                      ),
++                      const SizedBox(height: 8),
++                      // ----- Épisodes -----
++                      ListenableBuilder(
++                        listenable: VodDownloadService.instance,
++                        builder: (BuildContext context, _) => Column(
++                          children: <Widget>[
++                            for (int i = 0; i < seasonEps.length; i++)
++                              _EpisodeTile(
++                                episode: seasonEps[i],
++                                fallbackPoster: widget.series.posterUrl,
++                                progress: PlaybackPositionRepository.instance
++                                    .progressFor(seasonEps[i].id),
++                                download: VodDownloadService.instance.byId(
++                                  seasonEps[i].id,
++                                ),
++                                onTap: () => _playEpisode(seasonEps, i),
++                                onLongPress: () =>
++                                    _toggleEpisodeDownload(seasonEps[i]),
++                              ),
++                          ],
+                         ),
++                      ),
+                     ],
+                   ),
+-                ),
+-              ],
+-            ),
++          ),
++        ],
++      ),
+     );
+   }
+ }
+@@ -359,8 +408,12 @@
+                 child: (poster == null || poster.isEmpty)
+                     ? const ColoredBox(
+                         color: AppColors.surface,
+-                        child: Icon(Icons.movie_outlined,
+-                            size: 20, color: AppColors.textMuted))
++                        child: Icon(
++                          Icons.movie_outlined,
++                          size: 20,
++                          color: AppColors.textMuted,
++                        ),
++                      )
+                     : CachedNetworkImage(
+                         imageUrl: poster,
+                         fit: BoxFit.cover,
+@@ -371,9 +424,13 @@
+                         placeholder: (_, __) =>
+                             const ColoredBox(color: AppColors.surface),
+                         errorWidget: (_, __, ___) => const ColoredBox(
+-                            color: AppColors.surface,
+-                            child: Icon(Icons.movie_outlined,
+-                                size: 20, color: AppColors.textMuted)),
++                          color: AppColors.surface,
++                          child: Icon(
++                            Icons.movie_outlined,
++                            size: 20,
++                            color: AppColors.textMuted,
++                          ),
++                        ),
+                       ),
+               ),
+             ),
+@@ -382,26 +439,31 @@
+               child: Column(
+                 crossAxisAlignment: CrossAxisAlignment.start,
+                 children: <Widget>[
+-                  Text('${episode.tag} · ${episode.title}',
+-                      maxLines: 1,
+-                      overflow: TextOverflow.ellipsis,
+-                      style: const TextStyle(
+-                          fontSize: 14,
+-                          fontWeight: FontWeight.w600,
+-                          color: AppColors.textPrimary)),
++                  Text(
++                    '${episode.tag} · ${episode.title}',
++                    maxLines: 1,
++                    overflow: TextOverflow.ellipsis,
++                    style: const TextStyle(
++                      fontSize: 14,
++                      fontWeight: FontWeight.w600,
++                      color: AppColors.textPrimary,
++                    ),
++                  ),
+                   if (progress != null) ...<Widget>[
+                     const SizedBox(height: 6),
+                     ClipRRect(
+                       borderRadius: BorderRadius.circular(2),
+                       child: SizedBox(
+                         height: 3,
+-                        child: Stack(children: <Widget>[
+-                          Container(color: Colors.white12),
+-                          FractionallySizedBox(
+-                            widthFactor: progress!.clamp(0.04, 1.0),
+-                            child: Container(color: AppColors.accent),
+-                          ),
+-                        ]),
++                        child: Stack(
++                          children: <Widget>[
++                            Container(color: Colors.white12),
++                            FractionallySizedBox(
++                              widthFactor: progress!.clamp(0.04, 1.0),
++                              child: Container(color: AppColors.accent),
++                            ),
++                          ],
++                        ),
+                       ),
+                     ),
+                   ],
+@@ -411,8 +473,11 @@
+             const SizedBox(width: 10),
+             if (download != null) _badge(),
+             const SizedBox(width: 6),
+-            const Icon(Icons.play_circle_outline_rounded,
+-                size: 24, color: AppColors.textTertiary),
++            const Icon(
++              Icons.play_circle_outline_rounded,
++              size: 24,
++              color: AppColors.textTertiary,
++            ),
+           ],
+         ),
+       ),
+@@ -422,24 +487,39 @@
+   Widget _badge() {
+     switch (download!.status) {
+       case VodDownloadStatus.done:
+-        return const Icon(Icons.download_done_rounded,
+-            size: 20, color: AppColors.editorialCream);
++        return const Icon(
++          Icons.download_done_rounded,
++          size: 20,
++          color: AppColors.editorialCream,
++        );
+       case VodDownloadStatus.downloading:
+-        return Text('${(download!.progress * 100).round()} %',
+-            style: const TextStyle(
+-                fontSize: 12,
+-                fontWeight: FontWeight.w700,
+-                color: AppColors.editorialCream));
++        return Text(
++          '${(download!.progress * 100).round()} %',
++          style: const TextStyle(
++            fontSize: 12,
++            fontWeight: FontWeight.w700,
++            color: AppColors.editorialCream,
++          ),
++        );
+       case VodDownloadStatus.paused:
+-        return const Icon(Icons.pause_circle_outline_rounded,
+-            size: 20, color: AppColors.textTertiary);
++        return const Icon(
++          Icons.pause_circle_outline_rounded,
++          size: 20,
++          color: AppColors.textTertiary,
++        );
+       case VodDownloadStatus.queued:
+-        return const Icon(Icons.schedule_rounded,
+-            size: 20, color: AppColors.textTertiary);
++        return const Icon(
++          Icons.schedule_rounded,
++          size: 20,
++          color: AppColors.textTertiary,
++        );
+       case VodDownloadStatus.error:
+       case VodDownloadStatus.noSpace:
+-        return const Icon(Icons.error_outline_rounded,
+-            size: 20, color: AppColors.textTertiary);
++        return const Icon(
++          Icons.error_outline_rounded,
++          size: 20,
++          color: AppColors.textTertiary,
++        );
+     }
+   }
+ }
+@@ -458,8 +538,9 @@
+             height: 54,
+             margin: const EdgeInsets.only(bottom: 10),
+             decoration: BoxDecoration(
+-                color: AppColors.surface,
+-                borderRadius: BorderRadius.circular(10)),
++              color: AppColors.surface,
++              borderRadius: BorderRadius.circular(10),
++            ),
+           ),
+       ],
+     );
+diff --git a/lib/features/emotion/data/emotion_tmdb_service.dart b/lib/features/emotion/data/emotion_tmdb_service.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/emotion/data/emotion_tmdb_service.dart
+@@ -0,0 +1,257 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:typed_data';
++
++import 'package:flutter/foundation.dart';
++import 'package:http/http.dart' as http;
++
++const emotionTmdbPackage = 'com.manzilionellm.tvking.emotionreview3';
++
++/// Ce proxy est une URL publique de métadonnées, jamais une clé. Une revue
++/// sans serveur configuré reste explicitement désactivée et 100 % locale.
++const emotionTmdbEndpoint = String.fromEnvironment('EMOTION_TMDB_PROXY');
++
++class EmotionBackdropItem {
++  const EmotionBackdropItem({
++    required this.id,
++    required this.type,
++    required this.title,
++    required this.image,
++    this.overview = '',
++  });
++  final int id;
++  final String type;
++  final String title;
++  final String image;
++  final String overview;
++  String get key => '$type:$id';
++
++  static EmotionBackdropItem? parse(Object? value) {
++    if (value is! Map || value['tmdb'] is! Map) return null;
++    final identity = value['tmdb'] as Map;
++    final id = identity['id'];
++    final type = identity['kind'];
++    final title = value['title'];
++    final image = value['image'];
++    final path = identity['backdropPath'];
++    if (image != identity['phoneImage'] && image != identity['tvImage'])
++      return null;
++    if (value['details'] is! String ||
++        (value['details'] as String).length > 160)
++      return null;
++    if (id is! int ||
++        id <= 0 ||
++        !<String>['movie', 'tv'].contains(type) ||
++        title is! String ||
++        title.trim().isEmpty ||
++        title.length > 120 ||
++        image is! String ||
++        path is! String ||
++        (!RegExp(r'^/[A-Za-z0-9_-][A-Za-z0-9._-]*\.(jpg|jpeg|png|webp)$')
++                .hasMatch(path) ||
++            path.contains('..')))
++      return null;
++    final uri = Uri.tryParse(image);
++    if (uri == null ||
++        uri.scheme != 'https' ||
++        uri.host != 'image.tmdb.org' ||
++        uri.hasQuery ||
++        uri.hasFragment ||
++        uri.hasPort ||
++        uri.userInfo.isNotEmpty ||
++        !<String>[
++          'w300',
++          'w780',
++          'w1280',
++        ].any((size) => uri.path == '/t/p/$size$path'))
++      return null;
++    return EmotionBackdropItem(
++      id: id,
++      type: type as String,
++      title: title.trim(),
++      image: image,
++      overview: value['details'] is String ? (value['details'] as String) : '',
++    );
++  }
++}
++
++class EmotionBackdropCatalogue {
++  const EmotionBackdropCatalogue({
++    this.items = const <EmotionBackdropItem>[],
++    this.seconds = 8,
++  });
++  final List<EmotionBackdropItem> items;
++  final int seconds;
++}
++
++class EmotionTmdbService {
++  EmotionTmdbService({
++    String endpoint = emotionTmdbEndpoint,
++    http.Client? client,
++  }) : _endpoint = endpoint,
++       _client = client ?? http.Client();
++  static final instance = EmotionTmdbService();
++  final String _endpoint;
++  final http.Client _client;
++  final Map<String, Future<EmotionBackdropCatalogue>> _pending = {};
++
++  Future<EmotionBackdropCatalogue> fetch({
++    required bool tv,
++    String? type,
++    int? id,
++  }) {
++    final base = Uri.tryParse(_endpoint);
++    // Aucun appel dans le chemin de boot/import/lecture ; ce service est
++    // consommé uniquement par le widget de fond après son premier rendu.
++    if (base == null ||
++        base.scheme != 'https' ||
++        base.host.isEmpty ||
++        base.userInfo.isNotEmpty ||
++        base.hasQuery ||
++        base.hasFragment ||
++        ((type != null || id != null) &&
++            (!<String>['movie', 'tv'].contains(type) ||
++                id == null ||
++                id <= 0))) {
++      return Future.value(const EmotionBackdropCatalogue());
++    }
++    final key = '${tv ? 'tv' : 'phone'}|$type|$id';
++    if (!_pending.containsKey(key) && _pending.length >= 8)
++      return Future.value(const EmotionBackdropCatalogue());
++    return _pending.putIfAbsent(
++      key,
++      () => _load(base, tv, type, id).whenComplete(() {
++        _pending.remove(key);
++      }),
++    );
++  }
++
++  /// Les octets sont bornés PENDANT le transfert, pas après l'allocation.
++  static Future<Uint8List> _boundedBytes(
++    Stream<List<int>> stream,
++    int maximum,
++    Duration timeout,
++  ) async {
++    final iterator = StreamIterator<List<int>>(stream);
++    final watch = Stopwatch()..start();
++    final bytes = BytesBuilder(copy: false);
++    try {
++      while (true) {
++        final remaining = timeout - watch.elapsed;
++        if (remaining <= Duration.zero)
++          throw TimeoutException('cinema_timeout');
++        if (!await iterator.moveNext().timeout(remaining)) break;
++        if (bytes.length + iterator.current.length > maximum) {
++          throw const FormatException('cinema_response_too_large');
++        }
++        bytes.add(iterator.current);
++      }
++      return bytes.takeBytes();
++    } finally {
++      unawaited(iterator.cancel());
++    }
++  }
++
++  Future<Uint8List?> loadImage(String image) async {
++    final uri = Uri.tryParse(image);
++    if (uri == null ||
++        uri.scheme != 'https' ||
++        uri.host != 'image.tmdb.org' ||
++        uri.hasQuery ||
++        uri.hasFragment ||
++        uri.hasPort ||
++        uri.userInfo.isNotEmpty ||
++        !RegExp(
++          r'^/t/p/(w300|w780|w1280)/[A-Za-z0-9_-][A-Za-z0-9._-]*\.(jpg|jpeg|png|webp)$',
++        ).hasMatch(uri.path) ||
++        uri.path.contains('..'))
++      return null;
++    try {
++      final response = await _client
++          .send(http.Request('GET', uri)..followRedirects = false)
++          .timeout(const Duration(seconds: 4));
++      if (response.statusCode != 200 ||
++          !(response.headers['content-type'] ?? '').startsWith('image/')) {
++        unawaited(response.stream.listen((_) {}).cancel());
++        return null;
++      }
++      return await _boundedBytes(
++        response.stream,
++        8 * 1024 * 1024,
++        const Duration(seconds: 6),
++      );
++    } catch (_) {
++      return null;
++    }
++  }
++
++  Future<EmotionBackdropCatalogue> _load(
++    Uri base,
++    bool tv,
++    String? type,
++    int? id,
++  ) async {
++    try {
++      final url = base.replace(
++        queryParameters: <String, String>{
++          'app': emotionTmdbPackage,
++          'device': tv ? 'tv' : 'phone',
++          if (type != null) 'kind': type,
++          if (id != null) 'id': '$id',
++        },
++      );
++      final request = http.Request('GET', url)..followRedirects = false;
++      final response = await _client
++          .send(request)
++          .timeout(const Duration(seconds: 4));
++      // Une Preview privée qui demande une connexion ne devient jamais une
++      // URL de contournement embarquée dans l'APK : repli local explicite.
++      if (response.statusCode != 200) {
++        unawaited(response.stream.listen((_) {}).cancel());
++        return const EmotionBackdropCatalogue();
++      }
++      final bytes = await _boundedBytes(
++        response.stream,
++        128 * 1024,
++        const Duration(seconds: 4),
++      );
++      final body = jsonDecode(utf8.decode(bytes));
++      if (body is! Map ||
++          body['enabled'] != true ||
++          body['applicationPackage'] != emotionTmdbPackage ||
++          body['slides'] is! List) {
++        return const EmotionBackdropCatalogue();
++      }
++      final items = <EmotionBackdropItem>[];
++      for (final raw in (body['slides'] as List).take(10)) {
++        final item = EmotionBackdropItem.parse(raw);
++        if (item != null &&
++            (id == null || (item.id == id && item.type == type)))
++          items.add(item);
++      }
++      final seconds = body['seconds'];
++      return EmotionBackdropCatalogue(
++        items: items,
++        seconds: seconds is num ? seconds.round().clamp(4, 30) : 8,
++      );
++    } catch (_) {
++      return const EmotionBackdropCatalogue();
++    }
++  }
++}
++
++/// Identité explicite remontée par le catalogue de l'utilisateur. Un ID
++/// Xtream ou un nom ne sont jamais transformés par supposition en ID TMDB.
++class EmotionCinemaSelection extends ChangeNotifier {
++  EmotionCinemaSelection._();
++  static final instance = EmotionCinemaSelection._();
++  String? type;
++  int? id;
++  void select(String mediaType, int? tmdbId) {
++    final next = tmdbId != null && tmdbId > 0 ? tmdbId : null;
++    if (type == mediaType && id == next) return;
++    type = mediaType;
++    id = next;
++    notifyListeners();
++  }
++}
+diff --git a/lib/features/emotion/presentation/emotion_backdrop.dart b/lib/features/emotion/presentation/emotion_backdrop.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/emotion/presentation/emotion_backdrop.dart
+@@ -0,0 +1,293 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++
++import '../../../core/app/device_memory.dart';
++import '../../../core/branding/emotion_brand.dart';
++import '../../../core/theme/app_colors.dart';
++import '../data/emotion_tmdb_service.dart';
++export '../data/emotion_tmdb_service.dart' show EmotionBackdropItem;
++
++/// Fond NEUTRE de la marque : le dégradé de la palette Emotion, sans aucune
++/// image. C'est le repli tant qu'aucun vrai fond TMDB (type + ID, servi par
++/// Atlas) n'est prêt : on n'affiche jamais une illustration générée ni une
++/// image reprise d'une autre application à la place d'un vrai fond de film.
++class EmotionNeutralBackdrop extends StatelessWidget {
++  const EmotionNeutralBackdrop({super.key});
++
++  @override
++  Widget build(BuildContext context) {
++    final palette = AppColors.lumiere(context);
++    return DecoratedBox(
++      key: const ValueKey<String>('emotion-neutral-backdrop'),
++      decoration: BoxDecoration(gradient: palette.canvasGradient),
++      child: DecoratedBox(
++        // Halo ambre très léger, en haut à droite : chaleur « Ambre cinéma »
++        // sans motif ni image, donc sans risque de confusion avec un film.
++        decoration: BoxDecoration(
++          gradient: RadialGradient(
++            center: const Alignment(.85, -.9),
++            radius: 1.1,
++            colors: <Color>[
++              palette.emberDeep.withValues(alpha: .14),
++              palette.emberDeep.withValues(alpha: 0),
++            ],
++          ),
++        ),
++      ),
++    );
++  }
++}
++
++/// Couche de décor seulement : elle ne reçoit ni focus ni commandes vidéo.
++/// Le repli (neutre par défaut) est peint dès le premier frame et reste sous
++/// les images distantes préchargées. Un refus réseau laisse ce repli, sans
++/// spinner.
++class EmotionBackdrop extends StatefulWidget {
++  const EmotionBackdrop({
++    super.key,
++    this.fallbackAsset,
++    this.carousel = false,
++    this.mediaType,
++    this.tmdbId,
++    this.onItem,
++    this.allowCatalogue = true,
++    this.service,
++  });
++  /// Image embarquée facultative. Absente : fond neutre de la palette.
++  final String? fallbackAsset;
++  final bool carousel;
++  final bool allowCatalogue;
++  final String? mediaType;
++  final int? tmdbId;
++  final ValueChanged<EmotionBackdropItem?>? onItem;
++  final EmotionTmdbService? service;
++  @override
++  State<EmotionBackdrop> createState() => _EmotionBackdropState();
++}
++
++class _EmotionBackdropState extends State<EmotionBackdrop>
++    with WidgetsBindingObserver {
++  List<EmotionBackdropItem> _items = const [];
++  EmotionBackdropItem? _current;
++  ImageProvider? _readyImage;
++  Timer? _timer;
++  Timer? _selectionTimer;
++  final _prepared = <String, Future<ImageProvider?>>{};
++  int _revision = 0;
++  int _seconds = 8;
++  int _index = 0;
++  bool _active = true;
++  bool _requested = false;
++
++  @override
++  void initState() {
++    super.initState();
++    WidgetsBinding.instance.addObserver(this);
++    EmotionPreferences.instance.addListener(_schedule);
++  }
++
++  @override
++  void didChangeDependencies() {
++    super.didChangeDependencies();
++    if (!_requested) {
++      _requested = true;
++      unawaited(_load());
++    }
++    _schedule();
++  }
++
++  @override
++  void didUpdateWidget(EmotionBackdrop old) {
++    super.didUpdateWidget(old);
++    if (old.mediaType != widget.mediaType ||
++        old.tmdbId != widget.tmdbId ||
++        old.allowCatalogue != widget.allowCatalogue ||
++        old.service != widget.service) {
++      ++_revision;
++      _timer?.cancel();
++      _selectionTimer?.cancel();
++      _items = const [];
++      _current = null;
++      _readyImage = null;
++      _notify(null);
++      // Une navigation rapide ne lance pas un appel pour chaque carte.
++      _selectionTimer = Timer(const Duration(milliseconds: 250), () {
++        if (mounted) unawaited(_load());
++      });
++    }
++  }
++
++  Future<void> _load() async {
++    final generation = ++_revision;
++    _timer?.cancel();
++    if (!widget.allowCatalogue && widget.tmdbId == null) {
++      _items = const [];
++      if (mounted)
++        setState(() {
++          _current = null;
++          _readyImage = null;
++        });
++      _notify(null);
++      return;
++    }
++    final tv = MediaQuery.sizeOf(context).width >= 700;
++    final data = await (widget.service ?? EmotionTmdbService.instance).fetch(
++      tv: tv,
++      type: widget.mediaType,
++      id: widget.tmdbId,
++    );
++    if (!mounted || generation != _revision) return;
++    _items = data.items;
++    _seconds = data.seconds;
++    _index = 0;
++    if (_items.isEmpty) {
++      setState(() {
++        _current = null;
++        _readyImage = null;
++      });
++      _notify(null);
++      return;
++    }
++    await _show(0, generation);
++  }
++
++  void _notify(EmotionBackdropItem? item) {
++    // La légende n'est annoncée qu'une fois l'image correspondante prête.
++    final generation = _revision;
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (mounted && generation == _revision) widget.onItem?.call(item);
++    });
++  }
++
++  Future<void> _show(int index, int generation) async {
++    if (!mounted || _items.isEmpty || generation != _revision) return;
++    final item = _items[index];
++    final provider = await _prepare(item);
++    if (!mounted || generation != _revision) return;
++    setState(() {
++      _index = index;
++      _current = provider != null ? item : null;
++      _readyImage = provider;
++    });
++    _notify(provider != null ? item : null);
++    if (widget.carousel &&
++        _items.length > 1 &&
++        !DeviceMemory.isSmall &&
++        EmotionPreferences.instance.animated) {
++      final next = _items[(index + 1) % _items.length];
++      unawaited(_prepare(next));
++    }
++    _schedule();
++  }
++
++  Future<ImageProvider?> _prepare(EmotionBackdropItem item) {
++    final existing = _prepared[item.image];
++    if (existing != null) return existing;
++    while (_prepared.length >= 2) {
++      _prepared.remove(_prepared.keys.first);
++    }
++    final future = () async {
++      final bytes = await (widget.service ?? EmotionTmdbService.instance)
++          .loadImage(item.image);
++      if (!mounted || bytes == null) return null;
++      final provider = ResizeImage.resizeIfNeeded(
++        MediaQuery.sizeOf(context).width >= 700 ? 1280 : 780,
++        null,
++        MemoryImage(bytes),
++      );
++      bool loaded = true;
++      try {
++        await precacheImage(
++          provider,
++          context,
++          onError: (_, __) => loaded = false,
++        ).timeout(const Duration(seconds: 3));
++      } catch (_) {
++        loaded = false;
++      }
++      return loaded ? provider : null;
++    }();
++    _prepared[item.image] = future;
++    return future;
++  }
++
++  void _schedule() {
++    _timer?.cancel();
++    if (!mounted ||
++        !widget.carousel ||
++        !_active ||
++        DeviceMemory.isSmall ||
++        !EmotionPreferences.instance.animated ||
++        MediaQuery.disableAnimationsOf(context) ||
++        !TickerMode.of(context) ||
++        _items.length < 2)
++      return;
++    _timer = Timer(Duration(seconds: _seconds), () {
++      if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
++        unawaited(_show((_index + 1) % _items.length, _revision));
++      } else {
++        _schedule();
++      }
++    });
++  }
++
++  @override
++  void didChangeAppLifecycleState(AppLifecycleState state) {
++    _active = state == AppLifecycleState.resumed;
++    _schedule();
++  }
++
++  @override
++  void dispose() {
++    ++_revision;
++    _timer?.cancel();
++    _selectionTimer?.cancel();
++    _prepared.clear();
++    EmotionPreferences.instance.removeListener(_schedule);
++    WidgetsBinding.instance.removeObserver(this);
++    super.dispose();
++  }
++
++  Widget _fallback() {
++    final asset = widget.fallbackAsset;
++    if (asset == null) return const EmotionNeutralBackdrop();
++    return Image.asset(
++      asset,
++      fit: BoxFit.cover,
++      filterQuality: FilterQuality.low,
++      errorBuilder: (_, __, ___) => const EmotionNeutralBackdrop(),
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) => ExcludeSemantics(
++    child: IgnorePointer(
++      child: Stack(
++        fit: StackFit.expand,
++        children: <Widget>[
++          _fallback(),
++          AnimatedSwitcher(
++            duration:
++                MediaQuery.disableAnimationsOf(context) ||
++                    DeviceMemory.isSmall ||
++                    !EmotionPreferences.instance.animated
++                ? Duration.zero
++                : const Duration(milliseconds: 500),
++            child: _readyImage == null
++                ? const SizedBox.expand(key: ValueKey('local-fallback'))
++                : SizedBox.expand(
++                    key: ValueKey(_current!.key),
++                    child: Image(
++                      image: _readyImage!,
++                      fit: BoxFit.cover,
++                      filterQuality: FilterQuality.low,
++                      errorBuilder: (_, __, ___) => _fallback(),
++                    ),
++                  ),
++          ),
++        ],
++      ),
++    ),
++  );
++}
+diff --git a/test/emotion/tmdb_contract_test.dart b/test/emotion/tmdb_contract_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/tmdb_contract_test.dart
+@@ -0,0 +1,189 @@
++import 'dart:convert';
++
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:google_fonts/google_fonts.dart';
++import 'package:http/http.dart' as http;
++import 'package:http/testing.dart';
++import 'package:tv_king/core/theme/app_theme.dart';
++import 'package:tv_king/features/emotion/data/emotion_tmdb_service.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_backdrop.dart';
++
++Map<String, Object> fixture({int id = 12, String kind = 'movie'}) => {
++  'title': 'Fixture officielle simulée',
++  'details': 'TMDB · fixture',
++  'image': 'https://image.tmdb.org/t/p/w780/fixture.jpg',
++  'tmdb': {
++    'id': id,
++    'kind': kind,
++    'backdropPath': '/fixture.jpg',
++    'phoneImage': 'https://image.tmdb.org/t/p/w780/fixture.jpg',
++    'tvImage': 'https://image.tmdb.org/t/p/w1280/fixture.jpg',
++  },
++};
++void main() {
++  testWidgets(
++    'sans accès TMDB réel : fond neutre, aucune image inventée ni embarquée',
++    (tester) async {
++      GoogleFonts.config.allowRuntimeFetching = false;
++      await tester.pumpWidget(
++        MaterialApp(
++          theme: AppTheme.emotion,
++          home: EmotionBackdrop(
++            carousel: true,
++            // Endpoint vide = configuration par défaut de l'APK de revue.
++            service: EmotionTmdbService(endpoint: ''),
++          ),
++        ),
++      );
++      await tester.pump();
++      await tester.pump(const Duration(milliseconds: 300));
++      expect(
++        find.byKey(const ValueKey<String>('emotion-neutral-backdrop')),
++        findsOneWidget,
++      );
++      expect(find.byType(Image), findsNothing);
++      expect(tester.takeException(), isNull);
++    },
++  );
++  test(
++    'contrat Atlas : identités conservées, aucune recherche de titre',
++    () async {
++      final calls = <Uri>[];
++      final service = EmotionTmdbService(
++        endpoint: 'https://preview.example/api/home-cinema',
++        client: MockClient((request) async {
++          calls.add(request.url);
++          expect(
++            request.headers.keys.any((h) => h.toLowerCase() == 'authorization'),
++            false,
++          );
++          return http.Response(
++            jsonEncode({
++              'enabled': true,
++              'seconds': 8,
++              'applicationPackage': emotionTmdbPackage,
++              'slides': [fixture()],
++            }),
++            200,
++            headers: {'content-type': 'application/json; charset=utf-8'},
++          );
++        }),
++      );
++      final data = await service.fetch(tv: false, type: 'movie', id: 12);
++      expect(data.items.single.id, 12);
++      expect(data.items.single.type, 'movie');
++      expect(calls.single.queryParameters['kind'], 'movie');
++      expect(calls.single.queryParameters['id'], '12');
++      expect(calls.single.queryParameters.containsKey('q'), false);
++      // Une seconde requête ne doit pas attendre sa propre entrée de single-flight.
++      expect((await service.fetch(tv: true)).items.length, 1);
++    },
++  );
++  test('ID différent, image altérée ou visuel manuel ne deviennent pas un film TMDB', () async {
++    expect(
++      EmotionBackdropItem.parse({
++        'title': 'Inventé',
++        'image': 'https://x.test/a.jpg',
++      }),
++      null,
++    );
++    expect(
++      EmotionBackdropItem.parse({
++        ...fixture(),
++        'image': 'https://other.test/fixture.jpg',
++      }),
++      null,
++    );
++    final service = EmotionTmdbService(
++      endpoint: 'https://preview.example/api/home-cinema',
++      client: MockClient(
++        (_) async => http.Response(
++          jsonEncode({
++            'enabled': true,
++            'applicationPackage': emotionTmdbPackage,
++            'slides': [fixture(id: 99)],
++          }),
++          200,
++        ),
++      ),
++    );
++    expect((await service.fetch(tv: true, type: 'tv', id: 12)).items, isEmpty);
++  });
++  test('TMDB indisponible ou Preview protégée : repli sans redirection ni exception', () async {
++    for (final status in [302, 403, 503]) {
++      final service = EmotionTmdbService(
++        endpoint: 'https://preview.example/api/home-cinema',
++        client: MockClient((request) async {
++          expect(request.followRedirects, false);
++          return http.Response('unavailable', status);
++        }),
++      );
++      expect((await service.fetch(tv: true)).items, isEmpty);
++    }
++  });
++  test('serveur non configuré : zéro requête', () async {
++    final service = EmotionTmdbService(
++      endpoint: '',
++      client: MockClient((_) async {
++        fail('aucune requête attendue');
++      }),
++    );
++    expect((await service.fetch(tv: false)).items, isEmpty);
++  });
++  test('réponse metadata trop grande : arrêt pendant le transfert', () async {
++    var chunks = 0;
++    var cancelled = false;
++    Stream<List<int>> body() async* {
++      try {
++        for (var i = 0; i < 100; i++) {
++          chunks++;
++          yield List<int>.filled(32768, 32);
++        }
++      } finally {
++        cancelled = true;
++      }
++    }
++
++    final service = EmotionTmdbService(
++      endpoint: 'https://preview.example/api/home-cinema',
++      client: MockClient.streaming(
++        (_, __) async => http.StreamedResponse(body(), 200),
++      ),
++    );
++    expect((await service.fetch(tv: true)).items, isEmpty);
++    await Future<void>.delayed(Duration.zero);
++    expect(chunks, lessThan(10));
++    expect(cancelled, true);
++  });
++
++  test('image distante : plafond de huit Mo, aucune redirection', () async {
++    var chunks = 0;
++    Stream<List<int>> body() async* {
++      for (var i = 0; i < 40; i++) {
++        chunks++;
++        yield List<int>.filled(1024 * 1024, 0);
++      }
++    }
++
++    final service = EmotionTmdbService(
++      client: MockClient.streaming((request, _) async {
++        expect(request.followRedirects, false);
++        return http.StreamedResponse(
++          body(),
++          200,
++          headers: {'content-type': 'image/jpeg'},
++        );
++      }),
++    );
++    expect(
++      await service.loadImage('https://image.tmdb.org/t/p/w1280/fixture.jpg'),
++      isNull,
++    );
++    expect(chunks, lessThan(12));
++    expect(
++      await service.loadImage('https://different.example/fixture.jpg'),
++      isNull,
++    );
++  });
++}

@@ -1,0 +1,55 @@
+name: Emotion TV — vérifier l'APK existant
+on:
+  push:
+    branches: [feature/emotion-tv-play-review]
+    paths: ['.github/workflows/verify-emotion-existing-apk.yml']
+# Cette vérification lit le binaire déjà construit et signé. Elle ne construit,
+# ne signe ni ne publie aucun APK et ne possède aucun droit d'écriture/release.
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    name: Diagnostic ANR Home et retour — Android TV — APK 5 inchangé
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: 48766509138
+          name: Emotion-TV-Test-2-universal
+          path: candidate
+      - name: Vérifier l'identité du candidat conservé
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' '88230d1368cafc9f0321b3e4e086456b4d5c6fb5cf5e67ad48caf3d1b492372a' 'Emotion-TV-Test-2.apk' | sha256sum -c
+          sha256sum -c SHA256SUMS.txt
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Préparer KVM pour le diagnostic sans recompilation
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Reproduire la reprise sur le même APK et recueillir la pile ANR
+        timeout-minutes: 20
+        run: bash android-app/ci/emotion_review/diagnose_tv_resume.sh candidate/Emotion-TV-Test-2.apk evidence
+      - name: Conserver les preuves réelles
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Emotion-TV-Test-2-tv-resume-anr-build5
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn

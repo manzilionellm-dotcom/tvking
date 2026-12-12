@@ -1,0 +1,952 @@
+diff --git a/lib/core/branding/brand_config.dart b/lib/core/branding/brand_config.dart
+index bd31e96..1d26b8f 100644
+--- a/lib/core/branding/brand_config.dart
++++ b/lib/core/branding/brand_config.dart
+@@ -13,6 +13,7 @@
+ import 'package:flutter/foundation.dart';
+ 
+ import '../flavor/flavor.dart';
++import 'emotion_brand.dart';
+ 
+ class BrandConfig extends ChangeNotifier {
+   BrandConfig._();
+@@ -24,7 +25,16 @@ class BrandConfig extends ChangeNotifier {
+   /// vide, sinon le nom du flavor courant (The Few).
+   String get appName {
+     final String? o = _override;
+-    if (o != null && o.trim().isNotEmpty) return o.trim();
++    if (o != null &&
++        o.trim().isNotEmpty &&
++        (!kEmotionBrand ||
++            !RegExp(r'^(7\s*motion|the\s*few)$', caseSensitive: false)
++                .hasMatch(o.trim()))) {
++      return o.trim();
++    }
++    if (kEmotionBrand && FlavorConfig.current.flavor == Flavor.sevenMotion) {
++      return kEmotionName;
++    }
+     return FlavorConfig.current.appName;
+   }
+ 
+diff --git a/lib/core/branding/brand_logo.dart b/lib/core/branding/brand_logo.dart
+index 4d65f31..2cba2dd 100644
+--- a/lib/core/branding/brand_logo.dart
++++ b/lib/core/branding/brand_logo.dart
+@@ -18,6 +18,7 @@
+ import 'package:flutter/material.dart';
+ 
+ import '../flavor/flavor.dart';
++import 'emotion_brand.dart';
+ import '../theme/app_colors.dart';
+ import '../theme/lumiere_tokens.dart';
+ 
+@@ -62,6 +63,7 @@ class BrandLogo extends StatelessWidget {
+   static const launcherAsset = 'assets/branding/7motion_launcher_red.png';
+ 
+   static String get _assetPath {
++    if (kEmotionBrand && FlavorConfig.current.flavor == Flavor.sevenMotion) return kEmotionMark;
+     switch (FlavorConfig.current.flavor) {
+       case Flavor.sevenMotion:
+         return signatureAsset;
+@@ -75,7 +77,7 @@ class BrandLogo extends StatelessWidget {
+   static String get _fallbackLetter {
+     switch (FlavorConfig.current.flavor) {
+       case Flavor.sevenMotion:
+-        return '7';
++        return kEmotionBrand ? 'E' : '7';
+       case Flavor.prive:
+         return 'P';
+     }
+@@ -135,7 +137,7 @@ class BrandLogo extends StatelessWidget {
+     final LumiereColors palette = LumiereColors.of(context);
+     final bool isLight = Theme.of(context).brightness == Brightness.light;
+ 
+-    final isMotion = FlavorConfig.current.flavor == Flavor.sevenMotion;
++    final isMotion = FlavorConfig.current.flavor == Flavor.sevenMotion && !kEmotionBrand;
+     return Container(
+       // Une signature horizontale a besoin de largeur, même dans l'en-tête.
+       width: isMotion ? _dp * 1.6 : _dp,
+@@ -155,7 +157,7 @@ class BrandLogo extends StatelessWidget {
+         scale: isMotion ? 1.65 : 1,
+         child: Image.asset(
+           _assetPath,
+-          semanticLabel: FlavorConfig.current.appName,
++          semanticLabel: kEmotionBrand ? kEmotionName : FlavorConfig.current.appName,
+           fit: BoxFit.cover,
+           // En cas d'erreur de chargement (asset manquant), on dégrade
+           // sur un placeholder texte plutôt que de crasher.
+diff --git a/lib/core/branding/emotion_brand.dart b/lib/core/branding/emotion_brand.dart
+new file mode 100644
+index 0000000..3fc7fe5
+--- /dev/null
++++ b/lib/core/branding/emotion_brand.dart
+@@ -0,0 +1,43 @@
++import 'package:flutter/foundation.dart';
++import 'package:flutter/widgets.dart' show BuildContext, Localizations;
++import 'package:shared_preferences/shared_preferences.dart';
++
++import '../update/build_flags.dart';
++
++/// Explicit review opt-in. The current build recipe does not pass this flag.
++const bool kEmotionBrand =
++    kIsPlayBuild && bool.fromEnvironment('EMOTION_BRAND');
++
++const String kEmotionName = 'Emotion TV';
++const String kEmotionMark = 'assets/emotion/mark.png';
++const String kEmotionWordmark = 'assets/emotion/wordmark.png';
++
++String emotionText(BuildContext context, String fr, String en) =>
++    Localizations.maybeLocaleOf(context)?.languageCode == 'fr' ? fr : en;
++
++class EmotionPreferences extends ChangeNotifier {
++  EmotionPreferences._();
++  static final EmotionPreferences instance = EmotionPreferences._();
++  static const _motionKey = 'emotion_cinema_motion_v1';
++  bool _animated = true;
++  bool get animated => _animated;
++
++  Future<void> load() async {
++    try {
++      final ready = await SharedPreferences.getInstance();
++      _animated = ready.getBool(_motionKey) ?? true;
++    } catch (_) {
++      // The preference must never delay or prevent access to the app.
++    }
++  }
++
++  Future<void> setAnimated(bool value) async {
++    _animated = value;
++    notifyListeners();
++    try {
++      await (await SharedPreferences.getInstance()).setBool(_motionKey, value);
++    } catch (_) {
++      // Keep the choice for the current session.
++    }
++  }
++}
+diff --git a/lib/core/theme/app_theme.dart b/lib/core/theme/app_theme.dart
+index bd842c3..736d06f 100644
+--- a/lib/core/theme/app_theme.dart
++++ b/lib/core/theme/app_theme.dart
+@@ -25,6 +25,29 @@ abstract final class AppTheme {
+         monochrome: true,
+       );
+ 
++  static ThemeData get emotion => _buildTheme(
++        brightness: Brightness.dark,
++        palette: LumiereColors.cinema.copyWith(
++          canvas: const Color(0xFF17111C),
++          elevated: const Color(0xFF2C2229),
++          glass: const Color(0xFF352522),
++          overcast: const Color(0xFF412D29),
++          accentEmber: const Color(0xFFFFC77F),
++          emberGlow: const Color(0xFFFFE6B9),
++          emberDeep: const Color(0xFFE9A857),
++          emberHalo: const Color(0xFFFFC77F),
++          textPrimary: const Color(0xFFFFF1D9),
++          textSecondary: const Color(0xFFE3D0C6),
++          border: const Color(0xFF6D5148),
++          canvasGradient: const LinearGradient(
++            begin: Alignment.topCenter,
++            end: Alignment.bottomCenter,
++            colors: <Color>[Color(0xFF251B2A), Color(0xFF17111C)],
++          ),
++        ),
++        primaryOnAccent: const Color(0xFF271A0F),
++      );
++
+   /// Compatibilité : une ancienne demande de mode clair garde la charte noire.
+   static ThemeData get daylight => cinema;
+ 
+diff --git a/lib/features/emotion/presentation/emotion_hero.dart b/lib/features/emotion/presentation/emotion_hero.dart
+new file mode 100644
+index 0000000..db67549
+--- /dev/null
++++ b/lib/features/emotion/presentation/emotion_hero.dart
+@@ -0,0 +1,349 @@
++import 'dart:async';
++import 'dart:convert';
++
++import 'package:flutter/material.dart';
++import 'package:http/http.dart' as http;
++
++import '../../../core/branding/emotion_brand.dart';
++import '../../subscription/data/subscription_backend.dart';
++
++class EmotionSlide {
++  const EmotionSlide(
++    this.image, {
++    this.title = '',
++    this.details = '',
++    this.remote = false,
++  });
++  final String image;
++  final String title;
++  final String details;
++  final bool remote;
++
++  static List<EmotionSlide> parse(Object? body) {
++    if (body is! Map || body['enabled'] != true || body['slides'] is! List) {
++      return const <EmotionSlide>[];
++    }
++    return <EmotionSlide>[
++      for (final item in (body['slides'] as List<Object?>).take(10))
++        if (_item(item) case final EmotionSlide slide) slide,
++    ];
++  }
++
++  static EmotionSlide? _item(Object? item) {
++    if (item is! Map || item['image'] is! String || item['title'] is! String) {
++      return null;
++    }
++    final path = item['image'] as String;
++    if (path.length > 1000) return null;
++    final uri = Uri.tryParse(path);
++    if (uri == null ||
++        uri.scheme != 'https' ||
++        !uri.host.contains('.') ||
++        uri.userInfo.isNotEmpty ||
++        uri.hasQuery ||
++        uri.hasFragment ||
++        uri.hasPort ||
++        RegExp(
++          r'^\d|(?:^|\.)(?:localhost|local|internal)$',
++          caseSensitive: false,
++        ).hasMatch(uri.host) ||
++        !RegExp(
++          r'\.(jpg|jpeg|webp|png|avif)$',
++          caseSensitive: false,
++        ).hasMatch(uri.path)) {
++      return null;
++    }
++    final title = (item['title'] as String).trim();
++    final details = item['details'];
++    if (title.isEmpty ||
++        title.length > 120 ||
++        details is! String ||
++        details.length > 160) {
++      return null;
++    }
++    return EmotionSlide(
++      uri.toString(),
++      title: title,
++      details: details,
++      remote: true,
++    );
++  }
++}
++
++class EmotionHero extends StatefulWidget {
++  const EmotionHero({
++    super.key,
++    required this.shortcuts,
++    this.fetchRemote = true,
++  });
++  final List<({String label, IconData icon, VoidCallback run})> shortcuts;
++  // Widget tests use only the packaged, offline illustrations.
++  final bool fetchRemote;
++
++  @override
++  State<EmotionHero> createState() => _EmotionHeroState();
++}
++
++class _EmotionHeroState extends State<EmotionHero> with WidgetsBindingObserver {
++  static const List<EmotionSlide> _local = <EmotionSlide>[
++    EmotionSlide('assets/emotion/coast.webp'),
++    EmotionSlide('assets/emotion/mountain.webp'),
++  ];
++  List<EmotionSlide> _slides = _local;
++  int _current = 0;
++  int _seconds = 8;
++  Timer? _timer;
++  bool _active = true;
++  bool _reduced = false;
++  ModalRoute<dynamic>? _route;
++  final http.Client _client = http.Client();
++
++  @override
++  void initState() {
++    super.initState();
++    WidgetsBinding.instance.addObserver(this);
++    EmotionPreferences.instance.addListener(_schedule);
++    if (widget.fetchRemote) unawaited(_load());
++  }
++
++  @override
++  void didChangeDependencies() {
++    super.didChangeDependencies();
++    _route = ModalRoute.of(context);
++    _reduced = MediaQuery.disableAnimationsOf(context);
++    _schedule();
++  }
++
++  @override
++  void didChangeAppLifecycleState(AppLifecycleState state) {
++    _active = state == AppLifecycleState.resumed;
++    _schedule();
++  }
++
++  void _schedule() {
++    _timer?.cancel();
++    if (!_active ||
++        _reduced ||
++        !EmotionPreferences.instance.animated ||
++        _slides.length < 2 ||
++        (_route?.isCurrent == false)) {
++      return;
++    }
++    _timer = Timer.periodic(Duration(seconds: _seconds), (_) {
++      if (mounted &&
++          (_route?.isCurrent ?? true) &&
++          TickerMode.valuesOf(context).enabled) {
++        setState(() => _current = (_current + 1) % _slides.length);
++      }
++    });
++  }
++
++  Future<void> _load() async {
++    try {
++      final response = await _client
++          .get(Uri.parse('$kSubscriptionBaseUrl/api/home-cinema'))
++          .timeout(const Duration(seconds: 4));
++      if (!mounted ||
++          response.statusCode != 200 ||
++          response.bodyBytes.length > 24000) {
++        return;
++      }
++      final data = jsonDecode(response.body);
++      final slides = EmotionSlide.parse(data);
++      if (slides.isEmpty || data is! Map) return;
++      final raw = data['seconds'];
++      setState(() {
++        _slides = slides;
++        _current = 0;
++        _seconds = raw is int ? raw.clamp(4, 30).toInt() : 8;
++      });
++      _schedule();
++    } catch (_) {
++      // No panel configuration or network: use the original offline artwork.
++    }
++  }
++
++  @override
++  void dispose() {
++    _timer?.cancel();
++    _client.close();
++    WidgetsBinding.instance.removeObserver(this);
++    EmotionPreferences.instance.removeListener(_schedule);
++    super.dispose();
++  }
++
++  Widget _image(EmotionSlide slide) {
++    Widget fallback() => Image.asset(_local.first.image, fit: BoxFit.cover);
++    if (!slide.remote) return Image.asset(slide.image, fit: BoxFit.cover);
++    return Image.network(
++      slide.image,
++      fit: BoxFit.cover,
++      cacheWidth: 1280,
++      errorBuilder: (context, error, stackTrace) => fallback(),
++      frameBuilder: (context, child, frame, synchronous) =>
++          frame == null ? fallback() : child,
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final slide = _slides[_current];
++    return Padding(
++      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
++      child: ClipRRect(
++        borderRadius: BorderRadius.circular(20),
++        child: Stack(
++          children: <Widget>[
++            Positioned.fill(
++              child: AnimatedSwitcher(
++                duration: _reduced || !EmotionPreferences.instance.animated
++                    ? Duration.zero
++                    : const Duration(milliseconds: 520),
++                layoutBuilder: (active, old) => Stack(
++                  fit: StackFit.expand,
++                  children: <Widget>[...old, if (active != null) active],
++                ),
++                child: SizedBox.expand(
++                  key: ValueKey<String>(slide.image),
++                  child: _image(slide),
++                ),
++              ),
++            ),
++            const Positioned.fill(
++              child: DecoratedBox(
++                decoration: BoxDecoration(
++                  gradient: LinearGradient(
++                    begin: Alignment.topCenter,
++                    end: Alignment.bottomCenter,
++                    colors: <Color>[
++                      Color(0x110F0C16),
++                      Color(0xDD171016),
++                      Color(0xFF171016),
++                    ],
++                    stops: <double>[0, .66, 1],
++                  ),
++                ),
++              ),
++            ),
++            Padding(
++              padding: const EdgeInsets.all(14),
++              child: LayoutBuilder(
++                builder: (context, bounds) {
++                  final big = bounds.maxWidth >= 620;
++                  final perRow = big
++                      ? 5
++                      : bounds.maxWidth >= 335
++                          ? 3
++                          : 2;
++                  final tileWidth =
++                      (bounds.maxWidth - 8 * (perRow - 1)) / perRow;
++                  return Column(
++                    crossAxisAlignment: CrossAxisAlignment.start,
++                    children: <Widget>[
++                      SizedBox(height: big ? 158 : 86),
++                      Text(
++                        slide.title.isEmpty ? kEmotionName : slide.title,
++                        maxLines: 2,
++                        overflow: TextOverflow.ellipsis,
++                        style:
++                            Theme.of(context).textTheme.headlineSmall?.copyWith(
++                                  color: const Color(0xFFFFF1D9),
++                                  fontWeight: FontWeight.w800,
++                                  fontSize: big ? 42 : 27,
++                                ),
++                      ),
++                      if (slide.details.isNotEmpty)
++                        Padding(
++                          padding: const EdgeInsets.only(top: 6),
++                          child: Text(
++                            slide.details,
++                            maxLines: 2,
++                            overflow: TextOverflow.ellipsis,
++                            style: const TextStyle(color: Color(0xFFF7E8DE)),
++                          ),
++                        ),
++                      const SizedBox(height: 12),
++                      FocusTraversalGroup(
++                        child: Wrap(
++                          spacing: 8,
++                          runSpacing: 8,
++                          children: <Widget>[
++                            for (final s in widget.shortcuts)
++                              SizedBox(
++                                key: ValueKey<String>('emotion:${s.label}'),
++                                width: tileWidth,
++                                child: FilledButton(
++                                  onPressed: s.run,
++                                  style: ButtonStyle(
++                                    padding: const WidgetStatePropertyAll<
++                                        EdgeInsets>(
++                                      EdgeInsets.symmetric(
++                                        vertical: 10,
++                                        horizontal: 5,
++                                      ),
++                                    ),
++                                    backgroundColor:
++                                        WidgetStateProperty.resolveWith(
++                                      (states) => states.contains(
++                                        WidgetState.focused,
++                                      )
++                                          ? const Color(0xFFFFCA7E)
++                                          : const Color(0xFF352522),
++                                    ),
++                                    foregroundColor:
++                                        WidgetStateProperty.resolveWith(
++                                      (states) => states.contains(
++                                        WidgetState.focused,
++                                      )
++                                          ? const Color(0xFF261708)
++                                          : const Color(0xFFFFEFDF),
++                                    ),
++                                    side: WidgetStateProperty.resolveWith(
++                                      (states) =>
++                                          states.contains(WidgetState.focused)
++                                              ? const BorderSide(
++                                                  color: Color(0xFFFFF5CF),
++                                                  width: 3,
++                                                )
++                                              : const BorderSide(
++                                                  color: Color(0xFF806458),
++                                                ),
++                                    ),
++                                    shape:
++                                        WidgetStatePropertyAll<OutlinedBorder>(
++                                      RoundedRectangleBorder(
++                                        borderRadius: BorderRadius.circular(
++                                          10,
++                                        ),
++                                      ),
++                                    ),
++                                  ),
++                                  child: Column(
++                                    mainAxisSize: MainAxisSize.min,
++                                    children: <Widget>[
++                                      Icon(s.icon, size: big ? 28 : 21),
++                                      const SizedBox(height: 4),
++                                      Text(
++                                        s.label,
++                                        textAlign: TextAlign.center,
++                                        maxLines: 2,
++                                        overflow: TextOverflow.ellipsis,
++                                      ),
++                                    ],
++                                  ),
++                                ),
++                              ),
++                          ],
++                        ),
++                      ),
++                    ],
++                  );
++                },
++              ),
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++}
+diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/features/emotion/presentation/emotion_opening.dart
+new file mode 100644
+index 0000000..3d052ef
+--- /dev/null
++++ b/lib/features/emotion/presentation/emotion_opening.dart
+@@ -0,0 +1,124 @@
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++
++import '../../../core/branding/emotion_brand.dart';
++
++/// One short brand animation per cold start. Existing app stays mounted under
++/// the overlay; existing auth, upgrade and playback paths are not replaced.
++class EmotionOpening extends StatefulWidget {
++  const EmotionOpening({required this.child, super.key});
++  final Widget child;
++
++  @override
++  State<EmotionOpening> createState() => _EmotionOpeningState();
++}
++
++class _EmotionOpeningState extends State<EmotionOpening>
++    with SingleTickerProviderStateMixin {
++  late final AnimationController _anim =
++      AnimationController(
++        vsync: this,
++        duration: const Duration(milliseconds: 1550),
++      )..addStatusListener((AnimationStatus status) {
++        if (status == AnimationStatus.completed) _finish();
++      });
++  bool _handled = false;
++  bool _visible = false;
++
++  @override
++  void didChangeDependencies() {
++    super.didChangeDependencies();
++    if (_handled) {
++      if (MediaQuery.disableAnimationsOf(context) && _visible) _finish();
++      return;
++    }
++    _handled = true;
++    _visible = !MediaQuery.disableAnimationsOf(context);
++    if (_visible) _anim.forward();
++  }
++
++  void _finish() {
++    if (!mounted || !_visible) return;
++    _anim.stop();
++    setState(() => _visible = false);
++  }
++
++  @override
++  void dispose() {
++    _anim.dispose();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) => Stack(
++    fit: StackFit.expand,
++    children: <Widget>[
++      ExcludeFocus(
++        excluding: _visible,
++        child: ExcludeSemantics(excluding: _visible, child: widget.child),
++      ),
++      if (_visible)
++        Positioned.fill(
++          child: Focus(
++            autofocus: true,
++            onKeyEvent: (_, KeyEvent event) {
++              if (event is KeyDownEvent &&
++                  <LogicalKeyboardKey>{
++                    LogicalKeyboardKey.enter,
++                    LogicalKeyboardKey.select,
++                    LogicalKeyboardKey.escape,
++                  }.contains(event.logicalKey)) {
++                _finish();
++                return KeyEventResult.handled;
++              }
++              return KeyEventResult.ignored;
++            },
++            child: GestureDetector(
++              onTap: _finish,
++              behavior: HitTestBehavior.opaque,
++              child: Semantics(
++                button: true,
++                label: emotionText(
++                  context,
++                  'Passer l’introduction',
++                  'Skip intro',
++                ),
++                child: ColoredBox(
++                  color: const Color(0xFF17111C),
++                  child: SafeArea(
++                    child: AnimatedBuilder(
++                      animation: _anim,
++                      builder: (context, _) {
++                        final entrance = Curves.easeOutCubic.transform(
++                          (_anim.value * 2.7).clamp(0, 1).toDouble(),
++                        );
++                        final exit = ((_anim.value - .83) / .17)
++                            .clamp(0, 1)
++                            .toDouble();
++                        return Center(
++                          child: Opacity(
++                            opacity: entrance * (1 - exit),
++                            child: Transform.scale(
++                              scale: .88 + .12 * entrance,
++                              child: FractionallySizedBox(
++                                widthFactor: .79,
++                                child: Image.asset(
++                                  kEmotionWordmark,
++                                  semanticLabel: kEmotionName,
++                                  fit: BoxFit.contain,
++                                ),
++                              ),
++                            ),
++                          ),
++                        );
++                      },
++                    ),
++                  ),
++                ),
++              ),
++            ),
++          ),
++        ),
++    ],
++  );
++}
+diff --git a/lib/features/settings/presentation/settings_screen.dart b/lib/features/settings/presentation/settings_screen.dart
+index 1e03608..b1e5578 100644
+--- a/lib/features/settings/presentation/settings_screen.dart
++++ b/lib/features/settings/presentation/settings_screen.dart
+@@ -11,6 +11,7 @@
+ import 'package:flutter/material.dart';
+ 
+ import '../../../core/i18n/l10n_extension.dart';
++import '../../../core/branding/emotion_brand.dart';
+ import '../../../core/profiles/profiles_repository.dart';
+ import '../../../core/update/update_prompt.dart';
+ import '../../../core/update/build_flags.dart';
+@@ -77,6 +78,19 @@ class SettingsScreen extends StatelessWidget {
+             _SectionTitle(context.l10n.settingsLanguage),
+             const _LanguagePicker(),
+ 
++            if (kEmotionBrand) ...<Widget>[
++              _SectionTitle(context.l10n.settingsAppearance),
++              ListenableBuilder(
++                listenable: EmotionPreferences.instance,
++                builder: (context, _) => SwitchListTile(
++                  title: Text(emotionText(context, 'Fonds cinéma animés', 'Animated cinema backgrounds')),
++                  subtitle: Text(emotionText(context, 'Permettre aux fonds de défiler sur l’accueil.', 'Let backgrounds rotate on the home screen.')),
++                  value: EmotionPreferences.instance.animated,
++                  onChanged: EmotionPreferences.instance.setAnimated,
++                ),
++              ),
++            ],
++
+             // ====== PROFILS FAMILLE ======
+             //  Parité avec la TV (tv_profiles_screen) : chacun son univers
+             //  (derniers vus, recherches, collections), favoris partagés.
+diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib/features/simple_home/presentation/simple_home_screen.dart
+index 477865a..9cea5d8 100644
+--- a/lib/features/simple_home/presentation/simple_home_screen.dart
++++ b/lib/features/simple_home/presentation/simple_home_screen.dart
+@@ -26,6 +26,10 @@ import 'dart:async';
+ import 'package:flutter/material.dart';
+ 
+ import '../../../core/branding/brand_config.dart';
++import '../../../core/branding/emotion_brand.dart';
++import '../../emotion/presentation/emotion_hero.dart';
++import '../../vod/presentation/cinema_screen.dart';
++import '../../playlists/presentation/playlists_screen.dart';
+ import '../../../core/flavor/flavor.dart';
+ import '../../../core/update/build_flags.dart';
+ import '../../playlists/presentation/free_player_sources.dart';
+@@ -70,6 +74,28 @@ class SimpleHomeScreen extends StatefulWidget {
+ }
+ 
+ class _SimpleHomeScreenState extends State<SimpleHomeScreen> {
++  final GlobalKey _emotionDirectAnchor = GlobalKey();
++
++  void _showEmotionDirect() {
++    final target = _emotionDirectAnchor.currentContext;
++    if (target != null) {
++      final reduce = MediaQuery.disableAnimationsOf(context);
++      unawaited(Scrollable.ensureVisible(target,
++          duration: reduce ? Duration.zero : const Duration(milliseconds: 220)));
++    }
++  }
++
++  Future<void> _openEmotionPage(Widget child) =>
++      _openFromBottomBar(() => Navigator.of(context)
++          .push<void>(MaterialPageRoute<void>(builder: (_) => child)));
++
++  Widget _emotionHome() => EmotionHero(shortcuts: <({String label, IconData icon, VoidCallback run})>[
++    (label: context.l10n.navDirect, icon: Icons.live_tv_rounded, run: _showEmotionDirect),
++    (label: context.l10n.sectionMovies, icon: Icons.movie_outlined, run: () => unawaited(_openEmotionPage(const CinemaScreen(initialTab: 0)))),
++    (label: context.l10n.sectionSeries, icon: Icons.video_library_outlined, run: () => unawaited(_openEmotionPage(const CinemaScreen(initialTab: 1)))),
++    (label: context.l10n.navSport, icon: Icons.sports_soccer_outlined, run: () => unawaited(_openEmotionPage(const SportScreen()))),
++    (label: context.l10n.playlistsTitle, icon: Icons.playlist_play_rounded, run: () => unawaited(_openEmotionPage(const PlaylistsScreen()))),
++  ]);
+   /// Sondage SILENCIEUX de la source assignée par le revendeur. Tant que
+   /// l'app n'a pas de chaînes (écran d'activation affiché), on interroge
+   /// le backend toutes les 6 s. Dès que le revendeur a poussé la MAC dans
+@@ -301,6 +327,8 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen> {
+                         Expanded(
+                           child: CategoryBrowserView(
+                             channels: channels,
++                            cinemaHeader: kEmotionBrand ? _emotionHome() : null,
++                            directAnchor: kEmotionBrand ? _emotionDirectAnchor : null,
+                             // Une seule zone défilante : les annonces, la
+                             // reprise et les radios ne compriment plus la
+                             // liste des chaînes.
+@@ -387,7 +415,7 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen> {
+                 ),
+                 const SizedBox(height: 3),
+                 Text(
+-                  FlavorConfig.current.appTagline,
++                  kEmotionBrand ? emotionText(context, 'Votre télé, vos listes', 'Your TV, your playlists') : FlavorConfig.current.appTagline,
+                   style: AppTextStyles.brandTagline,
+                 ),
+               ],
+diff --git a/lib/features/simple_home/presentation/widgets/category_browser_view.dart b/lib/features/simple_home/presentation/widgets/category_browser_view.dart
+index f2b6553..e687d81 100644
+--- a/lib/features/simple_home/presentation/widgets/category_browser_view.dart
++++ b/lib/features/simple_home/presentation/widgets/category_browser_view.dart
+@@ -117,12 +117,16 @@ class CategoryBrowserView extends StatefulWidget {
+     super.key,
+     required this.channels,
+     this.discoveryHeader,
++    this.cinemaHeader,
++    this.directAnchor,
+   });
+ 
+   /// Les destinations et annonces défilent avec le catalogue. Le contenu
+   /// garde ainsi sa place sur un petit téléphone ou en grandes polices.
+   /// En entrant dans une catégorie, seul le catalogue choisi reste visible.
+   final Widget? discoveryHeader;
++  final Widget? cinemaHeader;
++  final GlobalKey? directAnchor;
+ 
+   /// Toutes les chaînes de la playlist active, DANS L'ORDRE de la
+   /// playlist (le repository les renvoie triées par ordre d'insertion).
+@@ -1025,7 +1029,10 @@ class _CategoryBrowserViewState extends State<CategoryBrowserView> {
+               bottom: 16 + MediaQuery.paddingOf(context).bottom,
+             ),
+             children: <Widget>[
+-              _buildFilterBar(ordered, effective),
++              if (effective != _Bucket.adult && widget.cinemaHeader != null)
++                widget.cinemaHeader!,
++              KeyedSubtree(key: widget.directAnchor,
++                  child: _buildFilterBar(ordered, effective)),
+               if (effective == _Bucket.adult)
+                 Padding(
+                   padding: const EdgeInsets.symmetric(
+diff --git a/lib/main.dart b/lib/main.dart
+index 2ffcec8..c604a21 100644
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -30,6 +30,8 @@ import 'core/realtime/admin_message_banner.dart';
+ import 'core/realtime/realtime_sync_service.dart';
+ import 'core/crash/crash_reporting.dart';
+ import 'core/branding/brand_config.dart';
++import 'core/branding/emotion_brand.dart';
++import 'features/emotion/presentation/emotion_opening.dart';
+ import 'core/branding/brand_logo.dart';
+ import 'features/ads/data/startup_ad_repository.dart';
+ import 'features/ads/presentation/startup_ad_screen.dart';
+@@ -408,6 +410,7 @@ Future<void> bootApp() async {
+   // Couleur d'accent choisie par le client (bouton « Thème »). Chargée
+   // avant runApp pour éviter un flash de la couleur par défaut.
+   await BootDiagnostics.step('accent', AccentController.instance.initialize);
++  if (kEmotionBrand) await EmotionPreferences.instance.load();
+ 
+   // Thème DISTANT (nom de l'app + couleur d'accent) piloté par le panel
+   // « Thème ». Non bloquant : s'applique dès que la réponse arrive et
+@@ -488,8 +491,8 @@ class TvKingApp extends StatelessWidget {
+           // fonds restés sombres = contenu invisible. On force donc le
+           // mode sombre quoi qu'il arrive (y compris si l'OS est en
+           // clair) ; le sélecteur Apparence a été retiré des Réglages.
+-          theme: AppTheme.cinema,
+-          darkTheme: AppTheme.cinema,
++          theme: kEmotionBrand ? AppTheme.emotion : AppTheme.cinema,
++          darkTheme: kEmotionBrand ? AppTheme.emotion : AppTheme.cinema,
+           themeMode: ThemeMode.dark,
+ 
+           // Internationalisation — la liste des langues supportées
+@@ -580,7 +583,9 @@ class TvKingApp extends StatelessWidget {
+             );
+           },
+ 
+-          home: const _AppEntry(),
++          home: kEmotionBrand
++              ? const EmotionOpening(child: _AppEntry())
++              : const _AppEntry(),
+         );
+       },
+     );
+@@ -1018,7 +1023,7 @@ class _Splash extends StatelessWidget {
+                     Text(BrandConfig.instance.appName,
+                         style: AppTextStyles.headlineLarge),
+                     const SizedBox(height: 12),
+-                    Text(FlavorConfig.current.appTagline,
++                    Text(kEmotionBrand ? emotionText(context, 'Votre télé, vos listes', 'Your TV, your playlists') : FlavorConfig.current.appTagline,
+                         textAlign: TextAlign.center,
+                         style: AppTextStyles.brandTagline),
+                   ],
+diff --git a/pubspec.yaml b/pubspec.yaml
+index 9ddac5f..9060199 100644
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -398,6 +398,7 @@ flutter:
+     - assets/branding/logo_7motion.jpg
+     - assets/branding/7motion_launcher_mint.png
+     - assets/branding/7motion_signature_mint.png
++    - assets/emotion/
+     - assets/branding/7motion_launcher_red.png
+     - assets/branding/7motion_signature_red.png
+     - assets/branding/thefew_tv_icon.png
+diff --git a/test/emotion/branding_test.dart b/test/emotion/branding_test.dart
+new file mode 100644
+index 0000000..c3bfafd
+--- /dev/null
++++ b/test/emotion/branding_test.dart
+@@ -0,0 +1,110 @@
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_hero.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_opening.dart';
++
++void main() {
++  test('Atlas only exposes validated images when enabled', () {
++    final valid = {
++      'title': 'Le dernier phare',
++      'details': 'Aventure',
++      'image': 'https://images.example.com/demo.webp',
++    };
++    expect(
++      EmotionSlide.parse({
++        'enabled': false,
++        'slides': [valid],
++      }),
++      isEmpty,
++    );
++    final slides = EmotionSlide.parse({
++      'enabled': true,
++      'slides': [
++        valid,
++        {...valid, 'image': 'http://example.com/image.jpg'},
++        {...valid, 'image': 'https://example.com/image.jpg?token=test'},
++        {...valid, 'image': 'https://lan.local/image.png'},
++      ],
++    });
++    expect(slides.map((s) => s.title), ['Le dernier phare']);
++  });
++
++  testWidgets('intro visible once; remote can skip without replacing the app', (
++    tester,
++  ) async {
++    await tester.pumpWidget(
++      const MaterialApp(
++        home: EmotionOpening(child: Scaffold(body: Text('Existing app'))),
++      ),
++    );
++    await tester.pump(const Duration(milliseconds: 350));
++    expect(find.bySemanticsLabel('Skip intro'), findsOneWidget);
++    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
++    await tester.pump();
++    expect(find.bySemanticsLabel('Skip intro'), findsNothing);
++    expect(find.text('Existing app'), findsOneWidget);
++    await tester.pump(const Duration(seconds: 2));
++    expect(find.bySemanticsLabel('Skip intro'), findsNothing);
++  });
++
++  testWidgets('reduced motion goes straight to the app', (tester) async {
++    await tester.pumpWidget(
++      MaterialApp(
++        builder: (context, child) => MediaQuery(
++          data: MediaQuery.of(context).copyWith(disableAnimations: true),
++          child: child!,
++        ),
++        home: const EmotionOpening(child: Scaffold(body: Text('Existing app'))),
++      ),
++    );
++    expect(find.bySemanticsLabel('Skip intro'), findsNothing);
++    expect(find.text('Existing app'), findsOneWidget);
++  });
++
++  testWidgets(
++    'all five shortcuts stay usable at 320 px during the background change',
++    (tester) async {
++      await tester.binding.setSurfaceSize(const Size(320, 740));
++      addTearDown(() => tester.binding.setSurfaceSize(null));
++      final tapped = <String>[];
++      const labels = <String>[
++        'Live',
++        'Movies',
++        'Series',
++        'Sport',
++        'My playlists',
++      ];
++      await tester.pumpWidget(
++        MaterialApp(
++          home: Scaffold(
++            body: ListView(
++              children: [
++                EmotionHero(
++                  fetchRemote: false,
++                  shortcuts: [
++                    for (final l in labels)
++                      (label: l, icon: Icons.live_tv, run: () => tapped.add(l)),
++                  ],
++                ),
++              ],
++            ),
++          ),
++        ),
++      );
++      for (final label in labels) {
++        expect(find.text(label), findsOneWidget);
++        await tester.tap(find.text(label));
++      }
++      await tester.pump(const Duration(seconds: 8));
++      await tester.pump(const Duration(milliseconds: 530));
++      expect(
++        find.byKey(const ValueKey<String>('assets/emotion/mountain.webp')),
++        findsOneWidget,
++      );
++      expect(tapped, labels);
++      expect(tester.takeException(), isNull);
++      await tester.pumpWidget(const SizedBox());
++    },
++  );
++}

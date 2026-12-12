@@ -1,0 +1,849 @@
+diff --git a/lib/features/playlists/presentation/import_progress_screen.dart b/lib/features/playlists/presentation/import_progress_screen.dart
+--- a/lib/features/playlists/presentation/import_progress_screen.dart
++++ b/lib/features/playlists/presentation/import_progress_screen.dart
+@@ -24,18 +24,16 @@
+ import 'package:flutter/material.dart';
+ 
+ import '../../../core/i18n/l10n_extension.dart';
++import '../../../core/branding/emotion_brand.dart';
++import '../../emotion/data/emotion_import_session.dart';
+ import '../../../core/theme/app_colors.dart';
+ import '../../../core/theme/app_text_styles.dart';
+ import '../data/import_progress.dart';
+ 
+ /// Résultat d'un import mené par [ImportProgressScreen].
+ class ImportOutcome<T> {
+-  const ImportOutcome.success(this.value)
+-      : error = null,
+-        ok = true;
+-  const ImportOutcome.failure(this.error)
+-      : value = null,
+-        ok = false;
++  const ImportOutcome.success(this.value) : error = null, ok = true;
++  const ImportOutcome.failure(this.error) : value = null, ok = false;
+ 
+   final T? value;
+   final Object? error;
+@@ -51,18 +49,27 @@
+   required Future<T> Function(ImportProgressCallback onProgress) task,
+   double scale = 1.0,
+ }) async {
+-  final ImportOutcome<T>? outcome =
+-      await Navigator.of(context).push<ImportOutcome<T>>(
+-    PageRouteBuilder<ImportOutcome<T>>(
+-      opaque: true,
+-      barrierColor: AppColors.background,
+-      transitionDuration: const Duration(milliseconds: 220),
+-      pageBuilder: (_, __, ___) =>
+-          ImportProgressScreen<T>(title: title, task: task, scale: scale),
+-      transitionsBuilder: (_, Animation<double> anim, __, Widget child) =>
+-          FadeTransition(opacity: anim, child: child),
+-    ),
+-  );
++  if (kEmotionBrand) {
++    try {
++      return ImportOutcome<T>.success(
++        await EmotionImportSession.instance.run<T>(task),
++      );
++    } catch (error) {
++      return ImportOutcome<T>.failure(error);
++    }
++  }
++  final ImportOutcome<T>? outcome = await Navigator.of(context)
++      .push<ImportOutcome<T>>(
++        PageRouteBuilder<ImportOutcome<T>>(
++          opaque: true,
++          barrierColor: AppColors.background,
++          transitionDuration: const Duration(milliseconds: 220),
++          pageBuilder: (_, __, ___) =>
++              ImportProgressScreen<T>(title: title, task: task, scale: scale),
++          transitionsBuilder: (_, Animation<double> anim, __, Widget child) =>
++              FadeTransition(opacity: anim, child: child),
++        ),
++      );
+   // Route fermée par un imprévu (rare) → considéré comme un échec neutre.
+   return outcome ?? ImportOutcome<T>.failure(null);
+ }
+@@ -88,8 +95,7 @@
+ 
+ class _ImportProgressScreenState<T> extends State<ImportProgressScreen<T>>
+     with SingleTickerProviderStateMixin {
+-  final ValueNotifier<ImportProgress> _progress =
+-      ValueNotifier<ImportProgress>(
++  final ValueNotifier<ImportProgress> _progress = ValueNotifier<ImportProgress>(
+     const ImportProgress(phase: ImportPhase.connecting),
+   );
+   late final AnimationController _pulse;
+@@ -276,9 +282,7 @@
+         minHeight: 8 * _s,
+         backgroundColor: AppColors.surfaceHigh,
+         valueColor: AlwaysStoppedAnimation<Color>(
+-          p.phase == ImportPhase.done
+-              ? AppColors.success
+-              : AppColors.royalGold,
++          p.phase == ImportPhase.done ? AppColors.success : AppColors.royalGold,
+         ),
+       ),
+     );
+@@ -293,23 +297,25 @@
+         curve: Curves.easeOut,
+         tween: Tween<double>(begin: 0, end: p.channelsFound.toDouble()),
+         builder: (BuildContext context, double v, _) => Text.rich(
+-          TextSpan(children: <InlineSpan>[
+-            TextSpan(
+-              text: _fmtInt(v.round()),
+-              style: AppTextStyles.headlineLarge.copyWith(
+-                fontSize: 30 * _s,
+-                color: AppColors.royalGold,
+-                fontWeight: FontWeight.w800,
++          TextSpan(
++            children: <InlineSpan>[
++              TextSpan(
++                text: _fmtInt(v.round()),
++                style: AppTextStyles.headlineLarge.copyWith(
++                  fontSize: 30 * _s,
++                  color: AppColors.royalGold,
++                  fontWeight: FontWeight.w800,
++                ),
+               ),
+-            ),
+-            TextSpan(
+-              text: '  ${context.l10n.importChannelsFound}',
+-              style: AppTextStyles.bodyMedium.copyWith(
+-                fontSize: 14 * _s,
+-                color: AppColors.textSecondary,
++              TextSpan(
++                text: '  ${context.l10n.importChannelsFound}',
++                style: AppTextStyles.bodyMedium.copyWith(
++                  fontSize: 14 * _s,
++                  color: AppColors.textSecondary,
++                ),
+               ),
+-            ),
+-          ]),
++            ],
++          ),
+           textAlign: TextAlign.center,
+         ),
+       );
+@@ -318,7 +324,9 @@
+       final String got = _fmtBytes(p.bytesReceived);
+       final int? total = p.totalBytes;
+       return Text(
+-        total != null ? '$got / ${_fmtBytes(total)}' : context.l10n.importBytesReceived(got),
++        total != null
++            ? '$got / ${_fmtBytes(total)}'
++            : context.l10n.importBytesReceived(got),
+         textAlign: TextAlign.center,
+         style: AppTextStyles.bodyLarge.copyWith(
+           fontFamily: 'monospace',
+diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/features/playlists/presentation/m3u_login_sheet.dart
+--- a/lib/features/playlists/presentation/m3u_login_sheet.dart
++++ b/lib/features/playlists/presentation/m3u_login_sheet.dart
+@@ -11,8 +11,12 @@
+ //  M3U ; vérifie les identifiants Xtream avant de charger).
+ // =========================================================
+ 
++import 'dart:async';
++
+ import 'package:flutter/material.dart';
+ 
++import '../../emotion/data/emotion_import_session.dart';
++
+ import '../../../core/i18n/l10n_extension.dart';
+ import '../../../core/theme/app_colors.dart';
+ import '../../../core/update/build_flags.dart';
+@@ -29,6 +33,23 @@
+ import 'source_calibration_sheet.dart';
+ 
+ Future<void> showM3uLoginSheet(BuildContext context, {bool xtream = false}) {
++  // Emotion : un seul état d'import partagé avec le bandeau et Chaînes.
++  // Pendant qu'une liste s'importe, on n'ouvre pas un second formulaire ;
++  // la liste déjà active reste utilisable jusqu'à la fin de l'import.
++  if (kEmotionBrand && EmotionImportSession.instance.running) {
++    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
++      SnackBar(
++        content: Text(
++          emotionText(
++            context,
++            'Un import est déjà en cours. Vous pouvez continuer à naviguer.',
++            'An import is already running. You can keep browsing.',
++          ),
++        ),
++      ),
++    );
++    return Future<void>.value();
++  }
+   return showModalBottomSheet<void>(
+     context: context,
+     backgroundColor: Colors.transparent,
+@@ -134,6 +155,28 @@
+   Future<void> _run(
+     Future<Playlist> Function(ImportProgressCallback onProgress) task,
+   ) async {
++    if (kEmotionBrand) {
++      if (EmotionImportSession.instance.running) {
++        setState(
++          () => _error = emotionText(
++            context,
++            'Un import est déjà en cours. Vous pouvez continuer à naviguer.',
++            'An import is already running. You can keep browsing.',
++          ),
++        );
++        return;
++      }
++      // Les champs ont été copiés en variables locales par _submit. La
++      // fermeture de la feuille ne coupe ni la tâche ni sa transaction.
++      final future = runImportWithProgress<Playlist>(
++        context,
++        title: 'IMPORT DE TA SOURCE',
++        task: task,
++      );
++      Navigator.of(context).pop();
++      await future;
++      return;
++    }
+     setState(() {
+       _busy = true;
+       _error = null;
+diff --git a/lib/features/playlists/data/playlist_repository.dart b/lib/features/playlists/data/playlist_repository.dart
+--- a/lib/features/playlists/data/playlist_repository.dart
++++ b/lib/features/playlists/data/playlist_repository.dart
+@@ -28,6 +28,7 @@
+ 
+ 
+ import '../../../core/app/device_memory.dart';
++import '../../../core/branding/emotion_brand.dart';
+ import '../../../core/app/repair_flags.dart';
+ import '../../../core/crash/crash_reporting.dart';
+ import '../../../core/observability/structured_logger.dart';
+@@ -1523,13 +1524,10 @@
+         if (parsed.channels.isEmpty) {
+           throw Exception(l10nNow.m3uRefreshNoChannels);
+         }
+-        // Remplace les chaînes existantes
+-        await db.delete(
+-          'channels',
+-          where: 'playlist_id = ?',
+-          whereArgs: <Object>[playlist.id!],
+-        );
+-        await _insertChannels(parsed.channels);
++        // Remplace les chaînes existantes DANS UNE SEULE TRANSACTION : un
++        // lecteur de la base (Films, Séries, recherche) ne voit jamais une
++        // liste à moitié écrite, et un échec d'écriture conserve l'ancienne.
++        await _replaceChannels(db, playlist.id!, parsed.channels);
+         await _updatePlaylistMetrics(
+           playlist.copyWith(
+             channelCount: parsed.channels.length,
+@@ -1571,12 +1569,8 @@
+         if (channels.isEmpty) {
+           throw Exception(l10nNow.xtreamRefreshNoChannels);
+         }
+-        await db.delete(
+-          'channels',
+-          where: 'playlist_id = ?',
+-          whereArgs: <Object>[playlist.id!],
+-        );
+-        await _insertChannels(channels);
++        // Même remplacement atomique que le chemin M3U ci-dessus.
++        await _replaceChannels(db, playlist.id!, channels);
+         await _updatePlaylistMetrics(
+           playlist.copyWith(
+             channelCount: channels.length,
+@@ -1623,7 +1617,9 @@
+     );
+     final bool isFirst = existing.isEmpty;
+     final Map<String, Object?> map = playlist.toMap();
+-    if (isFirst) {
++    // L'import Emotion reste navigable : une liste incomplète ne devient
++    // jamais active. Les deux chemins d'import l'activent après leurs écritures.
++    if (isFirst && !kEmotionBrand) {
+       map['is_active'] = 1;
+     }
+     // CHIFFREMENT AU REPOS : on chiffre le mot de passe Xtream AVANT l'écriture
+@@ -1667,11 +1663,34 @@
+   ///   - Après : 27 batches de 1 000 = ~25s total mais l'UI se
+   ///     rafraîchit toutes les ~900ms (chunk + emit) — sensation
+   ///     "ça avance" au lieu de "ça dort".
+-  Future<void> _insertChannels(List<Channel> channels) async {
++  /// Remplace toutes les chaînes d'une liste en une transaction : soit la
++  /// nouvelle liste est entièrement écrite, soit l'ancienne reste intacte.
++  /// Le flux de l'accueil n'est ré-émis qu'APRÈS, par l'appelant.
++  Future<void> _replaceChannels(
++    Database db,
++    int playlistId,
++    List<Channel> channels,
++  ) =>
++      db.transaction((Transaction txn) async {
++        await txn.delete(
++          'channels',
++          where: 'playlist_id = ?',
++          whereArgs: <Object>[playlistId],
++        );
++        await _insertChannels(channels, into: txn);
++      });
++
++  Future<void> _insertChannels(
++    List<Channel> channels, {
++    DatabaseExecutor? into,
++  }) async {
+     CrashReporting.instance.recordMemoryBreadcrumbWithCounts(
+         'sqlite.insert.start', channels: channels.length);
+     const int chunkSize = 1000;
+-    final Database db = await PlaylistDatabase.instance.database;
++    // Dans une transaction, il FAUT écrire via elle (`into`) : passer par
++    // la base elle-même attendrait la fin de la transaction → blocage.
++    final DatabaseExecutor db =
++        into ?? await PlaylistDatabase.instance.database;
+     for (int i = 0; i < channels.length; i += chunkSize) {
+       final int end = (i + chunkSize > channels.length)
+           ? channels.length
+diff --git a/lib/features/emotion/data/emotion_import_session.dart b/lib/features/emotion/data/emotion_import_session.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/emotion/data/emotion_import_session.dart
+@@ -0,0 +1,85 @@
++import 'dart:async';
++import 'dart:io';
++
++import 'package:flutter/foundation.dart';
++
++import '../../playlists/data/import_progress.dart';
++
++/// Une tâche d'import vit indépendamment de la feuille de saisie. Seul le
++/// dépôt décide quand sa transaction complète peut devenir la liste active.
++/// Aucun URL, identifiant ou message réseau brut n'est affiché/journalisé.
++class EmotionImportSession extends ChangeNotifier {
++  EmotionImportSession();
++  static final instance = EmotionImportSession();
++  ImportProgress progress = const ImportProgress(phase: ImportPhase.connecting);
++  bool running = false;
++  bool visible = false;
++  String? failure;
++  Duration elapsed = Duration.zero;
++  Stopwatch? _watch;
++  Timer? _timer;
++  Future<void> Function()? _retry;
++
++  Future<T> run<T>(Future<T> Function(ImportProgressCallback) task) async {
++    if (running) throw StateError('emotion_import_already_running');
++    running = true;
++    visible = true;
++    failure = null;
++    elapsed = Duration.zero;
++    progress = const ImportProgress(phase: ImportPhase.connecting);
++    _watch = Stopwatch()..start();
++    _timer?.cancel();
++    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
++      elapsed = _watch?.elapsed ?? Duration.zero;
++      notifyListeners();
++    });
++    _retry = () async {
++      try {
++        await run<T>(task);
++      } catch (_) {}
++    };
++    notifyListeners();
++    try {
++      final result = await task((next) {
++        progress = next;
++        notifyListeners();
++      });
++      progress = progress.copyWith(phase: ImportPhase.done);
++      _retry = null;
++      return result;
++    } catch (error) {
++      progress = progress.copyWith(phase: ImportPhase.failed);
++      failure = error is TimeoutException
++          ? 'timeout'
++          : error is SocketException
++          ? 'network'
++          : error is FormatException
++          ? 'format'
++          : 'source';
++      rethrow;
++    } finally {
++      running = false;
++      _watch?.stop();
++      elapsed = _watch?.elapsed ?? Duration.zero;
++      _timer?.cancel();
++      notifyListeners();
++    }
++  }
++
++  Future<void> retry() async {
++    if (!running) await _retry?.call();
++  }
++
++  void dismiss() {
++    if (running) return;
++    visible = false;
++    _retry = null;
++    notifyListeners();
++  }
++
++  @override
++  void dispose() {
++    _timer?.cancel();
++    super.dispose();
++  }
++}
+diff --git a/lib/features/emotion/presentation/emotion_import_banner.dart b/lib/features/emotion/presentation/emotion_import_banner.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/emotion/presentation/emotion_import_banner.dart
+@@ -0,0 +1,157 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++
++import '../../../core/branding/emotion_brand.dart';
++import '../../../core/theme/app_colors.dart';
++import '../../../core/theme/app_text_styles.dart';
++import '../../../core/theme/cinematic_spacing.dart';
++import '../../playlists/data/import_progress.dart';
++import '../data/emotion_import_session.dart';
++
++/// Le menu reste au-dessus de ce bandeau compact. Pas de route modale : on
++/// peut parcourir Accueil/Chaînes et les listes déjà actives pendant l'import.
++class EmotionImportBanner extends StatelessWidget {
++  const EmotionImportBanner({
++    super.key,
++    required this.onChooseAnother,
++    this.session,
++  });
++  final VoidCallback onChooseAnother;
++  final EmotionImportSession? session;
++  @override
++  Widget build(BuildContext context) {
++    final task = session ?? EmotionImportSession.instance;
++    return ListenableBuilder(
++      listenable: task,
++      builder: (context, _) {
++        if (!task.visible) return const SizedBox.shrink();
++        final palette = AppColors.lumiere(context);
++        final label = switch (task.progress.phase) {
++          ImportPhase.connecting => emotionText(
++            context,
++            'Connexion à la source…',
++            'Connecting to source…',
++          ),
++          ImportPhase.downloading => emotionText(
++            context,
++            'Téléchargement de la liste…',
++            'Downloading playlist…',
++          ),
++          ImportPhase.analyzing => emotionText(
++            context,
++            'Analyse des chaînes…',
++            'Analyzing channels…',
++          ),
++          ImportPhase.saving => emotionText(
++            context,
++            'Enregistrement de la liste…',
++            'Saving playlist…',
++          ),
++          ImportPhase.done => emotionText(
++            context,
++            'Liste prête',
++            'Playlist ready',
++          ),
++          ImportPhase.failed => emotionText(
++            context,
++            'Échec de l’import',
++            'Import failed',
++          ),
++        };
++        final detail = task.failure == null
++            ? '${task.progress.channelsFound} ${emotionText(context, 'chaînes', 'channels')} · '
++                  '${(task.progress.bytesReceived / 1048576).toStringAsFixed(1)} Mo · ${task.elapsed.inSeconds} s'
++            : switch (task.failure) {
++                'timeout' => emotionText(
++                  context,
++                  'La source répond trop lentement. Réessayez.',
++                  'The source is taking too long. Try again.',
++                ),
++                'network' => emotionText(
++                  context,
++                  'Connexion impossible. Vérifiez le réseau.',
++                  'Unable to connect. Check your network.',
++                ),
++                'format' => emotionText(
++                  context,
++                  'Liste illisible. Vérifiez le format M3U.',
++                  'Unreadable playlist. Check the M3U format.',
++                ),
++                _ => emotionText(
++                  context,
++                  'Vérifiez le lien et les identifiants de votre source.',
++                  'Check your source URL and credentials.',
++                ),
++              };
++        return Material(
++          color: palette.elevated,
++          child: Padding(
++            padding: const EdgeInsets.symmetric(
++              horizontal: CinematicSpacing.m,
++              vertical: CinematicSpacing.xs,
++            ),
++            child: Column(
++              mainAxisSize: MainAxisSize.min,
++              crossAxisAlignment: CrossAxisAlignment.stretch,
++              children: <Widget>[
++                Text(
++                  label,
++                  style: AppTextStyles.bodyMedium.copyWith(
++                    color: palette.textPrimary,
++                    fontWeight: FontWeight.w600,
++                  ),
++                ),
++                Text(
++                  detail,
++                  style: AppTextStyles.bodySmall,
++                  maxLines: 2,
++                  overflow: TextOverflow.ellipsis,
++                ),
++                if (task.running) ...<Widget>[
++                  const SizedBox(height: CinematicSpacing.micro),
++                  LinearProgressIndicator(
++                    value: task.progress.phase == ImportPhase.downloading
++                        ? task.progress.downloadFraction
++                        : null,
++                    color: palette.accentEmber,
++                  ),
++                ] else
++                  Wrap(
++                    spacing: CinematicSpacing.xs,
++                    children: <Widget>[
++                      if (task.failure != null) ...<Widget>[
++                        TextButton(
++                          onPressed: () => unawaited(task.retry()),
++                          child: Text(
++                            emotionText(context, 'Réessayer', 'Try again'),
++                          ),
++                        ),
++                        TextButton(
++                          onPressed: () {
++                            task.dismiss();
++                            onChooseAnother();
++                          },
++                          child: Text(
++                            emotionText(
++                              context,
++                              'Changer de liste',
++                              'Choose another playlist',
++                            ),
++                          ),
++                        ),
++                      ] else
++                        TextButton(
++                          onPressed: task.dismiss,
++                          child: Text(emotionText(context, 'Fermer', 'Close')),
++                        ),
++                    ],
++                  ),
++              ],
++            ),
++          ),
++        );
++      },
++    );
++  }
++}
+diff --git a/test/emotion/import_background_test.dart b/test/emotion/import_background_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/import_background_test.dart
+@@ -0,0 +1,183 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:google_fonts/google_fonts.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:tv_king/core/profiles/profiles_repository.dart';
++import 'package:tv_king/core/theme/app_theme.dart';
++import 'package:tv_king/features/channels/data/hidden_categories_store.dart';
++import 'package:tv_king/features/channels/domain/channel.dart';
++import 'package:tv_king/features/emotion/data/emotion_import_session.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_channels_screen.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_import_banner.dart';
++import 'package:tv_king/features/onboarding/data/device_class_repository.dart';
++import 'package:tv_king/features/playlists/data/import_progress.dart';
++import 'package:tv_king/features/security/data/parental_controls.dart';
++import 'package:tv_king/features/tv/presentation/tv_live_preview.dart';
++import 'package:tv_king/l10n/generated/app_localizations.dart';
++
++void main() {
++  setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
++  testWidgets(
++    'import lent : commandes utilisables, progression réelle et terminaison',
++    (tester) async {
++      final session = EmotionImportSession();
++      final complete = Completer<int>();
++      ImportProgressCallback? report;
++      var opened = 0;
++      await tester.pumpWidget(
++        MaterialApp(
++          theme: AppTheme.emotion,
++          home: Scaffold(
++            body: Column(
++              children: [
++                FilledButton(
++                  onPressed: () => opened++,
++                  child: const Text('Accueil'),
++                ),
++                EmotionImportBanner(session: session, onChooseAnother: () {}),
++              ],
++            ),
++          ),
++        ),
++      );
++      final future = session.run<int>((onProgress) {
++        report = onProgress;
++        return complete.future;
++      });
++      report!(
++        const ImportProgress(
++          phase: ImportPhase.downloading,
++          bytesReceived: 100,
++          totalBytes: 200,
++        ),
++      );
++      await tester.pump();
++      await tester.tap(find.text('Accueil'));
++      expect(opened, 1);
++      expect(session.running, true);
++      expect(
++        tester
++            .widget<LinearProgressIndicator>(
++              find.byType(LinearProgressIndicator),
++            )
++            .value,
++        .5,
++      );
++      complete.complete(42);
++      await tester.pump();
++      expect(await future, 42);
++      expect(session.running, false);
++      expect(find.text('Playlist ready'), findsOneWidget);
++      await tester.pumpWidget(const SizedBox());
++      session.dispose();
++    },
++  );
++  testWidgets(
++    'erreur claire, réessai même tâche, sans URL ni identifiants exposés',
++    (tester) async {
++      final session = EmotionImportSession();
++      var attempts = 0;
++      Future<int> task(ImportProgressCallback p) async {
++        if (attempts++ == 0)
++          throw const FormatException('https://secret:password@example.test');
++        p(const ImportProgress(phase: ImportPhase.saving, channelsFound: 4));
++        return 4;
++      }
++
++      await tester.pumpWidget(
++        MaterialApp(
++          theme: AppTheme.emotion,
++          home: Scaffold(
++            body: EmotionImportBanner(session: session, onChooseAnother: () {}),
++          ),
++        ),
++      );
++      try {
++        await session.run(task);
++      } catch (_) {}
++      await tester.pump();
++      expect(find.text('Import failed'), findsOneWidget);
++      expect(find.textContaining('password'), findsNothing);
++      await tester.tap(find.text('Try again'));
++      await tester.pump();
++      await tester.pump();
++      expect(attempts, 2);
++      expect(find.text('Playlist ready'), findsOneWidget);
++      await tester.pumpWidget(const SizedBox());
++      session.dispose();
++    },
++  );
++  testWidgets(
++    'Chaînes et bandeau partagent l’import : aucun appel à ajouter une liste '
++    'pendant son import',
++    (tester) async {
++      SharedPreferences.setMockInitialValues(<String, Object>{});
++      await ProfilesRepository.instance.debugReset();
++      HiddenCategoriesStore.instance.debugReset();
++      ParentalControls.instance.kidsMode.value = false;
++      TvLivePreview.debugDisableAutoStart = true;
++      addTearDown(() => TvLivePreview.debugDisableAutoStart = false);
++      tester.view.physicalSize = const Size(390, 844);
++      tester.view.devicePixelRatio = 1;
++      addTearDown(tester.view.resetPhysicalSize);
++      addTearDown(tester.view.resetDevicePixelRatio);
++      await DeviceClassRepository.instance.setChoice(DeviceClass.phone);
++      final session = EmotionImportSession();
++      final complete = Completer<int>();
++      var adds = 0;
++      await tester.pumpWidget(
++        MaterialApp(
++          theme: AppTheme.emotion,
++          locale: const Locale('fr'),
++          localizationsDelegates: AppLocalizations.localizationsDelegates,
++          supportedLocales: AppLocalizations.supportedLocales,
++          home: Scaffold(
++            body: Column(
++              children: <Widget>[
++                Expanded(
++                  child: EmotionChannelsScreen(
++                    channels: const <Channel>[],
++                    onHome: () {},
++                    onMovies: () {},
++                    onSeries: () {},
++                    onSearch: () {},
++                    onAdd: () => adds++,
++                    favoritesInitializer: () async {},
++                    importSession: session,
++                  ),
++                ),
++                EmotionImportBanner(session: session, onChooseAnother: () {}),
++              ],
++            ),
++          ),
++        ),
++      );
++      for (var i = 0; i < 8; i++) {
++        await tester.pump(const Duration(milliseconds: 20));
++      }
++      expect(find.text('Ajouter une liste').hitTestable(), findsOneWidget);
++      final future = session.run<int>((_) => complete.future);
++      await tester.pump();
++      // Même état des deux côtés : le bandeau montre l'import, Chaînes aussi,
++      // et plus aucun bouton n'invite à ajouter une autre liste.
++      expect(find.text('Ajouter une liste'), findsNothing);
++      expect(
++        find.byKey(const ValueKey<String>('emotion-channels-importing')),
++        findsOneWidget,
++      );
++      expect(find.text('Import de votre liste en cours…'), findsOneWidget);
++      expect(find.text('Connexion à la source…'), findsOneWidget);
++      complete.complete(4);
++      expect(await future, 4);
++      await tester.pump();
++      // Import terminé, toujours aucune chaîne active dans ce test : l'ajout
++      // redevient possible et rien n'a été ouvert entre-temps.
++      expect(find.text('Ajouter une liste').hitTestable(), findsOneWidget);
++      expect(adds, 0);
++      await tester.pumpWidget(const SizedBox());
++      session.dispose();
++    },
++  );
++}
+diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/lib/features/emotion/presentation/emotion_channels_screen.dart
+--- a/lib/features/emotion/presentation/emotion_channels_screen.dart
++++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
+@@ -19,11 +19,13 @@
+ import '../../onboarding/data/device_class_repository.dart';
+ import '../../player/presentation/play_channel.dart';
+ import '../../playlists/data/favorites_repository.dart';
++import '../../playlists/data/import_progress.dart';
+ import '../../security/data/parental_controls.dart';
+ import '../../simple_home/presentation/widgets/adult_access_dialog.dart';
+ import '../../tv/presentation/tv_channel_programs_screen.dart';
+ import '../../tv/presentation/tv_live_preview.dart';
+ import '../../vod/domain/content_partition.dart';
++import '../data/emotion_import_session.dart';
+ import 'emotion_backdrop.dart';
+ 
+ typedef EmotionChannelPlayer = Future<void> Function(
+@@ -71,6 +73,7 @@
+     this.player,
+     this.previewResolver,
+     this.favoritesInitializer,
++    this.importSession,
+   });
+ 
+   final List<Channel> channels;
+@@ -93,6 +96,10 @@
+   @visibleForTesting
+   final Future<void> Function()? favoritesInitializer;
+ 
++  /// État d'import partagé avec le bandeau (une seule instance dans l'app).
++  @visibleForTesting
++  final EmotionImportSession? importSession;
++
+   @override
+   State<EmotionChannelsScreen> createState() => _EmotionChannelsScreenState();
+ }
+@@ -1468,7 +1475,71 @@
+     ),
+   );
+ 
+-  Widget _empty() => Center(
++  /// Aucune chaîne active. Le bandeau et cet écran lisent la MÊME session
++  /// d'import : pendant qu'une liste s'importe, on montre sa progression et
++  /// on ne propose PAS d'ajouter une liste (un second import serait refusé
++  /// et le bouton deviendrait trompeur). Une liste déjà active, elle, reste
++  /// affichée tant que sa remplaçante n'est pas entièrement enregistrée :
++  /// l'écran vide n'apparaît donc que pour une toute première liste.
++  Widget _empty() {
++    final task = widget.importSession ?? EmotionImportSession.instance;
++    return ListenableBuilder(
++      listenable: task,
++      builder: (context, _) =>
++          task.running ? _importing(task) : _addListPrompt(),
++    );
++  }
++
++  Widget _importing(EmotionImportSession task) => Center(
++    child: SingleChildScrollView(
++      padding: const EdgeInsets.all(CinematicSpacing.m),
++      child: Column(
++        key: const ValueKey<String>('emotion-channels-importing'),
++        mainAxisSize: MainAxisSize.min,
++        children: <Widget>[
++          Text(
++            emotionText(
++              context,
++              'Import de votre liste en cours…',
++              'Importing your playlist…',
++            ),
++            textAlign: TextAlign.center,
++            style: AppTextStyles.bodyLarge,
++          ),
++          const SizedBox(height: CinematicSpacing.xs),
++          Text(
++            '${task.progress.channelsFound} '
++            '${emotionText(context, 'chaînes', 'channels')} · '
++            '${task.elapsed.inSeconds} s',
++            textAlign: TextAlign.center,
++            style: AppTextStyles.bodySmall,
++          ),
++          const SizedBox(height: CinematicSpacing.s),
++          FractionallySizedBox(
++            widthFactor: .6,
++            child: LinearProgressIndicator(
++              value: task.progress.phase == ImportPhase.downloading
++                  ? task.progress.downloadFraction
++                  : null,
++              color: AppColors.lumiere(context).accentEmber,
++            ),
++          ),
++          const SizedBox(height: CinematicSpacing.s),
++          Text(
++            emotionText(
++              context,
++              'Vous pouvez naviguer pendant l’import.',
++              'You can keep browsing while it imports.',
++            ),
++            textAlign: TextAlign.center,
++            style: AppTextStyles.bodySmall,
++          ),
++        ],
++      ),
++    ),
++  );
++
++  Widget _addListPrompt() => Center(
+     child: SingleChildScrollView(
+       padding: const EdgeInsets.all(CinematicSpacing.m),
+       child: Column(

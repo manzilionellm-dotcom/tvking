@@ -1,0 +1,1141 @@
+diff --git a/android_overlay/google_cast/MainActivity.kt b/android_overlay/google_cast/MainActivity.kt
+--- a/android_overlay/google_cast/MainActivity.kt
++++ b/android_overlay/google_cast/MainActivity.kt
+@@ -158,6 +158,28 @@
+                     // (dernier enregistré gagne) : la méthode doit donc
+                     // exister ici aussi, sinon le mobile répondrait
+                     // notImplemented et le coupe-circuit serait aveugle.
++                    // RAM de l'appareil (core/app/device_memory.dart). Même
++                    // raison que isVpnActive ci-dessous : ce handler REMPLACE
++                    // celui du plugin tvking_device. Sans cette méthode, la
++                    // RAM restait inconnue (0 Mo), rangée dans le palier
++                    // « ≤ 2 Go », et toute liste était tronquée à 25 000
++                    // chaînes — vu sur un vrai téléphone (Emotion essai 6).
++                    "getMemoryInfo" -> {
++                        try {
++                            val am = getSystemService(android.content.Context.ACTIVITY_SERVICE)
++                                as? android.app.ActivityManager
++                            val mi = android.app.ActivityManager.MemoryInfo()
++                            am?.getMemoryInfo(mi)
++                            result.success(
++                                hashMapOf(
++                                    "totalMb" to (mi.totalMem / (1024L * 1024L)).toInt(),
++                                    "lowRam" to (am?.isLowRamDevice ?: false),
++                                ),
++                            )
++                        } catch (e: Exception) {
++                            result.success(null)
++                        }
++                    }
+                     "isVpnActive" -> {
+                         result.success(
+                             try {
+diff --git a/lib/core/app/app_orientations.dart b/lib/core/app/app_orientations.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/core/app/app_orientations.dart
+@@ -0,0 +1,29 @@
++import 'package:flutter/services.dart';
++
++import '../branding/emotion_brand.dart';
++
++/// Orientations permises à l'écran, en UN seul endroit.
++///
++/// Emotion TV reste TOUJOURS en paysage, comme IBO Pro Player — décision du
++/// propriétaire (12/12/2026) : sur téléphone, l'accueil, Chaînes et le
++/// lecteur ne passent jamais en portrait, même rotation automatique coupée.
++/// L'activité Android démarre déjà en paysage (`sensorLandscape` dans le
++/// manifeste de la recette Emotion) : l'ouverture animée ne pivote pas.
++///
++/// 7 MOTION garde exactement ses règles : chaque appelant passe la liste
++/// qu'il utilisait, et elle lui est rendue telle quelle hors Emotion.
++const List<DeviceOrientation> kEmotionOrientations = <DeviceOrientation>[
++  DeviceOrientation.landscapeLeft,
++  DeviceOrientation.landscapeRight,
++];
++
++/// La liste à demander au système : celle d'Emotion si la marque est
++/// active, sinon [motion], la liste historique de l'appelant.
++List<DeviceOrientation> appOrientations(List<DeviceOrientation> motion) =>
++    emotionOrientations(motion, emotion: kEmotionBrand);
++
++/// Même règle, la marque passée explicitement (testable sans `--dart-define`).
++List<DeviceOrientation> emotionOrientations(
++  List<DeviceOrientation> motion, {
++  required bool emotion,
++}) => emotion ? kEmotionOrientations : motion;
+diff --git a/lib/features/emotion/data/emotion_featured_film.dart b/lib/features/emotion/data/emotion_featured_film.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/emotion/data/emotion_featured_film.dart
+@@ -0,0 +1,181 @@
++import 'dart:async';
++
++import 'package:flutter/foundation.dart';
++
++import '../../vod/data/vod_repository.dart';
++import '../../vod/domain/vod_info.dart';
++import '../../vod/domain/vod_movie.dart';
++
++/// Un film de LA LISTE DE L'UTILISATEUR mis en avant sur l'Accueil, comme
++/// sur IBO Pro Player : son image de fond, son titre, sa date, son genre,
++/// sa durée et sa note. Choix du propriétaire (12/12/2026) : « un film de
++/// ma liste » plutôt que TMDB via Atlas.
++///
++/// Tout vient de la fiche que le fournisseur de la liste publie déjà
++/// (Xtream `get_vod_info`), exactement comme l'écran Films de l'app :
++/// aucune image générée, aucune image reprise d'une autre application.
++@immutable
++class EmotionFeatured {
++  const EmotionFeatured({
++    required this.movieId,
++    required this.title,
++    required this.backdropUrl,
++    this.year,
++    this.releaseDate,
++    this.genre,
++    this.durationSecs,
++    this.rating,
++  });
++
++  /// Identifiant du film dans le catalogue (`vod-…`).
++  final String movieId;
++
++  /// Nom du film tel que la liste le donne.
++  final String title;
++
++  /// Image de fond (paysage) publiée par le fournisseur.
++  final String backdropUrl;
++
++  final String? year;
++  final String? releaseDate;
++  final String? genre;
++  final int? durationSecs;
++  final String? rating;
++
++  /// Titre affiché : le nom de la liste, complété de l'année quand le nom
++  /// ne la porte pas déjà (« Between 2 Families (2026) »).
++  String get displayTitle {
++    final y = year;
++    if (y == null || title.contains(y)) return title;
++    return '$title ($y)';
++  }
++
++  /// Note sur 10, ou `null` si la liste n'en donne pas (0 = absente).
++  double? get score {
++    final value = double.tryParse((rating ?? '').replaceAll(',', '.').trim());
++    if (value == null || value <= 0 || value > 10) return null;
++    return value;
++  }
++}
++
++/// Source du catalogue et des fiches : le dépôt VOD de l'app par défaut,
++/// des fonctions de test sinon.
++typedef EmotionMovies = Future<List<VodMovie>> Function();
++typedef EmotionMovieInfo = Future<VodInfo?> Function(String movieId);
++
++/// Choisit le film mis en avant et le garde pour la session.
++///
++/// - Candidats : les films Xtream de la liste, du plus récemment AJOUTÉ par
++///   le fournisseur au plus ancien (champ `added`) — la même logique que la
++///   rangée « Derniers ajouts » ; IBO met lui aussi une nouveauté en avant.
++/// - On lit au plus [maxTries] fiches et on garde la première qui a une
++///   image de fond exploitable (http/https). Sinon : rien, et le fond
++///   neutre de la marque reste affiché.
++/// - Une liste M3U seule n'a pas de fiche : fond neutre, sans erreur.
++/// - Jamais au démarrage même : l'appelant attend que l'interface soit
++///   utilisable, et un échec réseau ne fait que retenter plus tard.
++class EmotionFeaturedFilm {
++  EmotionFeaturedFilm({
++    EmotionMovies? movies,
++    EmotionMovieInfo? info,
++    this.maxTries = 8,
++    this.retryAfter = const Duration(minutes: 2),
++  }) : _movies = movies ?? (() => VodRepository.instance.fetchMovies()),
++       // Fonctions paresseuses : rien n'est construit tant qu'on ne cherche
++       // pas (les tests de l'Accueil n'ouvrent ainsi aucune base).
++       _info = info ?? ((id) => VodRepository.instance.fetchInfo(id));
++
++  static final EmotionFeaturedFilm instance = EmotionFeaturedFilm();
++
++  final EmotionMovies _movies;
++  final EmotionMovieInfo _info;
++  final int maxTries;
++  final Duration retryAfter;
++
++  /// Le film affiché par l'Accueil et derrière Chaînes (`null` : aucun).
++  final ValueNotifier<EmotionFeatured?> film = ValueNotifier<EmotionFeatured?>(
++    null,
++  );
++
++  Future<void>? _running;
++  DateTime? _lastAttempt;
++
++  /// Cherche un film si aucun n'est encore choisi (ou si [force]). Les
++  /// appels rapprochés partagent la même recherche ; un échec n'est
++  /// retenté qu'après [retryAfter], sauf [force] (nouvelle liste).
++  Future<void> ensure({bool force = false}) {
++    final running = _running;
++    if (running != null) return running;
++    if (!force && film.value != null) return Future<void>.value();
++    final last = _lastAttempt;
++    if (!force &&
++        last != null &&
++        DateTime.now().difference(last) < retryAfter) {
++      return Future<void>.value();
++    }
++    _lastAttempt = DateTime.now();
++    final search = _search().whenComplete(() => _running = null);
++    _running = search;
++    return search;
++  }
++
++  Future<void> _search() async {
++    try {
++      final chosen = await pick();
++      if (chosen != null) film.value = chosen;
++    } catch (error) {
++      // Réseau ou fiche illisible : le fond neutre reste, on retentera.
++      if (kDebugMode) debugPrint('[EmotionFeaturedFilm] $error');
++    }
++  }
++
++  /// Le choix lui-même, sans effet de bord (testable).
++  Future<EmotionFeatured?> pick() async {
++    final movies = await _movies();
++    final candidates = <VodMovie>[
++      for (final movie in movies)
++        if (movie.id.startsWith('vod-')) movie,
++    ];
++    if (candidates.isEmpty) return null;
++    // Tri stable : à date d'ajout égale (ou absente), l'ordre de la liste.
++    final ranked = List<({int index, VodMovie movie})>.generate(
++      candidates.length,
++      (index) => (index: index, movie: candidates[index]),
++    )..sort((a, b) {
++        final added = (b.movie.addedEpoch ?? 0).compareTo(
++          a.movie.addedEpoch ?? 0,
++        );
++        return added != 0 ? added : a.index.compareTo(b.index);
++      });
++    for (final entry in ranked.take(maxTries)) {
++      final movie = entry.movie;
++      final info = await _info(movie.id);
++      final url = info?.backdropUrl?.trim() ?? '';
++      final uri = Uri.tryParse(url);
++      if (uri == null ||
++          !(uri.scheme == 'https' || uri.scheme == 'http') ||
++          uri.host.isEmpty) {
++        continue;
++      }
++      return EmotionFeatured(
++        movieId: movie.id,
++        title: movie.name.trim(),
++        backdropUrl: url,
++        year: info?.year ?? movie.year,
++        releaseDate: info?.releaseDate?.trim(),
++        genre: info?.genre?.trim(),
++        durationSecs: info?.durationSecs,
++        rating: info?.rating ?? movie.rating,
++      );
++    }
++    return null;
++  }
++
++  /// Tests seulement : repart d'un état vierge.
++  @visibleForTesting
++  void debugReset([EmotionFeatured? value]) {
++    _running = null;
++    _lastAttempt = null;
++    film.value = value;
++  }
++}
+diff --git a/lib/features/emotion/presentation/emotion_backdrop.dart b/lib/features/emotion/presentation/emotion_backdrop.dart
+--- a/lib/features/emotion/presentation/emotion_backdrop.dart
++++ b/lib/features/emotion/presentation/emotion_backdrop.dart
+@@ -1,13 +1,50 @@
+ import 'dart:async';
+ 
++import 'package:flutter/foundation.dart';
+ import 'package:flutter/material.dart';
+ 
+ import '../../../core/app/device_memory.dart';
+ import '../../../core/branding/emotion_brand.dart';
+ import '../../../core/theme/app_colors.dart';
++import '../data/emotion_featured_film.dart';
+ import '../data/emotion_tmdb_service.dart';
+ export '../data/emotion_tmdb_service.dart' show EmotionBackdropItem;
+ 
++/// Image de fond d'un film de LA LISTE de l'utilisateur (voir
++/// `EmotionFeaturedFilm`), plein cadre comme sur IBO Pro Player.
++///
++/// Rien n'est peint tant que l'image n'est pas décodée : le fond placé
++/// dessous (neutre ou TMDB) reste visible, sans spinner. Un refus réseau
++/// laisse ce fond. Décodée à 1 280 px au plus (960 au téléphone) pour
++/// garder la mémoire basse, même si le fournisseur sert l'original.
++class EmotionFeaturedImage extends StatelessWidget {
++  const EmotionFeaturedImage({super.key, required this.url});
++
++  final String url;
++
++  @override
++  Widget build(BuildContext context) {
++    final still =
++        MediaQuery.disableAnimationsOf(context) ||
++        DeviceMemory.isSmall ||
++        !EmotionPreferences.instance.animated;
++    return Image.network(
++      url,
++      key: ValueKey<String>('emotion-featured-image:$url'),
++      fit: BoxFit.cover,
++      filterQuality: FilterQuality.low,
++      cacheWidth: MediaQuery.sizeOf(context).width >= 700 ? 1280 : 960,
++      gaplessPlayback: true,
++      frameBuilder: (context, child, frame, synchronous) => AnimatedOpacity(
++        opacity: synchronous || frame != null ? 1 : 0,
++        duration: still ? Duration.zero : const Duration(milliseconds: 450),
++        child: child,
++      ),
++      errorBuilder: (_, __, ___) => const SizedBox.expand(),
++    );
++  }
++}
++
+ /// Fond NEUTRE de la marque : le dégradé de la palette Emotion, sans aucune
+ /// image. C'est le repli tant qu'aucun vrai fond TMDB (type + ID, servi par
+ /// Atlas) n'est prêt : on n'affiche jamais une illustration générée ni une
+@@ -53,6 +90,7 @@
+     this.onItem,
+     this.allowCatalogue = true,
+     this.service,
++    this.featured,
+   });
+   /// Image embarquée facultative. Absente : fond neutre de la palette.
+   final String? fallbackAsset;
+@@ -62,6 +100,11 @@
+   final int? tmdbId;
+   final ValueChanged<EmotionBackdropItem?>? onItem;
+   final EmotionTmdbService? service;
++
++  /// Film de la liste de l'utilisateur, peint PAR-DESSUS le fond TMDB
++  /// éventuel (choix du propriétaire). Par défaut, celui de l'app ; les
++  /// tests passent le leur.
++  final ValueListenable<EmotionFeatured?>? featured;
+   @override
+   State<EmotionBackdrop> createState() => _EmotionBackdropState();
+ }
+@@ -286,6 +329,13 @@
+                     ),
+                   ),
+           ),
++          ValueListenableBuilder<EmotionFeatured?>(
++            valueListenable:
++                widget.featured ?? EmotionFeaturedFilm.instance.film,
++            builder: (context, film, _) => film == null
++                ? const SizedBox.shrink()
++                : EmotionFeaturedImage(url: film.backdropUrl),
++          ),
+         ],
+       ),
+     ),
+diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/lib/features/emotion/presentation/emotion_channels_screen.dart
+--- a/lib/features/emotion/presentation/emotion_channels_screen.dart
++++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
+@@ -1417,7 +1417,15 @@
+       borderRadius: BorderRadius.circular(CinematicSpacing.radiusM),
+       child: AspectRatio(
+         aspectRatio: 16 / 9,
+-        child: Stack(
++        // Au toucher, un appui sur l'aperçu ouvre le plein écran, comme sur
++        // IBO Pro Player (le second appui sur la ligne choisie aussi). Les
++        // boutons d'erreur de l'aperçu, plus bas dans l'arbre, gardent leurs
++        // propres appuis. La télécommande, elle, passe par OK.
++        child: GestureDetector(
++          key: const ValueKey<String>('emotion-channels-preview-tap'),
++          behavior: HitTestBehavior.opaque,
++          onTap: _tv ? null : () => unawaited(_openPlayer(channel)),
++          child: Stack(
+           fit: StackFit.expand,
+           children: <Widget>[
+             TvLivePreview(
+@@ -1444,6 +1452,7 @@
+               },
+             ),
+           ],
++          ),
+         ),
+       ),
+     ),
+diff --git a/lib/features/emotion/presentation/emotion_cinema_home.dart b/lib/features/emotion/presentation/emotion_cinema_home.dart
+--- a/lib/features/emotion/presentation/emotion_cinema_home.dart
++++ b/lib/features/emotion/presentation/emotion_cinema_home.dart
+@@ -1,9 +1,13 @@
++import 'dart:async';
++
+ import 'package:flutter/material.dart';
+ 
+ import '../../../core/branding/emotion_brand.dart';
++import '../../onboarding/data/device_class_repository.dart';
+ import '../../../core/theme/app_colors.dart';
+ import '../../../core/theme/app_text_styles.dart';
+ import '../../../core/theme/cinematic_spacing.dart';
++import '../data/emotion_featured_film.dart';
+ import '../data/emotion_import_session.dart';
+ import 'emotion_backdrop.dart';
+ import 'emotion_home_tiles.dart';
+@@ -21,6 +25,8 @@
+     required this.onSettings,
+     this.onRefresh,
+     this.importSession,
++    this.active = true,
++    this.featuredFilm,
+   });
+ 
+   final List<EmotionShortcut> shortcuts;
+@@ -34,12 +40,48 @@
+   /// l'app ; les tests en passent une à eux.
+   final EmotionImportSession? importSession;
+ 
++  /// L'Accueil est-il l'écran affiché ? (Chaînes et Accueil vivent côte à
++  /// côte.) En devenant visible sur TV, il pose la télécommande sur la
++  /// première tuile, comme IBO Pro Player ; partout, il relance au besoin
++  /// le choix du film mis en avant.
++  final bool active;
++
++  /// Film de la liste mis en avant (fond, titre, date, genre, durée, note).
++  /// Par défaut celui de l'app ; les tests passent le leur.
++  final EmotionFeaturedFilm? featuredFilm;
++
+   @override
+   State<EmotionCinemaHome> createState() => _EmotionCinemaHomeState();
+ }
+ 
+ class _EmotionCinemaHomeState extends State<EmotionCinemaHome> {
+   EmotionBackdropItem? _featured;
++  final FocusNode _firstTile = FocusNode(debugLabel: 'emotion-home-first-tile');
++
++  EmotionFeaturedFilm get _film =>
++      widget.featuredFilm ?? EmotionFeaturedFilm.instance;
++
++  @override
++  void didUpdateWidget(EmotionCinemaHome old) {
++    super.didUpdateWidget(old);
++    if (!old.active && widget.active) {
++      // Le choix ne part jamais au démarrage : seulement quand l'Accueil
++      // est montré (ou par l'écran parent, une fois l'interface prête).
++      unawaited(_film.ensure());
++      if (DeviceClassRepository.instance.isTvFor(context)) {
++        // Après le frame qui retire ExcludeFocus : la tuile est focalisable.
++        WidgetsBinding.instance.addPostFrameCallback((_) {
++          if (mounted && widget.active) _firstTile.requestFocus();
++        });
++      }
++    }
++  }
++
++  @override
++  void dispose() {
++    _firstTile.dispose();
++    super.dispose();
++  }
+   void _featuredChanged(EmotionBackdropItem? item) {
+     if (!mounted ||
+         (_featured?.key == item?.key && _featured?.title == item?.title))
+@@ -50,7 +92,11 @@
+   Widget _scenery() => Stack(
+     fit: StackFit.expand,
+     children: <Widget>[
+-      EmotionBackdrop(carousel: true, onItem: _featuredChanged),
++      EmotionBackdrop(
++        carousel: true,
++        onItem: _featuredChanged,
++        featured: _film.film,
++      ),
+       DecoratedBox(
+         decoration: BoxDecoration(
+           gradient: LinearGradient(
+@@ -102,10 +148,140 @@
+     ),
+   );
+ 
++  /// Titre de l'Accueil : la fiche du film de la liste quand il y en a un
++  /// (comme IBO Pro Player), sinon le titre éditorial habituel.
++  Widget _title(
++    BuildContext context, {
++    required bool wide,
++    bool short = false,
++  }) => ValueListenableBuilder<EmotionFeatured?>(
++    valueListenable: _film.film,
++    builder: (context, film, _) => film == null
++        ? _editorialTitle(context, wide: wide, short: short)
++        : _filmTitle(context, film, wide: wide, short: short),
++  );
++
++  /// Durée lisible : « 2 h 17 » en français, « 2h 17m » en anglais.
++  String _duration(BuildContext context, int seconds) {
++    final hours = seconds ~/ 3600;
++    final minutes = (seconds % 3600) ~/ 60;
++    final french = Localizations.maybeLocaleOf(context)?.languageCode == 'fr';
++    if (hours == 0) return french ? '$minutes min' : '${minutes}m';
++    return french
++        ? '$hours h ${minutes.toString().padLeft(2, '0')}'
++        : '${hours}h ${minutes}m';
++  }
++
++  /// Fiche du film mis en avant, disposée comme IBO Pro Player : titre,
++  /// puis « date | GENRE | durée », puis la note sur dix étoiles. Chaque
++  /// ligne n'apparaît que si la liste fournit l'information.
++  Widget _filmTitle(
++    BuildContext context,
++    EmotionFeatured film, {
++    required bool wide,
++    bool short = false,
++  }) {
++    final align = wide ? TextAlign.end : TextAlign.start;
++    final palette = AppColors.lumiere(context);
++    final shadow = <Shadow>[
++      Shadow(
++        color: palette.canvas.withValues(alpha: .9),
++        blurRadius: CinematicSpacing.s,
++      ),
++    ];
++    final big = wide && !short;
++    final french = Localizations.maybeLocaleOf(context)?.languageCode == 'fr';
++    final date = film.releaseDate?.isNotEmpty == true
++        ? film.releaseDate!
++        : film.year;
++    final details = <String>[
++      if (date != null && date.isNotEmpty) date,
++      if (film.genre?.isNotEmpty == true) film.genre!.toUpperCase(),
++      if ((film.durationSecs ?? 0) > 0) _duration(context, film.durationSecs!),
++    ].join('  |  ');
++    final score = film.score;
++    final scoreText = french
++        ? score?.toStringAsFixed(1).replaceAll('.', ',')
++        : score?.toStringAsFixed(1);
++    final starSize = big ? CinematicSpacing.l : CinematicSpacing.m;
++    return Padding(
++      padding: EdgeInsets.all(big ? CinematicSpacing.xl : CinematicSpacing.m),
++      child: Column(
++        mainAxisSize: MainAxisSize.min,
++        crossAxisAlignment: wide
++            ? CrossAxisAlignment.end
++            : CrossAxisAlignment.start,
++        children: <Widget>[
++          Text(
++            film.displayTitle,
++            key: const ValueKey<String>('emotion-cinema-title'),
++            textAlign: align,
++            maxLines: 2,
++            overflow: TextOverflow.ellipsis,
++            style:
++                (big ? AppTextStyles.displayLarge : AppTextStyles.headlineLarge)
++                    .copyWith(
++                      color: palette.textPrimary,
++                      fontWeight: FontWeight.w700,
++                      shadows: shadow,
++                    ),
++          ),
++          if (details.isNotEmpty) ...<Widget>[
++            const SizedBox(height: CinematicSpacing.xs),
++            Text(
++              details,
++              key: const ValueKey<String>('emotion-cinema-details'),
++              textAlign: align,
++              maxLines: 1,
++              overflow: TextOverflow.ellipsis,
++              style: AppTextStyles.bodyLarge.copyWith(
++                color: palette.textPrimary,
++                shadows: shadow,
++              ),
++            ),
++          ],
++          if (score != null) ...<Widget>[
++            const SizedBox(height: CinematicSpacing.xs),
++            Semantics(
++              label: emotionText(
++                context,
++                'Note $scoreText sur 10',
++                'Rated $scoreText out of 10',
++              ),
++              excludeSemantics: true,
++              child: Row(
++                key: const ValueKey<String>('emotion-cinema-rating'),
++                mainAxisSize: MainAxisSize.min,
++                children: <Widget>[
++                  for (var star = 0; star < 10; star++)
++                    Icon(
++                      Icons.star_rounded,
++                      size: starSize,
++                      color: star < score.round()
++                          ? palette.accentEmber
++                          : palette.textSecondary.withValues(alpha: .35),
++                    ),
++                  const SizedBox(width: CinematicSpacing.micro),
++                  Text(
++                    '($scoreText)',
++                    style: AppTextStyles.bodyLarge.copyWith(
++                      color: palette.textPrimary,
++                      shadows: shadow,
++                    ),
++                  ),
++                ],
++              ),
++            ),
++          ],
++        ],
++      ),
++    );
++  }
++
+   /// Titre lisible sur n'importe quel fond : ombre portée douce, couleur
+   /// crème de la palette et, en hauteur réduite (téléphone en paysage),
+   /// une taille plus sobre pour laisser la place aux raccourcis.
+-  Widget _title(
++  Widget _editorialTitle(
+     BuildContext context, {
+     required bool wide,
+     bool short = false,
+@@ -191,6 +367,7 @@
+         onSettings: withSettings ? widget.onSettings : null,
+         onRefresh: widget.onRefresh,
+         refreshing: session.running,
++        firstFocus: _firstTile,
+       ),
+     );
+   }
+diff --git a/lib/features/emotion/presentation/emotion_home_tiles.dart b/lib/features/emotion/presentation/emotion_home_tiles.dart
+--- a/lib/features/emotion/presentation/emotion_home_tiles.dart
++++ b/lib/features/emotion/presentation/emotion_home_tiles.dart
+@@ -27,6 +27,7 @@
+     this.onSettings,
+     this.onRefresh,
+     this.refreshing = false,
++    this.firstFocus,
+   });
+ 
+   /// Espace entre deux tuiles.
+@@ -61,6 +62,10 @@
+   /// la télécommande) ; l'appelant ignore simplement un second appui.
+   final bool refreshing;
+ 
++  /// Nœud de focus de la PREMIÈRE destination : l'écran parent s'en sert
++  /// pour y poser la télécommande quand l'Accueil apparaît (TV).
++  final FocusNode? firstFocus;
++
+   /// Hauteur totale du bloc en portrait, pour que l'écran parent réserve
+   /// exactement cette place sous le titre (aucun défilement nécessaire).
+   static double portraitHeight({
+@@ -139,10 +144,12 @@
+     required Size size,
+     bool autofocus = false,
+     bool busy = false,
++    FocusNode? focusNode,
+   }) => SizedBox(
+     width: size.width,
+     child: FilledButton(
+       key: key,
++      focusNode: focusNode,
+       autofocus: autofocus,
+       onPressed: run,
+       // Petite tuile (téléphone en paysage) : police du corps de texte, pour
+@@ -236,6 +243,7 @@
+                       run: shortcuts[index].run,
+                       size: Size.square(tile),
+                       autofocus: index == 0,
++                      focusNode: index == 0 ? firstFocus : null,
+                     ),
+                   ],
+                   if (extras) ...[
+@@ -288,6 +296,7 @@
+                     run: shortcuts[index].run,
+                     size: size,
+                     autofocus: index == 0,
++                    focusNode: index == 0 ? firstFocus : null,
+                   ),
+                 if (onRefresh != null)
+                   _tile(
+diff --git a/lib/features/player/presentation/video_player_screen.dart b/lib/features/player/presentation/video_player_screen.dart
+--- a/lib/features/player/presentation/video_player_screen.dart
++++ b/lib/features/player/presentation/video_player_screen.dart
+@@ -26,6 +26,7 @@
+ import 'package:flutter/services.dart';
+ import 'package:media_kit/media_kit.dart';
+ 
++import '../../../core/app/app_orientations.dart';
+ import '../../../core/playback/stream_slot.dart';
+ import '../../../core/privacy/privacy_shield.dart';
+ import '../../../core/playback/vod_pause_release_policy.dart';
+@@ -512,11 +513,11 @@
+     // On exclut `portraitDown` (téléphone tête en bas) — personne ne
+     // regarde de vidéo retournée à 180°, et certains téléphones n'ont
+     // de toute façon pas de capteur pour cette orientation-là.
+-    SystemChrome.setPreferredOrientations(<DeviceOrientation>[
++    SystemChrome.setPreferredOrientations(appOrientations(<DeviceOrientation>[
+       DeviceOrientation.portraitUp,
+       DeviceOrientation.landscapeLeft,
+       DeviceOrientation.landscapeRight,
+-    ]);
++    ]));
+ 
+     // (PiP temporairement désactivé — voir note plus haut)
+ 
+@@ -934,11 +935,11 @@
+     PipService.instance.onPipControl = _handlePipControl;
+     WakelockPlus.enable();
+     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+-    SystemChrome.setPreferredOrientations(<DeviceOrientation>[
++    SystemChrome.setPreferredOrientations(appOrientations(<DeviceOrientation>[
+       DeviceOrientation.portraitUp,
+       DeviceOrientation.landscapeLeft,
+       DeviceOrientation.landscapeRight,
+-    ]);
++    ]));
+     _reportNowPlaying();
+     _startWatchdog();
+     return true;
+@@ -2609,10 +2610,11 @@
+     if (controlsOwner) {
+       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+       // Restaure portrait-only en quittant le player (l'accueil et les
+-      // autres écrans sont conçus en portrait).
+-      SystemChrome.setPreferredOrientations(<DeviceOrientation>[
++      // autres écrans sont conçus en portrait). Emotion TV, lui, reste en
++      // paysage : sans ce détour, fermer une chaîne le bloquait en portrait.
++      SystemChrome.setPreferredOrientations(appOrientations(<DeviceOrientation>[
+         DeviceOrientation.portraitUp,
+-      ]);
++      ]));
+     }
+     super.dispose();
+   }
+diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib/features/simple_home/presentation/simple_home_screen.dart
+--- a/lib/features/simple_home/presentation/simple_home_screen.dart
++++ b/lib/features/simple_home/presentation/simple_home_screen.dart
+@@ -56,6 +56,7 @@
+ import '../../channels/presentation/widgets/source_choice_sheet.dart';
+ import '../../channels/data/recently_watched_repository.dart';
+ import '../../playlists/data/favorites_repository.dart';
++import '../../emotion/data/emotion_featured_film.dart';
+ import '../../playlists/data/import_progress.dart';
+ import '../../playlists/data/playlist_repository.dart';
+ import '../../sports/data/match_alerts_service.dart';
+@@ -202,6 +203,7 @@
+                           shortcuts: _emotionShortcuts(),
+                           onSettings: _showEmotionSettings,
+                           onRefresh: () => unawaited(_refreshEmotionLists()),
++                          active: _emotionHomeSelected,
+                         ),
+                       ),
+                     ),
+@@ -360,7 +362,14 @@
+           (Object _) => const <VodMovie>[],
+         ),
+       );
++      // Emotion TV : le film de la liste mis en avant sur l'Accueil et
++      // derrière Chaînes (comme IBO Pro Player) se choisit dans ce même
++      // catalogue — le téléchargement est partagé, rien n'est doublé.
++      if (kEmotionBrand) unawaited(EmotionFeaturedFilm.instance.ensure());
+     });
++    if (kEmotionBrand) {
++      EmotionImportSession.instance.addListener(_onEmotionImport);
++    }
+     // TEMPS RÉEL : dès que le revendeur pousse une source depuis le panel,
+     // RealtimeSyncService bumpe `pushedTick` → on charge la source IMMÉDIA-
+     // TEMENT (import vivant), sans attendre le prochain tick du sondage. C'est
+@@ -388,8 +397,22 @@
+     unawaited(_pollActivation());
+   }
+ 
++  /// Une liste vient d'être ajoutée ou actualisée avec succès : le film mis
++  /// en avant est rechoisi dans le nouveau catalogue.
++  bool _emotionImporting = false;
++  void _onEmotionImport() {
++    final session = EmotionImportSession.instance;
++    if (_emotionImporting && !session.running && session.failure == null) {
++      unawaited(EmotionFeaturedFilm.instance.ensure(force: true));
++    }
++    _emotionImporting = session.running;
++  }
++
+   @override
+   void dispose() {
++    if (kEmotionBrand) {
++      EmotionImportSession.instance.removeListener(_onEmotionImport);
++    }
+     _activationPoll?.cancel();
+     _emotionDirectRequests.dispose();
+     RemoteSourceRepository.pushedTick.removeListener(_onSourcePushed);
+diff --git a/lib/main.dart b/lib/main.dart
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -15,6 +15,7 @@
+ import 'package:flutter_localizations/flutter_localizations.dart';
+ import 'package:media_kit/media_kit.dart';
+ 
++import 'core/app/app_orientations.dart';
+ import 'core/app/boot_guard.dart';
+ import 'core/app/boot_steps.dart';
+ import 'core/app/repair_flags.dart';
+@@ -168,11 +169,12 @@
+   // si l'auto-rotate Android est désactivé. Ici on FORCE l'app à
+   // accepter les 3 orientations utiles (portraitUp + landscape gauche/droite).
+   // portraitDown est exclu — personne ne regarde Netflix la tête en bas.
+-  SystemChrome.setPreferredOrientations(<DeviceOrientation>[
++  // Emotion TV : paysage uniquement, comme IBO Pro Player (app_orientations).
++  SystemChrome.setPreferredOrientations(appOrientations(<DeviceOrientation>[
+     DeviceOrientation.portraitUp,
+     DeviceOrientation.landscapeLeft,
+     DeviceOrientation.landscapeRight,
+-  ]);
++  ]));
+ 
+   // Statut bar et nav bar transparentes pour que le fond couvre tout
+   SystemChrome.setSystemUIOverlayStyle(
+diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_screen_test.dart
+--- a/test/emotion/channels_screen_test.dart
++++ b/test/emotion/channels_screen_test.dart
+@@ -460,6 +460,12 @@
+         );
+         await _frames(tester);
+         expect(played, <String>['2', '2']);
++        // Comme IBO Pro Player : toucher l'aperçu ouvre aussi le plein écran.
++        await tester.tap(
++          find.byKey(const ValueKey<String>('emotion-channels-preview-tap')),
++        );
++        await _frames(tester);
++        expect(played, <String>['2', '2', '2']);
+         expect(tester.takeException(), isNull);
+         await tester.pumpWidget(const SizedBox());
+       },
+diff --git a/test/emotion/cinema_home_layout_test.dart b/test/emotion/cinema_home_layout_test.dart
+--- a/test/emotion/cinema_home_layout_test.dart
++++ b/test/emotion/cinema_home_layout_test.dart
+@@ -2,9 +2,14 @@
+ import 'package:flutter/services.dart';
+ import 'package:flutter_test/flutter_test.dart';
+ import 'package:google_fonts/google_fonts.dart';
++import 'package:shared_preferences/shared_preferences.dart';
+ import 'package:tv_king/core/theme/app_theme.dart';
++import 'package:tv_king/features/emotion/data/emotion_featured_film.dart';
+ import 'package:tv_king/features/emotion/data/emotion_import_session.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_backdrop.dart';
+ import 'package:tv_king/features/emotion/presentation/emotion_cinema_home.dart';
++import 'package:tv_king/features/onboarding/data/device_class_repository.dart';
++import 'package:tv_king/features/vod/domain/vod_movie.dart';
+ 
+ const _labels = <String>['Direct', 'Films', 'Séries', 'Sports', 'Mes listes'];
+ 
+@@ -13,6 +18,8 @@
+   required List<int> opened,
+   required List<String> actions,
+   EmotionImportSession? session,
++  EmotionFeaturedFilm? featured,
++  bool active = true,
+ }) => MaterialApp(
+   theme: AppTheme.emotion,
+   home: Scaffold(
+@@ -21,6 +28,8 @@
+         onSettings: () => actions.add('settings'),
+         onRefresh: () => actions.add('refresh'),
+         importSession: session,
++        featuredFilm: featured,
++        active: active,
+         shortcuts: [
+           for (var i = 0; i < 5; i++)
+             (label: _labels[i], icon: Icons.live_tv, run: () => opened.add(i)),
+@@ -196,4 +205,138 @@
+       await tester.pumpWidget(const SizedBox());
+     },
+   );
++
++  testWidgets(
++    'film de la liste : image de fond, titre, « date | GENRE | durée » et '
++    'note sur dix étoiles, disposés comme IBO Pro Player',
++    (tester) async {
++      await tester.binding.setSurfaceSize(const Size(960, 540));
++      addTearDown(() => tester.binding.setSurfaceSize(null));
++      final featured = EmotionFeaturedFilm(
++        movies: () async => const <VodMovie>[],
++        info: (_) async => null,
++      )..debugReset(
++          const EmotionFeatured(
++            movieId: 'vod-2',
++            title: 'Between 2 Families',
++            backdropUrl: 'https://image.example.test/backdrop.jpg',
++            year: '2026',
++            releaseDate: '2026-12-03',
++            genre: 'Comedy',
++            durationSecs: 8220,
++            rating: '7.8',
++          ),
++        );
++      final session = EmotionImportSession();
++      addTearDown(session.dispose);
++      await tester.pumpWidget(
++        _home(
++          size: const Size(960, 540),
++          opened: <int>[],
++          actions: <String>[],
++          session: session,
++          featured: featured,
++        ),
++      );
++      await tester.pump();
++      expect(find.text('Between 2 Families (2026)'), findsOneWidget);
++      expect(find.text('2026-12-03  |  COMEDY  |  2h 17m'), findsOneWidget);
++      final rating = find.byKey(const ValueKey('emotion-cinema-rating'));
++      expect(rating, findsOneWidget);
++      expect(
++        find.descendant(of: rating, matching: find.byIcon(Icons.star_rounded)),
++        findsNWidgets(10),
++      );
++      expect(find.text('(7.8)'), findsOneWidget);
++      expect(find.byType(EmotionFeaturedImage), findsOneWidget);
++      expect(find.text('Your cinema'), findsNothing);
++      // Le titre reste au-dessus des tuiles, aligné à droite comme IBO.
++      final title = tester.getRect(find.text('Between 2 Families (2026)'));
++      expect(title.bottom, lessThanOrEqualTo(tester.getRect(_menu(0)).top));
++      expect(title.right, greaterThan(960 * .6));
++      // Image injoignable dans les tests : le fond neutre reste, sans erreur.
++      await tester.pump(const Duration(milliseconds: 500));
++      expect(tester.takeException(), isNull);
++      await tester.pumpWidget(const SizedBox());
++    },
++  );
++
++  testWidgets(
++    'TV : en revenant sur l’Accueil, la télécommande est posée sur la '
++    'première tuile',
++    (tester) async {
++      SharedPreferences.setMockInitialValues(<String, Object>{});
++      tester.view.physicalSize = const Size(960, 540);
++      tester.view.devicePixelRatio = 1;
++      addTearDown(tester.view.resetPhysicalSize);
++      addTearDown(tester.view.resetDevicePixelRatio);
++      await DeviceClassRepository.instance.setChoice(DeviceClass.tv);
++      addTearDown(() => DeviceClassRepository.instance.setChoice(DeviceClass.phone));
++      final session = EmotionImportSession();
++      addTearDown(session.dispose);
++      final featured = EmotionFeaturedFilm(
++        movies: () async => const <VodMovie>[],
++        info: (_) async => null,
++      );
++      var active = false;
++      late StateSetter update;
++      await tester.pumpWidget(
++        MaterialApp(
++          theme: AppTheme.emotion,
++          home: Scaffold(
++            body: StatefulBuilder(
++              builder: (context, setState) {
++                update = setState;
++                return Column(
++                  children: <Widget>[
++                    // Onglet Accueil de Chaînes : il a le focus au départ.
++                    TextButton(
++                      autofocus: true,
++                      onPressed: () {},
++                      child: const Text('Accueil'),
++                    ),
++                    Expanded(
++                      child: ExcludeFocus(
++                        excluding: !active,
++                        child: EmotionCinemaHome(
++                          onSettings: () {},
++                          onRefresh: () {},
++                          importSession: session,
++                          featuredFilm: featured,
++                          active: active,
++                          shortcuts: [
++                            for (var i = 0; i < 5; i++)
++                              (label: _labels[i], icon: Icons.live_tv, run: () {}),
++                          ],
++                        ),
++                      ),
++                    ),
++                  ],
++                );
++              },
++            ),
++          ),
++        ),
++      );
++      await tester.pump();
++      bool inside(Finder finder) {
++        final current = FocusManager.instance.primaryFocus?.context;
++        if (current == null) return false;
++        final target = tester.element(finder);
++        var found = current == target;
++        current.visitAncestorElements((element) {
++          found = found || element == target;
++          return !found;
++        });
++        return found;
++      }
++      expect(inside(find.widgetWithText(TextButton, 'Accueil')), isTrue);
++      update(() => active = true);
++      await tester.pump();
++      await tester.pump();
++      expect(inside(_menu(0)), isTrue);
++      expect(tester.takeException(), isNull);
++      await tester.pumpWidget(const SizedBox());
++    },
++  );
+ }
+diff --git a/test/emotion/featured_film_test.dart b/test/emotion/featured_film_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/featured_film_test.dart
+@@ -0,0 +1,151 @@
++import 'dart:async';
++
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:tv_king/core/app/app_orientations.dart';
++import 'package:tv_king/features/emotion/data/emotion_featured_film.dart';
++import 'package:tv_king/features/vod/domain/vod_info.dart';
++import 'package:tv_king/features/vod/domain/vod_movie.dart';
++
++VodMovie _movie(String id, {int? added, String name = 'Film', String? year}) =>
++    VodMovie(
++      id: id,
++      name: name,
++      category: 'Cinéma',
++      streamUrl: 'http://127.0.0.1/movie/$id.mp4',
++      containerExt: 'mp4',
++      addedEpoch: added,
++      year: year,
++    );
++
++void main() {
++  test('Emotion reste en paysage ; 7 MOTION garde ses orientations', () {
++    const motion = <DeviceOrientation>[
++      DeviceOrientation.portraitUp,
++      DeviceOrientation.landscapeLeft,
++      DeviceOrientation.landscapeRight,
++    ];
++    expect(emotionOrientations(motion, emotion: true), <DeviceOrientation>[
++      DeviceOrientation.landscapeLeft,
++      DeviceOrientation.landscapeRight,
++    ]);
++    expect(emotionOrientations(motion, emotion: false), motion);
++    // Sortie du lecteur : 7 MOTION revient en portrait, Emotion jamais.
++    expect(
++      emotionOrientations(const <DeviceOrientation>[
++        DeviceOrientation.portraitUp,
++      ], emotion: true),
++      isNot(contains(DeviceOrientation.portraitUp)),
++    );
++  });
++
++  test(
++    'film mis en avant : le plus récemment ajouté qui a une image de fond, '
++    'comme la rangée « Derniers ajouts »',
++    () async {
++      final asked = <String>[];
++      final film = EmotionFeaturedFilm(
++        movies: () async => <VodMovie>[
++          _movie('vod-1', added: 100, name: 'Ancien'),
++          // Film d'une liste M3U : pas de fiche serveur, jamais choisi.
++          _movie('m3u-9', added: 900, name: 'Sans fiche'),
++          _movie('vod-3', added: 300, name: 'Récent sans image'),
++          _movie('vod-2', added: 200, name: 'Between 2 Families', year: '2026'),
++        ],
++        info: (id) async {
++          asked.add(id);
++          return switch (id) {
++            'vod-3' => const VodInfo(backdropUrl: ''),
++            'vod-2' => const VodInfo(
++              backdropUrl: 'https://image.example.test/backdrop.jpg',
++              releaseDate: '2026-12-03',
++              genre: 'Comedy',
++              durationSecs: 8220,
++              rating: '7.8',
++            ),
++            _ => const VodInfo(backdropUrl: 'https://image.example.test/old.jpg'),
++          };
++        },
++      );
++      final chosen = await film.pick();
++      expect(asked, <String>['vod-3', 'vod-2']);
++      expect(chosen, isNotNull);
++      expect(chosen!.movieId, 'vod-2');
++      expect(chosen.displayTitle, 'Between 2 Families (2026)');
++      expect(chosen.releaseDate, '2026-12-03');
++      expect(chosen.genre, 'Comedy');
++      expect(chosen.durationSecs, 8220);
++      expect(chosen.score, 7.8);
++    },
++  );
++
++  test('liste M3U seule, fiches sans image ou adresses invalides : aucun '
++      'film, le fond neutre reste', () async {
++    final none = EmotionFeaturedFilm(
++      movies: () async => <VodMovie>[_movie('m3u-1', added: 5)],
++      info: (_) async => fail('une liste M3U n’a pas de fiche à lire'),
++    );
++    expect(await none.pick(), isNull);
++    final invalid = EmotionFeaturedFilm(
++      maxTries: 3,
++      movies: () async => <VodMovie>[
++        for (var i = 0; i < 5; i++) _movie('vod-$i', added: i),
++      ],
++      info: (id) async => VodInfo(
++        backdropUrl: id == 'vod-0'
++            ? 'https://image.example.test/trop-loin.jpg'
++            : 'javascript:alert(1)',
++      ),
++    );
++    // Trois fiches lues au plus (vod-4, vod-3, vod-2) : aucune valable.
++    expect(await invalid.pick(), isNull);
++  });
++
++  test('note et titre : 0 ou illisible = pas de note, année déjà dans le nom '
++      'non répétée', () {
++    const base = EmotionFeatured(
++      movieId: 'vod-1',
++      title: 'Dune (2021)',
++      backdropUrl: 'https://image.example.test/a.jpg',
++      year: '2021',
++      rating: '0',
++    );
++    expect(base.displayTitle, 'Dune (2021)');
++    expect(base.score, isNull);
++    const comma = EmotionFeatured(
++      movieId: 'vod-1',
++      title: 'Film',
++      backdropUrl: 'https://image.example.test/a.jpg',
++      rating: '6,5',
++    );
++    expect(comma.score, 6.5);
++    expect(comma.displayTitle, 'Film');
++  });
++
++  test('une seule recherche à la fois, pas de relance avant le délai, '
++      'relance forcée après un import', () async {
++    var searches = 0;
++    final gate = Completer<void>();
++    final film = EmotionFeaturedFilm(
++      retryAfter: const Duration(hours: 1),
++      movies: () async {
++        searches++;
++        await gate.future;
++        return <VodMovie>[];
++      },
++      info: (_) async => null,
++    );
++    final first = film.ensure();
++    final second = film.ensure();
++    gate.complete();
++    await Future.wait(<Future<void>>[first, second]);
++    expect(searches, 1);
++    // Rien trouvé : pas de nouvel essai avant le délai…
++    await film.ensure();
++    expect(searches, 1);
++    // … sauf après une nouvelle liste.
++    await film.ensure(force: true);
++    expect(searches, 2);
++    expect(film.film.value, isNull);
++  });
++}

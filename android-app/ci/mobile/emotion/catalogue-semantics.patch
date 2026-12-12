@@ -1,0 +1,148 @@
+diff --git a/lib/features/emotion/presentation/emotion_navigation.dart b/lib/features/emotion/presentation/emotion_navigation.dart
+--- a/lib/features/emotion/presentation/emotion_navigation.dart
++++ b/lib/features/emotion/presentation/emotion_navigation.dart
+@@ -26,7 +26,15 @@
+     children: <Widget>[
+       header,
+       EmotionNavigation(shortcuts: shortcuts),
+-      Expanded(child: child),
++      // Le Navigator du catalogue pose un BlockSemantics pour ses routes.
++      // Sa frontière empêche ce blocage de retirer le menu et l'en-tête.
++      Expanded(
++        child: Semantics(
++          container: true,
++          explicitChildNodes: true,
++          child: child,
++        ),
++      ),
+     ],
+   );
+ }
+diff --git a/lib/features/simple_home/presentation/widgets/category_browser_view.dart b/lib/features/simple_home/presentation/widgets/category_browser_view.dart
+--- a/lib/features/simple_home/presentation/widgets/category_browser_view.dart
++++ b/lib/features/simple_home/presentation/widgets/category_browser_view.dart
+@@ -37,6 +37,7 @@
+ import '../../../../core/theme/app_text_styles.dart';
+ import '../../../../core/haptics/haptics.dart';
+ import '../../../../core/widgets/premium_press.dart';
++import '../../../../core/branding/emotion_brand.dart';
+ import '../../../channels/data/affinity_service.dart';
+ import '../../../channels/data/category_order_store.dart';
+ import '../../../channels/data/hidden_categories_store.dart';
+@@ -967,6 +968,10 @@
+       },
+       child: Navigator(
+         key: _categoryNavigator,
++        // Le bord supérieur du catalogue Emotion rejoint son menu fixe.
++        routeDirectionalTraversalEdgeBehavior: kEmotionBrand
++            ? TraversalEdgeBehavior.parentScope
++            : kDefaultRouteDirectionalTraversalEdgeBehavior,
+         pages: <Page<Object?>>[
+           MaterialPage<Object?>(
+             key: const ValueKey<String>('categories'),
+diff --git a/test/emotion/catalogue_semantics_test.dart b/test/emotion/catalogue_semantics_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/catalogue_semantics_test.dart
+@@ -0,0 +1,101 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:google_fonts/google_fonts.dart';
++import 'package:tv_king/core/theme/app_theme.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_navigation.dart';
++
++const _labels = <String>['Direct', 'Films', 'Séries', 'Sports', 'Mes listes'];
++const _category = ValueKey<String>('catalogue-category');
++const _channel = ValueKey<String>('catalogue-channel');
++
++// Même empilement que CategoryBrowserView : un Navigator imbriqué avec des
++// MaterialPage. Sa vraie barrière sémantique doit rester dans le catalogue.
++class _Catalogue extends StatefulWidget {
++  const _Catalogue();
++  @override
++  State<_Catalogue> createState() => _CatalogueState();
++}
++
++class _CatalogueState extends State<_Catalogue> {
++  bool _inCategory = false;
++  @override
++  Widget build(BuildContext context) => Navigator(
++    routeDirectionalTraversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
++    pages: <Page<void>>[
++      MaterialPage<void>(
++        key: const ValueKey<String>('categories'),
++        child: Align(
++          alignment: Alignment.topLeft,
++          child: FilledButton(
++            key: _category,
++            onPressed: () => setState(() => _inCategory = true),
++            child: const Text('Catégorie de test'),
++          ),
++        ),
++      ),
++      if (_inCategory)
++        MaterialPage<void>(
++          key: const ValueKey<String>('channels'),
++          child: Align(
++            alignment: Alignment.topLeft,
++            child: FilledButton(
++              key: _channel,
++              onPressed: () {},
++              child: const Text('Chaîne de test'),
++            ),
++          ),
++        ),
++    ],
++    onDidRemovePage: (_) => setState(() => _inCategory = false),
++  );
++}
++
++Widget _home() => MaterialApp(
++  theme: AppTheme.emotion,
++  home: Scaffold(
++    body: EmotionHomeLayout(
++      header: const SizedBox(height: 48, child: Text('Emotion TV')),
++      shortcuts: <EmotionShortcut>[
++        for (final label in _labels)
++          (label: label, icon: Icons.live_tv, run: () {}),
++      ],
++      child: const _Catalogue(),
++    ),
++  ),
++);
++
++Future<void> _mount(WidgetTester tester) async {
++  await tester.binding.setSurfaceSize(const Size(1920, 1080));
++  addTearDown(() => tester.binding.setSurfaceSize(null));
++  await tester.pumpWidget(_home());
++  await tester.runAsync(() => GoogleFonts.pendingFonts());
++  await tester.pumpAndSettle();
++}
++
++void main() {
++  setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
++
++  testWidgets(
++    'le catalogue et sa catégorie gardent les cinq menus accessibles',
++    (tester) async {
++      final semantics = tester.ensureSemantics();
++      try {
++        await _mount(tester);
++        for (final label in _labels) {
++          expect(find.text(label).hitTestable(), findsOneWidget);
++          expect(find.semantics.byLabel(label), findsOne);
++        }
++        await tester.tap(find.byKey(_category));
++        await tester.pumpAndSettle();
++        expect(find.semantics.byLabel('Chaîne de test'), findsOne);
++        for (final label in _labels) {
++          expect(find.text(label).hitTestable(), findsOneWidget);
++          expect(find.semantics.byLabel(label), findsOne);
++        }
++        expect(tester.takeException(), isNull);
++      } finally {
++        semantics.dispose();
++      }
++    },
++  );
++}

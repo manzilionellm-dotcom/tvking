@@ -1,0 +1,13 @@
+{
+  "package": "com.manzilionellm.tvking.emotionreview3",
+  "versionCode": 12,
+  "artifactName": "Emotion-TV-Test-8-universal",
+  "apkRunId": "48968055450",
+  "sourceCommit": "181565f518c33819b0ac3e17f3a2c5f312e4f961",
+  "sha256": "c1f0c12c837f1d62c482c89c95147ccc9e61200afa7dbd264e3e5c61bc222622",
+  "profiles": [
+    "phone",
+    "tv"
+  ],
+  "reason": "Rejouer les parcours sur l'APK exact de l'essai 8 (c1f0c12c), sans reconstruction : la première capture du cas 11 tombait pendant le fondu du formulaire au-dessus du logo. Aucune publication."
+}

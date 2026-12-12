@@ -1,0 +1,644 @@
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -33,6 +33,7 @@
+ import 'core/branding/emotion_brand.dart';
+ import 'features/emotion/presentation/emotion_opening.dart';
+ import 'features/emotion/presentation/emotion_startup_gate.dart';
++import 'features/emotion/presentation/emotion_lock_challenge.dart';
+ import 'core/branding/brand_logo.dart';
+ import 'features/ads/data/startup_ad_repository.dart';
+ import 'features/ads/presentation/startup_ad_screen.dart';
+@@ -627,6 +628,9 @@
+   // que le lock est activé, on affiche `LockScreen` au lieu de l'app.
+   bool? _lockEnabled;
+   bool _unlocked = false;
++  // Route de verrou Emotion au-dessus de la page courante. Elle conserve
++  // la navigation sous-jacente et ne peut pas être fermée avec Retour.
++  bool _emotionResumeLockOpen = false;
+   // L'appareil SAIT-il s'authentifier (capteur biométrique OU PIN/schéma
+   // système) ? `null` = réponse local_auth pas encore arrivée. Sert à ne
+   // sauter le verrou sur un appareil classé « TV » QUE s'il n'a réellement
+@@ -804,11 +808,7 @@
+     // immédiate — appel plugin local, zéro réseau). `isSupported()` ne throw
+     // jamais (wrapper) : `false` en cas d'erreur → sur box, comportement
+     // inchangé (pas de blocage).
+-    if (initialLock == true) {
+-      // On an ambiguous tablet/TV, an unavailable capability must not
+-      // silently bypass the saved lock or leave a permanent logo.
+-      unawaited(_checkEmotionAuthentication());
+-    } else if (initialLock == null) {
++    if (initialLock == null) {
+       BiometricAuth.instance.isSupported().then((bool ok) {
+         if (mounted) setState(() => _canAuthenticate = ok);
+       });
+@@ -827,20 +827,62 @@
+     }
+   }
+ 
+-  Future<void> _checkEmotionAuthentication() async {
+-    bool? supported;
+-    try {
+-      supported = await BiometricAuth.instance
+-          .isSupported(strict: true)
+-          .timeout(const Duration(milliseconds: 900));
+-    } catch (_) {
+-      // Keep requiring the existing lock screen when the capability is unknown.
+-    }
+-    if (mounted) setState(() => _canAuthenticate = supported ?? true);
++  void _protectEmotionBackground() {
++    if (_emotionResumeLockOpen || !mounted) return;
++    _emotionResumeLockOpen = true;
++    final navigator = Navigator.of(context);
++    late final PageRoute<void> route;
++    void finish(bool lockEnabled) {
++      if (!mounted || !_emotionResumeLockOpen || !route.isCurrent) return;
++      setState(() {
++        _lockEnabled = lockEnabled;
++        _unlocked = true;
++        _emotionResumeLockOpen = false;
++      });
++      navigator.pop();
++    }
++
++    route = PageRouteBuilder<void>(
++      fullscreenDialog: true,
++      opaque: true,
++      transitionDuration: Duration.zero,
++      reverseTransitionDuration: Duration.zero,
++      pageBuilder: (context, animation, secondaryAnimation) => PopScope(
++        canPop: false,
++        child: EmotionStartupGate(
++          readyBuilder: (lockEnabled) {
++            if (lockEnabled) {
++              return EmotionLockChallenge(onUnlocked: () => finish(true));
++            }
++            // Le réglage a réellement été lu « désactivé ». Attendre la fin
++            // du frame évite de modifier le Navigator pendant sa construction.
++            WidgetsBinding.instance.addPostFrameCallback((_) => finish(false));
++            return const Scaffold(body: Center(child: CircularProgressIndicator()));
++          },
++        ),
++      ),
++    );
++    unawaited(navigator.push<void>(route).then((_) {
++      if (mounted && _emotionResumeLockOpen) {
++        // Une fermeture imprévue ne vaut pas une authentification réussie.
++        setState(() {
++          _emotionResumeLockOpen = false;
++          _lockEnabled = true;
++          _unlocked = false;
++        });
++        navigator.popUntil((entry) => entry.isFirst);
++      }
++    }));
+   }
+ 
+   @override
+   void didChangeAppLifecycleState(AppLifecycleState state) {
++    // « inactive » inclut la boîte biométrique : ne pas se reverrouiller
++    // pendant son propre dialogue. hidden/paused signalent un vrai fond.
++    if (widget.emotionLockAtStart != null &&
++        (state == AppLifecycleState.hidden || state == AppLifecycleState.paused)) {
++      _protectEmotionBackground();
++    }
+     // Retour au premier plan : re-vérifie la MAJ in-app (l'admin a pu
+     // publier une nouvelle version pendant que l'app était en arrière-plan).
+     if (state == AppLifecycleState.resumed) {
+@@ -912,8 +954,14 @@
+     //     background (choix UX).
+     final bool isTvDevice = DeviceClassRepository.instance.isTvFor(context);
+     if (_lockEnabled == true && !_unlocked) {
+-      // Téléphone/écran non-TV : verrou direct, sans attendre local_auth
+-      // (LockScreen a de toute façon son PIN app en parachute).
++      // Emotion garde toujours le verrou choisi, même sans authentification
++      // système. Aucun réglage persistant n'est changé par le fallback.
++      if (widget.emotionLockAtStart != null) {
++        return EmotionLockChallenge(
++          onUnlocked: () => setState(() => _unlocked = true),
++        );
++      }
++      // Téléphone/écran non-TV : comportement existant des autres variantes.
+       if (!isTvDevice) {
+         return LockScreen(
+           onUnlocked: () => setState(() => _unlocked = true),
+--- a/lib/core/branding/emotion_brand.dart
++++ b/lib/core/branding/emotion_brand.dart
+@@ -24,7 +24,11 @@
+ 
+   Future<void> load() async {
+     try {
+-      final ready = await SharedPreferences.getInstance();
++      // Un choix de mouvement ne doit pas figer le démarrage avant runApp.
++      // Une lecture bloquée garde le choix local courant et rend la main.
++      final ready = await SharedPreferences.getInstance().timeout(
++        const Duration(milliseconds: 750),
++      );
+       _animated = ready.getBool(_motionKey) ?? true;
+     } catch (_) {
+       // The preference must never delay or prevent access to the app.
+--- a/lib/features/security/presentation/lock_screen.dart
++++ b/lib/features/security/presentation/lock_screen.dart
+@@ -35,7 +35,15 @@
+   /// Callback appele une fois que l'auth a reussi (biometrie ou PIN).
+   final VoidCallback onUnlocked;
+ 
+-  const LockScreen({super.key, required this.onUnlocked});
++  // Emotion peut conserver uniquement le code de l'app quand la sonde
++  // système est négative. Le défaut préserve les autres variantes.
++  final bool allowBiometric;
++
++  const LockScreen({
++    super.key,
++    required this.onUnlocked,
++    this.allowBiometric = true,
++  });
+ 
+   @override
+   State<LockScreen> createState() => _LockScreenState();
+@@ -58,7 +66,9 @@
+     // Auto-declenche le prompt biometrique au boot, comme une app
+     // bancaire. Si ca echoue (capteur HS, annulation), le user a
+     // toujours le PIN comme parachute.
+-    WidgetsBinding.instance.addPostFrameCallback((_) => _tryBiometric());
++    if (widget.allowBiometric) {
++      WidgetsBinding.instance.addPostFrameCallback((_) => _tryBiometric());
++    }
+     AppPinSettings.instance.isUsingDefault().then((bool isDefault) {
+       if (mounted) setState(() => _isDefaultPin = isDefault);
+     });
+@@ -71,7 +81,7 @@
+   }
+ 
+   Future<void> _tryBiometric() async {
+-    if (_authenticating) return;
++    if (!widget.allowBiometric || _authenticating) return;
+     setState(() => _authenticating = true);
+     final bool ok = await BiometricAuth.instance.authenticate(
+       reason: context.l10n.lockUnlockReason(FlavorConfig.current.appName),
+@@ -119,10 +129,7 @@
+       body: SafeArea(
+         child: Center(
+           child: SingleChildScrollView(
+-            padding: const EdgeInsets.symmetric(
+-              horizontal: 32,
+-              vertical: 24,
+-            ),
++            padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+             child: Column(
+               mainAxisAlignment: MainAxisAlignment.center,
+               children: <Widget>[
+@@ -160,59 +167,63 @@
+                 const SizedBox(height: 36),
+ 
+                 // ===== BOUTON BIOMETRIE =====
+-                ElevatedButton.icon(
+-                  onPressed: _authenticating ? null : _tryBiometric,
+-                  icon: _authenticating
+-                      ? const SizedBox(
+-                          width: 18,
+-                          height: 18,
+-                          child: CircularProgressIndicator(
+-                            strokeWidth: 2,
+-                            color: Colors.black54,
++                if (widget.allowBiometric) ...<Widget>[
++                  ElevatedButton.icon(
++                    onPressed: _authenticating ? null : _tryBiometric,
++                    icon: _authenticating
++                        ? const SizedBox(
++                            width: 18,
++                            height: 18,
++                            child: CircularProgressIndicator(
++                              strokeWidth: 2,
++                              color: Colors.black54,
++                            ),
++                          )
++                        : const Icon(Icons.fingerprint),
++                    label: Text(
++                      _authenticating
++                          ? context.l10n.lockAuthenticating
++                          : context.l10n.lockFingerprint,
++                    ),
++                    style: ElevatedButton.styleFrom(
++                      backgroundColor: AppColors.accent,
++                      foregroundColor: AppColors.background,
++                      padding: const EdgeInsets.symmetric(
++                        horizontal: 32,
++                        vertical: 14,
++                      ),
++                      textStyle: AppTextStyles.button,
++                      minimumSize: const Size(220, 48),
++                    ),
++                  ),
++
++                  // ===== SEPARATEUR "OU" =====
++                  const SizedBox(height: 24),
++                  Row(
++                    children: <Widget>[
++                      Expanded(
++                        child: Divider(
++                          color: AppColors.textTertiary.withValues(alpha: 0.3),
++                        ),
++                      ),
++                      Padding(
++                        padding: const EdgeInsets.symmetric(horizontal: 12),
++                        child: Text(
++                          context.l10n.lockOr,
++                          style: AppTextStyles.labelSmall.copyWith(
++                            color: AppColors.textTertiary,
+                           ),
+-                        )
+-                      : const Icon(Icons.fingerprint),
+-                  label: Text(_authenticating
+-                      ? context.l10n.lockAuthenticating
+-                      : context.l10n.lockFingerprint),
+-                  style: ElevatedButton.styleFrom(
+-                    backgroundColor: AppColors.accent,
+-                    foregroundColor: AppColors.background,
+-                    padding: const EdgeInsets.symmetric(
+-                      horizontal: 32,
+-                      vertical: 14,
+-                    ),
+-                    textStyle: AppTextStyles.button,
+-                    minimumSize: const Size(220, 48),
+-                  ),
+-                ),
+-
+-                // ===== SEPARATEUR "OU" =====
+-                const SizedBox(height: 24),
+-                Row(
+-                  children: <Widget>[
+-                    Expanded(
+-                      child: Divider(
+-                        color: AppColors.textTertiary.withValues(alpha: 0.3),
+-                      ),
+-                    ),
+-                    Padding(
+-                      padding: const EdgeInsets.symmetric(horizontal: 12),
+-                      child: Text(
+-                        context.l10n.lockOr,
+-                        style: AppTextStyles.labelSmall.copyWith(
+-                          color: AppColors.textTertiary,
+                         ),
+                       ),
+-                    ),
+-                    Expanded(
+-                      child: Divider(
+-                        color: AppColors.textTertiary.withValues(alpha: 0.3),
+-                      ),
+-                    ),
+-                  ],
+-                ),
+-                const SizedBox(height: 24),
++                      Expanded(
++                        child: Divider(
++                          color: AppColors.textTertiary.withValues(alpha: 0.3),
++                        ),
++                      ),
++                    ],
++                  ),
++                  const SizedBox(height: 24),
++                ],
+ 
+                 // ===== CHAMP PIN =====
+                 ConstrainedBox(
+--- /dev/null
++++ b/lib/features/emotion/presentation/emotion_lock_challenge.dart
+@@ -0,0 +1,47 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++
++import '../../security/data/biometric_auth.dart';
++import '../../security/presentation/lock_screen.dart';
++
++/// Conserve le verrou choisi sur téléphone et TV. Une sonde système négative
++/// ou bloquée signifie « code de l'app requis », jamais « accès autorisé ».
++class EmotionLockChallenge extends StatefulWidget {
++  const EmotionLockChallenge({required this.onUnlocked, super.key});
++
++  final VoidCallback onUnlocked;
++
++  @override
++  State<EmotionLockChallenge> createState() => _EmotionLockChallengeState();
++}
++
++class _EmotionLockChallengeState extends State<EmotionLockChallenge> {
++  bool? _allowBiometric;
++
++  @override
++  void initState() {
++    super.initState();
++    unawaited(_probe());
++  }
++
++  Future<void> _probe() async {
++    bool supported = false;
++    try {
++      supported = await BiometricAuth.instance
++          .isSupported(strict: true)
++          .timeout(const Duration(milliseconds: 900));
++    } catch (_) {
++      // Le code enregistré reste disponible sans aucun service système.
++    }
++    if (mounted) setState(() => _allowBiometric = supported);
++  }
++
++  @override
++  Widget build(BuildContext context) => _allowBiometric == null
++      ? const Scaffold(body: Center(child: CircularProgressIndicator()))
++      : LockScreen(
++          allowBiometric: _allowBiometric!,
++          onUnlocked: widget.onUnlocked,
++        );
++}
+--- /dev/null
++++ b/test/emotion/startup_entry_regression_test.dart
+@@ -0,0 +1,180 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:google_fonts/google_fonts.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
++import 'package:tv_king/core/branding/emotion_brand.dart';
++import 'package:tv_king/core/flavor/flavor.dart';
++import 'package:tv_king/features/onboarding/data/device_class_repository.dart';
++import 'package:tv_king/features/security/presentation/lock_screen.dart';
++import 'package:tv_king/features/simple_home/presentation/simple_home_screen.dart';
++import 'package:tv_king/l10n/generated/app_localizations.dart';
++import 'package:tv_king/main.dart';
++
++// On monte le vrai point d'entrée de l'app. Le test précédent ne montait que
++// le gate avec un texte « Locked », ce qui masquait la décision TV de _AppEntry.
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  const authChannel = MethodChannel('plugins.flutter.io/local_auth');
++
++  setUp(() {
++    GoogleFonts.config.allowRuntimeFetching = false;
++    FlavorConfig.setCurrent(FlavorConfig.sevenMotion);
++    SharedPreferences.setMockInitialValues(<String, Object>{
++      'security.lock_on_open': true,
++      'security.app_pin_value': '2468',
++      'device.virtual_mac.v1': 'MK:01:23:45:67:89',
++    });
++  });
++
++  for (final device in <DeviceClass>[DeviceClass.phone, DeviceClass.tv]) {
++    for (final support in <String>['unsupported', 'error', 'stalled']) {
++      testWidgets('verrou réel conservé sur ${device.name} : $support', (
++        tester,
++      ) async {
++        tester.view.physicalSize = device == DeviceClass.tv
++            ? const Size(1280, 720)
++            : const Size(390, 844);
++        tester.view.devicePixelRatio = 1;
++        addTearDown(tester.view.resetPhysicalSize);
++        addTearDown(tester.view.resetDevicePixelRatio);
++        await DeviceClassRepository.instance.setChoice(device);
++        var authenticationCalls = 0;
++        var supportReads = 0;
++        final messenger = tester.binding.defaultBinaryMessenger;
++        messenger.setMockMethodCallHandler(authChannel, (call) async {
++          if (call.method == 'isDeviceSupported') {
++            supportReads++;
++            if (support == 'error') throw PlatformException(code: 'no_auth');
++            if (support == 'stalled') return Completer<bool>().future;
++            return false;
++          }
++          if (call.method == 'authenticate') {
++            authenticationCalls++;
++            // Même un service qui répondrait à tort « réussi » ne doit
++            // pas être appelé sans une capacité système confirmée.
++            return true;
++          }
++          return false;
++        });
++        addTearDown(
++          () => messenger.setMockMethodCallHandler(authChannel, null),
++        );
++
++        await tester.pumpWidget(const TvKingApp());
++        await tester.pump();
++        await tester.pump(const Duration(seconds: 2));
++        await tester.pump();
++        expect(find.byType(LockScreen), findsOneWidget);
++        expect(
++          tester.widget<LockScreen>(find.byType(LockScreen)).allowBiometric,
++          isFalse,
++        );
++        expect(authenticationCalls, 0);
++        expect(supportReads, greaterThan(0));
++
++        // Le même verrou reste monté après la mise en arrière-plan.
++        final readsBeforeBackground = supportReads;
++        tester.binding.handleAppLifecycleStateChanged(
++          AppLifecycleState.inactive,
++        );
++        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
++        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
++        await tester.pump(const Duration(seconds: 2));
++        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
++        tester.binding.handleAppLifecycleStateChanged(
++          AppLifecycleState.inactive,
++        );
++        tester.binding.handleAppLifecycleStateChanged(
++          AppLifecycleState.resumed,
++        );
++        // En paused, aucun frame ne monte la nouvelle route. À la reprise,
++        // le gate doit d'abord lire les préférences, puis monter la sonde.
++        // Avancer d'un seul bloc d'une seconde démarrait sa minuterie de
++        // 900 ms seulement à la fin de ce bloc : le test lisait le spinner.
++        // Chaque frame reste protégé et l'attente totale est bornée à 2 s.
++        for (var frame = 0; frame < 20; frame++) {
++          await tester.pump(const Duration(milliseconds: 100));
++          expect(find.byType(SimpleHomeScreen), findsNothing);
++          expect(authenticationCalls, 0);
++          if (supportReads > readsBeforeBackground &&
++              find.byType(LockScreen).evaluate().length == 1) {
++            break;
++          }
++        }
++        expect(supportReads, readsBeforeBackground + 1);
++        expect(find.byType(LockScreen), findsOneWidget);
++
++        // Une tentative de code invalide ne donne jamais accès à l'accueil.
++        await tester.enterText(find.byType(TextField), '1111');
++        final strings = AppLocalizations.of(
++          tester.element(find.byType(LockScreen)),
++        );
++        await tester.tap(find.text(strings.lockValidateCode));
++        await tester.pump();
++        await tester.pump();
++        expect(find.byType(LockScreen), findsOneWidget);
++        expect(find.text(strings.lockPinWrong), findsOneWidget);
++        expect(
++          (await SharedPreferences.getInstance()).getBool(
++            'security.lock_on_open',
++          ),
++          isTrue,
++        );
++        expect(authenticationCalls, 0);
++        expect(tester.takeException(), isNull);
++
++        await tester.pumpWidget(const SizedBox.shrink());
++        await tester.pump(const Duration(seconds: 20));
++      }, skip: !kEmotionBrand);
++    }
++  }
++
++  testWidgets('le choix de mouvement bloqué rend la main avant le démarrage', (
++    tester,
++  ) async {
++    SharedPreferences.setMockInitialValues(<String, Object>{});
++    final oldStore = SharedPreferencesStorePlatform.instance;
++    SharedPreferencesStorePlatform.instance = _StalledPreferences();
++    addTearDown(() {
++      SharedPreferencesStorePlatform.instance = oldStore;
++      SharedPreferences.setMockInitialValues(<String, Object>{});
++    });
++    var completed = false;
++    unawaited(EmotionPreferences.instance.load().then((_) => completed = true));
++    await tester.pump();
++    expect(completed, isFalse);
++    await tester.pump(const Duration(milliseconds: 800));
++    expect(completed, isTrue);
++    expect(tester.takeException(), isNull);
++  });
++}
++
++class _StalledPreferences extends SharedPreferencesStorePlatform {
++  final Map<String, Object> _values = <String, Object>{};
++
++  @override
++  Future<Map<String, Object>> getAll() =>
++      Completer<Map<String, Object>>().future;
++
++  @override
++  Future<bool> clear() async {
++    _values.clear();
++    return true;
++  }
++
++  @override
++  Future<bool> remove(String key) async {
++    _values.remove(key);
++    return true;
++  }
++
++  @override
++  Future<bool> setValue(String valueType, String key, Object value) async {
++    _values[key] = value;
++    return true;
++  }
++}
+--- /dev/null
++++ b/test/emotion/resume_lock_route_test.dart
+@@ -0,0 +1,105 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:google_fonts/google_fonts.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:tv_king/core/branding/emotion_brand.dart';
++import 'package:tv_king/core/flavor/flavor.dart';
++import 'package:tv_king/features/onboarding/data/device_class_repository.dart';
++import 'package:tv_king/features/security/presentation/lock_screen.dart';
++import 'package:tv_king/l10n/generated/app_localizations.dart';
++import 'package:tv_king/main.dart';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  testWidgets(
++    'la reprise verrouille aussi une route ouverte puis la restitue',
++    (tester) async {
++      GoogleFonts.config.allowRuntimeFetching = false;
++      FlavorConfig.setCurrent(FlavorConfig.sevenMotion);
++      SharedPreferences.setMockInitialValues(<String, Object>{
++        'security.lock_on_open': true,
++        'security.app_pin_value': '2468',
++        'device.virtual_mac.v1': 'MK:01:23:45:67:89',
++      });
++      await DeviceClassRepository.instance.setChoice(DeviceClass.tv);
++      tester.view.physicalSize = const Size(1280, 720);
++      tester.view.devicePixelRatio = 1;
++      addTearDown(tester.view.resetPhysicalSize);
++      addTearDown(tester.view.resetDevicePixelRatio);
++      const channel = MethodChannel('plugins.flutter.io/local_auth');
++      final messenger = tester.binding.defaultBinaryMessenger;
++      messenger.setMockMethodCallHandler(channel, (_) async => false);
++      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
++
++      await tester.pumpWidget(const TvKingApp());
++      await tester.pump();
++      await tester.pump(const Duration(seconds: 2));
++      await tester.pump();
++      expect(find.byType(LockScreen), findsOneWidget);
++      final navigator = Navigator.of(tester.element(find.byType(LockScreen)));
++      await _enterPin(tester, '2468');
++      await tester.pump(const Duration(seconds: 1));
++      expect(find.byType(LockScreen), findsNothing);
++      unawaited(
++        navigator.push<void>(
++          MaterialPageRoute<void>(
++            builder: (_) => const Scaffold(
++              body: Center(child: Text('Page privée à reprendre')),
++            ),
++          ),
++        ),
++      );
++      await tester.pump();
++      await tester.pump(const Duration(milliseconds: 400));
++      expect(find.text('Page privée à reprendre'), findsOneWidget);
++
++      // inactive seul peut être un dialogue système : il ne reverrouille pas.
++      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
++      await tester.pump();
++      expect(find.byType(LockScreen), findsNothing);
++      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
++      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
++      await tester.pump(const Duration(seconds: 2));
++      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
++      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
++      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
++      await tester.pump();
++      await tester.pump(const Duration(seconds: 1));
++      await tester.pump();
++      expect(find.byType(LockScreen), findsOneWidget);
++      expect(find.text('Page privée à reprendre'), findsNothing);
++
++      await tester.binding.handlePopRoute();
++      await tester.pump(const Duration(milliseconds: 400));
++      expect(find.byType(LockScreen), findsOneWidget);
++      await _enterPin(tester, '1111');
++      expect(find.byType(LockScreen), findsOneWidget);
++      await _enterPin(tester, '2468');
++      await tester.pump(const Duration(milliseconds: 400));
++      expect(find.byType(LockScreen), findsNothing);
++      expect(find.text('Page privée à reprendre'), findsOneWidget);
++      expect(
++        (await SharedPreferences.getInstance()).getBool(
++          'security.lock_on_open',
++        ),
++        isTrue,
++      );
++      expect(tester.takeException(), isNull);
++
++      await tester.pumpWidget(const SizedBox.shrink());
++      await tester.pump(const Duration(seconds: 20));
++    },
++    skip: !kEmotionBrand,
++  );
++}
++
++Future<void> _enterPin(WidgetTester tester, String pin) async {
++  await tester.enterText(find.byType(TextField), pin);
++  final strings = AppLocalizations.of(tester.element(find.byType(LockScreen)));
++  await tester.tap(find.text(strings.lockValidateCode));
++  await tester.pump();
++  await tester.pump();
++}
