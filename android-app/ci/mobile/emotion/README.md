@@ -7,10 +7,10 @@ Aucun merge, AAB, Play Store, panel ou domaine de production n'est publié par c
 
 ## Identité du nouvel essai
 
-- Nom : **Emotion TV (test 5)** ; version `0.4.0-emotion-test.5`, code 9.
+- Nom : **Emotion TV (test 6)** ; version `0.4.0-emotion-test.6`, code 10.
 - Package : `com.manzilionellm.tvking.emotionreview3` (même scope Atlas que l'essai 3),
   distinct de 7 MOTION et des essais 1/2. La signature de test change à chaque build CI :
-  désinstaller l'essai 3 ou 4 avant d'installer l'essai 5.
+  désinstaller l'essai précédent (3, 4 ou 5) avant d'installer l'essai 6.
 - APK universel ARMv7, ARM64 et x86_64, Android 7+, lanceurs téléphone et Leanback.
 - Signature de test créée dans le job CI ; aucune clé de production.
 - La signature, l'identité, les trois architectures, le SHA-256 et la taille sont vérifiés dans le workflow.
@@ -40,6 +40,10 @@ Après préparation production-video, `prepare_novatube_video.py` et `free/prepa
    qui la remplace ; la télécommande entre de nouveau dans la liste (cas TV `07-preview-error-retry-and-change`).
    `channels-look.patch` : apparence proche de la capture de référence, en Ambre cinéma — onglets texte séparés par
    des traits, champ de recherche en largeur, lignes plates à filet fin, choix en ambre, panneaux plus transparents.
+   `home-tiles.patch` : Accueil disposé comme la capture de référence — grandes tuiles carrées en une rangée (paysage,
+   TV) avec Réglages et Actualiser à droite, grille de 3 colonnes en portrait ; Actualiser re-télécharge les listes
+   actives via la session d'import partagée ; le bandeau garde la taille téléchargée (plus de « 0.0 Mo ») ; le bouton
+   de rattrapage s'appelle « Rattraper ».
 9. `prepare-native-review.py` : correctif de préflight GPU à la demande pour le seul package review3 ; préparation du lanceur TV ;
    fond de lancement natif sombre (couleur du canevas, sans icône système sur Android 12+) pour éviter tout flash blanc.
    Puis `prepare-release-rules.py` protège les JNI et modèles nécessaires au lecteur.

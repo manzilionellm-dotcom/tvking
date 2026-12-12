@@ -1,0 +1,1053 @@
+diff --git a/lib/features/emotion/data/emotion_import_session.dart b/lib/features/emotion/data/emotion_import_session.dart
+--- a/lib/features/emotion/data/emotion_import_session.dart
++++ b/lib/features/emotion/data/emotion_import_session.dart
+@@ -5,6 +5,19 @@
+ 
+ import '../../playlists/data/import_progress.dart';
+ 
++/// Les étapes « analyse » et « enregistrement » du dépôt n'annoncent plus la
++/// taille téléchargée (leur `ImportProgress` repart à 0 octet). Sans report,
++/// le bandeau final affichait « 0.0 Mo » pour une liste de 25 000 chaînes.
++/// On garde donc la plus grande taille déjà annoncée par cet import ; une
++/// nouvelle tâche repart de zéro, car `run` réinitialise la progression.
++ImportProgress carryDownload(ImportProgress previous, ImportProgress next) {
++  if (next.bytesReceived >= previous.bytesReceived) return next;
++  return next.copyWith(
++    bytesReceived: previous.bytesReceived,
++    totalBytes: previous.totalBytes,
++  );
++}
++
+ /// Une tâche d'import vit indépendamment de la feuille de saisie. Seul le
+ /// dépôt décide quand sa transaction complète peut devenir la liste active.
+ /// Aucun URL, identifiant ou message réseau brut n'est affiché/journalisé.
+@@ -41,7 +54,7 @@
+     notifyListeners();
+     try {
+       final result = await task((next) {
+-        progress = next;
++        progress = carryDownload(progress, next);
+         notifyListeners();
+       });
+       progress = progress.copyWith(phase: ImportPhase.done);
+diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/lib/features/emotion/presentation/emotion_channels_screen.dart
+--- a/lib/features/emotion/presentation/emotion_channels_screen.dart
++++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
+@@ -1497,7 +1497,9 @@
+           style: style,
+           onPressed: () => unawaited(_replay(channel)),
+           icon: const Icon(Icons.replay_rounded),
+-          label: const Text('Replay'),
++          // Même mot que la référence (« Rattraper ») : le bouton n'apparaît
++          // que si la chaîne déclare elle-même un rattrapage (catch-up).
++          label: Text(emotionText(context, 'Rattraper', 'Catch up')),
+         ),
+       OutlinedButton.icon(
+         style: style,
+diff --git a/lib/features/emotion/presentation/emotion_cinema_home.dart b/lib/features/emotion/presentation/emotion_cinema_home.dart
+--- a/lib/features/emotion/presentation/emotion_cinema_home.dart
++++ b/lib/features/emotion/presentation/emotion_cinema_home.dart
+@@ -4,23 +4,36 @@
+ import '../../../core/theme/app_colors.dart';
+ import '../../../core/theme/app_text_styles.dart';
+ import '../../../core/theme/cinematic_spacing.dart';
+-import 'emotion_navigation.dart';
++import '../data/emotion_import_session.dart';
+ import 'emotion_backdrop.dart';
++import 'emotion_home_tiles.dart';
++import 'emotion_navigation.dart';
+ 
+ /// Accueil éditorial séparé du navigateur de chaînes : fond bord à bord,
+-/// titre lisible, raccourcis en bas. Ni réseau, ni catalogue, ni lecteur ne
+-/// conditionnent son premier affichage : sans fond TMDB réel, un fond NEUTRE
+-/// (dégradé de la palette) s'affiche — jamais une illustration inventée.
++/// titre lisible, grandes tuiles en bas (disposition de la capture de
++/// référence). Ni réseau, ni catalogue, ni lecteur ne conditionnent son
++/// premier affichage : sans fond TMDB réel, un fond NEUTRE (dégradé de la
++/// palette) s'affiche — jamais une illustration inventée.
+ class EmotionCinemaHome extends StatefulWidget {
+   const EmotionCinemaHome({
+     super.key,
+     required this.shortcuts,
+     required this.onSettings,
++    this.onRefresh,
++    this.importSession,
+   });
+ 
+   final List<EmotionShortcut> shortcuts;
+   final VoidCallback onSettings;
+ 
++  /// « Actualiser » : re-télécharge les listes actives. Absent → pas de
++  /// bouton (aucune commande morte à l'écran).
++  final VoidCallback? onRefresh;
++
++  /// État d'import partagé (bandeau, Chaînes). Par défaut, l'instance de
++  /// l'app ; les tests en passent une à eux.
++  final EmotionImportSession? importSession;
++
+   @override
+   State<EmotionCinemaHome> createState() => _EmotionCinemaHomeState();
+ }
+@@ -55,7 +68,11 @@
+     ],
+   );
+ 
+-  Widget _brand(BuildContext context, {bool short = false}) => Padding(
++  Widget _brand(
++    BuildContext context, {
++    bool short = false,
++    bool settings = true,
++  }) => Padding(
+     padding: EdgeInsets.all(short ? CinematicSpacing.xs : CinematicSpacing.m),
+     child: Row(
+       children: <Widget>[
+@@ -75,11 +92,12 @@
+             ),
+           ),
+         ),
+-        IconButton(
+-          onPressed: widget.onSettings,
+-          tooltip: emotionText(context, 'Réglages', 'Settings'),
+-          icon: const Icon(Icons.settings_outlined),
+-        ),
++        if (settings)
++          IconButton(
++            onPressed: widget.onSettings,
++            tooltip: emotionText(context, 'Réglages', 'Settings'),
++            icon: const Icon(Icons.settings_outlined),
++          ),
+       ],
+     ),
+   );
+@@ -92,6 +110,7 @@
+     required bool wide,
+     bool short = false,
+   }) {
++    final align = wide ? TextAlign.end : TextAlign.start;
+     final palette = AppColors.lumiere(context);
+     final shadow = <Shadow>[
+       Shadow(
+@@ -104,12 +123,15 @@
+       padding: EdgeInsets.all(big ? CinematicSpacing.xl : CinematicSpacing.m),
+       child: Column(
+         mainAxisSize: MainAxisSize.min,
+-        crossAxisAlignment: CrossAxisAlignment.start,
++        crossAxisAlignment: wide
++            ? CrossAxisAlignment.end
++            : CrossAxisAlignment.start,
+         children: <Widget>[
+           Text(
+             _featured == null
+                 ? emotionText(context, 'Vos contenus', 'Your collection')
+                 : 'TMDB',
++            textAlign: align,
+             style: AppTextStyles.bodyLarge.copyWith(
+               color: palette.textPrimary,
+               shadows: shadow,
+@@ -120,6 +142,7 @@
+             _featured?.title ??
+                 emotionText(context, 'Votre cinéma', 'Your cinema'),
+             key: const ValueKey<String>('emotion-cinema-title'),
++            textAlign: align,
+             maxLines: 2,
+             overflow: TextOverflow.ellipsis,
+             style:
+@@ -141,6 +164,7 @@
+                   ),
+             maxLines: short ? 1 : 2,
+             overflow: TextOverflow.ellipsis,
++            textAlign: align,
+             style: AppTextStyles.bodyMedium.copyWith(
+               color: palette.textSecondary,
+               shadows: shadow,
+@@ -151,6 +175,26 @@
+     );
+   }
+ 
++  /// Tuiles de l'Accueil, branchées sur l'état d'import partagé.
++  Widget _tiles({
++    required bool wide,
++    required double maxTile,
++    required bool withSettings,
++  }) {
++    final session = widget.importSession ?? EmotionImportSession.instance;
++    return ListenableBuilder(
++      listenable: session,
++      builder: (context, _) => EmotionHomeTiles(
++        shortcuts: widget.shortcuts,
++        wide: wide,
++        maxTile: maxTile,
++        onSettings: withSettings ? widget.onSettings : null,
++        onRefresh: widget.onRefresh,
++        refreshing: session.running,
++      ),
++    );
++  }
++
+   @override
+   Widget build(BuildContext context) => LayoutBuilder(
+     builder: (context, bounds) {
+@@ -169,10 +213,10 @@
+             Column(
+               crossAxisAlignment: CrossAxisAlignment.stretch,
+               children: <Widget>[
+-                _brand(context, short: short),
++                _brand(context, short: short, settings: false),
+                 Expanded(
+                   child: Align(
+-                    alignment: Alignment.bottomLeft,
++                    alignment: Alignment.bottomRight,
+                     child: SingleChildScrollView(
+                       reverse: true,
+                       physics: const NeverScrollableScrollPhysics(),
+@@ -180,7 +224,13 @@
+                     ),
+                   ),
+                 ),
+-                EmotionNavigation(shortcuts: widget.shortcuts),
++                // Tuiles carrées : environ un cinquième de la hauteur, comme
++                // sur la référence, sans dépasser 150 dp sur grand écran.
++                _tiles(
++                  wide: true,
++                  maxTile: (bounds.maxHeight * .22).clamp(56.0, 150.0),
++                  withSettings: true,
++                ),
+                 SizedBox(
+                   height: short ? CinematicSpacing.micro : CinematicSpacing.l,
+                 ),
+@@ -189,9 +239,16 @@
+           ],
+         );
+       }
+-      // À 320 dp, les cinq raccourcis restent au-dessus du dock. Le défilement
+-      // ne sert qu'aux très grandes polices ; aucun groupe n'est ajouté ici.
+-      final heroHeight = (bounds.maxHeight - 190).clamp(220.0, 420.0);
++      // À 320 dp, les six tuiles restent au-dessus du dock : le titre prend
++      // la hauteur qui reste une fois la grille posée. Le défilement ne sert
++      // qu'aux très grandes polices ; aucun groupe n'est ajouté ici.
++      const portraitMaxTile = 150.0;
++      final tilesHeight = EmotionHomeTiles.portraitHeight(
++        width: bounds.maxWidth,
++        count: widget.shortcuts.length + (widget.onRefresh != null ? 1 : 0),
++        maxTile: portraitMaxTile,
++      );
++      final heroHeight = (bounds.maxHeight - tilesHeight).clamp(180.0, 420.0);
+       return SingleChildScrollView(
+         key: const ValueKey<String>('emotion-cinema-home'),
+         child: Column(
+@@ -210,7 +267,11 @@
+                 ],
+               ),
+             ),
+-            EmotionNavigation(shortcuts: widget.shortcuts),
++            _tiles(
++              wide: false,
++              maxTile: portraitMaxTile,
++              withSettings: false,
++            ),
+           ],
+         ),
+       );
+diff --git a/lib/features/emotion/presentation/emotion_home_tiles.dart b/lib/features/emotion/presentation/emotion_home_tiles.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/features/emotion/presentation/emotion_home_tiles.dart
+@@ -0,0 +1,309 @@
++import 'package:flutter/material.dart';
++
++import '../../../core/branding/emotion_brand.dart';
++import '../../../core/theme/app_colors.dart';
++import '../../../core/theme/app_text_styles.dart';
++import '../../../core/theme/cinematic_spacing.dart';
++import 'emotion_navigation.dart';
++
++/// Grandes tuiles de l'Accueil, disposées comme la capture de référence.
++///
++/// - Écran large (téléphone en paysage, TV) : les cinq destinations sont des
++///   tuiles carrées côte à côte, centrées en bas de l'écran ; à leur droite,
++///   deux petites commandes carrées empilées : Réglages et Actualiser.
++/// - Portrait : la même chose en grille de trois colonnes. « Actualiser »
++///   devient la sixième tuile (la grille est ainsi complète) et les Réglages
++///   restent dans l'en-tête, en haut à droite.
++///
++/// Les clés `emotion-fixed-navigation` et `emotion-menu:<n>` sont celles de
++/// l'ancien menu : les tests et le parcours sur émulateur les retrouvent.
++/// Le focus initial (télécommande) reste sur la première destination.
++class EmotionHomeTiles extends StatelessWidget {
++  const EmotionHomeTiles({
++    super.key,
++    required this.shortcuts,
++    required this.wide,
++    required this.maxTile,
++    this.onSettings,
++    this.onRefresh,
++    this.refreshing = false,
++  });
++
++  /// Espace entre deux tuiles.
++  static const double gap = CinematicSpacing.s;
++
++  /// Marges autour du bloc (gauche/droite, haut, bas).
++  static const EdgeInsets padding = EdgeInsets.fromLTRB(
++    CinematicSpacing.m,
++    CinematicSpacing.micro,
++    CinematicSpacing.m,
++    CinematicSpacing.s,
++  );
++
++  /// En portrait, une tuile est un peu plus large que haute : la grille de
++  /// deux rangées laisse ainsi de la place au titre au-dessus.
++  static const double portraitRatio = 1.15;
++
++  final List<EmotionShortcut> shortcuts;
++
++  /// Disposition large (une rangée) ou portrait (grille de trois colonnes).
++  final bool wide;
++
++  /// Plus grande hauteur permise pour une tuile, choisie par l'écran parent
++  /// selon la hauteur disponible.
++  final double maxTile;
++
++  final VoidCallback? onSettings;
++  final VoidCallback? onRefresh;
++
++  /// Vrai pendant un import ou une actualisation : l'icône d'Actualiser
++  /// tourne. Le bouton reste actif (un bouton désactivé perdrait le focus de
++  /// la télécommande) ; l'appelant ignore simplement un second appui.
++  final bool refreshing;
++
++  /// Hauteur totale du bloc en portrait, pour que l'écran parent réserve
++  /// exactement cette place sous le titre (aucun défilement nécessaire).
++  static double portraitHeight({
++    required double width,
++    required int count,
++    required double maxTile,
++  }) {
++    final rows = (count / 3).ceil();
++    final tile = _portraitTile(width - padding.horizontal, maxTile);
++    return rows * tile.height + (rows - 1) * gap + padding.vertical;
++  }
++
++  static Size _portraitTile(double inner, double maxTile) {
++    final width = (inner - 2 * gap) / 3;
++    final height = (width / portraitRatio).clamp(0.0, maxTile);
++    return Size(width, height);
++  }
++
++  ButtonStyle _style(BuildContext context, {required bool compact}) {
++    final palette = AppColors.lumiere(context);
++    return ButtonStyle(
++      textStyle: WidgetStatePropertyAll<TextStyle>(
++        (compact ? AppTextStyles.bodyMedium : AppTextStyles.bodyLarge)
++            .copyWith(fontWeight: FontWeight.w600),
++      ),
++      padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
++        EdgeInsets.all(CinematicSpacing.micro),
++      ),
++      // Même langage que les lignes de Chaînes : surface translucide au
++      // repos, ambre plein et liseré lumineux sous le focus.
++      backgroundColor: WidgetStateProperty.resolveWith(
++        (states) => states.contains(WidgetState.focused)
++            ? palette.accentEmber
++            : palette.glass,
++      ),
++      foregroundColor: WidgetStateProperty.resolveWith(
++        (states) => states.contains(WidgetState.focused)
++            ? Theme.of(context).colorScheme.onPrimary
++            : palette.textPrimary,
++      ),
++      side: WidgetStateProperty.resolveWith(
++        (states) => BorderSide(
++          color: states.contains(WidgetState.focused)
++              ? palette.emberGlow
++              : palette.border,
++          width: states.contains(WidgetState.focused) ? 3 : 1,
++        ),
++      ),
++      shape: const WidgetStatePropertyAll<OutlinedBorder>(
++        RoundedRectangleBorder(
++          borderRadius: BorderRadius.all(
++            Radius.circular(CinematicSpacing.radiusM),
++          ),
++        ),
++      ),
++    );
++  }
++
++  /// Icône d'une commande, ou petite roue qui tourne pendant l'actualisation.
++  Widget _glyph(IconData icon, double size, {bool busy = false}) => busy
++      ? SizedBox.square(
++          dimension: size * .8,
++          child: const CircularProgressIndicator(strokeWidth: 3),
++        )
++      : Icon(icon, size: size);
++
++  /// Grande tuile : icône au-dessus, libellé dessous (deux lignes au plus).
++  /// La hauteur est un minimum : avec une très grande police, la tuile
++  /// grandit au lieu de couper son texte.
++  Widget _tile(
++    BuildContext context, {
++    required Key key,
++    required String label,
++    required IconData icon,
++    required VoidCallback? run,
++    required Size size,
++    bool autofocus = false,
++    bool busy = false,
++  }) => SizedBox(
++    width: size.width,
++    child: FilledButton(
++      key: key,
++      autofocus: autofocus,
++      onPressed: run,
++      // Petite tuile (téléphone en paysage) : police du corps de texte, pour
++      // que « Mes listes » tienne sur une ligne.
++      style: _style(context, compact: !wide || size.height < 100).copyWith(
++        minimumSize: WidgetStatePropertyAll<Size>(Size(0, size.height)),
++      ),
++      child: Column(
++        mainAxisSize: MainAxisSize.min,
++        children: <Widget>[
++          _glyph(icon, size.height * .36, busy: busy),
++          const SizedBox(height: CinematicSpacing.micro),
++          // En rangée, une ligne réduite au besoin : toutes les tuiles
++          // gardent la même taille carrée. En grille, deux lignes permises.
++          if (wide)
++            FittedBox(
++              fit: BoxFit.scaleDown,
++              child: Text(label, maxLines: 1, textAlign: TextAlign.center),
++            )
++          else
++            Text(
++              label,
++              maxLines: 2,
++              overflow: TextOverflow.ellipsis,
++              textAlign: TextAlign.center,
++            ),
++        ],
++      ),
++    ),
++  );
++
++  /// Petite commande carrée, icône seule. Son nom (« Réglages »,
++  /// « Actualiser ») reste lu par TalkBack et par le parcours automatique.
++  Widget _small(
++    BuildContext context, {
++    required Key key,
++    required String label,
++    required IconData icon,
++    required VoidCallback? run,
++    required double size,
++    bool busy = false,
++  }) => SizedBox.square(
++    dimension: size,
++    child: FilledButton(
++      key: key,
++      onPressed: run,
++      style: _style(context, compact: true).copyWith(
++        padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
++          EdgeInsets.zero,
++        ),
++        minimumSize: WidgetStatePropertyAll<Size>(Size.square(size)),
++      ),
++      child: Semantics(
++        label: label,
++        child: _glyph(icon, size * .5, busy: busy),
++      ),
++    ),
++  );
++
++  @override
++  Widget build(BuildContext context) {
++    final settingsLabel = emotionText(context, 'Réglages', 'Settings');
++    final refreshLabel = emotionText(context, 'Actualiser', 'Refresh');
++    return Padding(
++      padding: padding,
++      child: FocusTraversalGroup(
++        policy: ReadingOrderTraversalPolicy(),
++        child: LayoutBuilder(
++          builder: (context, bounds) {
++            final extras = onSettings != null || onRefresh != null;
++            if (wide) {
++              // Largeur : 5 tuiles + 4 espaces, puis un espace et la colonne
++              // des petites commandes (une demi-tuile) → 5,5 T + 4,5 espaces.
++              final byWidth = extras
++                  ? (bounds.maxWidth - 4.5 * gap) / 5.5
++                  : (bounds.maxWidth - 4 * gap) / 5;
++              final tile = byWidth.clamp(0.0, maxTile);
++              final small = (tile - gap) / 2;
++              return Row(
++                key: const ValueKey<String>('emotion-fixed-navigation'),
++                mainAxisAlignment: MainAxisAlignment.center,
++                crossAxisAlignment: CrossAxisAlignment.end,
++                children: <Widget>[
++                  for (var index = 0; index < shortcuts.length; index++) ...[
++                    if (index > 0) const SizedBox(width: gap),
++                    _tile(
++                      context,
++                      key: ValueKey<String>('emotion-menu:$index'),
++                      label: shortcuts[index].label,
++                      icon: shortcuts[index].icon,
++                      run: shortcuts[index].run,
++                      size: Size.square(tile),
++                      autofocus: index == 0,
++                    ),
++                  ],
++                  if (extras) ...[
++                    const SizedBox(width: gap),
++                    Column(
++                      mainAxisSize: MainAxisSize.min,
++                      children: <Widget>[
++                        if (onSettings != null)
++                          _small(
++                            context,
++                            key: const ValueKey<String>(
++                              'emotion-home-settings',
++                            ),
++                            label: settingsLabel,
++                            icon: Icons.settings_outlined,
++                            run: onSettings,
++                            size: small,
++                          ),
++                        if (onSettings != null && onRefresh != null)
++                          const SizedBox(height: gap),
++                        if (onRefresh != null)
++                          _small(
++                            context,
++                            key: const ValueKey<String>('emotion-home-refresh'),
++                            label: refreshLabel,
++                            icon: Icons.refresh_rounded,
++                            run: onRefresh,
++                            size: small,
++                            busy: refreshing,
++                          ),
++                      ],
++                    ),
++                  ],
++                ],
++              );
++            }
++            // Portrait : trois colonnes ; Actualiser complète la grille.
++            final size = _portraitTile(bounds.maxWidth, maxTile);
++            return Wrap(
++              key: const ValueKey<String>('emotion-fixed-navigation'),
++              spacing: gap,
++              runSpacing: gap,
++              children: <Widget>[
++                for (var index = 0; index < shortcuts.length; index++)
++                  _tile(
++                    context,
++                    key: ValueKey<String>('emotion-menu:$index'),
++                    label: shortcuts[index].label,
++                    icon: shortcuts[index].icon,
++                    run: shortcuts[index].run,
++                    size: size,
++                    autofocus: index == 0,
++                  ),
++                if (onRefresh != null)
++                  _tile(
++                    context,
++                    key: const ValueKey<String>('emotion-home-refresh'),
++                    label: refreshLabel,
++                    icon: Icons.refresh_rounded,
++                    run: onRefresh,
++                    size: size,
++                    busy: refreshing,
++                  ),
++              ],
++            );
++          },
++        ),
++      ),
++    );
++  }
++}
+diff --git a/lib/features/emotion/presentation/emotion_import_banner.dart b/lib/features/emotion/presentation/emotion_import_banner.dart
+--- a/lib/features/emotion/presentation/emotion_import_banner.dart
++++ b/lib/features/emotion/presentation/emotion_import_banner.dart
+@@ -1,6 +1,7 @@
+ import 'dart:async';
+ 
+ import 'package:flutter/material.dart';
++import 'package:intl/intl.dart' show NumberFormat;
+ 
+ import '../../../core/branding/emotion_brand.dart';
+ import '../../../core/theme/app_colors.dart';
+@@ -9,6 +10,39 @@
+ import '../../playlists/data/import_progress.dart';
+ import '../data/emotion_import_session.dart';
+ 
++/// Ligne de détail du bandeau : « 25 000 chaînes · 3,4 Mo · 12 s ».
++///
++/// - Les nombres suivent la langue de l'app (espace fine en français,
++///   virgule en anglais), via `intl`, déjà présent dans le projet.
++/// - La taille n'est affichée que si l'import l'a réellement mesurée :
++///   une actualisation Xtream, par exemple, ne compte pas les octets. Mieux
++///   vaut ne rien dire que d'afficher « 0 Mo » pour une liste pleine.
++/// - Sous 1 Mo, on parle en Ko pour qu'une petite liste ne lise pas « 0,0 ».
++String emotionImportDetail(
++  BuildContext context,
++  ImportProgress progress,
++  Duration elapsed,
++) {
++  final french = Localizations.maybeLocaleOf(context)?.languageCode == 'fr';
++  final locale = french ? 'fr' : 'en';
++  final parts = <String>[
++    '${NumberFormat.decimalPattern(locale).format(progress.channelsFound)} '
++        '${emotionText(context, 'chaînes', 'channels')}',
++  ];
++  final bytes = progress.bytesReceived;
++  if (bytes > 0) {
++    if (bytes < 1048576) {
++      final kilo = (bytes / 1024).ceil();
++      parts.add('$kilo ${french ? 'Ko' : 'KB'}');
++    } else {
++      final mega = NumberFormat('0.0', locale).format(bytes / 1048576);
++      parts.add('$mega ${french ? 'Mo' : 'MB'}');
++    }
++  }
++  parts.add('${elapsed.inSeconds} s');
++  return parts.join(' · ');
++}
++
+ /// Le menu reste au-dessus de ce bandeau compact. Pas de route modale : on
+ /// peut parcourir Accueil/Chaînes et les listes déjà actives pendant l'import.
+ class EmotionImportBanner extends StatelessWidget {
+@@ -60,8 +94,7 @@
+           ),
+         };
+         final detail = task.failure == null
+-            ? '${task.progress.channelsFound} ${emotionText(context, 'chaînes', 'channels')} · '
+-                  '${(task.progress.bytesReceived / 1048576).toStringAsFixed(1)} Mo · ${task.elapsed.inSeconds} s'
++            ? emotionImportDetail(context, task.progress, task.elapsed)
+             : switch (task.failure) {
+                 'timeout' => emotionText(
+                   context,
+diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib/features/simple_home/presentation/simple_home_screen.dart
+--- a/lib/features/simple_home/presentation/simple_home_screen.dart
++++ b/lib/features/simple_home/presentation/simple_home_screen.dart
+@@ -56,6 +56,7 @@
+ import '../../channels/presentation/widgets/source_choice_sheet.dart';
+ import '../../channels/data/recently_watched_repository.dart';
+ import '../../playlists/data/favorites_repository.dart';
++import '../../playlists/data/import_progress.dart';
+ import '../../playlists/data/playlist_repository.dart';
+ import '../../sports/data/match_alerts_service.dart';
+ import '../../sports/presentation/sport_screen.dart';
+@@ -103,6 +104,46 @@
+   void _addEmotionList() =>
+       unawaited(_openFromBottomBar(() => showM3uLoginSheet(context)));
+ 
++  /// « Actualiser » de l'Accueil (comme sur la capture de référence) :
++  /// re-télécharge les listes ACTIVES, l'une après l'autre, à travers l'état
++  /// d'import partagé — même bandeau, même « Réessayer » que l'ajout d'une
++  /// liste. Le dépôt remplace chaque liste en UNE transaction : tant que la
++  /// nouvelle n'est pas complète, l'ancienne reste affichée et jouable.
++  /// Sans liste active, le bouton mène à l'ajout d'une liste.
++  Future<void> _refreshEmotionLists() async {
++    final session = EmotionImportSession.instance;
++    // Un import est déjà en cours : sa roue tourne déjà, on n'en lance pas
++    // un second (le dépôt n'en accepte qu'un à la fois).
++    if (session.running) return;
++    final repository = PlaylistRepository.instance;
++    final lists = (await repository.getAllPlaylists())
++        .where((playlist) => playlist.isActive)
++        .toList();
++    if (!mounted) return;
++    if (lists.isEmpty) {
++      _addEmotionList();
++      return;
++    }
++    try {
++      await session.run<int>((report) async {
++        report(const ImportProgress(phase: ImportPhase.downloading));
++        var refreshed = 0;
++        for (final playlist in lists) {
++          if (await repository.refreshPlaylist(playlist)) refreshed++;
++        }
++        report(
++          ImportProgress(
++            phase: ImportPhase.saving,
++            channelsFound: repository.currentChannels.length,
++          ),
++        );
++        return refreshed;
++      });
++    } catch (_) {
++      // Le bandeau partagé affiche déjà la cause et propose « Réessayer ».
++    }
++  }
++
+   // Les deux vues restent montées : revenir du cinéma conserve exactement
+   // la catégorie, la ligne, les défilements et les nœuds de focus du Direct.
+   Widget _emotionShell(List<Channel> channels) {
+@@ -160,6 +201,7 @@
+                         child: EmotionCinemaHome(
+                           shortcuts: _emotionShortcuts(),
+                           onSettings: _showEmotionSettings,
++                          onRefresh: () => unawaited(_refreshEmotionLists()),
+                         ),
+                       ),
+                     ),
+diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_screen_test.dart
+--- a/test/emotion/channels_screen_test.dart
++++ b/test/emotion/channels_screen_test.dart
+@@ -185,7 +185,7 @@
+         tester.getSemantics(_row('2')).hasFlag(SemanticsFlag.isFocused),
+         isTrue,
+       );
+-      for (final action in ['Replay', 'Ajouter aux favoris', 'Rechercher']) {
++      for (final action in ['Rattraper', 'Ajouter aux favoris', 'Rechercher']) {
+         expect(find.text(action).hitTestable(), findsOneWidget);
+       }
+       final panel = tester.getRect(
+@@ -366,11 +366,11 @@
+       expect(find.byType(TvLivePreview), findsOneWidget);
+       expect(_row('2').hitTestable(), findsOneWidget);
+       expect(_group('group:Information').hitTestable(), findsOneWidget);
+-      expect(find.text('Replay'), findsNothing);
++      expect(find.text('Rattraper'), findsNothing);
+       expect(played, isEmpty);
+       await tester.tap(_row('2'));
+       await _frames(tester);
+-      expect(find.text('Replay'), findsOneWidget);
++      expect(find.text('Rattraper'), findsOneWidget);
+       expect(played, isEmpty);
+       // Second appui sur la ligne choisie : plein écran.
+       await tester.tap(_row('2'));
+@@ -450,7 +450,7 @@
+         await tester.tap(_row('2'));
+         await _frames(tester);
+         expect(find.byType(TvLivePreview), findsOneWidget);
+-        expect(find.text('Replay').hitTestable(), findsOneWidget);
++        expect(find.text('Rattraper').hitTestable(), findsOneWidget);
+         expect(played, isEmpty);
+         await tester.tap(_row('2'));
+         await _frames(tester);
+diff --git a/test/emotion/cinema_home_layout_test.dart b/test/emotion/cinema_home_layout_test.dart
+--- a/test/emotion/cinema_home_layout_test.dart
++++ b/test/emotion/cinema_home_layout_test.dart
+@@ -1,73 +1,199 @@
+ import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
+ import 'package:flutter_test/flutter_test.dart';
+ import 'package:google_fonts/google_fonts.dart';
+ import 'package:tv_king/core/theme/app_theme.dart';
++import 'package:tv_king/features/emotion/data/emotion_import_session.dart';
+ import 'package:tv_king/features/emotion/presentation/emotion_cinema_home.dart';
+ 
++const _labels = <String>['Direct', 'Films', 'Séries', 'Sports', 'Mes listes'];
++
++Widget _home({
++  required Size size,
++  required List<int> opened,
++  required List<String> actions,
++  EmotionImportSession? session,
++}) => MaterialApp(
++  theme: AppTheme.emotion,
++  home: Scaffold(
++    body: SafeArea(
++      child: EmotionCinemaHome(
++        onSettings: () => actions.add('settings'),
++        onRefresh: () => actions.add('refresh'),
++        importSession: session,
++        shortcuts: [
++          for (var i = 0; i < 5; i++)
++            (label: _labels[i], icon: Icons.live_tv, run: () => opened.add(i)),
++        ],
++      ),
++    ),
++    bottomNavigationBar: SizedBox(height: size.width < size.height ? 82 : 0),
++  ),
++);
++
++Finder _menu(int index) => find.byKey(ValueKey('emotion-menu:$index'));
++
+ void main() {
+   setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
+   for (final size in <Size>[
+     const Size(320, 740),
+     const Size(390, 844),
+     const Size(1280, 720),
+-    // Téléphone en paysage : pas de dock, raccourcis entiers en bas.
++    const Size(960, 540),
++    // Téléphone en paysage : pas de dock, tuiles entières en bas.
+     const Size(844, 390),
+     const Size(640, 360),
+   ]) {
+     testWidgets(
+-      'Accueil local ${size.width} : raccourcis sans groupes ni faux titre',
++      'Accueil ${size.width}×${size.height} : grandes tuiles, Actualiser et '
++      'Réglages, sans faux titre ni défilement',
+       (tester) async {
+         await tester.binding.setSurfaceSize(size);
+         addTearDown(() => tester.binding.setSurfaceSize(null));
+         final opened = <int>[];
++        final actions = <String>[];
++        final session = EmotionImportSession();
++        addTearDown(session.dispose);
+         await tester.pumpWidget(
+-          MaterialApp(
+-            theme: AppTheme.emotion,
+-            home: Scaffold(
+-              body: SafeArea(
+-                child: EmotionCinemaHome(
+-                  onSettings: () {},
+-                  shortcuts: [
+-                    for (var i = 0; i < 5; i++)
+-                      (
+-                        label: <String>[
+-                          'Direct',
+-                          'Films',
+-                          'Séries',
+-                          'Sports',
+-                          'Mes listes',
+-                        ][i],
+-                        icon: Icons.live_tv,
+-                        run: () => opened.add(i),
+-                      ),
+-                  ],
+-                ),
+-              ),
+-              bottomNavigationBar: SizedBox(
+-                height: size.width < size.height ? 82 : 0,
+-              ),
+-            ),
+-          ),
++          _home(size: size, opened: opened, actions: actions, session: session),
+         );
+         await tester.pump();
+         expect(find.text('Your cinema'), findsOneWidget);
+         expect(find.text('Le dernier phare'), findsNothing);
+         for (var i = 0; i < 5; i++) {
+-          final button = find.byKey(ValueKey('emotion-menu:$i'));
+-          expect(button.hitTestable(), findsOneWidget);
+-          await tester.tap(button);
++          expect(_menu(i).hitTestable(), findsOneWidget);
++          await tester.tap(_menu(i));
+         }
+         expect(opened, [0, 1, 2, 3, 4]);
+-        final y0 = tester
+-            .getTopLeft(find.byKey(const ValueKey('emotion-menu:0')))
+-            .dy;
+-        final y3 = tester
+-            .getTopLeft(find.byKey(const ValueKey('emotion-menu:3')))
+-            .dy;
+-        expect(y3, size.width < 652 ? greaterThan(y0) : y0);
++        final landscape = size.width > size.height;
++        final tile0 = tester.getRect(_menu(0));
++        final tile3 = tester.getRect(_menu(3));
++        // Paysage : une seule rangée de tuiles carrées, comme la référence.
++        // Portrait : grille de trois colonnes (Sports passe à la 2e rangée).
++        expect(tile3.top, landscape ? tile0.top : greaterThan(tile0.top));
++        if (landscape) {
++          expect((tile0.width - tile0.height).abs(), lessThan(1));
++        }
++        // Les tuiles restent entières dans l'écran, au-dessus du dock.
++        expect(
++          tester.getRect(_menu(4)).bottom,
++          lessThanOrEqualTo(size.height - (landscape ? 0 : 82)),
++        );
++        // Actualiser : petite commande à droite en paysage, 6e tuile en
++        // portrait. Réglages : à côté des tuiles en paysage, en haut en
++        // portrait.
++        final refresh = find.byKey(const ValueKey('emotion-home-refresh'));
++        expect(refresh.hitTestable(), findsOneWidget);
++        await tester.tap(refresh);
++        if (landscape) {
++          final settings = find.byKey(const ValueKey('emotion-home-settings'));
++          expect(settings.hitTestable(), findsOneWidget);
++          expect(
++            tester.getRect(settings).left,
++            greaterThan(tester.getRect(_menu(4)).right),
++          );
++          expect(find.byTooltip('Settings'), findsNothing);
++          await tester.tap(settings);
++        } else {
++          expect(
++            tester.getRect(refresh).top,
++            greaterThan(tile0.top),
++          );
++          await tester.tap(find.byTooltip('Settings'));
++        }
++        expect(actions, ['refresh', 'settings']);
++        // Le titre n'est jamais rogné par la grille en portrait.
++        expect(
++          tester.getRect(find.text('Your cinema')).bottom,
++          lessThanOrEqualTo(tile0.top),
++        );
+         expect(tester.takeException(), isNull);
+         await tester.pumpWidget(const SizedBox());
+       },
+     );
+   }
++
++  testWidgets(
++    'TV : la télécommande atteint Actualiser à droite des tuiles, OK '
++    'l’actionne, et la roue tourne sans perdre le focus',
++    (tester) async {
++      await tester.binding.setSurfaceSize(const Size(960, 540));
++      addTearDown(() => tester.binding.setSurfaceSize(null));
++      final opened = <int>[];
++      final actions = <String>[];
++      final session = EmotionImportSession();
++      addTearDown(session.dispose);
++      await tester.pumpWidget(
++        _home(
++          size: const Size(960, 540),
++          opened: opened,
++          actions: actions,
++          session: session,
++        ),
++      );
++      await tester.pump();
++      // Le nœud qui a le focus appartient-il à ce bouton ?
++      bool focused(Finder finder) {
++        final current = FocusManager.instance.primaryFocus?.context;
++        if (current == null) return false;
++        final target = tester.element(finder);
++        if (current == target) return true;
++        var inside = false;
++        current.visitAncestorElements((element) {
++          inside = element == target;
++          return !inside;
++        });
++        return inside;
++      }
++      // Focus initial sur la première destination.
++      expect(focused(_menu(0)), isTrue);
++      for (var i = 0; i < 5; i++) {
++        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
++        await tester.pump();
++      }
++      final refresh = find.byKey(const ValueKey('emotion-home-refresh'));
++      final settings = find.byKey(const ValueKey('emotion-home-settings'));
++      // À droite des tuiles : l'une des deux petites commandes.
++      expect(focused(refresh) || focused(settings), isTrue);
++      if (focused(settings)) {
++        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
++        await tester.pump();
++      }
++      expect(focused(refresh), isTrue);
++      await tester.sendKeyEvent(LogicalKeyboardKey.select);
++      await tester.pump();
++      expect(actions, ['refresh']);
++      // Pendant un import, la roue tourne et le focus reste sur Actualiser.
++      final release = session.run<int>((_) => Future<int>.delayed(
++            const Duration(seconds: 1),
++            () => 1,
++          ));
++      await tester.pump();
++      expect(
++        find.descendant(
++          of: refresh,
++          matching: find.byType(CircularProgressIndicator),
++        ),
++        findsOneWidget,
++      );
++      expect(focused(refresh), isTrue);
++      await tester.pump(const Duration(seconds: 1));
++      expect(await release, 1);
++      await tester.pump();
++      expect(
++        find.descendant(
++          of: refresh,
++          matching: find.byType(CircularProgressIndicator),
++        ),
++        findsNothing,
++      );
++      // Retour vers les tuiles : Gauche ramène sur la dernière destination.
++      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
++      await tester.pump();
++      expect(focused(_menu(4)), isTrue);
++      expect(opened, isEmpty);
++      expect(tester.takeException(), isNull);
++      await tester.pumpWidget(const SizedBox());
++    },
++  );
+ }
+diff --git a/test/emotion/import_background_test.dart b/test/emotion/import_background_test.dart
+--- a/test/emotion/import_background_test.dart
++++ b/test/emotion/import_background_test.dart
+@@ -180,4 +180,81 @@
+       session.dispose();
+     },
+   );
++
++  testWidgets(
++    'bandeau final : la taille téléchargée reste affichée après l’analyse, '
++    'chiffres à la française, jamais « 0,0 Mo »',
++    (tester) async {
++      final session = EmotionImportSession();
++      final complete = Completer<int>();
++      ImportProgressCallback? report;
++      await tester.pumpWidget(
++        MaterialApp(
++          theme: AppTheme.emotion,
++          locale: const Locale('fr'),
++          localizationsDelegates: AppLocalizations.localizationsDelegates,
++          supportedLocales: AppLocalizations.supportedLocales,
++          home: Scaffold(
++            body: EmotionImportBanner(session: session, onChooseAnother: () {}),
++          ),
++        ),
++      );
++      final future = session.run<int>((onProgress) {
++        report = onProgress;
++        return complete.future;
++      });
++      // Ordre réel du dépôt : téléchargement mesuré, puis analyse et
++      // enregistrement qui n'annoncent plus d'octets.
++      report!(
++        const ImportProgress(
++          phase: ImportPhase.downloading,
++          bytesReceived: 3565158,
++          totalBytes: 3565158,
++        ),
++      );
++      report!(const ImportProgress(phase: ImportPhase.analyzing));
++      report!(
++        const ImportProgress(phase: ImportPhase.saving, channelsFound: 25000),
++      );
++      complete.complete(25000);
++      expect(await future, 25000);
++      await tester.pump();
++      expect(find.text('Liste prête'), findsOneWidget);
++      // 25 000 avec l'espace insécable du français, 3,4 Mo avec virgule.
++      final detail = RegExp(
++        r'^25[\u202F\u00A0 ]000 chaînes · 3,4 Mo · [0-9]+ s$',
++      );
++      expect(
++        find.byWidgetPredicate(
++          (widget) => widget is Text && detail.hasMatch(widget.data ?? ''),
++        ),
++        findsOneWidget,
++      );
++      expect(find.textContaining('0,0 Mo'), findsNothing);
++      expect(find.textContaining('0.0 Mo'), findsNothing);
++      await tester.pumpWidget(const SizedBox());
++      session.dispose();
++    },
++  );
++
++  test('report de la taille : jamais perdue, jamais inventée', () {
++    const downloaded = ImportProgress(
++      phase: ImportPhase.downloading,
++      bytesReceived: 428,
++    );
++    const saving = ImportProgress(phase: ImportPhase.saving, channelsFound: 4);
++    final carried = carryDownload(downloaded, saving);
++    expect(carried.bytesReceived, 428);
++    expect(carried.channelsFound, 4);
++    expect(carried.phase, ImportPhase.saving);
++    // Une progression plus grande remplace la précédente telle quelle.
++    const more = ImportProgress(
++      phase: ImportPhase.downloading,
++      bytesReceived: 900,
++    );
++    expect(identical(carryDownload(downloaded, more), more), isTrue);
++    // Une actualisation qui ne mesure rien n'affiche pas de taille.
++    const nothing = ImportProgress(phase: ImportPhase.connecting);
++    expect(carryDownload(nothing, saving).bytesReceived, 0);
++  });
+ }

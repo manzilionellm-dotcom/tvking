@@ -27,6 +27,9 @@ HOME_ENTRY = ("Accueil", "Home")
 ALL_CHANNELS = ("Toutes les chaînes", "All channels")
 FULLSCREEN = ("Plein écran", "Full screen", "Fullscreen")
 IMPORT_READY = ("Playlist ready", "Liste prête")
+# Petite commande « Actualiser » de l'Accueil (icône seule, nom lu par
+# TalkBack) : elle re-télécharge les listes actives.
+REFRESH = ("Refresh", "Actualiser")
 IMPORT_DOWNLOADING = ("Downloading playlist…", "Téléchargement de la liste…")
 PREVIEW_ERROR = ("Aperçu indisponible",)
 CHOOSE_ANOTHER = ("Choisir une autre chaîne",)
@@ -1321,6 +1324,30 @@ class Smoke:
             self.select(("S01E01 · Emotion QA Serie S01E01",), reveal=True)
         return self.prove_media(path, before, "playback-" + kind)
 
+    def home_refresh(self):
+        # « Actualiser » de l'Accueil, comme sur la capture de référence : la
+        # liste active est RÉELLEMENT re-téléchargée (nouvelle réponse 200 du
+        # serveur local), le bandeau partagé annonce « Liste prête », puis
+        # après relance les 2 chaînes directes sont toujours là, complètes.
+        self.launch()
+        root = self.home()
+        if not self.matching(root, REFRESH):
+            raise RuntimeError("Actualiser absent de l'accueil")
+        before = self.http_count("emotion-authorized.m3u", 200)
+        self.select(REFRESH)
+        self.wait_labels(IMPORT_READY, timeout=60)
+        after = self.http_count("emotion-authorized.m3u", 200)
+        if after <= before:
+            raise RuntimeError("Actualiser n'a pas re-téléchargé la liste active")
+        self.capture("accueil-actualiser-pret")
+        self.launch()
+        root = self.ready()
+        groups = self.group_nodes(root)
+        if not groups or groups[0][2] != 2:
+            raise RuntimeError("Après Actualiser, la liste doit garder ses 2 chaînes directes")
+        return {"playlistRequests200": [before, after], "liveChannelsAfter": groups[0][2],
+                "proof": "Nouvelle réponse HTTP 200 de la source, bandeau « Liste prête », liste complète après relance"}
+
     def pinned_menu(self):
         self.launch()
         root = self.home()
@@ -1547,6 +1574,7 @@ class Smoke:
                 "launch-loaded-reduced", animated=False))
             if self.profile == "phone":
                 self.case("04f-channels-phone-landscape", self.channels_phone_landscape)
+            self.case("04g-home-refresh", self.home_refresh)
             for index, name in enumerate(("direct", "films", "series", "sports", "playlists")):
                 self.case(f"05-{index}-{name}", lambda i=index: self.destination(i))
             self.case("06-fixed-menu", self.pinned_menu)
