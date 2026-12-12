@@ -1479,6 +1479,17 @@ class Smoke:
             "measuredOn": "horloge de l'appareil (logcat), depuis la demande de lancement",
         }
 
+    @staticmethod
+    def night_fraction(png):
+        """Part de l'écran au bleu nuit plein de l'ouverture (#0E1840)."""
+        from PIL import Image
+        picture = Image.open(io.BytesIO(png)).convert("RGB")
+        picture.thumbnail((320, 320))
+        pixels = list(picture.getdata())
+        near = sum(1 for r, g, b in pixels
+                   if abs(r - 14) <= 10 and abs(g - 24) <= 10 and abs(b - 64) <= 12)
+        return round(near / max(1, len(pixels)), 3)
+
     def background_strip(self):
         """Bande de fond à gauche, au-dessus d'un éventuel clavier."""
         from PIL import Image
@@ -1581,19 +1592,34 @@ class Smoke:
                 self.key("KEYCODE_BACK")
                 self.select(("Load my channels", "Charger mes chaînes"))
                 tapped = time.monotonic()
-                (self.out / "connexion-logo.png").write_bytes(
-                    self.adb("exec-out", "screencap", "-p", binary=True))
+                # Captures d'écran directes : UIAutomator attend un écran « au
+                # repos » et, pendant l'import (compteur, barre), une lecture
+                # peut dépasser 20 s ; l'essai 8 manquait ainsi la progression.
+                logo = self.adb("exec-out", "screencap", "-p", binary=True)
+                (self.out / "connexion-logo.png").write_bytes(logo)
                 details["logoCaptureAfterSeconds"] = round(time.monotonic() - tapped, 2)
+                details["logoNightFraction"] = self.night_fraction(logo)
+                if details["logoNightFraction"] < 0.35:
+                    raise RuntimeError("Logo centré absent juste après « Charger mes chaînes »")
+                for name, at in (("connexion-progression", 4.0), ("connexion-progression-2", 11.0)):
+                    time.sleep(max(0.0, at - (time.monotonic() - tapped)))
+                    shot = self.adb("exec-out", "screencap", "-p", binary=True)
+                    (self.out / f"{name}.png").write_bytes(shot)
+                    details[f"{name}AfterSeconds"] = round(time.monotonic() - tapped, 2)
+                    details[f"{name}NightFraction"] = self.night_fraction(shot)
+                    if details[f"{name}NightFraction"] > 0.35:
+                        raise RuntimeError(f"Le logo couvre encore l'app à {at:.0f} s (au plus 2 s attendu)")
                 steps = IMPORT_DOWNLOADING + ("Analyzing channels…", "Analyse des chaînes…",
                                               "Saving playlist…", "Enregistrement de la liste…")
-                root = self.wait_labels(steps, timeout=40)
-                details["progressVisibleAfterSeconds"] = round(time.monotonic() - tapped, 2)
-                if self.matching(root, SLOGAN):
-                    raise RuntimeError("Le logo plein écran bloque encore l'app au-delà de 2 s")
-                self.capture("connexion-progression")
-                texts = " ".join(self.node_text(n) for n in root.iter("node"))
-                counted = re.search(r"([0-9][0-9   ,.]*) (?:chaînes|channels)", texts)
-                details["progressText"] = counted.group(0) if counted else None
+                try:
+                    root = self.wait_labels(steps, timeout=20)
+                    details["progressSeenByUiAutomator"] = True
+                    texts = " ".join(self.node_text(n) for n in root.iter("node"))
+                    counted = re.search(r"([0-9][0-9   ,.]*) (?:chaînes|channels)", texts)
+                    details["progressText"] = counted.group(0) if counted else None
+                except RuntimeError:
+                    self.require_alive()
+                    details["progressSeenByUiAutomator"] = False
                 deadline = time.monotonic() + 120
                 while True:
                     root, _ = self.tree(compressed=False)
@@ -1606,6 +1632,8 @@ class Smoke:
                     time.sleep(1)
                 details["channelsUsableAfterSeconds"] = round(time.monotonic() - tapped, 2)
                 details["channelsCount"] = groups[0][2]
+                if details["channelsUsableAfterSeconds"] < 15:
+                    raise RuntimeError("Import trop rapide pour prouver une connexion lente")
                 time.sleep(2)
             finally:
                 details["video"] = self.stop_recording(handle)

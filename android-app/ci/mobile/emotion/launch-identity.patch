@@ -759,7 +759,7 @@ diff --git a/lib/features/emotion/presentation/emotion_import_banner.dart b/lib/
          final detail = task.failure == null
              ? emotionImportDetail(context, task.progress, task.elapsed)
              : switch (task.failure) {
-@@ -117,6 +145,73 @@
+@@ -117,6 +145,80 @@
                    'Check your source URL and credentials.',
                  ),
                };
@@ -812,8 +812,15 @@ diff --git a/lib/features/emotion/presentation/emotion_import_banner.dart b/lib/
 +                ),
 +                TextButton(
 +                  onPressed: () {
-+                    task.dismiss();
++                    // Le formulaire s'ouvre D'ABORD et prend le focus ; le
++                    // bandeau disparaît à l'image suivante. Dans l'autre
++                    // ordre, le bouton retiré rendait le focus à l'écran du
++                    // dessous et la télécommande restait bloquée (TV).
 +                    widget.onChooseAnother();
++                    WidgetsBinding.instance.addPostFrameCallback(
++                      (_) => task.dismiss(),
++                    );
++                    WidgetsBinding.instance.ensureVisualUpdate();
 +                  },
 +                  child: Text(
 +                    // Rouvre le formulaire avec le lien saisi, gardé en
@@ -833,7 +840,7 @@ diff --git a/lib/features/emotion/presentation/emotion_import_banner.dart b/lib/
          return Material(
            color: palette.elevated,
            child: Padding(
-@@ -124,64 +219,7 @@
+@@ -124,64 +226,7 @@
                horizontal: CinematicSpacing.m,
                vertical: CinematicSpacing.xs,
              ),
@@ -2119,7 +2126,7 @@ diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/feat
    return showModalBottomSheet<void>(
      context: context,
      backgroundColor: Colors.transparent,
-@@ -59,11 +75,74 @@
+@@ -59,11 +75,123 @@
    );
  }
  
@@ -2151,10 +2158,59 @@ diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/feat
 +void debugForgetEmotionSourceDraft() => _lastDraft = null;
 +
 +/// Page « Ajouter une liste » d'Emotion TV.
-+class _EmotionAddListPage extends StatelessWidget {
++class _EmotionAddListPage extends StatefulWidget {
 +  const _EmotionAddListPage({required this.xtream});
 +
 +  final bool xtream;
++
++  @override
++  State<_EmotionAddListPage> createState() => _EmotionAddListPageState();
++}
++
++class _EmotionAddListPageState extends State<_EmotionAddListPage> {
++  Animation<double>? _routeAnimation;
++
++  @override
++  void initState() {
++    super.initState();
++    WidgetsBinding.instance.addPostFrameCallback((_) => _keepRemoteFocus());
++  }
++
++  @override
++  void didChangeDependencies() {
++    super.didChangeDependencies();
++    final animation = ModalRoute.of(context)?.animation;
++    if (!identical(animation, _routeAnimation)) {
++      _routeAnimation?.removeStatusListener(_onRoute);
++      _routeAnimation = animation?..addStatusListener(_onRoute);
++    }
++  }
++
++  void _onRoute(AnimationStatus status) {
++    if (status == AnimationStatus.completed) _keepRemoteFocus();
++  }
++
++  /// TV : la télécommande doit pouvoir parcourir ce formulaire. Si le focus
++  /// est resté sur l'écran du dessous (bouton retiré pendant l'ouverture),
++  /// il revient dans cette page ; la première flèche choisit alors un champ.
++  void _keepRemoteFocus() {
++    if (!mounted || !DeviceClassRepository.instance.isTvFor(context)) return;
++    final route = ModalRoute.of(context);
++    if (route != null && !route.isCurrent) return;
++    final scope = FocusScope.of(context);
++    final current = FocusManager.instance.primaryFocus;
++    if (current != null &&
++        (identical(current, scope) || current.ancestors.contains(scope))) {
++      return;
++    }
++    scope.requestFocus();
++  }
++
++  @override
++  void dispose() {
++    _routeAnimation?.removeStatusListener(_onRoute);
++    super.dispose();
++  }
 +
 +  @override
 +  Widget build(BuildContext context) => Stack(
@@ -2171,7 +2227,7 @@ diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/feat
 +              child: ConstrainedBox(
 +                constraints: const BoxConstraints(maxWidth: 620),
 +                child: EmotionVeilPanel(
-+                  child: _M3uLoginSheet(xtream: xtream, page: true),
++                  child: _M3uLoginSheet(xtream: widget.xtream, page: true),
 +                ),
 +              ),
 +            ),
@@ -2195,7 +2251,7 @@ diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/feat
    @override
    State<_M3uLoginSheet> createState() => _M3uLoginSheetState();
  }
-@@ -82,6 +161,20 @@
+@@ -82,6 +210,20 @@
    bool _busy = false;
    String? _error;
  
@@ -2216,7 +2272,7 @@ diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/feat
    @override
    void dispose() {
      _urlCtrl.dispose();
-@@ -166,15 +259,43 @@
+@@ -166,15 +308,43 @@
          );
          return;
        }
@@ -2263,7 +2319,7 @@ diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/feat
        return;
      }
      setState(() {
-@@ -229,6 +350,7 @@
+@@ -229,6 +399,7 @@
  
    @override
    Widget build(BuildContext context) {
@@ -2271,7 +2327,7 @@ diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/feat
      final double bottomInset = MediaQuery.of(context).viewInsets.bottom;
      return Padding(
        padding: EdgeInsets.only(bottom: bottomInset),
-@@ -272,123 +394,164 @@
+@@ -272,123 +443,164 @@
                    Text(context.l10n.freeSourceBackup),
                  ],
                  const SizedBox(height: 14),
@@ -2472,8 +2528,8 @@ diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/feat
 -            ),
 +              ),
 +            ],
-           ),
-         ),
++          ),
++        ),
 +      ],
 +      const SizedBox(height: 20),
 +      SizedBox(
@@ -2492,9 +2548,9 @@ diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/feat
 +            _busy
 +                ? context.l10n.loginVerifying
 +                : context.l10n.loginLoadChannels,
-+          ),
-+        ),
-+      ),
+           ),
+         ),
+       ),
 +      const SizedBox(height: 8),
 +      SizedBox(
 +        width: double.infinity,
@@ -2502,7 +2558,7 @@ diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/feat
 +          onPressed: _busy ? null : () => Navigator.of(context).pop(),
 +          child: Text(context.l10n.buttonCancel),
 +        ),
-       ),
++      ),
 +  ];
 +
 +  /// Page « Ajouter une liste » d'Emotion : titre, sous-titre de marque,
