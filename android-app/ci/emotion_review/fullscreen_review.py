@@ -190,11 +190,11 @@ def same_row(row):
     return row['selected'] and (not tv or row['focus']) and row['sameBounds'] and row['landscape'] and row['alive']
 
 
-def trial(i, case='normal'):
+def trial(i, case='normal', record=True):
     row=dict(i=i,case=case,beginMs=ms(),beginRequests=counts(),passed=False)
     data['trials'].append(row)
     save('trial-%02d'%i)
-    rec = s.start_recording('round-%02d'%i,limit=120)
+    rec = s.start_recording('round-%02d'%i,limit=120) if record else None
     try:
         # Deux mires testsrc2, compteurs intégrés, cyan 720 et magenta 1080.
         t=act(row,'sports')
@@ -243,8 +243,9 @@ def trial(i, case='normal'):
         if case=='network':
             s.adb('reverse','tcp:18472','tcp:18472',check=False)
         save()
-        movie = s.stop_recording(rec)
-        (out/movie).replace(proof/movie)
+        if record:
+            movie = s.stop_recording(rec)
+            (out/movie).replace(proof/movie)
         logs()
 
 
@@ -255,6 +256,9 @@ def main():
         return run(sys.modules[__name__])
     if mode=='stress':
         from fullscreen_stress import run
+        return run(sys.modules[__name__])
+    if mode=='unrecorded':
+        from fullscreen_unrecorded import run
         return run(sys.modules[__name__])
     if mode=='formats':
         from fullscreen_formats import run
