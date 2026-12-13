@@ -2,6 +2,8 @@ from pathlib import Path
 p=Path('run_emulator.sh')
 s=p.read_text().replace('pilot="$scripts/record_review.py"', 'pilot="$scripts/phone111.py"')
 assert s.count('phone111.py')==1
+s=s.replace('if [[ "$pkg" == com.sevenmotion.novatube.tv.lab.retour.rec || -n "$profile" ]]; then','if [[ "$pkg" == com.sevenmotion.novatube.tv ]]; then')
+s=s.replace('wm size 1920x1080','wm size 1280x720').replace('wm density 320','wm density 240')
 p.write_text(s)
 p=Path('dlna_receiver.py')
 s=p.read_text().replace('    class Handler(SimpleHTTPRequestHandler):',"""    lab_live = True

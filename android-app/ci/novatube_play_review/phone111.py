@@ -117,6 +117,8 @@ if __name__=='__main__':
     assert a.package==PLAY_PACKAGE and a.expected_version=='1795880015'
     s=Phone(Path(a.out),a.serial,1795880015,os.environ['NOVATUBE_BUILD_COMMIT'],34,a.package,a.expected_digest)
     s.component=a.component
+    s.lab_mode="cast"  # Activer les relectures ADB sûres du banc sur l’émulateur neuf.
+    s.report["lab_scenario"]="cast"
     try:
         s.run()
     except Exception as e:
