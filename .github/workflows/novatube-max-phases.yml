@@ -164,7 +164,7 @@ jobs:
         with:
           path: diagnostics
           persist-credentials: false
-          sparse-checkout: android-app/ci/novatube_tv
+          sparse-checkout: android-app/ci
       - name: Lire la version éprouvée du serveur de licence pour le banc isolé
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
