@@ -15,10 +15,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/app/app_platform.dart';
+import '../../../core/app/novatube_tv_edition.dart';
 import '../../../core/i18n/l10n_extension.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../device/data/device_identity.dart';
 import '../../device/domain/display_mac.dart';
+import '../../playlists/data/remote_source_repository.dart';
 import '../../playlists/domain/open_source_input.dart';
 import '../../subscription/data/novatube_atlas.dart';
 import '../../subscription/data/remote_activation_watch.dart';
@@ -28,6 +30,7 @@ import '../core/tv_focusable.dart';
 import '../core/tv_tokens.dart';
 import 'tv_add_source_screen.dart';
 import 'tv_components.dart';
+import 'tv_novatube_pairing_card.dart';
 import 'tv_shell.dart';
 
 class TvNovatubeWelcomeScreen extends StatefulWidget {
@@ -43,6 +46,9 @@ class TvNovatubeWelcomeScreen extends StatefulWidget {
 class _TvNovatubeWelcomeScreenState extends State<TvNovatubeWelcomeScreen> {
   String? _deviceCode;
   bool _busy = false;
+  bool _legacy = false;
+  static const bool _quickPairing =
+      kNovatubeTv && bool.fromEnvironment('NOVATUBE_QUICK_PAIRING');
 
   @override
   void initState() {
@@ -51,10 +57,13 @@ class _TvNovatubeWelcomeScreenState extends State<TvNovatubeWelcomeScreen> {
       if (mounted)
         setState(() => _deviceCode = displayMac(mac, showPrefix: true));
     });
-    // Le statut est lu par la veille unique de l'app (RemoteActivationWatch),
-    // avec ses délais progressifs. Cet écran ÉCOUTE seulement : il n'envoie
-    // aucune requête en boucle (pas de synchronisation toutes les secondes).
+    // Une seule veille réseau assure la synchronisation, y compris pendant
+    // le décompte du code. La carte ne déclenche aucun import elle-même.
     SubscriptionState.instance.addListener(_onStatus);
+    if (_quickPairing) {
+      NovatubeAtlas.instance.recoveryCode.addListener(_onStatus);
+      RemoteSourceRepository.syncing.addListener(_onStatus);
+    }
   }
 
   void _onStatus() {
@@ -79,6 +88,10 @@ class _TvNovatubeWelcomeScreenState extends State<TvNovatubeWelcomeScreen> {
   @override
   void dispose() {
     SubscriptionState.instance.removeListener(_onStatus);
+    if (_quickPairing) {
+      NovatubeAtlas.instance.recoveryCode.removeListener(_onStatus);
+      RemoteSourceRepository.syncing.removeListener(_onStatus);
+    }
     super.dispose();
   }
 
@@ -111,6 +124,13 @@ class _TvNovatubeWelcomeScreenState extends State<TvNovatubeWelcomeScreen> {
     final AppLocalizations l10n = context.l10n;
     final _AccessLine access = _AccessLine.of(l10n);
     final String? code = _deviceCode;
+    // Un seul identifiant sur l'accueil. Les installations à récupérer,
+    // les blocages et la rubrique « Mon appareil » gardent leur accès dédié.
+    final bool eligible = _quickPairing && !widget.deviceOnly && access.ok &&
+        NovatubeAtlas.instance.recoveryCode.value == null;
+    final bool linked = eligible && NovatubeAtlas.instance.hasPanelList;
+    final bool receiving = linked && RemoteSourceRepository.syncing.value;
+    final bool quick = eligible && !_legacy && !linked;
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         // Deux boutons côte à côte sur une TV, l'un sous l'autre sur un
@@ -123,7 +143,7 @@ class _TvNovatubeWelcomeScreenState extends State<TvNovatubeWelcomeScreen> {
             label: l10n.novatubeAddM3u,
             // Le premier bouton reçoit le focus : la télécommande est
             // immédiatement utilisable, sans chercher où l'on se trouve.
-            autofocus: true,
+            autofocus: !quick,
             onSelect: () => _openEntry(OpenEntryMode.m3u),
           ),
           _BigEntryButton(
@@ -158,11 +178,18 @@ class _TvNovatubeWelcomeScreenState extends State<TvNovatubeWelcomeScreen> {
                     ),
                     if (!widget.deviceOnly) ...[
                       const SizedBox(height: 10),
-                      Text(
-                        l10n.novatubeWelcomeSubtitle,
-                        textAlign: TextAlign.center,
-                        style: t.ui(18, color: t.muted),
-                      ),
+                      if (quick)
+                        TvNovatubePairingCard(
+                          onLegacy: () => setState(() => _legacy = true),
+                        )
+                      else
+                        Text(
+                          receiving
+                              ? l10n.tvChannelLoadingTitle
+                              : l10n.novatubeWelcomeSubtitle,
+                          textAlign: TextAlign.center,
+                          style: t.ui(18, color: t.muted),
+                        ),
                       const SizedBox(height: 28),
                       if (wide)
                         Row(
@@ -179,92 +206,96 @@ class _TvNovatubeWelcomeScreenState extends State<TvNovatubeWelcomeScreen> {
                       ],
                     ],
                     const SizedBox(height: 30),
-                    TvCard(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 28,
-                        vertical: 22,
-                      ),
-                      child: Column(
-                        children: <Widget>[
-                          TvSectionLabel(l10n.novatubeDeviceCodeLabel),
-                          const SizedBox(height: 10),
-                          Wrap(
-                            alignment: WrapAlignment.center,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            spacing: 12,
-                            children: <Widget>[
-                              FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(
-                                  code ?? '…',
-                                  // Un code reste gauche → droite, même en arabe.
-                                  textDirection: TextDirection.ltr,
-                                  style: t.mono(
-                                    34,
-                                    color: t.accentBright,
-                                    spacing: 2,
-                                  ),
-                                ),
-                              ),
-                              // Sur téléphone, le bouton peut passer sous le code en portrait.
-                              if (!AppPlatform.isTv)
-                                OutlinedButton.icon(
-                                  key: const ValueKey<String>(
-                                    'novatube-welcome-copy-code',
-                                  ),
-                                  onPressed: code == null
-                                      ? null
-                                      : () => _copyDeviceCode(code),
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: t.accentBright,
-                                    minimumSize: const Size(48, 48),
-                                  ),
-                                  icon: const Icon(Icons.copy_rounded),
-                                  label: Text(l10n.novatubeCopyCode),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            l10n.novatubeDeviceCodeHelp,
-                            textAlign: TextAlign.center,
-                            style: t.ui(15, color: t.mutedDim),
-                          ),
-                          const SizedBox(height: 16),
-                          _AccessStatus(line: access),
-                          // Données de l'app effacées : la fiche Atlas est
-                          // protégée. Ce code temporaire permet au revendeur
-                          // de la réassocier en conservant les listes.
-                          ValueListenableBuilder<String?>(
-                            valueListenable:
-                                NovatubeAtlas.instance.recoveryCode,
-                            builder: (BuildContext context, String? code, _) =>
-                                code == null
-                                ? const SizedBox.shrink()
-                                : Padding(
-                                    padding: const EdgeInsets.only(top: 12),
-                                    child: Text(
-                                      l10n.novatubeRecoveryCode(code),
-                                      textAlign: TextAlign.center,
-                                      style: t.mono(18, color: t.accentBright),
+                    if (quick || receiving)
+                      _AccessStatus(line: access)
+                    else ...[
+                      TvCard(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 28,
+                          vertical: 22,
+                        ),
+                        child: Column(
+                          children: <Widget>[
+                            TvSectionLabel(l10n.novatubeDeviceCodeLabel),
+                            const SizedBox(height: 10),
+                            Wrap(
+                              alignment: WrapAlignment.center,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 12,
+                              children: <Widget>[
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    code ?? '…',
+                                    // Un code reste gauche → droite, même en arabe.
+                                    textDirection: TextDirection.ltr,
+                                    style: t.mono(
+                                      34,
+                                      color: t.accentBright,
+                                      spacing: 2,
                                     ),
                                   ),
-                          ),
-                        ],
+                                ),
+                                // Sur téléphone, le bouton peut passer sous le code en portrait.
+                                if (!AppPlatform.isTv)
+                                  OutlinedButton.icon(
+                                    key: const ValueKey<String>(
+                                      'novatube-welcome-copy-code',
+                                    ),
+                                    onPressed: code == null
+                                        ? null
+                                        : () => _copyDeviceCode(code),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: t.accentBright,
+                                      minimumSize: const Size(48, 48),
+                                    ),
+                                    icon: const Icon(Icons.copy_rounded),
+                                    label: Text(l10n.novatubeCopyCode),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              l10n.novatubeDeviceCodeHelp,
+                              textAlign: TextAlign.center,
+                              style: t.ui(15, color: t.mutedDim),
+                            ),
+                            const SizedBox(height: 16),
+                            _AccessStatus(line: access),
+                            // Données de l'app effacées : la fiche Atlas est
+                            // protégée. Ce code temporaire permet au revendeur
+                            // de la réassocier en conservant les listes.
+                            ValueListenableBuilder<String?>(
+                              valueListenable:
+                                  NovatubeAtlas.instance.recoveryCode,
+                              builder: (BuildContext context, String? code, _) =>
+                                  code == null
+                                  ? const SizedBox.shrink()
+                                  : Padding(
+                                      padding: const EdgeInsets.only(top: 12),
+                                      child: Text(
+                                        l10n.novatubeRecoveryCode(code),
+                                        textAlign: TextAlign.center,
+                                        style: t.mono(18, color: t.accentBright),
+                                      ),
+                                    ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 22),
-                    SizedBox(
-                      width: 360,
-                      child: TvCtaButton(
-                        key: const ValueKey<String>('novatube-welcome-sync'),
-                        autofocus: widget.deviceOnly,
-                        label: _busy
-                            ? l10n.tvChecking
-                            : l10n.novatubeSyncPlaylists,
-                        onSelect: _busy ? null : _syncPlaylists,
+                      const SizedBox(height: 22),
+                      SizedBox(
+                        width: 360,
+                        child: TvCtaButton(
+                          key: const ValueKey<String>('novatube-welcome-sync'),
+                          autofocus: widget.deviceOnly,
+                          label: _busy
+                              ? l10n.tvChecking
+                              : l10n.novatubeSyncPlaylists,
+                          onSelect: _busy ? null : _syncPlaylists,
+                        ),
                       ),
-                    ),
+                    ],
                     const SizedBox(height: 22),
                     Text(
                       l10n.novatubePlayerNotice,

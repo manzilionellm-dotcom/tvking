@@ -9,6 +9,7 @@
 //
 //    POST /api/novatube4k/register  { raw_mac }   → fiche + essai serveur
 //    POST /api/novatube4k/state     { raw_mac }   → licence + listes du panel
+//    POST /api/novatube4k/pairing/code { raw_mac } → code temporaire à 6 chiffres
 //    POST /api/novatube4k/redeem    { raw_mac, access_code } → accès ou récupération
 //    POST /api/novatube4k/ack       { raw_mac, source_rev, applied, app_version }
 //    POST /api/novatube4k/panel     { raw_mac, model, … } → présence, signaux
@@ -56,6 +57,36 @@ enum NovatubeRedemption {
   unavailable,
 }
 
+/// Le code reste du texte, y compris si ses premiers chiffres sont des zéros.
+/// Seul le serveur décide de sa durée et de son usage unique. Aucune licence
+/// n'est créée dans l'application à la réception de cette réponse.
+enum NovatubePairingStatus { ready, unsupported, conflict, rateLimited, offline }
+
+@immutable
+class NovatubePairing {
+  const NovatubePairing._(this.status, [this.code, this.seconds = 0]);
+
+  final NovatubePairingStatus status;
+  final String? code;
+  final int seconds;
+
+  static NovatubePairing parse(NovatubeReply reply) {
+    final Object? code = reply.body?['code'];
+    final Object? ttl = reply.body?['expires_in'];
+    if (reply.ok && code is String && code.length == 6 &&
+        RegExp(r'^[0-9]{6}$').hasMatch(code) &&
+        ttl is int && ttl >= 1 && ttl <= 600) {
+      return NovatubePairing._(NovatubePairingStatus.ready, code, ttl);
+    }
+    return NovatubePairing._(switch (reply.status) {
+      404 || 405 || 501 => NovatubePairingStatus.unsupported,
+      401 || 403 || 409 || 422 => NovatubePairingStatus.conflict,
+      429 => NovatubePairingStatus.rateLimited,
+      _ => NovatubePairingStatus.offline,
+    });
+  }
+}
+
 class NovatubeAtlas {
   NovatubeAtlas._();
   static final NovatubeAtlas instance = NovatubeAtlas._();
@@ -85,9 +116,42 @@ class NovatubeAtlas {
   /// l'approuve dans le panel : la fiche, la licence et les listes restent.
   final ValueNotifier<String?> recoveryCode = ValueNotifier<String?>(null);
 
+  // La première ouverture et la veille partagent le même register. Deux
+  // réponses concurrentes ne doivent pas écraser la liste reçue au démarrage.
+  Future<RemoteStatusRead>? _registration;
+
+  bool get hasPanelList {
+    final Object? sources = servedSources?['sources'];
+    return sources is List && sources.isNotEmpty;
+  }
+
+  /// Canal identique à state. L'interface ne fabrique ni ne stocke le code.
+  Future<NovatubePairing> issuePairingCode() async {
+    try {
+      if (!_registered) await readStatus(telemetry: true);
+      if (recoveryCode.value != null || hasPanelList) {
+        return const NovatubePairing._(NovatubePairingStatus.conflict);
+      }
+      if (!_registered) {
+        return const NovatubePairing._(NovatubePairingStatus.offline);
+      }
+      final reply = await post('pairing/code', const <String, Object?>{});
+      return NovatubePairing.parse(reply);
+    } catch (_) {
+      // Ne jamais inclure les données de l'appareil dans un rapport d'erreur.
+      return const NovatubePairing._(NovatubePairingStatus.offline);
+    }
+  }
+
   /// Lit l'état de la licence. `telemetry` : envoyer aussi la présence riche
   /// (au plus toutes les [telemetryEvery]).
-  Future<RemoteStatusRead> readStatus({bool telemetry = false}) async {
+  Future<RemoteStatusRead> readStatus({bool telemetry = false}) {
+    if (_registered) return _readStatus(telemetry: telemetry);
+    return _registration ??= _readStatus(telemetry: telemetry)
+        .whenComplete(() => _registration = null);
+  }
+
+  Future<RemoteStatusRead> _readStatus({required bool telemetry}) async {
     try {
       // `register` est idempotent côté serveur (même clé = même fiche) :
       // il est utilisé au premier appel de chaque démarrage, puis `state`.
@@ -352,6 +416,7 @@ class NovatubeAtlas {
 
   @visibleForTesting
   void resetForTesting() {
+    _registration = null;
     _registered = false;
     _lastTelemetry = DateTime.fromMillisecondsSinceEpoch(0);
     servedSources = null;
