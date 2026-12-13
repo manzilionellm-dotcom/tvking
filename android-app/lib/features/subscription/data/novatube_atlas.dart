@@ -97,10 +97,27 @@ class NovatubeAtlas {
   /// plus toutes les 5 minutes. La présence simple suit chaque `state`.
   static const Duration telemetryEvery = Duration(minutes: 5);
 
+  static http.Client Function() _factory = http.Client.new;
+
   @visibleForTesting
-  static http.Client Function() clientFactory = http.Client.new;
+  static http.Client Function() get clientFactory => _factory;
+
+  @visibleForTesting
+  static set clientFactory(http.Client Function() factory) {
+    instance.closeSession();
+    _factory = factory;
+  }
+
   @visibleForTesting
   static String baseUrl = kSubscriptionBaseUrl;
+
+  // Réutiliser la connexion TLS entre inscription, code, état et reçu.
+  // Le canal /wait garde son propre client et sa propre durée de vie.
+  http.Client? _session;
+  void closeSession() {
+    _session?.close();
+    _session = null;
+  }
 
   bool _registered = false;
   DateTime _lastTelemetry = DateTime.fromMillisecondsSinceEpoch(0);
@@ -325,30 +342,26 @@ class NovatubeAtlas {
     final NovatubeIdentity id = NovatubeIdentity.instance;
     final String raw = await id.rawMac;
     final String key = await id.deviceKey;
-    final http.Client client = connection ?? clientFactory();
+    final http.Client client = connection ?? (_session ??= _factory());
+    final http.Response resp = await client
+        .post(
+          Uri.parse('$baseUrl$_prefix$action'),
+          headers: <String, String>{
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            'X-Device-Key': key,
+          },
+          body: jsonEncode(<String, Object?>{'raw_mac': raw, ...extra}),
+        )
+        .timeout(timeout);
+    Object? decoded;
     try {
-      final http.Response resp = await client
-          .post(
-            Uri.parse('$baseUrl$_prefix$action'),
-            headers: <String, String>{
-              'Content-Type': 'application/json',
-              'Accept': 'application/json',
-              'X-Device-Key': key,
-            },
-            body: jsonEncode(<String, Object?>{'raw_mac': raw, ...extra}),
-          )
-          .timeout(timeout);
-      Object? decoded;
-      try {
-        decoded = jsonDecode(resp.body);
-      } catch (_) {}
-      return NovatubeReply(
-        resp.statusCode,
-        decoded is Map<String, dynamic> ? decoded : null,
-      );
-    } finally {
-      if (connection == null) client.close();
-    }
+      decoded = jsonDecode(resp.body);
+    } catch (_) {}
+    return NovatubeReply(
+      resp.statusCode,
+      decoded is Map<String, dynamic> ? decoded : null,
+    );
   }
 
   /// Fiche connue mais aucune licence ouverte : « en attente d'activation ».
@@ -416,6 +429,7 @@ class NovatubeAtlas {
 
   @visibleForTesting
   void resetForTesting() {
+    closeSession();
     _registration = null;
     _registered = false;
     _lastTelemetry = DateTime.fromMillisecondsSinceEpoch(0);

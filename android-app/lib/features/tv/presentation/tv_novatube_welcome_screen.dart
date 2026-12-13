@@ -102,8 +102,7 @@ class _TvNovatubeWelcomeScreenState extends State<TvNovatubeWelcomeScreen> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      await SubscriptionState.instance.syncWithBackend();
-      RemoteActivationWatch.instance.nudge();
+      await RemoteActivationWatch.instance.syncNovaNow();
     } finally {
       if (mounted) setState(() => _busy = false);
     }

@@ -166,26 +166,44 @@ class RemoteActivationWatch {
     _session = null;
     _signalHttp?.close();
     _signalHttp = null;
+    if (kNovatubeTv) NovatubeAtlas.instance.closeSession();
   }
 
   void _arm(Duration delay) {
     _timer?.cancel();
-    _timer = Timer(delay, () async {
+    _timer = Timer(delay, _runAndSchedule);
+  }
+
+  /// Le bouton de synchronisation utilise directement le résultat de la
+  /// veille pour importer les chaînes, sans relire deux fois le même état.
+  Future<void> syncNovaNow() async {
+    if (!_run) {
+      await SubscriptionState.instance.syncWithBackend();
+      return;
+    }
+    if (_tickBusy) {
+      nudge();
+      return;
+    }
+    _timer?.cancel();
+    await _runAndSchedule();
+  }
+
+  Future<void> _runAndSchedule() async {
+    final generation = _generation;
+    try {
       await _tick();
-      if (!_run) return;
-      if (_nudge) {
+    } finally {
+      if (_run && generation == _generation) {
+        final immediate = _nudge;
         _nudge = false;
-        _arm(Duration.zero);
-        return;
-      }
-      _arm(
-        signalPace(
+        _arm(immediate ? Duration.zero : signalPace(
           channelUp: _channelUp,
           waiting: _isWaiting,
           failures: _failures,
-        ),
-      );
-    });
+        ));
+      }
+    }
   }
 
   /// Vrai tant que l'accueil ne peut pas s'ouvrir, ou qu'il s'ouvre

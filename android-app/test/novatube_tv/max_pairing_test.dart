@@ -99,10 +99,17 @@ void main() {
   });
 
   test('une seule inscription pendant le démarrage et le jumelage', () async {
+    final factory = NovatubeAtlas.clientFactory;
+    var connections = 0;
+    NovatubeAtlas.clientFactory = () {
+      connections++;
+      return factory();
+    };
     final registration = atlas.readStatus();
     final issued = await atlas.issuePairingCode();
     await registration;
     expect(issued.code, '000742');
+    expect(connections, 1);
     expect(calls.map((r) => r.url.path), [
       '/api/novatube4k/register',
       '/api/novatube4k/pairing/code',

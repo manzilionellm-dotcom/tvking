@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -118,9 +119,27 @@ void main() {
       NovatubeAtlas.clientFactory = originalClient;
       if (!allowRetry.isCompleted) allowRetry.complete();
     });
-    final revision = await envoyer('essai.m3u');
+    // Mesure facultative sur le serveur local, sans journaliser le code.
+    final viaCode = Platform.environment['NOVATUBE_TEST_PAIRING'] == '1';
+    final code = viaCode ? (await NovatubeAtlas.instance.issuePairingCode()).code : null;
+    final chrono = Stopwatch()..start();
+    final int revision;
+    if (viaCode) {
+      expect(code, matches(RegExp(r'^[0-9]{6}$')));
+      final response = await http.post(
+        base.resolve('/api/v1/novatube4k/pairing/activate'),
+        headers: auth,
+        body: jsonEncode({'code': code, 'm3u_url': '$origin/essai.m3u'}),
+      );
+      expect(response.statusCode, 200);
+      revision = (jsonDecode(response.body) as Map<String, dynamic>)['source_rev'] as int;
+      debugPrint('Association validée en ${chrono.elapsedMilliseconds} ms');
+    } else {
+      revision = await envoyer('essai.m3u');
+    }
     try {
       expect((await debut.timeout(const Duration(seconds:5))).length, inInclusiveRange(1,48));
+      debugPrint('Premier lot de chaînes disponible en ${chrono.elapsedMilliseconds} ms');
       expect(await confirme(revision), isFalse);
     } finally {
       suite.complete();
