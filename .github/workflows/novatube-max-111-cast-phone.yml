@@ -60,6 +60,7 @@ jobs:
           cd android-app/ci/novatube_play_review
           python3 setup_phone111.py
           python3 adapt_receiver.py
+          python3 guest.py
           cd "$GITHUB_WORKSPACE"
           bash android-app/ci/novatube_play_review/run_emulator.sh base/universal-base.apk proof
           jq -e '.validated==true' proof/scenario-report.json
@@ -79,4 +80,5 @@ jobs:
             proof/ssdp-discovery.txt
             proof/picker.png
             proof/test-state.txt
+            proof/decoder-report.txt
           retention-days: 7
