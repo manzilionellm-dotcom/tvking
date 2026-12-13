@@ -1,5 +1,5 @@
 diff --git a/lib/features/emotion/presentation/emotion_logo.dart b/lib/features/emotion/presentation/emotion_logo.dart
-index 338f35a..af718ac 100644
+index 338f35a..586ba15 100644
 --- a/lib/features/emotion/presentation/emotion_logo.dart
 +++ b/lib/features/emotion/presentation/emotion_logo.dart
 @@ -3,6 +3,7 @@ import 'dart:math' as math;
@@ -10,17 +10,36 @@ index 338f35a..af718ac 100644
  
  // =========================================================
  //  Logo Emotion TV (fourni par le propriétaire le 12/12/2026)
-@@ -80,44 +81,60 @@ class EmotionLogo extends StatelessWidget {
+@@ -71,6 +72,16 @@ Offset emotionSmilePoint(double t) {
+   return Offset.lerp(points[i], points[i + 1], x - i)!;
+ }
+
++// The artwork continues beyond the triangle centre. Ease into its centre
++// so that the light has the same position on either side of the handoff.
++Offset _lightPosition(double t) {
++  const end = 57;
++  final u = t * (end + .34);
++  return u <= end
++      ? emotionSmilePoint(u / (kEmotionSmilePath.length - 1))
++      : Offset.lerp(kEmotionSmilePath[end], kEmotionPlayCenter, (u - end) / .34)!;
++}
++
+ /// Le logo fourni, avec la lueur du sourire (`travel` 0 → 1, `null` =
+ /// éteinte) et la lumière du triangle Lecture (`play` 0 → 1). À
+ /// `travel == null` et `play == 0`, rendu identique au PNG d'origine.
+@@ -80,44 +91,67 @@ class EmotionLogo extends StatelessWidget {
      required this.side,
      this.travel,
      this.play = 0,
 +    this.turn = 1,
++    this.glowIntensity = 1,
    });
  
    final double side;
    final double? travel;
    final double play;
 +  final double turn;
++  final double glowIntensity;
  
    @override
    Widget build(BuildContext context) {
@@ -33,20 +52,25 @@ index 338f35a..af718ac 100644
 +      filterQuality: FilterQuality.medium,
 +    );
 +    final moving = turn < 1;
++    final lift = moving
++        ? 1 - Curves.easeInOutSine.transform(((turn - .69) / .18).clamp(0.0, 1.0))
++        : 0.0;
 +    final layers = Stack(
 +      fit: StackFit.expand,
 +      children: <Widget>[
-+        if (moving)
-+          Image.asset(kEmotionLogoPulse, fit: BoxFit.contain, filterQuality: FilterQuality.medium)
-+        else
-+          face,
++        if (!moving) face,
++        if (lift > 0)
++          Opacity(
++            opacity: lift,
++            child: Image.asset(kEmotionLogoPulse, fit: BoxFit.contain,
++                filterQuality: FilterQuality.medium),
++          ),
 +        if (glow != null && glow > 0 && glow < 1)
 +          _SmileLight(
 +            key: const ValueKey<String>('emotion-smile-glow'),
-+            center: emotionSmilePoint(glow) * scale,
-+            radius: 44 * scale,
-+            // Entre doucement, s'efface en arrivant sur le triangle.
-+            strength: math.sin(math.pi * glow).clamp(0.0, 1.0) * .4 + .6,
++            center: _lightPosition(glow) * scale,
++            radius: kEmotionPlayRadius * 1.35 * scale,
++            strength: glowIntensity,
 +          ),
 +        if (play > 0)
 +          _SmileLight(
@@ -98,34 +122,89 @@ index 338f35a..af718ac 100644
    }
  }
 diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/features/emotion/presentation/emotion_opening.dart
-index bb0f358..8c9704b 100644
+index bb0f358..0a5604e 100644
 --- a/lib/features/emotion/presentation/emotion_opening.dart
 +++ b/lib/features/emotion/presentation/emotion_opening.dart
-@@ -20,6 +20,7 @@ import 'emotion_logo.dart';
+@@ -19,9 +19,10 @@ import 'emotion_logo.dart';
+ //  « Press Play. Feel at Home. ».
  //
  //  Geste signature (≈ 1,5 s, sans son, sans flash, sans particule) :
- //    0,00 → 0,12 s  le logo apparaît sur le bleu du lanceur ;
+-//    0,00 → 0,12 s  le logo apparaît sur le bleu du lanceur ;
++//    0,00 → 0,18 s  le logo apparaît sur le bleu du lanceur ;
 +//    0,00 → 1,04 s  pivot en relief réservé au démarrage ;
  //    0,20 → 1,05 s  une lueur turquoise suit le sourire jusqu'au triangle ;
- //    1,00 → 1,50 s  le triangle Lecture s'allume UNE fois ;
+-//    1,00 → 1,50 s  le triangle Lecture s'allume UNE fois ;
++//    1,05 → 1,50 s  le triangle Lecture s'allume UNE fois ;
  //    puis fondu (240 ms) vers Chaînes.
-@@ -456,6 +457,9 @@ class _EmotionOpeningState extends State<EmotionOpening>
-                       scale: still ? 1.0 : (.97 + .03 * logoIn) * (1 + .03 * fade),
+ //
+ //  Règles :
+@@ -400,20 +401,18 @@ class _EmotionOpeningState extends State<EmotionOpening>
+     // La connexion affiche le PNG et l'étape à pleine opacité dès la
+     // première image. Le geste du démarrage ne se rejoue pas à chaque liste.
+     final still = _reduced || _mode == _OpeningMode.connect;
+-    final logoIn = still ? 1.0 : Curves.easeOut.transform(_span(seconds, 0, .12));
+-    final sloganIn =
+-        still ? 1.0 : Curves.easeOut.transform(_span(seconds, .10, .40));
+-    double? travel;
+-    if (!still && seconds > .20 && seconds < 1.05) {
+-      travel = Curves.easeInOutSine.transform(_span(seconds, .20, 1.05));
+-    }
+-    var play = 0.0;
+-    if (!still) {
+-      play = seconds < 1.18
+-          ? Curves.easeOut.transform(_span(seconds, 1.00, 1.18))
+-          : 1 - Curves.easeInOut.transform(_span(seconds, 1.18, 1.50));
+-    }
+-    final fade = Curves.easeInOutCubic.transform(_fade.value);
++    double ease(double a, double b) =>
++        Curves.easeInOutSine.transform(_span(seconds, a, b));
++    final logoIn = still ? 1.0 : ease(0, .18);
++    final sloganIn = still ? 1.0 : ease(.22, .65);
++    // One light travels from the left tip to the centre of Play. Handoff
++    // occurs at constant intensity without overlapping two halos.
++    final traveling = !still && seconds > .20 && seconds < 1.05;
++    final travel = traveling ? ease(.2, 1.05) : null;
++    final intensity = still ? 0.0 : .76 * ease(.2, .44) +
++        .24 * ease(1.05, 1.18) - ease(1.18, 1.50);
++    final play = seconds >= 1.05 ? intensity : 0.0;
++    final fade = Curves.easeInOutSine.transform(_fade.value);
+     final palette = AppColors.lumiere(context);
+     return Opacity(
+       opacity: 1 - fade,
+@@ -452,11 +451,14 @@ class _EmotionOpeningState extends State<EmotionOpening>
+                   height: side,
+                   child: Opacity(
+                     opacity: logoIn,
+-                    child: Transform.scale(
+-                      scale: still ? 1.0 : (.97 + .03 * logoIn) * (1 + .03 * fade),
++                    child: RepaintBoundary(
                        child: EmotionLogo(
                          side: side,
 +                        turn: !still && _mode == _OpeningMode.startup
 +                            ? _span(seconds, 0, 1.04)
 +                            : 1.0,
                          travel: travel,
++                        glowIntensity: intensity,
                          play: play,
                        ),
+                     ),
+@@ -465,7 +467,7 @@ class _EmotionOpeningState extends State<EmotionOpening>
+                 Positioned(
+                   left: 0,
+                   right: 0,
+-                  top: sloganTop,
++                  top: sloganTop + side * .027 * (1 - sloganIn),
+                   child: Opacity(
+                     opacity: sloganIn,
+                     child: Column(
 diff --git a/lib/features/emotion/presentation/emotion_volume.dart b/lib/features/emotion/presentation/emotion_volume.dart
 new file mode 100644
-index 0000000..85631d2
+index 0000000..3ff690c
 --- /dev/null
 +++ b/lib/features/emotion/presentation/emotion_volume.dart
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,186 @@
 +import 'dart:math' as math;
++import 'dart:typed_data';
 +import 'dart:ui' as ui;
 +import 'package:flutter/material.dart';
 +
@@ -152,92 +231,140 @@ index 0000000..85631d2
 +  Widget build(BuildContext context) {
 +    final s = side / 512;
 +    final pivot = Offset(side * .5, side * (.5 + centerShift));
-+    final turn = Curves.easeInOutSine.transform((t / .76).clamp(0, 1));
-+    final settle = Curves.easeInOut.transform(((t - .76) / .24).clamp(0, 1));
-+    final yaw = -1.12 * (1 - turn) + .105 * (turn - settle);
-+    final pitch = .30 * (1 - turn) - .055 * (turn - settle);
-+    final zoom = .82 + .21 * turn - .03 * settle;
++    // Offset the three extrema, so the turn never comes to a standstill
++    // mid-flight. All ramps have zero velocity at both ends.
++    double ease(double a, double b) {
++      final u = ((t - a) / (b - a)).clamp(0.0, 1.0);
++      return .5 - .5 * math.cos(math.pi * u);
++    }
++    final yaw = -1.05 + 1.17 * ease(0, .735) - .12 * ease(.735, 1);
++    final pitch = .26 - .33 * ease(0, .62) + .07 * ease(.62, .97);
++    final roll = -.145 + .213 * ease(0, .54) - .068 * ease(.54, .96);
++    final zoom = .79 + .279 * ease(0, .64) - .069 * ease(.64, 1);
 +    final perspective = Matrix4.identity()..setEntry(3, 2, -1 / (990 * s));
 +    final view = Matrix4.translationValues(pivot.dx, pivot.dy, 0)
 +      ..multiply(perspective)
++      ..rotateZ(roll)
 +      ..rotateX(pitch)
 +      ..rotateY(yaw)
 +      ..scaleByDouble(zoom, zoom, zoom, 1)
 +      ..translateByDouble(-pivot.dx, -pivot.dy, 0, 1);
 +    Matrix4 plane(double z) => view.clone()..translateByDouble(0, 0, z * s, 1);
-+    final raised = plane(9 * (1 - t));
++    final raised = plane(9 * (1 - ease(.14, .87)));
 +    return Stack(
 +      fit: StackFit.expand,
 +      clipBehavior: Clip.none,
 +      children: [
-+        CustomPaint(painter: _Rim(_body, plane(-49), view, yaw, false)),
++        CustomPaint(painter: _Rim(_caseShape, plane(-49), view, yaw, false)),
 +        Transform(transform: view, child: face),
-+        CustomPaint(painter: _Rim(_smile, view, raised, yaw, true)),
++        if (t < .87)
++          CustomPaint(painter: _Rim(_pulseShape, view, raised, yaw, true)),
 +        Transform(transform: raised, child: relief),
 +      ],
 +    );
 +  }
 +}
 +
++// The silhouette and the lighting normals are constant across frames.
++// Only the view, depth order and specular contribution depend on the pose.
++final _caseShape = _Outline(_body);
++final _pulseShape = _Outline(_smile);
++
++class _Outline {
++  _Outline(List<int> xy) {
++    for (var i = 0; i < xy.length; i += 2) {
++      shape.add(Offset(xy[i] / 512, xy[i+1] / 512));
++    }
++    for (var i = 0; i < shape.length; i++) {
++      final e = shape[(i + 1) % shape.length] - shape[i];
++      final angle = math.atan2(-e.dx, e.dy);
++      normals.add(angle);
++      diffuse.add(.53 + .35 * math.cos(angle + .95));
++    }
++  }
++
++  final shape = <Offset>[];
++  final normals = <double>[];
++  final diffuse = <double>[];
++}
++
 +class _Rim extends CustomPainter {
 +  const _Rim(this.contour, this.back, this.front, this.yaw, this.mint);
 +
-+  final List<int> contour;
++  final _Outline contour;
 +  final Matrix4 back, front;
 +  final double yaw;
 +  final bool mint;
 +
++  // Eight vertices per edge. Three adjacent strips share their seams.
++  static final _triangles = Uint16List.fromList([
++    for (int i = 0; i < math.max(_body.length, _smile.length) ~/ 2; i++)
++      for (int strip = 0; strip < 3; strip++)
++        for (final k in const [0, 1, 2, 1, 3, 2]) i * 8 + strip * 2 + k,
++  ]);
++
 +  @override
 +  void paint(Canvas canvas, Size size) {
-+    final points = <Offset>[];
-+    final colors = <Color>[];
-+    final n = contour.length ~/ 2;
-+    final shape = List.generate(n, (i) =>
-+        Offset(contour[2*i].toDouble(), contour[2*i+1].toDouble()) * (size.width / 512));
-+    final near = [for (final p in shape) MatrixUtils.transformPoint(front, p)];
-+    final far = [for (final p in shape) MatrixUtils.transformPoint(back, p)];
-+    final dark = Color(mint ? 0xff03505e : 0xff721d08);
-+    final mid = Color(mint ? 0xff04baa8 : 0xffed5404);
-+    final light = Color(mint ? 0xffafffe7 : 0xffffce72);
++    final shape = contour.shape;
++    final n = shape.length;
++    List<Offset> project(Matrix4 m) {
++      final scaled = m.clone()..scaleByDouble(size.width, size.width, 1, 1);
++      return [for (final p in shape) MatrixUtils.transformPoint(scaled, p)];
++    }
++    final near = project(front);
++    final far = project(back);
 +    final visible = <int>[];
 +    for (int i = 0; i < n; i++) {
 +      final edge = near[(i+1)%n] - near[i];
 +      final depth = far[i] - near[i];
 +      if (edge.dy * depth.dx - edge.dx * depth.dy > 0) visible.add(i);
 +    }
-+    // Draw distant edges first where the two aerials overlap.
++    if (visible.isEmpty) return;
 +    double z(int i) => front.entry(2, 0) * shape[i].dx + front.entry(2, 1) * shape[i].dy;
 +    visible.sort((a,b) => z(a).compareTo(z(b)));
++
++    final points = Float32List(visible.length * 16);
++    final colors = Int32List(visible.length * 8);
++    final dark = Color(mint ? 0xff03505e : 0xff721d08);
++    final mid = Color(mint ? 0xff04baa8 : 0xffed5404);
++    final light = Color(mint ? 0xffafffe7 : 0xffffce72);
++    var index = 0;
 +    for (final i in visible) {
 +      final j = (i + 1) % n;
-+      final e = shape[j] - shape[i];
-+      final normal = math.atan2(-e.dx, e.dy);
-+      final diffuse = .5 + .5 * math.cos(normal + .95);
-+      final glint = math.pow(math.max(0.0, math.cos(normal + .58 + yaw)), 14).toDouble();
-+      final base = Color.lerp(dark, mid, .18 + .70 * diffuse)!;
++      final reflection = math.cos(contour.normals[i] + .58 + yaw);
++      final glint = math.pow(math.max(0.0, reflection), 14).toDouble();
++      final base = Color.lerp(dark, mid, contour.diffuse[i])!;
 +      final tip = Color.lerp(base, light, .24 + .74 * glint)!;
 +      final rear = Color.lerp(dark, base, .38)!;
-+      void strip(double a, double b, Color c, Color d) {
-+        final u = Offset.lerp(far[i], near[i], a)!;
-+        final v = Offset.lerp(far[j], near[j], a)!;
-+        final w = Offset.lerp(far[i], near[i], b)!;
-+        final x = Offset.lerp(far[j], near[j], b)!;
-+        points.addAll([u, v, w, v, x, w]);
-+        colors.addAll([c, c, d, c, d, d]);
++      void vertex(int k, double z, int argb) {
++        final a = far[k], b = near[k];
++        points[2 * index] = a.dx + (b.dx - a.dx) * z;
++        points[2 * index + 1] = a.dy + (b.dy - a.dy) * z;
++        colors[index++] = argb;
 +      }
-+      strip(0, .13, tip, rear);
-+      strip(.13, .86, rear, base);
-+      strip(.86, 1, base, tip);
++      void pair(double z, Color c) {
++        final argb = c.toARGB32();
++        vertex(i, z, argb);
++        vertex(j, z, argb);
++      }
++      pair(0, tip);
++      pair(.13, rear);
++      pair(.86, base);
++      pair(1, tip);
 +    }
-+    if (points.isEmpty) return;
-+    final mesh = ui.Vertices(ui.VertexMode.triangles, points, colors: colors);
++    final mesh = ui.Vertices.raw(
++      ui.VertexMode.triangles,
++      points,
++      colors: colors,
++      indices: Uint16List.sublistView(_triangles, 0, visible.length * 18),
++    );
 +    canvas.drawVertices(mesh, BlendMode.srcOver, Paint());
 +    mesh.dispose();
 +  }
 +
 +  @override
 +  bool shouldRepaint(_Rim old) =>
-+      old.back != back || old.front != front || old.mint != mint;
++      old.back != back || old.front != front || old.mint != mint || old.yaw != yaw;
 +}
 +
 +const _body = <int>[
@@ -300,10 +427,10 @@ index 468c5bd..c785e01 100644
      expect(await future, 7);
 diff --git a/test/emotion/volume_test.dart b/test/emotion/volume_test.dart
 new file mode 100644
-index 0000000..05b969b
+index 0000000..25b6693
 --- /dev/null
 +++ b/test/emotion/volume_test.dart
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,139 @@
 +import 'dart:async';
 +import 'dart:io';
 +import 'dart:ui' as ui;
@@ -350,6 +477,48 @@ index 0000000..05b969b
 +    expect(emotionOpeningDone.value, isTrue);
 +  });
 +
++  testWidgets('Single moving light, one soft peak, fixed pivot during the rebound', (tester) async {
++    final ready = Completer<void>();
++    await tester.pumpWidget(MaterialApp(home: EmotionOpening(
++      ready: ready.future, child: const SizedBox.expand(),
++    )));
++    final logo = find.byType(EmotionLogo);
++    final face = find.descendant(
++      of: find.byType(EmotionVolume), matching: find.byType(Transform),
++    ).first;
++    var maximum = 0.0;
++    var last = 0.0;
++    var falling = false;
++    var tiltedLeft = false;
++    var tiltedRight = false;
++    for (var i = 1; i <= 76; i++) {
++      await tester.pump(const Duration(milliseconds: 20));
++      final widget = tester.widget<EmotionLogo>(logo);
++      expect(widget.travel == null || widget.play == 0, isTrue);
++      final value = widget.glowIntensity;
++      expect((value - last).abs(), lessThan(.12));
++      if (value < last) falling = true;
++      if (falling) expect(value, lessThanOrEqualTo(last));
++      if (value > maximum) maximum = value;
++      last = value;
++      if (widget.turn < 1) {
++        final m = tester.widget<Transform>(face).transform;
++        tiltedLeft |= m.entry(1, 0) < -.025;
++        tiltedRight |= m.entry(1, 0) > .025;
++        final anchor = Offset(widget.side / 2, widget.side * (.5 + kEmotionMarkCenterShift));
++        expect((MatrixUtils.transformPoint(m, anchor) - anchor).distance, lessThan(.001));
++      }
++    }
++    expect(tiltedLeft && tiltedRight, isTrue);
++    expect(maximum, closeTo(1, .001));
++    expect(last, 0);
++    ready.complete();
++    await tester.pump();
++    await tester.pump(const Duration(milliseconds: 350));
++    await tester.pump();
++    expect(emotionOpeningDone.value, isTrue);
++  });
++
 +  final dir = Platform.environment['EMOTION_FRAMES'];
 +  if (dir == null) return;
 +  testWidgets('Render the actual launch widget over an empty night background', (tester) async {
@@ -382,11 +551,15 @@ index 0000000..05b969b
 +      ),
 +    ));
 +    final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(key));
-+    for (var i = 0; i < 80; i++) {
-+      if (i == 64) ready.complete();
-+      await tester.pump(Duration(milliseconds: i == 0 ? 0 : 25));
++    const fps = 60;
++    var elapsed = 0;
++    for (var i = 0; i < 2 * fps; i++) {
++      if (i == 96) ready.complete();
++      final now = (i * Duration.microsecondsPerSecond / fps).round();
++      await tester.pump(Duration(microseconds: now - elapsed));
++      elapsed = now;
 +      await tester.runAsync(() async {
-+        final image = await boundary.toImage();
++        final image = await boundary.toImage(pixelRatio: 1.5);
 +        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
 +        image.dispose();
 +        await File('$dir/${i.toString().padLeft(3, '0')}.png').writeAsBytes(

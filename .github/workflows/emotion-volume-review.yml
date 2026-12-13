@@ -122,7 +122,7 @@ jobs:
           flutter gen-l10n
           export EMOTION_FRAMES="$RUNNER_TEMP/frames"
           flutter test --reporter expanded --no-pub --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true test/emotion test/free_play test/features/player/playback_evidence_gate_test.dart test/features/player/phone_video_test.dart
-          test "$(find "$EMOTION_FRAMES" -name '*.png' | wc -l)" = 80
+          test "$(find "$EMOTION_FRAMES" -name '*.png' | wc -l)" = 120
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
