@@ -33,8 +33,8 @@ hub=ui/'tv_hub_screen.dart'
 viewport(hub)
 edit(hub,
     ('TvShell(child: page)', '''TvShell(
-          applySafeArea: !(CastPlatform.isAndroidHandset &&
-              (page is TvLiveScreen || page is TvCinemaScreen)), child:page)'''),
+          applySafeArea: page is! TvLiveScreen &&
+              !(CastPlatform.isAndroidHandset && page is TvCinemaScreen), child:page)'''),
     ('''compact ? const EdgeInsets.symmetric(horizontal: 12, vertical: 6) : const EdgeInsets.symmetric(
                           horizontal: TvDimens.safeH,
                           vertical: TvDimens.safeV,
@@ -92,7 +92,10 @@ edit(core/'tv_dimens.dart',('safeH = 48;', 'safeH = 64;'), ('safeV = 24;', 'safe
      ('focusGlowBlur = 32;', 'focusGlowBlur = 14;'),('focusElevBlur = 40;', 'focusElevBlur = 20;'),
      ('focusScaleSmall = 1.06;', 'focusScaleSmall = 1.035;'),
      ('focusScaleMedium = 1.04;', 'focusScaleMedium = 1.025;'))
-edit(core/'tv_novatube_palette.dart', ('0xFF7D8E8A','0xFF9AABA8'))
+edit(core/'tv_novatube_palette.dart',
+     ('static const Color mutedDim = Color(0xFF7D8E8A);',
+      '''static const Color classicMutedDim = Color(0xFF7D8E8A);
+  static const Color mutedDim = Color(0xFF9AABA8);'''))
 edit(core/'tv_focusable.dart',('duration: TvDimens.focusAnim,',
      'duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : TvDimens.focusAnim,'))
 search=ui/'tv_search_screen.dart'
@@ -130,11 +133,11 @@ edit(welcome,('const TvLogo(width: 300)','TvLogo(width: wide ? 260 : 176)'),
 # La route mobile reprend la taille de la fenêtre. La télé reste en paysage.
 edit(gate,('navigatorKey: VoiceNavigation.navigatorKey,',
   'navigatorKey: VoiceNavigation.navigatorKey,\n          navigatorObservers: [if (CastPlatform.isAndroidHandset) MaxRouteOrientation.instance],'))
-edit(hub,('MaterialPageRoute<void>(builder: (_) => TvShell(\n          applySafeArea: !(CastPlatform',
+edit(hub,('MaterialPageRoute<void>(builder: (_) => TvShell(\n          applySafeArea: page is! TvLiveScreen',
   '''MaterialPageRoute<void>(
           settings: (page is TvLiveScreen || page is TvCinemaScreen) ? MaxRouteOrientation.adaptive : null,
           builder: (_) => TvShell(
-          applySafeArea: !(CastPlatform'''))
+          applySafeArea: page is! TvLiveScreen'''))
 edit(ui/'tv_cinema_screen.dart',('MaterialPageRoute<void>(\n        builder: (_) => TvShell(',
   'MaterialPageRoute<void>(\n        settings:MaxRouteOrientation.adaptive,\n        builder: (_) => TvShell('))
 edit(app/'lib/main_tv.dart',('SystemChrome.setPreferredOrientations(<DeviceOrientation>[',

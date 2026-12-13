@@ -1,9 +1,11 @@
-name: NovaTube MAX TV · contrôle Atlas et APK de test
+name: NovaTube MAX TV · Atlas · code à six chiffres
 
 on:
   push:
-    branches: [qa/novatube-max-cast-ui-20261213]
+    branches: [feature/novatube-max-pairing-6-tv-20261213]
     paths:
+      - 'android-app/lib/features/tv/presentation/tv_novatube*.dart'
+      - 'android-app/lib/features/subscription/data/novatube_atlas.dart'
       - '.github/workflows/novatube-max-lab.yml'
       - 'android-app/ci/novatube_tv/fast-*.patch'
       - 'android-app/ci/novatube_tv/fast_tests/*'
@@ -19,8 +21,8 @@ env:
   ZUNO_APP_ID: com.sevenmotion.novatube.tv
   ZUNO_APP_LABEL: NOVATUBE MAX
   APP_SHA: ${{ github.sha }}
-  NOVATUBE_VERSION_CODE: '1795880008'
-  NOVATUBE_VERSION_NAME: '1.0.11-test.3'
+  NOVATUBE_VERSION_CODE: '1795880014'
+  NOVATUBE_VERSION_NAME: '1.0.11-test.9'
 
 jobs:
   build:
@@ -29,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [checks, local, atlas]
+        mode: [checks, atlas]
     env:
       MODE: ${{ matrix.mode }}
     defaults:
@@ -41,12 +43,30 @@ jobs:
           ref: ${{ env.APP_SHA }}
           fetch-depth: 1
           persist-credentials: false
-      - name: Contrôler les correctifs sur cette révision
+      - name: Conserver la présentation de l’AAB 1.0.10 avec Atlas, le zapping et les transports Cast
         run: |
-          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/fast-{panel,zap}.patch
-          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/max-{cast,live,cinema}.patch
-          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/max-cast-guard.patch
-          python3 ci/novatube_tv/max_prepare.py
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          ci=android-app/ci/novatube_tv
+          # Conserver la navigation et l’introduction de l’AAB.
+          git apply --exclude='android-app/lib/features/tv/presentation/*' "$ci/fast-panel.patch"
+          git apply "$ci/fast-zap.patch"
+          # Les vues du nouveau sélecteur Cast et les adaptations de la grille
+          # sont réservées au profil adaptatif. Le protocole est commun.
+          git apply --exclude='android-app/lib/features/cast/presentation/*' "$ci/max-cast.patch"
+          git apply "$ci/max-cast-guard.patch"
+          git apply --include='android-app/lib/features/cast/data/*' \
+            --include='android-app/android_overlay/google_cast/*' \
+            --include='android-app/lib/features/tv/desktop/desktop_cast_controls.dart' \
+            --include='android-app/lib/features/tv/presentation/tv_player_screen.dart' \
+            --include='android-app/lib/features/tv/presentation/tv_vod_player_screen.dart' \
+            "$ci/max-followup.patch"
+          git apply "$ci/max-aab.patch"
+          # Lecteur des films et épisodes, sans modifier la grille ni le direct.
+          git apply "$ci/max-vod-seek.patch"
+          # Sources de présentation de l’AAB 1795880005 (43e51b3).
+          cd android-app
+          sha256sum --check ci/novatube_tv/max-aab-ui.sha256
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
         with:
           distribution: temurin
@@ -64,7 +84,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$APP_SHA"
           test ! -f android/key.properties
           # Ces fichiers s'appliquent uniquement à cette recette NovaTube.
-          cp ci/novatube_tv/{fast_tests,max_tests}/*.dart test/novatube_tv/
+          cp ci/novatube_tv/fast_tests/*.dart \
+            ci/novatube_tv/max_tests/max_cast_restore_test.dart \
+            ci/novatube_tv/max_vod_screen_test.dart \
+            ci/novatube_tv/max_aab_layout_test.dart test/novatube_tv/
           python3 ci/tv/patch_manifest.py android/app/src/main/AndroidManifest.xml
           python3 ci/tv/patch_gradle.py android/app/build.gradle.kts
           cp ci/proguard-rules.pro android/app/proguard-rules.pro
@@ -116,7 +139,7 @@ jobs:
           mkdir -p "$MAX_OUTPUT"
           flutter test --no-pub -r expanded --concurrency=1 --dart-define=NOVATUBE_TV=true --dart-define=PLAY_BUILD=true \
             --dart-define=BACKEND_URL=http://127.0.0.1:8788 --dart-define=NOVATUBE_LOCAL_RECORDINGS=true \
-            --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true test/novatube_tv/max_*_test.dart
+            --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true --dart-define=NOVATUBE_QUICK_PAIRING=true test/novatube_tv/max_*_test.dart
       - name: Préserver les données de contrôle
         if: always() && matrix.mode == 'checks'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -143,12 +166,7 @@ jobs:
         run: |
           set -euo pipefail
           test ! -f android/key.properties
-          # Seule la variante locale est installée et lancée en CI.
-          case "$MODE" in
-            local) endpoint=http://127.0.0.1:8788 ;;
-            atlas) endpoint=https://api.zuno8k.com ;;
-            *) exit 2 ;;
-          esac
+          endpoint=https://api.zuno8k.com
           # En cas de limitation de Maven Central, donner la priorité au miroir
           # public de Google. Ne pas réessayer les échecs de compilation Dart.
           assemble() {
@@ -158,28 +176,46 @@ jobs:
             --obfuscate --split-debug-info=build/symbols \
             --dart-define=NOVATUBE_TV=true --dart-define=PLAY_BUILD=true \
             --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
-            --dart-define=APP_BUILD_TS="$NOVATUBE_VERSION_CODE" --dart-define=GIT_SHA="$APP_SHA" \
+            --dart-define=NOVATUBE_QUICK_PAIRING=true --dart-define=APP_BUILD_TS="$NOVATUBE_VERSION_CODE" --dart-define=GIT_SHA="$APP_SHA" \
             --dart-define=BACKEND_URL="$endpoint" --target=lib/main_tv.dart
           }
           if ! assemble 2>&1 | tee "$RUNNER_TEMP/compile.log"; then
             grep -qE 'Could not (find|resolve)|429|Too Many Requests|downloading artifacts from the network' "$RUNNER_TEMP/compile.log" || exit 1
-            mkdir -p "$HOME/.gradle/init.d"
-            cat > "$HOME/.gradle/init.d/central-mirror.gradle" <<'GROOVY'
+            init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+            mkdir -p "$init_dir"
+            cat > "$init_dir/central-mirror.gradle" <<'GROOVY'
           def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
-          beforeSettings { settings -> settings.pluginManagement.repositories {
-              google()
-              maven { url = uri(mirror) }
-              gradlePluginPortal()
-          } }
-          beforeProject { project ->
-              project.buildscript.repositories.maven { url = uri(mirror) }
-              project.repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
-                  if (repo.url.host == 'repo.maven.apache.org') repo.url = uri(mirror)
+          def redirectCentral = { repositories ->
+              repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                  if (repo.url?.host == 'repo.maven.apache.org') repo.url = new java.net.URI(mirror)
               }
           }
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  google()
+                  maven { url = new java.net.URI(mirror) }
+                  gradlePluginPortal()
+              }
+              redirectCentral(settings.pluginManagement.repositories)
+              // Le build inclus de Flutter déclare lui-même ses dépôts ici et
+              // refuse les dépôts de projet (FAIL_ON_PROJECT_REPOS).
+              redirectCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          beforeProject { project ->
+              project.buildscript.repositories.maven { url = new java.net.URI(mirror) }
+              redirectCentral(project.buildscript.repositories)
+              redirectCentral(project.repositories)
+          }
           GROOVY
-            sleep 15
+            # Le module Gradle du SDK est inclus par settings.gradle.kts.
+            # Restreindre la substitution au runner et restaurer le cache du SDK.
+            settings="$FLUTTER_ROOT/packages/flutter_tools/gradle/settings.gradle.kts"
+            cp "$settings" "$RUNNER_TEMP/flutter-settings.orig"
+            trap 'cp "$RUNNER_TEMP/flutter-settings.orig" "$settings"' EXIT
+            sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }|g' "$settings"
             assemble
+            cp "$RUNNER_TEMP/flutter-settings.orig" "$settings"
+            trap - EXIT
           fi
           out=build/bench
           mkdir -p "$out"

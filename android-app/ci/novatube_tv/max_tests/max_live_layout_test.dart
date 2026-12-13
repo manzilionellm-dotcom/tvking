@@ -19,6 +19,9 @@ import 'package:tv_king/l10n/generated/app_localizations.dart';
 
 import 'package:tv_king/features/tv/presentation/tv_live_preview.dart';
 
+import 'package:tv_king/features/tv/presentation/tv_scaled_viewport.dart';
+import 'package:tv_king/features/cast/data/cast_platform.dart';
+import 'package:tv_king/features/cast/presentation/cast_button.dart';
 import 'ahem_fonts.dart';
 
 const names = [
@@ -90,6 +93,9 @@ void main() {
         for (final size in [
           const Size(1152, 648),
           const Size(864, 486),
+          const Size(798, 339),
+          const Size(656, 312),
+          const Size(480, 260),
           for (final width in [320.0, 360.0, 390.0, 412.0, 480.0, 600.0, 800.0, 1024.0]) ...[
             Size(width, width * 1.6),
             Size(width * 1.6, width),
@@ -114,6 +120,21 @@ void main() {
             expect(video.aspectRatio, closeTo(16/9, .01));
           }
           final lists = find.byType(ListView);
+          if (size.width > size.height) {
+            final groups = tester.getRect(lists.first);
+            final channels = tester.getRect(lists.last);
+            final preview = tester.getRect(surface);
+            expect(tester.widget<ListView>(lists.first).scrollDirection, Axis.vertical);
+            expect(tester.widget<ListView>(lists.last).scrollDirection, Axis.vertical);
+            expect(groups.overlaps(channels), isFalse);
+            if (locale == 'ar') {
+              expect(preview.right, lessThan(channels.left));
+              expect(channels.right, lessThan(groups.left));
+            } else {
+              expect(groups.right, lessThan(channels.left));
+              expect(channels.right, lessThan(preview.left));
+            }
+          }
           final row = tester.widget<ListView>(lists.last).itemExtent!;
           expect(row, greaterThanOrEqualTo(54));
           final channels = tester.getSize(lists.last);
@@ -131,10 +152,57 @@ void main() {
     });
   }
 
+  testWidgets('Chaînes en paysage • mêmes positions sur TV et mobile',
+      (tester) async {
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    const channel = MethodChannel('com.sevenmotion.zuno/cast-capability');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    try {
+      for (final (width, height, phone) in [
+        (1280.0, 720.0, false),
+        (832.0, 384.0, true),
+        (720.0, 360.0, true),
+        (512.0, 320.0, true),
+      ]) {
+        tester.view.physicalSize = Size(width, height);
+        messenger.setMockMethodCallHandler(channel, (_) async => phone);
+        await CastPlatform.initializeZuno();
+        await tester.pumpWidget(const MaterialApp(
+          locale: Locale('fr'),
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: TvScaledViewport(child: Scaffold(body: TvLiveScreen())),
+        ));
+        await tester.pump();
+        final lists = find.byType(ListView);
+        final preview = find.byType(TvLivePreview);
+        final ratio = width / 1280;
+        expect(tester.widget<ListView>(lists.first).itemExtent, 46);
+        expect(tester.widget<ListView>(lists.last).itemExtent, 74);
+        expect(tester.getTopLeft(lists.first).dx, closeTo(57 * ratio, .01));
+        expect(tester.getTopLeft(lists.last).dx, closeTo(377 * ratio, .01));
+        expect(tester.getTopLeft(preview).dx, closeTo(762 * ratio, .01));
+        expect(tester.getTopLeft(preview).dy, closeTo(24 * ratio, .01));
+        expect(tester.getSize(preview).width, closeTo(470, .01));
+        expect(find.byType(CastButton), phone ? findsOneWidget : findsNothing);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 10));
+      }
+    } finally {
+      messenger.setMockMethodCallHandler(channel, (_) async => false);
+      await CastPlatform.initializeZuno();
+      messenger.setMockMethodCallHandler(channel, null);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 10));
+    }
+  });
+
   testWidgets('Direct MAX • revenir au groupe puis aux chaînes', (tester) async {
     addTearDown(tester.view.reset);
     tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(1184, 672);
+    tester.view.physicalSize = const Size(1280, 720);
     try {
       await tester.pumpWidget(MaterialApp(
         locale: Locale('fr'),
@@ -143,6 +211,11 @@ void main() {
         home: Scaffold(body: TvLiveScreen()),
       ));
       await tester.pump();
+      // Largeurs du modèle classique, sur la zone utile de la première version.
+      final lists = find.byType(ListView);
+      expect(tester.getSize(lists.first).width, closeTo(300 - 18, 1));
+      expect(tester.getSize(lists.last).width, closeTo(374 - 18, 1));
+      expect(tester.getSize(find.byType(TvLivePreview)).width, closeTo(470, 1));
       Focus.of(tester.element(find.text(names.first).first)).requestFocus();
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
