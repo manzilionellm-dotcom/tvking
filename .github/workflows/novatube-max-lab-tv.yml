@@ -20,8 +20,8 @@ jobs:
         include:
           - version: '1.0.9'
             source: a3131cc368bbe3df7a6127486e624fc82d7e7da7
-            run: 48593920913
-            archive: novatube-max-phone-gallery-atlas-a3131cc368bbe3df7a6127486e624fc82d7e7da7
+            run: 49053394472
+            archive: NOVATUBE-MAX-1.0.9-lab
     env:
       OMP_THREAD_LIMIT: '1'
       OPENBLAS_NUM_THREADS: '1'
@@ -63,7 +63,7 @@ jobs:
           sha256sum -c SHA256SUMS.txt
           test "$(cat source-commit.txt)" = "$SOURCE_SHA"
           if [[ "$VERSION" == '1.0.9' ]]; then
-            echo "8367d785d3324b59dcd03e38a4b92d2526be889fb9bdff718046b1ee4800fdb7  lecteur-emulateur.apk" | sha256sum -c -
+            echo "e3621cc1538ffd439fc7eb90857547cf38a8d990e8853ada5fb50dcc554a071e  NOVATUBE-MAX-1.0.9-lab.apk" | sha256sum -c -
           else
             test "$(cat backend.txt)" = http://127.0.0.1:8788
           fi

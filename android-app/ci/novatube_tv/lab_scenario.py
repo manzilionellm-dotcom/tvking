@@ -56,7 +56,15 @@ def key(*keys):
     shell('input', 'keyevent', *keys)
 
 
+capture_lock = threading.Lock()
+
 def capture():
+    # Deux appels concurrents à screencap engorgent le compositeur logiciel.
+    with capture_lock:
+        return capture_one()
+
+
+def capture_one():
     # PNG sur l'émulateur coûte du temps et biaise la mesure. Chaque capture
     # brute Android 36 comporte un en-tête puis les pixels RGBA du compositeur.
     raw = adb('exec-out', 'screencap', binary=True, timeout=6)
@@ -151,7 +159,7 @@ class Movie:
                 self.frames.append((stamp, name))
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
-            self.stop.wait(.12)
+            self.stop.wait(.19)
 
     def finish(self):
         self.stop.set()
@@ -171,6 +179,7 @@ class Movie:
                         str(self.path.resolve())], cwd=directory, check=True, timeout=150)
         self.folder.cleanup()
         return {'state':'sampled_adb', 'captures':len(self.frames), 'audio':False,
+                'max_gap_s':round(max(b[0]-a[0] for a,b in zip(self.frames,self.frames[1:])),3),
                 'duration_s': self.frames[-1][0]-self.frames[0][0]}
 
 
@@ -329,7 +338,7 @@ def navigate(start, result, limit, movie=None):
     step = 0
     entered = None
     while CLOCK()-start < limit:
-        rows = labels(step%3 != 2)
+        rows = labels(step%6 != 5)
         state = screen(rows)
         step += 1
         if state == 'grid':
@@ -342,6 +351,7 @@ def navigate(start, result, limit, movie=None):
         if state == 'home' and (entered is None or CLOCK()-entered > 4):
             result.setdefault('home_s', elapsed(start))
             if movie:
+                movie.hide = False
                 movie.stage = 'Ouverture de Direct'
             # Le repère « Direct » évite de lancer le carrousel à la place du
             # catalogue. L'ouverture de la chaîne reste pilotée par D-pad OK.
@@ -352,7 +362,7 @@ def navigate(start, result, limit, movie=None):
                 result['home_action'] = 'tap_live'
                 entered = CLOCK()
                 shell('input','tap',*pos)
-            elif movie and entered is None:
+            elif entered is None:
                 result['home_action'] = 'dpad_ok'
                 entered = CLOCK()
                 key(OK)
@@ -390,7 +400,7 @@ def cold(component, evidence):
         return {'error':'process_present'}
     start = start_activity(component)
     result = {}
-    if navigate(start,result,28):
+    if navigate(start,result,23):
         open_first(result,start,evidence)
     else:
         result['error'] = 'grid_unconfirmed'
@@ -405,7 +415,7 @@ def wake():
     slept = bool(re.search(r'mWakefulness=(Asleep|Dozing)|Display Power: state=OFF', shell('dumpsys','power')))
     start = CLOCK()
     key('KEYCODE_WAKEUP')
-    shell('wm','dismiss-keyguard')
+    shell('wm','dismiss-keyguard',check=False)
     return {'sleep_observed':slept, **movement(start,'A',30)}
 
 
@@ -512,6 +522,8 @@ def execute(output, report, evidence, snapshot):
         report['cold_first_frame_summary'] = summarize(trials,'first_confirmed_frame_s')
         report['process_summary'] = summarize(trials,'process_to_motion_s')
         snapshot('cold')
+        if len(trials)==3 and not any(x.get('motion_s') for x in trials):
+            raise RuntimeError('three_unconfirmed_cold_trials')
     if trials[-1].get('motion_s') is None:
         if cold(component,evidence).get('motion_s') is None:
             raise RuntimeError('no_zap_baseline')
@@ -558,7 +570,22 @@ def main():
               'timing':'ADB dispatch to sampled fullscreen counter, seconds, upper bound. Preview may be playing. No speaker audio captured.'}
 
     def snapshot(stage):
-        (output/'lab.json').write_text(json.dumps(report,indent=2)+'\n')
+        if stage in ('panel','end') or (stage == 'cold' and len(report['cold']) == 1):
+            try:
+                # Ne conserver que les causes de sortie et le nombre d'erreurs,
+                # jamais les journaux bruts, les clés d'installation ou les MAC.
+                reasons = shell('dumpsys','activity','exit-info',PKG,check=False)
+                crash = adb('logcat','-d','-b','crash','-v','brief',check=False)
+                report.setdefault('diagnostics',{})[stage] = {
+                    'active':bool(shell('pidof',PKG,check=False)),
+                    'exits':re.findall(r'reason=(\d+ *\([A-Z_ ]+\))',reasons)[:6],
+                    'crash_mentions':crash.count(PKG)}
+            except (OSError,subprocess.SubprocessError):
+                pass
+        # La CI lit le bilan en parallèle, sans jamais voir de JSON incomplet.
+        temp = output/'lab.tmp'
+        temp.write_text(json.dumps(report,indent=2)+'\n')
+        temp.replace(output/'lab.json')
         print(json.dumps({k:v for k,v in report.items() if k.endswith('_summary')}|
                          {'stage':stage, 'grid_s':report.get('panel',{}).get('grid_s')}),flush=True)
 

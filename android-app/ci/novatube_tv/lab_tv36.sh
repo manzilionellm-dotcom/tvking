@@ -60,7 +60,7 @@ sudo chown -R "$emu_uid" "$work/emu-home" "$ANDROID_AVD_HOME"
 sudo -H -u "$emu_user" env XDG_RUNTIME_DIR="$work/emu-home/runtime" \
   ANDROID_SDK_ROOT="$sdk" ANDROID_HOME="$sdk" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
   "$sdk/emulator/emulator" -avd novatube-launch -port 5580 -no-window -no-audio -no-snapshot \
-  -gpu swiftshader -accel on -memory 1536 -cores 2 -no-boot-anim > "$work/emulator.log" 2>&1 &
+  -gpu swiftshader -accel on -memory 3072 -feature -Vulkan -cores 2 -no-boot-anim > "$work/emulator.log" 2>&1 &
 launcher_pid=$!
 for ((i=0;i<180;i++)); do
   if ! kill -0 "$launcher_pid" 2>/dev/null; then tail -60 "$work/emulator.log" >&2; exit 1; fi
@@ -85,7 +85,7 @@ retry_adb input keyevent KEYCODE_WAKEUP
 # La TV officielle n'affiche pas toujours un keyguard. L'absence de service n'empêche pas l'essai TV.
 adb shell wm dismiss-keyguard || true
 retry_adb wm size 1280x720
-retry_adb wm density 240
+retry_adb wm density 200
 for setting in animator_duration_scale transition_animation_scale window_animation_scale; do
   retry_adb settings put global "$setting" 0
 done
@@ -99,4 +99,7 @@ installed=$(adb shell pm path "$pkg" | tr -d '\r' | sed -n 's/^package://p')
 digest=$(sha256sum "$apk" | cut -d ' ' -f1)
 test "$(adb shell sha256sum "$installed" | cut -d ' ' -f1)" = "$digest"
 for port in 8788 18471; do adb reverse tcp:$port tcp:$port; done
+adb shell cat /proc/meminfo | head -2 > "$out/ram.txt"
+# Laisser le lanceur et les services graphiques terminer le premier démarrage.
+sleep 14
 python3 "$here/lab_scenario.py" "$out"
