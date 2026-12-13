@@ -1,4 +1,4 @@
-name: NovaTube MAX TV · APK Atlas de test 1.0.11-test.4
+name: NovaTube MAX TV · APK Atlas de test 1.0.11-test.6
 on:
   push:
     branches: [qa/novatube-max-direct-6-20261213]
@@ -14,35 +14,35 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          run-id: 49109393210
+          run-id: 49113579699
           github-token: ${{ github.token }}
-          name: NOVATUBE-MAX-1.0.11-test.4-atlas
+          name: NOVATUBE-MAX-1.0.11-test.6-atlas
       - name: Contrôler et publier ce seul binaire, sans remplacement
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag=novatube-max-atlas-1.0.11-test.4
-          apk=NOVATUBE-MAX-1.0.11-test.4-atlas.apk
-          sha=87053879dcb15a4aa07882e814a8316a5ef41e353075ca2c052911a241dc472d
-          cert=50d501b4cc8aa87f6ee9aa888cd707f9eeb1abf57662caf5ee13b151f6792abb
-          source=aed3ae75132b644510fcbd26f4904bfc6be3adbe
+          tag=novatube-max-atlas-1.0.11-test.6
+          apk=NOVATUBE-MAX-1.0.11-test.6-atlas.apk
+          sha=6ac2fa5612a9e57b27cd17558b6f82be3e522e581a9209d62ace17d82b85022c
+          cert=fc40f5f79891b2e82225daa0f5d93942817329b4f96679b40996da20c60e6d23
+          source=972f5a61945bd7956d1ea4a62b0df23fa15866ea
           test "$(cat source-commit.txt)" = "$source"
           test "$(cat backend.txt)" = https://api.zuno8k.com
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49109393210" --jq .head_sha)" = "$source"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49109393210" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49113579699" --jq .head_sha)" = "$source"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49113579699" --jq .conclusion)" = success
           echo "$sha  $apk" | sha256sum -c -
           bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$bt/apksigner" verify --verbose --print-certs "$apk" > public-signature.txt
           grep -F "certificate SHA-256 digest: $cert" public-signature.txt
           "$bt/aapt2" dump badging "$apk" > public-info.txt
-          grep -F "package: name='com.sevenmotion.novatube.tv' versionCode='1795880009' versionName='1.0.11-test.4'" public-info.txt
+          grep -F "package: name='com.sevenmotion.novatube.tv' versionCode='1795880011' versionName='1.0.11-test.6'" public-info.txt
           grep -F "leanback-launchable-activity:" public-info.txt
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq 'length')" = 0
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 1; fi
-          gh release create "$tag" "$apk" -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
-            --title 'NovaTube MAX TV 1.0.11-test.4 · Atlas' \
-            --notes "Test Android · com.sevenmotion.novatube.tv · 1795880009. Signature de test éphémère différente de test.3. Mise à jour directe impossible. Privilégier un appareil séparé pour éviter la perte de données. Google Cast et DLNA expérimentaux sur téléphone et tablette. Aucune lecture distante physique validée. Le code à six chiffres nécessite le déploiement du serveur et du panel Atlas. Parcours historique en attendant. Le tag sert à la distribution, la source du binaire est référencée ci-dessous. [Code compilé](https://github.com/$GITHUB_REPOSITORY/commit/$source). SHA-256 $sha"
+          gh release create "$tag" "$apk" -R "$GITHUB_REPOSITORY" --prerelease --latest=false --target "$source" \
+            --title 'NovaTube MAX TV 1.0.11-test.6 · Atlas' \
+            --notes "NovaTube MAX pour Android et Android TV · com.sevenmotion.novatube.tv · 1795880011. En paysage, les groupes sont à gauche, les chaînes au centre et l’aperçu à droite. Mode portrait conservé. La signature de test diffère de la test.4 et empêche la mise à jour directe. Pour conserver vos données, utilisez un autre appareil. L’activation à six chiffres dépend du serveur et du panel Atlas. [Code compilé](https://github.com/$GITHUB_REPOSITORY/commit/$source). SHA-256 $sha"
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$apk"
           for i in {1..12}; do
             if curl -fsSL "$url" -o public.apk && echo "$sha  public.apk" | sha256sum -c -; then
