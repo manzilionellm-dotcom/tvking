@@ -1,0 +1,78 @@
+name: NovaTube MAX 1.0.11 · télécommande Android 14 et lecture DLNA
+on:
+  push:
+    branches: [qa/novatube-max-111-cast-phone-1795880015]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  cast:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      OMP_THREAD_LIMIT: '1'
+      NOVATUBE_REVIEW_PACKAGE: com.sevenmotion.novatube.tv
+      NOVATUBE_REVIEW_VERSION_CODE: '1795880015'
+      NOVATUBE_BUILD_COMMIT: 980bde16df5c1e52e86e93800f2d0ecaf877d345
+      BUILD: '49130249497'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: android-app/ci/novatube_play_review
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Préparer Android 14 et FFmpeg
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq ffmpeg libpulse0 python3-pil tesseract-ocr ripgrep
+          sudo chmod a+rw /dev/kvm
+          sdkmanager platform-tools emulator 'build-tools;35.0.0' 'platforms;android-34' 'system-images;android-34;google_apis;x86_64' > /dev/null
+      - name: Attendre la compilation du même commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for n in {1..70}; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" > "$RUNNER_TEMP/run.json"
+            jq -e --arg sha "$NOVATUBE_BUILD_COMMIT" '.head_sha==$sha and .path==".github/workflows/novatube-max-tv-release-111.yml"' "$RUNNER_TEMP/run.json"
+            if [[ $(jq -r '.status' "$RUNNER_TEMP/run.json") == completed ]]; then break; fi
+            sleep 15
+          done
+          jq -e '.conclusion=="success"' "$RUNNER_TEMP/run.json"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: novatube-max-111-universal-signing-base-1795880015
+          run-id: ${{ env.BUILD }}
+          github-token: ${{ github.token }}
+          path: base
+      - name: Éprouver le relais, les boutons et le retour local avant signature
+        run: |
+          set -euo pipefail
+          (cd base && sha256sum --check SHA256SUMS.txt)
+          cp base/aab-build-identity.json base/build-identity.json
+          jq -e --arg sha "$NOVATUBE_BUILD_COMMIT" --arg run "$BUILD" '.APP_SHA==$sha and .GITHUB_RUN_ID==$run' base/build-identity.json
+          export NOVATUBE_REVIEW_APK_SHA256="$(sha256sum base/universal-base.apk | cut -d' ' -f1)"
+          cd android-app/ci/novatube_play_review
+          python3 setup_phone111.py
+          cd "$GITHUB_WORKSPACE"
+          bash android-app/ci/novatube_play_review/run_emulator.sh base/universal-base.apk proof
+          jq -e '.validated==true' proof/scenario-report.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: novatube-max-cast-111-${{ github.run_id }}
+          path: |
+            proof/scenario-report.json
+            proof/remote*.png
+            proof/04-local-playback*.png
+            proof/before.png
+            proof/receiver-*.jpg
+            proof/cast-trace.jsonl
+            proof/exit-code.txt
+            proof/last-screen.txt
+          retention-days: 7
