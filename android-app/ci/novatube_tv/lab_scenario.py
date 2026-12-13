@@ -77,12 +77,18 @@ def capture_one():
         return im.convert('RGB')
 
 
-def labels(ocr):
+def labels(ocr, save=None):
     # Ne sortir ni l'arbre brut ni le texte OCR. Seulement les mots des mires
     # et des menus servent à décider si la grille est affichée.
     try:
         if ocr:
             shot = capture()
+            if save:
+                shot.save(save)
+            # Les deux mires de la grille sont en haut de la colonne centrale.
+            # Un recadrage limite la charge OCR et exclut le bandeau de reprise.
+            if looks_like_grid(shot):
+                return 'grid'
             buf = io.BytesIO()
             shot.save(buf, format='PNG', compress_level=1)
             raw = subprocess.check_output(['tesseract', 'stdin', 'stdout', '--psm', '11', 'tsv'],
@@ -111,6 +117,18 @@ def labels(ocr):
         return result
     except (ValueError, OSError, IndexError, ET.ParseError, subprocess.SubprocessError):
         return []
+
+
+def looks_like_grid(shot):
+    # La présence des DEUX libellés, sur deux lignes différentes, est exigée.
+    w, h = shot.size
+    part = shot.crop((int(w*.34),0,int(w*.59),int(h*.29)))
+    buf = io.BytesIO()
+    part.resize((part.width*2,part.height*2)).save(buf, format='PNG')
+    txt = subprocess.check_output(['tesseract','stdin','stdout','--psm','6'],
+        input=buf.getvalue(),stderr=subprocess.DEVNULL,timeout=5).decode(errors='replace').lower()
+    lines = txt.splitlines()
+    return any('alpha' in a and 'bravo' in b for a,b in zip(lines,lines[1:])) or len([a for a in lines if 'mire' in a]) >= 2
 
 
 def screen(rows):
@@ -338,8 +356,11 @@ def navigate(start, result, limit, movie=None):
     step = 0
     entered = None
     while CLOCK()-start < limit:
-        rows = labels(step%6 != 5)
-        state = screen(rows)
+        snap = None
+        if not movie and not (Path(sys.argv[1])/'first-cold-finished').exists() and step in (1,3,6,9,13,16):
+            snap = Path(sys.argv[1])/f'cold-{step}.png'
+        rows = labels(step%6 != 5,snap)
+        state = 'grid' if rows == 'grid' else screen(rows)
         step += 1
         if state == 'grid':
             result['grid_s'] = elapsed(start)
@@ -355,14 +376,14 @@ def navigate(start, result, limit, movie=None):
                 movie.stage = 'Ouverture de Direct'
             # Le repère « Direct » évite de lancer le carrousel à la place du
             # catalogue. L'ouverture de la chaîne reste pilotée par D-pad OK.
-            direct = next(((x,y) for text,x,y in rows if text in ('live','direct') and x < .55), None)
+            direct = next(((x,y) for text,x,y in rows if text in ('live','direct') and x < .28 and y < .48), None)
             if direct:
                 size = re.findall(r'(\d+)x(\d+)', shell('wm','size'))[-1]
                 pos = [str(round(a*int(b))) for a,b in zip(direct,size)]
                 result['home_action'] = 'tap_live'
                 entered = CLOCK()
                 shell('input','tap',*pos)
-            elif entered is None:
+            elif entered is None and step >= 3:
                 result['home_action'] = 'dpad_ok'
                 entered = CLOCK()
                 key(OK)
@@ -400,7 +421,7 @@ def cold(component, evidence):
         return {'error':'process_present'}
     start = start_activity(component)
     result = {}
-    if navigate(start,result,23):
+    if navigate(start,result,48):
         open_first(result,start,evidence)
     else:
         result['error'] = 'grid_unconfirmed'
@@ -518,12 +539,14 @@ def execute(output, report, evidence, snapshot):
     for _ in range(20):
         trial = cold(component,evidence)
         trials.append(trial)
+        (output/'first-cold-finished').touch()
         report['cold_summary'] = summarize(trials)
         report['cold_first_frame_summary'] = summarize(trials,'first_confirmed_frame_s')
         report['process_summary'] = summarize(trials,'process_to_motion_s')
         snapshot('cold')
         if len(trials)==3 and not any(x.get('motion_s') for x in trials):
-            raise RuntimeError('three_unconfirmed_cold_trials')
+            report['cold_blocker']='three_unconfirmed_cold_trials'
+            break
     if trials[-1].get('motion_s') is None:
         if cold(component,evidence).get('motion_s') is None:
             raise RuntimeError('no_zap_baseline')

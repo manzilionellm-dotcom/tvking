@@ -102,4 +102,8 @@ for port in 8788 18471; do adb reverse tcp:$port tcp:$port; done
 adb shell cat /proc/meminfo | head -2 > "$out/ram.txt"
 # Laisser le lanceur et les services graphiques terminer le premier démarrage.
 sleep 14
-python3 "$here/lab_scenario.py" "$out"
+case "${LAB_SCENARIO:-lab_scenario}" in
+  lab_scenario) python3 "$here/lab_scenario.py" "$out" ;;
+  lab_video) python3 "$here/lab_video.py" "$out" ;;
+  *) exit 2 ;;
+esac
