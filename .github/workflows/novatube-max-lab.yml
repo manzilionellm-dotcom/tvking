@@ -1,4 +1,4 @@
-name: NovaTube MAX TV · APK de laboratoire isolé
+name: NovaTube MAX TV · contrôle Atlas et APK de test
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
     paths:
       - '.github/workflows/novatube-max-lab.yml'
       - 'android-app/ci/novatube_tv/fast-*.patch'
-      - 'android-app/test/novatube_tv/fast_*_test.dart'
+      - 'android-app/ci/novatube_tv/fast_tests/*'
 
 permissions:
   contents: read
@@ -16,14 +16,20 @@ env:
   FLUTTER_SUPPRESS_ANALYTICS: 'true'
   ZUNO_APP_ID: com.sevenmotion.novatube.tv
   ZUNO_APP_LABEL: NOVATUBE MAX
-  APP_SHA: a3131cc368bbe3df7a6127486e624fc82d7e7da7
-  NOVATUBE_VERSION_CODE: '1795880004'
-  NOVATUBE_VERSION_NAME: '1.0.9'
+  APP_SHA: ${{ github.sha }}
+  NOVATUBE_VERSION_CODE: '1795880006'
+  NOVATUBE_VERSION_NAME: '1.0.11-test.1'
 
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [checks, local, atlas]
+    env:
+      MODE: ${{ matrix.mode }}
     defaults:
       run:
         working-directory: android-app
@@ -49,6 +55,10 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$APP_SHA"
           test ! -f android/key.properties
+          # Ces fichiers s'appliquent uniquement à cette recette NovaTube.
+          git -C "$GITHUB_WORKSPACE" apply --check android-app/ci/novatube_tv/fast-{panel,zap}.patch
+          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/fast-{panel,zap}.patch
+          cp ci/novatube_tv/fast_tests/*.dart test/novatube_tv/
           python3 ci/tv/patch_manifest.py android/app/src/main/AndroidManifest.xml
           python3 ci/tv/patch_gradle.py android/app/build.gradle.kts
           cp ci/proguard-rules.pro android/app/proguard-rules.pro
@@ -92,10 +102,29 @@ jobs:
           PY
 
 
+      - name: Vérifier les scénarios du lecteur et de la liste sans réseau externe
+        if: matrix.mode == 'checks'
+        run: |
+          set -euo pipefail
+          flutter test --no-pub -r expanded --dart-define=NOVATUBE_TV=true --dart-define=NOVATUBE_QA_METRICS=true \
+            --dart-define=BACKEND_URL=http://127.0.0.1:8788 --dart-define=PLAY_BUILD=true \
+            --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
+            test/novatube_tv/fast_*_test.dart test/novatube_tv/novatube_variantes_direct_test.dart test/features/player/playback_epoch_test.dart
+          flutter test --no-pub -r expanded --dart-define=NOVATUBE_TV=true --dart-define=BACKEND_URL=http://127.0.0.1:8788 \
+            --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
+            test/novatube_tv test/features/playlists/keep_old_lists_test.dart
+
       - name: Compiler et vérifier le lecteur avec une clé de test éphémère
+        if: matrix.mode != 'checks'
         run: |
           set -euo pipefail
           test ! -f android/key.properties
+          # Seule la variante locale est installée et lancée en CI.
+          case "$MODE" in
+            local) endpoint=http://127.0.0.1:8788 ;;
+            atlas) endpoint=https://api.zuno8k.com ;;
+            *) exit 2 ;;
+          esac
           flutter build apk --release --no-pub --no-tree-shake-icons \
             --android-skip-build-dependency-validation --target-platform android-arm,android-arm64,android-x64 \
             --build-name="$NOVATUBE_VERSION_NAME" --build-number="$NOVATUBE_VERSION_CODE" \
@@ -103,13 +132,22 @@ jobs:
             --dart-define=NOVATUBE_TV=true --dart-define=PLAY_BUILD=true \
             --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
             --dart-define=APP_BUILD_TS="$NOVATUBE_VERSION_CODE" --dart-define=GIT_SHA="$APP_SHA" \
-            --dart-define=BACKEND_URL=http://127.0.0.1:8788 --target=lib/main_tv.dart
+            --dart-define=BACKEND_URL="$endpoint" --target=lib/main_tv.dart
           out=build/bench
           mkdir -p "$out"
-          apk="NOVATUBE-MAX-${NOVATUBE_VERSION_NAME}-lab.apk"
-          cp build/app/outputs/flutter-apk/app-release.apk "$out/$apk"
-          cd "$out"
+          apk="NOVATUBE-MAX-${NOVATUBE_VERSION_NAME}-${MODE}.apk"
           bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          umask 077
+          key="$RUNNER_TEMP/nova-lab.p12"
+          pass="$RUNNER_TEMP/nova-lab.pass"
+          trap 'rm -f "$key" "$pass"' EXIT
+          openssl rand -hex 32 > "$pass"
+          keytool -genkeypair -alias nova -keystore "$key" -keyalg RSA -keysize 3072 -validity 3650 \
+            -storetype PKCS12 -storepass:file "$pass" -keypass:file "$pass" -dname "CN=NovaTube MAX TV Test"
+          "$bt/apksigner" sign --ks "$key" --ks-key-alias nova --ks-pass "file:$pass" --key-pass "file:$pass" \
+            --v4-signing-enabled false --out "$out/$apk" build/app/outputs/flutter-apk/app-release.apk
+          printf '%s\n' "$endpoint" > "$out/backend.txt"
+          cd "$out"
           "$bt/aapt2" dump badging "$apk" > identite.txt
           grep -F "package: name='$ZUNO_APP_ID' versionCode='$NOVATUBE_VERSION_CODE' versionName='$NOVATUBE_VERSION_NAME'" identite.txt
           "$bt/aapt2" dump xmltree "$apk" --file AndroidManifest.xml > manifest.txt
@@ -120,8 +158,9 @@ jobs:
           sha256sum "$apk" | tee SHA256SUMS.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.mode != 'checks'
         with:
-          name: NOVATUBE-MAX-${{ env.NOVATUBE_VERSION_NAME }}-lab
+          name: NOVATUBE-MAX-${{ env.NOVATUBE_VERSION_NAME }}-${{ matrix.mode }}
           path: android-app/build/bench/
           if-no-files-found: error
           compression-level: 0
