@@ -41,6 +41,11 @@ jobs:
           ref: ${{ env.APP_SHA }}
           fetch-depth: 1
           persist-credentials: false
+      - name: Contrôler les correctifs sur cette révision
+        run: |
+          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/fast-{panel,zap}.patch
+          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/max-{cast,live,cinema}.patch
+          python3 ci/novatube_tv/max_prepare.py
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
         with:
           distribution: temurin
@@ -58,11 +63,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$APP_SHA"
           test ! -f android/key.properties
           # Ces fichiers s'appliquent uniquement à cette recette NovaTube.
-          git -C "$GITHUB_WORKSPACE" apply --check android-app/ci/novatube_tv/fast-{panel,zap}.patch
-          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/fast-{panel,zap}.patch
-          git -C "$GITHUB_WORKSPACE" apply --check android-app/ci/novatube_tv/max-{cast,live,cinema}.patch
-          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/max-{cast,live,cinema}.patch
-          python3 ci/novatube_tv/max_prepare.py
           cp ci/novatube_tv/{fast_tests,max_tests}/*.dart test/novatube_tv/
           python3 ci/tv/patch_manifest.py android/app/src/main/AndroidManifest.xml
           python3 ci/tv/patch_gradle.py android/app/build.gradle.kts

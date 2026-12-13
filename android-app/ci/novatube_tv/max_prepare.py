@@ -48,8 +48,8 @@ edit(hub,
                             else if (compact) Wrap('''),
     ('if (header != null) ...<Widget>[','if (header != null && (!compact || MediaQuery.sizeOf(context).height > 440)) ...<Widget>['),
     ('''Text(
-                                _hello(context),''','''if (!compact || MediaQuery.sizeOf(context).height > 440) Text(
-                                _hello(context),'''),
+                              _hello(context),''','''if (!compact || MediaQuery.sizeOf(context).height > 440) Text(
+                              _hello(context),'''),
     ('''Text(
                                     src,
                                     style:''','''Flexible(child: Text(
@@ -104,3 +104,25 @@ picker=tv.parent/'cast/presentation/cast_picker_sheet.dart'
 picker.write_text("import '../../tv/core/max_viewport.dart';\n"+picker.read_text())
 edit(picker, ('builder: (_) => CastPickerSheet(', 'constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width < 1280 ? 1280 : MediaQuery.sizeOf(context).width),\n    builder: (_) => MaxViewport(sheet:true, child: CastPickerSheet('),
     ('noticeMessenger: noticeMessenger,\n    ),','noticeMessenger: noticeMessenger,\n    )),'))
+
+gate=ui/'tv_app.dart'
+gate.write_text("import '../../cast/data/cast_platform.dart';\nimport '../core/max_viewport.dart';\n"+gate.read_text())
+edit(gate,(''': const TvShell(
+            child: kNovatubeTv
+                ? TvNovatubeWelcomeScreen()
+                : TvActivationScreen(),''',''': TvShell(
+            applySafeArea: !CastPlatform.isAndroidHandset,
+            child: kNovatubeTv
+                ? const MaxViewport(child: TvNovatubeWelcomeScreen())
+                : const TvActivationScreen(),'''))
+welcome=ui/'tv_novatube_welcome_screen.dart'
+viewport(welcome)
+edit(welcome,('const TvLogo(width: 300)','TvLogo(width: wide ? 260 : 176)'),
+     ('t.display(34, color: t.text)','t.display(MaxMetrics.heading(constraints.maxWidth), color: t.text)'),
+     ('padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 28)',
+      'padding: EdgeInsets.symmetric(horizontal: wide ? 32 : 14, vertical: wide ? 28 : 16)'),
+     ('constraints.maxHeight - 56','(constraints.maxHeight - (wide ? 56 : 32)).clamp(0, double.infinity).toDouble()'),
+     ('height: 118,', '''constraints: BoxConstraints(minHeight: AppPlatform.isTv ? 90 : 68),
+          alignment:AlignmentDirectional.centerStart,'''),
+     ('Icon(icon, size: 40,','Icon(icon, size: AppPlatform.isTv ? 32 : 24,'),
+     ('t.ui(\n                    21,','t.ui(\n                    AppPlatform.isTv ? 20 : 16,'))
