@@ -25,6 +25,34 @@ class Phone(Scenario):
             time.sleep(.25)
         raise RuntimeError('État DLNA non confirmé '+expected)
 
+    def buttons(self,name):
+        # Sur l'APK, l'OCR fusionne les légendes des deux boutons arrondis.
+        # Mesurer les deux surfaces réellement peintes, vérifier icônes et texte
+        # contrastés, toucher le centre puis vérifier l'effet côté récepteur.
+        for _ in range(6):
+            with Image.open(self.screenshot(name)) as frame:
+                im=frame.convert('RGB')
+                w,h=im.size
+                def bounds(color):
+                    dots=[(x,y) for x in range(w//5,w*4//5,3) for y in range(h*55//100,h*85//100,3)
+                          if max(abs(a-b) for a,b in zip(im.getpixel((x,y)),color))<=2]
+                    if len(dots)<600: return None
+                    xs,ys=zip(*dots)
+                    return (min(xs),min(ys),max(xs),max(ys))
+                primary=bounds((115,205,195))
+                stop=bounds((42,52,49))
+                if primary and stop and primary[2]<stop[0]:
+                    points=[]
+                    for index,(left,top,right,bottom) in enumerate((primary,stop)):
+                        assert right-left>130 and bottom-top>=68
+                        ink=sum((max(im.getpixel((x,y)))<65 if index==0 else min(im.getpixel((x,y)))>140)
+                                for x in range(left+21,right-21) for y in range(top+20,bottom-19))
+                        assert ink>=100,'Légende invisible'
+                        points.append(((left+right)//2,(top+bottom)//2))
+                    return points
+            time.sleep(1)
+        raise AssertionError('Deux commandes tactiles non visibles')
+
     def run(self):
         package=self.adb('shell','dumpsys','package',self.package)
         assert re.search(r'versionCode=1795880015\b', package)
@@ -119,7 +147,7 @@ class Phone(Scenario):
         time.sleep(2)
         for _ in range(3):
             visible={word for word,x,y in self.words()}
-            if 'paused' in visible and 'stop' in visible: break
+            if 'paused' in visible and 'receiver' in visible: break
             got=self.accessibility_point('^ *Got it *$|^ *Compris *$',resource=':id/ok$',package='com.android.systemui')
             if got:
                 self.tap(got)
@@ -131,7 +159,7 @@ class Phone(Scenario):
         time.sleep(1)
         self.screenshot('remote')
         assert self.accessibility_point('playback paused on this device|lecture en pause sur cet appareil',package=self.package) or self.find('paused',timeout=3),'Statut local non visible'
-        assert self.accessibility_point('stop casting|arrêter le cast') or self.find('stop',timeout=3),'Commande arrêt absente'
+        buttons=self.buttons('remote')
         with Image.open(self.out/'remote.png') as frame:
             assert displayed_pattern(frame)[1]<5
             assert frame.convert('L').getextrema()[1]>150
@@ -146,10 +174,10 @@ class Phone(Scenario):
                   native_opened=len(starts),native_closed=len(closes),frames_before=state1['decoded_frames'],
                   frames_after=state2['decoded_frames'])
         assert starts and set(starts)==set(closes),'Vérification du flux local à examiner'
-        self.tap(self.accessibility_point(r'^\s*pause\s*$') or self.find('pause',timeout=4))
+        self.tap(buttons[0])
         self.require_state('PAUSED_PLAYBACK')
         self.screenshot('remote-paused')
-        self.tap(self.accessibility_point(r'resume|reprendre') or self.find('resume|reprendre',timeout=4))
+        self.tap(self.buttons('remote-paused')[0])
         self.require_state('PLAYING')
         self.step('Pause et reprise via les boutons de l’écran')
         self.key('KEYCODE_HOME',3)
@@ -162,7 +190,7 @@ class Phone(Scenario):
         self.adb('shell','am','start','-n',self.component)
         time.sleep(3)
         assert self.native()==[(e['event'],e['cid']) for e in self.history() if e.get('client')=='native' and e['cid'] in starts], 'Ouverture locale avant arrêt'
-        self.tap(self.accessibility_point('stop casting|arrêter le cast') or self.find('stop',timeout=4))
+        self.tap(self.buttons('remote-return')[1])
         self.require_state('STOPPED')
         self.local_pattern_motion()
         self.report['after']=self.report.pop('local_playback_motion')
