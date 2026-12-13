@@ -139,3 +139,9 @@ edit(ui/'tv_cinema_screen.dart',('MaterialPageRoute<void>(\n        builder: (_)
   'MaterialPageRoute<void>(\n        settings:MaxRouteOrientation.adaptive,\n        builder: (_) => TvShell('))
 edit(app/'lib/main_tv.dart',('SystemChrome.setPreferredOrientations(<DeviceOrientation>[',
   'SystemChrome.setPreferredOrientations(<DeviceOrientation>[\n        if (CastPlatform.isAndroidHandset) DeviceOrientation.portraitUp,'))
+
+# Corrections vérifiées sur les vues de la première itération. Elles dépendent
+# des adaptations précédentes et n'entrent jamais dans le module Flutter commun.
+import subprocess
+subprocess.run(['git', 'apply', 'android-app/ci/novatube_tv/max-followup.patch'],
+               cwd=app.parent, check=True)
