@@ -21,8 +21,8 @@ env:
   ZUNO_APP_ID: com.sevenmotion.novatube.tv
   ZUNO_APP_LABEL: NOVATUBE MAX
   APP_SHA: ${{ github.sha }}
-  NOVATUBE_VERSION_CODE: '1795880013'
-  NOVATUBE_VERSION_NAME: '1.0.11-test.8'
+  NOVATUBE_VERSION_CODE: '1795880014'
+  NOVATUBE_VERSION_NAME: '1.0.11-test.9'
 
 jobs:
   build:
@@ -62,6 +62,8 @@ jobs:
             --include='android-app/lib/features/tv/presentation/tv_vod_player_screen.dart' \
             "$ci/max-followup.patch"
           git apply "$ci/max-aab.patch"
+          # Lecteur des films et épisodes, sans modifier la grille ni le direct.
+          git apply "$ci/max-vod-seek.patch"
           # Sources de présentation de l’AAB 1795880005 (43e51b3).
           cd android-app
           sha256sum --check ci/novatube_tv/max-aab-ui.sha256
@@ -84,6 +86,7 @@ jobs:
           # Ces fichiers s'appliquent uniquement à cette recette NovaTube.
           cp ci/novatube_tv/fast_tests/*.dart \
             ci/novatube_tv/max_tests/max_cast_restore_test.dart \
+            ci/novatube_tv/max_vod_screen_test.dart \
             ci/novatube_tv/max_aab_layout_test.dart test/novatube_tv/
           python3 ci/tv/patch_manifest.py android/app/src/main/AndroidManifest.xml
           python3 ci/tv/patch_gradle.py android/app/build.gradle.kts
