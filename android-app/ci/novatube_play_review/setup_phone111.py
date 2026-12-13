@@ -28,3 +28,12 @@ s=s.replace("            print(json.dumps(record), flush=True)","""            i
             print(json.dumps(record), flush=True)""")
 compile(s,str(p),'exec')
 p.write_text(s)
+# Préparer le profil de test pour une utilisation avec notifications autorisées.
+p=Path('run_emulator.sh')
+s=p.read_text()
+a='adb -s "$serial" install -r "$apk" > "$out/install.txt"'
+assert s.count(a)==1
+p.write_text(s.replace(a,a+'''
+adb -s "$serial" shell settings put secure immersive_mode_confirmations confirmed
+adb -s "$serial" shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS
+'''))

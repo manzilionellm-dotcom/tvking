@@ -116,9 +116,19 @@ class Phone(Scenario):
         self.tap(p)
         self.step('Récepteur choisi')
         self.require_state('PLAYING',65)
-        self.allow_notifications()
         time.sleep(2)
-        if self.find('allow|autoriser',timeout=2): self.allow_notifications()
+        for _ in range(3):
+            visible={word for word,x,y in self.words()}
+            if 'paused' in visible and 'stop' in visible: break
+            got=self.accessibility_point('^ *Got it *$|^ *Compris *$',resource=':id/ok$',package='com.android.systemui')
+            if got:
+                self.tap(got)
+                continue
+            if 'viewing' in visible and 'screen' in visible and 'got' in visible:
+                self.tap(self.find('got',timeout=2))
+                continue
+            self.allow_notifications()
+        time.sleep(1)
         self.screenshot('remote')
         assert self.accessibility_point('playback paused on this device|lecture en pause sur cet appareil',package=self.package) or self.find('paused',timeout=3),'Statut local non visible'
         assert self.accessibility_point('stop casting|arrêter le cast') or self.find('stop',timeout=3),'Commande arrêt absente'
