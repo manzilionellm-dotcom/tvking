@@ -13,7 +13,7 @@ env:
   FLUTTER_SUPPRESS_ANALYTICS: 'true'
   ZUNO_APP_ID: com.sevenmotion.novatube.tv
   ZUNO_APP_LABEL: NOVATUBE MAX
-  APP_SHA: a34b6fa6b4d52d084230e09fdb7f0bdbaadd644b
+  APP_SHA: ${{ github.sha }}
   NOVATUBE_VERSION_CODE: '1795880015'
   NOVATUBE_VERSION_NAME: '1.0.11'
 
@@ -57,6 +57,8 @@ jobs:
           git apply "$ci/max-aab.patch"
           # Lecteur des films et épisodes, sans modifier la grille ni le direct.
           git apply "$ci/max-vod-seek.patch"
+          # Télécommande du téléphone, sélecteur et transports Google et DLNA.
+          git apply "$ci/max-cast-111.patch"
           # Sources de présentation de l’AAB 1795880005 (43e51b3).
           cd android-app
           sha256sum --check ci/novatube_tv/max-aab-ui.sha256
@@ -77,7 +79,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$APP_SHA"
           test ! -f android/key.properties
           # Ces fichiers s'appliquent uniquement à cette recette NovaTube.
-          cp ci/novatube_tv/fast_tests/*.dart \
+          cp ci/novatube_tv/cast_tests/*.dart ci/novatube_tv/fast_tests/*.dart \
             ci/novatube_tv/max_tests/max_cast_restore_test.dart \
             ci/novatube_tv/max_vod_screen_test.dart \
             ci/novatube_tv/max_aab_layout_test.dart test/novatube_tv/
@@ -261,7 +263,8 @@ jobs:
           with zipfile.ZipFile(env['AAB']) as z:
               assert not any(re.fullmatch(r'META-INF/[^/]+\.(SF|RSA|DSA|EC)',n,re.I) for n in z.namelist()), 'Le bundle porte déjà une signature'
               for abi in ('armeabi-v7a','arm64-v8a','x86_64'):
-                  assert b'novatube-vod-seek' in z.read(f'base/lib/{abi}/libapp.so')
+                  lib = z.read(f'base/lib/{abi}/libapp.so')
+                  assert b'novatube-vod-seek' in lib and b'novatube-cast-remote' in lib
           identity = {k:env[k] for k in ('ZUNO_APP_ID','NOVATUBE_VERSION_CODE','NOVATUBE_VERSION_NAME','APP_SHA','GITHUB_RUN_ID')}
           identity['signing'] = 'unsigned'
           Path('build-identity.json').write_text(json.dumps(identity, indent=2)+'\n')

@@ -1,0 +1,1327 @@
+--- a/android-app/lib/features/cast/data/google_cast_api.dart
++++ b/android-app/lib/features/cast/data/google_cast_api.dart
+@@ -50,9 +50,10 @@
+ /// aligne avec la session SDK reelle, meme apres un reboot Dart.
+ @immutable
+ class CastNativeSessionEvent {
+-  const CastNativeSessionEvent(this.kind, [this.errorCode = 0]);
++  const CastNativeSessionEvent(this.kind, [this.errorCode = 0, this.loadId]);
+   final String kind;
+   final int errorCode;
++  final String? loadId;
+ }
+ 
+ /// Snapshot du state media du recepteur. Mute de RemoteMediaClient.
+@@ -64,6 +65,7 @@
+     required this.isPaused,
+     required this.isBuffering,
+     this.idleReason = 'none',
++    this.loadId,
+   });
+ 
+   final CastNativePlayerState playerState;
+@@ -76,6 +78,7 @@
+   /// `error` = la TV a REFUSE le media (codec/conteneur non supporte,
+   /// URL injoignable…) — distinct d'une fin normale (`finished`).
+   final String idleReason;
++  final String? loadId;
+ }
+ 
+ class GoogleCastApi {
+@@ -117,15 +120,20 @@
+   Stream<CastNativeSessionEvent> get sessionEventStream =>
+       _sessionEventCtrl.stream;
+ 
++  String? _currentLoadId;
++
+   Future<dynamic> _onMethodCall(MethodCall call) async {
+     try {
+       switch (call.method) {
+         case 'onMediaStateChanged':
+           final Map<Object?, Object?> args =
+               (call.arguments as Map<Object?, Object?>?) ?? const {};
++          final id = args['loadId'] as String?;
++          if (id != null && _currentLoadId != null && id != _currentLoadId) break;
+           final String stateStr = (args['playerState'] as String?) ?? 'unknown';
+           _mediaStateCtrl.add(CastNativeMediaState(
+             playerState: _parsePlayerState(stateStr),
++            loadId: id,
+             isPlaying: (args['isPlaying'] as bool?) ?? false,
+             isPaused: (args['isPaused'] as bool?) ?? false,
+             isBuffering: (args['isBuffering'] as bool?) ?? false,
+@@ -135,9 +143,12 @@
+         case 'onSessionEvent':
+           final Map<Object?, Object?> args =
+               (call.arguments as Map<Object?, Object?>?) ?? const {};
++          final id = args['loadId'] as String?;
++          if (id != null && _currentLoadId != null && id != _currentLoadId) break;
+           _sessionEventCtrl.add(CastNativeSessionEvent(
+             (args['event'] as String?) ?? 'unknown',
+             (args['errorCode'] as int?) ?? 0,
++            id,
+           ));
+           break;
+         default:
+@@ -261,6 +272,7 @@
+   Future<bool> loadMedia({
+     bool? live,
+     String? receiverHost,
++    String? loadId,
+     required String streamUrl,
+     required String title,
+     String mime = 'video/mp2t',
+@@ -269,11 +281,13 @@
+     bool debug = false,
+   }) async {
+     try {
++      _currentLoadId = loadId;
+       final bool? result = await _channel.invokeMethod<bool>(
+         'loadMedia',
+         <String, dynamic>{
+           'streamUrl': streamUrl,
+           'receiverHost': receiverHost,
++          if (loadId != null) 'loadId': loadId,
+           if (live != null) 'live': live,
+           'title': title,
+           'mime': mime,
+--- a/android-app/lib/features/cast/data/google_cast_transport.dart
++++ b/android-app/lib/features/cast/data/google_cast_transport.dart
+@@ -675,26 +675,23 @@
+     lastCastUrlRedacted = _redactCastToken(redactStreamUrl(urlToCast));
+ 
+     _requireActiveRequest();
+-    final bool loaded = await api.loadMedia(
+-      live: liveHint,
+-      receiverHost: device.host,
+-      streamUrl: urlToCast,
+-      title: title,
+-      mime: mime,
+-      imageUrl: imageUrl,
+-      debug: kCastDebugOverlay,
+-    );
+-    if (!loaded) {
+-      throw Exception('La TV a refusé le flux.');
+-    }
+-
+-    // VERITE TERRAIN (2026-06-06) : loadMedia=true signifie seulement
+-    // que le recepteur a ACCEPTE la commande, PAS que la video joue.
+-    // Sur un .ts non decodable on voyait l'icone "cast" bleue sans
+-    // image, mais le diagnostic affichait "succes". On attend donc la
+-    // lecture REELLE (etat PLAYING) avant de declarer le succes.
++    final loadId = (++_nextLoadId).toString();
+     try {
+-      await _awaitRealPlayback(api, budget: budget);
++      await _awaitRealPlayback(
++        api,
++        budget: budget,
++        loadId: loadId,
++        send: () => api.loadMedia(
++          loadId: loadId,
++          live: liveHint,
++          receiverHost: device.host,
++          streamUrl: urlToCast,
++          title: title,
++          mime: mime,
++          imageUrl: imageUrl,
++          debug: kCastDebugOverlay,
++        ),
++      );
+     } on Exception catch (e) {
+       // Sur le chemin relais, enrichit l'erreur avec l'etat REEL de la
+       // session HLS (codec vu en PMT + compteurs de requetes du
+@@ -741,50 +738,32 @@
+     }
+   }
+ 
+-  /// Attend que le recepteur passe REELLEMENT en lecture.
+-  /// - PLAYING -> succes.
+-  /// - IDLE + idleReason "error" -> la TV a rejete le flux.
+-  /// - timeout [budget] -> la lecture n'a jamais demarre (format non lu).
+-  ///   25 s par defaut (et non 18) : le transmux mpegts.js du custom
+-  ///   receiver peut mettre quelques secondes a produire le 1er segment
+-  ///   fMP4. La tentative TV-direct passe un budget court (12 s) : son
+-  ///   echec a une porte de sortie (bascule relais), pas besoin d'attendre.
++  static int _nextLoadId = DateTime.now().microsecondsSinceEpoch;
++
++  /// Enregistrer les deux écouteurs avant LOAD, puis exiger à la fois
++  /// l'accord du canal et PLAYING pour cette demande précise. Les erreurs
++  /// anticipées sont des valeurs jusqu'à réception de la réponse du canal.
+   Future<void> _awaitRealPlayback(
+     GoogleCastApi api, {
+-    Duration budget = const Duration(seconds: 25),
++    required Duration budget,
++    required String loadId,
++    required Future<bool> Function() send,
+   }) async {
+-    final Completer<void> done = Completer<void>();
+-    final Timer timer = Timer(budget, () {
+-      if (!done.isCompleted) {
+-        done.completeError(Exception(
+-          'La TV n\'a pas démarré la lecture — format probablement non '
+-          'pris en charge par le récepteur Cast.',
+-        ));
+-      }
+-    });
+-    final StreamSubscription<CastNativeMediaState> sub =
+-        api.mediaStateStream.listen((CastNativeMediaState s) {
++    final done = Completer<Exception?>();
++    final sub = api.mediaStateStream.listen((s) {
++      if (s.loadId != loadId || done.isCompleted) return;
+       if (s.playerState == CastNativePlayerState.playing) {
+-        if (!done.isCompleted) done.complete();
++        done.complete(null);
+       } else if (s.playerState == CastNativePlayerState.idle &&
+           s.idleReason == 'error') {
+-        if (!done.isCompleted) {
+-          done.completeError(Exception(
+-            'La TV a refusé le flux (codec / format non supporté).',
+-          ));
+-        }
++        done.complete(Exception(
++          'La TV a refusé le flux (codec / format non supporté).',
++        ));
+       }
+     });
+-    // Le SDK natif remonte AUSSI le verdict du LOAD (RemoteMediaClient.load) :
+-    // `load_failed(code)` = la commande LOAD elle-même a été rejetée (URL
+-    // injoignable depuis la TV, MediaInfo invalide, récepteur custom KO…),
+-    // DISTINCT d'un passage PLAYING→IDLE:error (codec/conteneur non décodable).
+-    // On inclut le code natif pour trancher entre « LOAD échoué » et « rejet
+-    // codec » à la simple lecture du message d'erreur.
+-    final StreamSubscription<CastNativeSessionEvent> evSub =
+-        api.sessionEventStream.listen((CastNativeSessionEvent e) {
+-      if (e.kind == 'load_failed' && !done.isCompleted) {
+-        done.completeError(Exception(
++    final evSub = api.sessionEventStream.listen((e) {
++      if (e.loadId == loadId && e.kind == 'load_failed' && !done.isCompleted) {
++        done.complete(Exception(
+           'La TV a refusé la commande de lecture (LOAD échoué, code '
+           '${e.errorCode}) — flux injoignable depuis la TV ou récepteur '
+           'indisponible, distinct d\'un rejet codec.',
+@@ -792,9 +771,20 @@
+       }
+     });
+     try {
+-      await done.future;
++      if (!await send().timeout(budget)) {
++        throw Exception('La TV a refusé le flux.');
++      }
++      _requireActiveRequest();
++      final error = await done.future.timeout(
++        budget,
++        onTimeout: () => Exception(
++          'La TV n\'a pas démarré la lecture — format probablement non '
++          'pris en charge par le récepteur Cast.',
++        ),
++      );
++      if (error != null) throw error;
++      _requireActiveRequest();
+     } finally {
+-      timer.cancel();
+       await sub.cancel();
+       await evSub.cancel();
+     }
+@@ -853,19 +843,38 @@
+     // le pairing, etc. — c'est exactement le flow Netflix / YouTube.
+     if (!hasSession) {
+       _requireActiveRequest();
+-      await api.showRoutePicker();
+-      // Le dialog est asynchrone côté utilisateur (il doit tap sa TV).
+-      // On poll hasActiveSession pendant 30s max — au-delà on suppose
+-      // que l'utilisateur a annulé.
+-      final DateTime deadline =
+-          DateTime.now().add(const Duration(seconds: 30));
+-      while (DateTime.now().isBefore(deadline)) {
+-        await Future<void>.delayed(const Duration(milliseconds: 500));
+-        _requireActiveRequest();
+-        if (await api.hasActiveSession()) {
+-          hasSession = true;
+-          break;
++      // Réagir aux notifications du SDK dès la sélection. La vérification
++      // immédiate couvre aussi un démarrage pendant le dialogue. Une sonde
++      // périodique reste utile si le système omet la notification.
++      var wake = Completer<void>();
++      final events = api.sessionEventStream.listen((event) {
++        if ((event.kind == 'started' || event.kind == 'resumed') &&
++            !wake.isCompleted) {
++          wake.complete();
+         }
++      });
++      try {
++        await api.showRoutePicker();
++        final elapsed = Stopwatch()..start();
++        const limit = Duration(seconds: 30);
++        const fallback = Duration(milliseconds: 500);
++        while (elapsed.elapsed < limit) {
++          _requireActiveRequest();
++          if (await api.hasActiveSession()) {
++            _requireActiveRequest();
++            hasSession = true;
++            break;
++          }
++          final remaining = limit - elapsed.elapsed;
++          if (remaining <= Duration.zero) break;
++          await wake.future.timeout(
++            remaining < fallback ? remaining : fallback,
++            onTimeout: () {},
++          );
++          wake = Completer<void>();
++        }
++      } finally {
++        await events.cancel();
+       }
+       if (!hasSession) {
+         throw Exception('Aucune TV sélectionnée.');
+--- a/android-app/lib/features/cast/data/upnp_av_transport.dart
++++ b/android-app/lib/features/cast/data/upnp_av_transport.dart
+@@ -150,6 +150,8 @@
+     // l'interface CastTransport ; explicitement ignore ici.
+     // ignore: unused_local_variable
+     final _ = imageUrl;
++    // Seul un arrêt explicite peut viser une ancienne session.
++    _checkCurrent();
+     // (1) Best-effort Stop pour libérer le récepteur s'il était occupé.
+     //     Beaucoup de Samsung / Sony renvoient 500 sur SetAVTransportURI
+     //     si le state actuel est PLAYING ou TRANSITIONING. Stop force
+@@ -195,6 +197,7 @@
+       // DÉBLOQUE (Stop appuyé + attente RÉELLE de libération, 6 s) et
+       // on rejoue UNE fois SetAVTransportURI dans la même tentative.
+       if (!isTransitionNotAvailable(e.toString())) rethrow;
++      _checkCurrent();
+       try {
+         await _soapCall(action: 'Stop', body: '<InstanceID>0</InstanceID>');
+       } on Exception {
+@@ -206,7 +209,6 @@
+         domain: 'cast',
+         event: 'dlna.transition_recovery',
+         ctx: <String, Object?>{
+-          'deviceName': device.name,
+           'freed': freed,
+         },
+       );
+@@ -223,24 +225,25 @@
+       body: '<InstanceID>0</InstanceID><Speed>1</Speed>',
+     );
+ 
+-    // (6) Seul PLAYING est retenu comme état de lecture déclaré.
+-    await _waitForPlaying(
+-      maxWait: const Duration(seconds: 4),
+-      assumeSuccessWhenUnknown: assumeSuccessWhenUnknown,
++    // La compatibilité de signature avec les anciens appelants ne permet
++    // jamais de transformer un état inconnu en succès.
++    await _confirmState('PLAYING');
++  }
++
++  @override
++  Future<void> pause() async {
++    await _soapCall(action: 'Pause', body: '<InstanceID>0</InstanceID>');
++    await _confirmState('PAUSED_PLAYBACK');
++  }
++
++  @override
++  Future<void> resume() async {
++    await _soapCall(
++      action: 'Play',
++      body: '<InstanceID>0</InstanceID><Speed>1</Speed>',
+     );
+-  }
+-
+-  @override
+-  Future<void> pause() => _soapCall(
+-        action: 'Pause',
+-        body: '<InstanceID>0</InstanceID>',
+-      );
+-
+-  @override
+-  Future<void> resume() => _soapCall(
+-        action: 'Play',
+-        body: '<InstanceID>0</InstanceID><Speed>1</Speed>',
+-      );
++    await _confirmState('PLAYING');
++  }
+ 
+   @override
+   Future<void> stop() => _soapCall(
+@@ -310,48 +313,52 @@
+   //  Polling GetTransportInfo
+   // ============================================================
+ 
+-  /// Poll GetTransportInfo jusqu'à ce que CurrentTransportState
+-  /// ne soit plus TRANSITIONING. Beaucoup de récepteurs renvoient
+-  /// 500 sur Play s'ils sont encore en transition.
+-  Future<void> _waitOutOfTransition({
++  // L'horloge monotone inclut la lecture du corps HTTP. Une sonde lente
++  // ne doit ni repousser l'échéance ni subsister pendant la tentative suivante.
++  Future<String?> _pollState({
+     required Duration maxWait,
+-    Duration pollEvery = const Duration(milliseconds: 250),
++    required Duration pollEvery,
++    required bool Function(String?) done,
++    Duration? firstDelay,
++    Duration? probeLimit,
+   }) async {
+-    final DateTime deadline = DateTime.now().add(maxWait);
+-    while (DateTime.now().isBefore(deadline)) {
+-      final String? state = await _getTransportState()
+-          .timeout(const Duration(seconds: 2), onTimeout: () => null);
+-      if (state == null || state != 'TRANSITIONING') return;
+-      await Future<void>.delayed(pollEvery);
+-    }
+-  }
+-
+-  /// Poll GetTransportInfo jusqu'à ce que le renderer soit VRAIMENT libéré
+-  /// (STOPPED / NO_MEDIA_PRESENT / état inconnu) après un Stop. Évite de
+-  /// réenvoyer SetAVTransportURI pendant que la TV est encore PLAYING/
+-  /// TRANSITIONING — ce qui fige l'appel sur webOS/LG (zapping cassé).
+-  /// Chaque sonde est bornée à 2s pour ne jamais bloquer si la TV ne
+-  /// répond pas à GetTransportInfo.
+-  /// Renvoie `true` si le renderer est confirmé libéré (ou muet —
+-  /// `null` = pas de GetTransportInfo, on ne peut pas faire mieux),
+-  /// `false` si le délai expire alors qu'il est ENCORE occupé — le
+-  /// rattrapage 701 s'en sert pour tracer l'issue dans la boîte noire.
+-  Future<bool> _waitUntilStopped({
+-    required Duration maxWait,
+-    Duration pollEvery = const Duration(milliseconds: 200),
+-  }) async {
+-    final DateTime deadline = DateTime.now().add(maxWait);
+-    while (DateTime.now().isBefore(deadline)) {
+-      final String? state = await _getTransportState()
+-          .timeout(const Duration(seconds: 2), onTimeout: () => null);
+-      if (state == null ||
+-          state == 'STOPPED' ||
+-          state == 'NO_MEDIA_PRESENT') {
+-        return true;
+-      }
+-      await Future<void>.delayed(pollEvery);
+-    }
+-    return false;
++    final clock = Stopwatch()..start();
++    String? state;
++    var delay = firstDelay ?? pollEvery;
++    while (clock.elapsed < maxWait) {
++      final left = maxWait - clock.elapsed;
++      if (left <= Duration.zero) break;
++      state = await _getTransportState(
++        timeout: probeLimit != null && probeLimit < left ? probeLimit : left,
++      );
++      _checkCurrent();
++      final remaining = maxWait - clock.elapsed;
++      if (remaining <= Duration.zero) return null;
++      if (done(state)) return state;
++      await Future<void>.delayed(delay < remaining ? delay : remaining);
++      delay = pollEvery;
++    }
++    return state;
++  }
++
++  Future<void> _waitOutOfTransition({required Duration maxWait}) async {
++    await _pollState(
++      maxWait: maxWait,
++      pollEvery: const Duration(milliseconds: 250),
++      done: (state) => state != 'TRANSITIONING',
++    );
++  }
++
++  Future<bool> _waitUntilStopped({required Duration maxWait}) async {
++    // Les récepteurs sans état utilisable peuvent tenter SetAVTransportURI.
++    bool ready(String? state) =>
++        state == null || state == 'STOPPED' || state == 'NO_MEDIA_PRESENT';
++    return ready(await _pollState(
++      maxWait: maxWait,
++      pollEvery: const Duration(milliseconds: 200),
++      probeLimit: const Duration(seconds: 2),
++      done: ready,
++    ));
+   }
+ 
+   /// Le message d'erreur SOAP correspond-il au refus UPnP 701
+@@ -364,36 +371,27 @@
+         m.contains('code upnp 701');
+   }
+ 
+-  /// Ni un simple accusé de réception ni un état en pause ne suffisent.
+-  Future<void> _waitForPlaying({
+-    required Duration maxWait,
+-    Duration pollEvery = const Duration(milliseconds: 300),
+-    bool assumeSuccessWhenUnknown = false,
+-  }) async {
+-    final DateTime deadline = DateTime.now().add(maxWait);
+-    String? lastState;
+-    while (DateTime.now().isBefore(deadline)) {
+-      lastState = await _getTransportState();
+-      if (confirmsPlayback(lastState)) return;
+-      // STOPPED après Play = le récepteur a refusé silencieusement
+-      // (cas typique d'un codec non supporté). On le déclare en
+-      // échec immédiatement pour déclencher le failover.
+-      if (lastState == 'STOPPED') {
+-        throw Exception(
+-          'Le récepteur a refusé le flux (état STOPPED après Play)',
+-        );
+-      }
+-      await Future<void>.delayed(pollEvery);
+-    }
+-    if (lastState == null) {
+-      // Un ordre accepté sans compte rendu ne prouve aucune lecture.
++  /// Un accusé de réception peut précéder le changement d'état réel.
++  /// Sonder tôt une première fois, puis espacer les requêtes.
++  Future<void> _confirmState(String expected) async {
++    final state = await _pollState(
++      maxWait: const Duration(seconds: 4),
++      firstDelay: const Duration(milliseconds: 100),
++      pollEvery: const Duration(milliseconds: 300),
++      done: (value) => value == expected || value == 'STOPPED',
++    );
++    if (state == expected) return;
++    if (expected == 'PAUSED_PLAYBACK') {
++      throw Exception('Pause non confirmée par le récepteur');
++    }
++    if (state == 'STOPPED') {
+       throw Exception(
+-        'Lecture non confirmée (récepteur muet : GetTransportInfo absent)',
+-      );
+-    }
+-    throw Exception(
+-      'La lecture n\'a pas démarré (dernier état: $lastState)',
+-    );
++          'Le récepteur a refusé le flux (état STOPPED après Play)');
++    }
++    if (state == null) {
++      throw Exception('Lecture non confirmée (GetTransportInfo indisponible)');
++    }
++    throw Exception("La lecture n'a pas démarré (dernier état: $state)");
+   }
+ 
+   /// Lecture publique de CurrentTransportState pour la surveillance de
+@@ -415,18 +413,32 @@
+     return protocolInfo;
+   }
+ 
+-  Future<String?> _getTransportState() async {
++  Future<String?> _getTransportState({Duration? timeout}) async {
+     try {
+       final http.Response resp = await _soapRequest(
+         action: 'GetTransportInfo',
+         body: '<InstanceID>0</InstanceID>',
++        timeout: timeout,
+       );
+       if (resp.statusCode != 200) return null;
+-      final XmlDocument doc = XmlDocument.parse(resp.body);
+-      final Iterable<XmlElement> matches =
+-          doc.findAllElements('CurrentTransportState');
+-      if (matches.isEmpty) return null;
+-      return matches.first.innerText.trim();
++      final doc = XmlDocument.parse(resp.body);
++      if (_hasFault(doc)) return null;
++      final status = _firstElementText(doc, 'CurrentTransportStatus');
++      if (status?.toUpperCase() == 'ERROR_OCCURRED') return null;
++      final state =
++          _firstElementText(doc, 'CurrentTransportState')?.toUpperCase();
++      // Ne jamais réafficher un texte arbitraire fourni par le récepteur.
++      if (state == 'PAUSED') return 'PAUSED_PLAYBACK';
++      const states = {
++        'PLAYING',
++        'PAUSED_PLAYBACK',
++        'STOPPED',
++        'NO_MEDIA_PRESENT',
++        'TRANSITIONING',
++        'RECORDING',
++        'PAUSED_RECORDING',
++      };
++      return states.contains(state) ? state : null;
+     } on Exception {
+       return null;
+     }
+@@ -441,26 +453,25 @@
+     required String body,
+   }) async {
+     final http.Response resp = await _soapRequest(action: action, body: body);
+-    if (resp.statusCode != 200) {
+-      if (kDebugMode) {
+-        debugPrint(
+-          '[UPnP] $action → HTTP ${resp.statusCode}\n${resp.body}',
+-        );
+-      }
+-      // Tentative de lecture du faultString UPnP pour un message plus
+-      // précis (mais on ne le montre PAS à l'utilisateur, juste en log).
+-      final String detail = _parseSoapFault(resp.body) ??
+-          'HTTP ${resp.statusCode}';
++    // Certains récepteurs renvoient une faute SOAP avec un statut HTTP 200.
++    // Les réponses de succès vides de modèles plus anciens restent admises.
++    final fault = _parseSoapFault(resp);
++    if (fault != null || resp.statusCode != 200) {
++      final detail = fault ?? 'HTTP ${resp.statusCode}';
+       throw Exception('UPnP $action a échoué : $detail');
+     }
++  }
++
++  void _checkCurrent() {
++    if (stillCurrent?.call() == false) throw StateError('Cast cancelled');
+   }
+ 
+   Future<http.Response> _soapRequest({
+     required String action,
+     required String body,
++    Duration? timeout,
+   }) async {
+-    final String envelope =
+-        '<?xml version="1.0" encoding="utf-8"?>'
++    final String envelope = '<?xml version="1.0" encoding="utf-8"?>'
+         '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+         's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">'
+         '<s:Body>'
+@@ -506,74 +517,93 @@
+       }
+     }
+ 
+-    if (kDebugMode) {
+-      debugPrint(
+-        '[UPnP] → ${_isLg ? "LG " : _isSamsung ? "SS " : ""}'
+-        '${device.name} :: $action',
+-      );
+-    }
+-
+-    // Aucun renvoi HTTP de commande SOAP à un hôte tiers. Une
+-    // annulation invalide le prochain SetURI ou Play, pas le Stop.
+-    if (action != 'Stop' && stillCurrent?.call() == false) {
+-      throw StateError('Cast cancelled');
+-    }
++    // Un arrêt explicite doit rester possible après la déconnexion.
++    if (action != 'Stop') _checkCurrent();
+     final client = http.Client();
+-    late final http.Response resp;
+     try {
+       final command = http.Request('POST', Uri.parse(device.controlUrl))
+         ..followRedirects = false
+         ..headers.addAll(headers)
+         ..body = envelope;
+-      final response = await client.send(command).timeout(soapTimeout);
+-      resp = await http.Response.fromStream(response).timeout(soapTimeout);
++      final limit =
++          timeout != null && timeout < soapTimeout ? timeout : soapTimeout;
++      return await client
++          .send(command)
++          .then(http.Response.fromStream)
++          .timeout(limit);
++    } on TimeoutException {
++      rethrow;
++    } on Exception catch (e) {
++      // ClientException et FormatException peuvent inclure l'URL de contrôle.
++      // Conserver uniquement les catégories utilisées par le failover.
++      final message = e.toString().toLowerCase();
++      for (final reason in const [
++        'connection abort',
++        'connection closed',
++        'connection reset',
++        'connection refused',
++        'broken pipe',
++        'timed out',
++        'failed host lookup',
++        'no route to host',
++        'network is unreachable',
++      ]) {
++        if (message.contains(reason)) throw Exception('UPnP $action : $reason');
++      }
++      throw Exception('UPnP $action : erreur réseau');
+     } finally {
+       client.close();
+     }
+-
+-    if (kDebugMode && resp.statusCode != 200) {
+-      debugPrint(
+-        '[UPnP] ← ${resp.statusCode} from ${device.name} :: $action',
+-      );
+-    }
+-    return resp;
+-  }
+-
+-  /// Extrait le `<errorDescription>` ou `<faultstring>` d'une réponse
+-  /// SOAP 500 — uniquement pour les logs dev. Format UPnP 1.0 §3.2.2.
+-  /// Certaines TVs n'envoient QUE `<errorCode>` (701 sans texte) : on
+-  /// le remonte alors sous la forme « code UPnP NNN » pour que le
+-  /// rattrapage 701 (voir playStream) puisse quand même le reconnaître.
+-  String? _parseSoapFault(String body) {
++  }
++
++  static bool _hasFault(XmlDocument doc) =>
++      doc.findAllElements('Fault', namespace: '*').isNotEmpty ||
++      doc.findAllElements('UPnPError', namespace: '*').isNotEmpty;
++
++  /// Le code numérique prime sur la langue du téléviseur. Les libellés
++  /// connus sont reconstruits localement pour les diagnostics de CastManager.
++  /// Le corps SOAP peut contenir le lien complet du flux et ses identifiants.
++  static String? _parseSoapFault(http.Response resp) {
++    final body = resp.body;
++    if (resp.statusCode == 200 &&
++        !body.contains('Fault') &&
++        !body.contains('UPnPError')) {
++      return null;
++    }
+     try {
+-      final XmlDocument doc = XmlDocument.parse(body);
+-      final Iterable<XmlElement> errDesc =
+-          doc.findAllElements('errorDescription');
+-      if (errDesc.isNotEmpty && errDesc.first.innerText.trim().isNotEmpty) {
+-        return errDesc.first.innerText.trim();
++      final doc = XmlDocument.parse(body);
++      if (resp.statusCode == 200 && !_hasFault(doc)) return null;
++      final code = _firstElementText(doc, 'errorCode');
++      if (code != null && RegExp(r'^[0-9]{3}$').hasMatch(code)) {
++        const labels = {
++          '701': 'Transition not available',
++          '716': 'Resource not found',
++          '501': 'Action Failed',
++        };
++        final label = labels[code];
++        return label == null ? 'code UPnP $code' : 'code UPnP $code ($label)';
+       }
+-      final Iterable<XmlElement> fault = doc.findAllElements('faultstring');
+-      if (fault.isNotEmpty && fault.first.innerText.trim().isNotEmpty) {
+-        // « UPnPError » générique : le vrai motif vit dans errorCode.
+-        final String faultText = fault.first.innerText.trim();
+-        final String? code = _firstElementText(doc, 'errorCode');
+-        if (code != null && faultText.toLowerCase() == 'upnperror') {
+-          return 'code UPnP $code';
+-        }
+-        return faultText;
++      final reason = (_firstElementText(doc, 'errorDescription') ??
++              _firstElementText(doc, 'faultstring') ??
++              '')
++          .toLowerCase();
++      for (final label in const [
++        'transition not available',
++        'resource not found',
++        'action failed',
++      ]) {
++        if (reason.contains(label)) return label;
+       }
+-      final String? code = _firstElementText(doc, 'errorCode');
+-      if (code != null) return 'code UPnP $code';
+     } on Exception {
+-      // body pas XML → tant pis
+-    }
+-    return null;
++      // Une faute au XML incomplet ne peut pas valider une commande.
++    }
++    return resp.statusCode == 200 ? 'SOAP Fault' : null;
+   }
+ 
+   static String? _firstElementText(XmlDocument doc, String tag) {
+-    final Iterable<XmlElement> els = doc.findAllElements(tag);
++    final els = doc.findAllElements(tag, namespace: '*');
+     if (els.isEmpty) return null;
+-    final String text = els.first.innerText.trim();
++    final text = els.first.innerText.trim();
+     return text.isEmpty ? null : text;
+   }
+ 
+--- a/android-app/lib/features/cast/presentation/cast_picker_sheet.dart
++++ b/android-app/lib/features/cast/presentation/cast_picker_sheet.dart
+@@ -59,8 +59,7 @@
+ 
+ /// Ouvre le picker en mode "global" (depuis Home, Live, etc.).
+ /// → Tap sur un device = on mémorise la cible, sans envoyer de flux.
+-///   Ensuite, dès que l'utilisateur tape sur une chaîne, le flux part
+-///   automatiquement vers la TV (modèle YouTube/Netflix).
++///   En mode manuel, le lecteur attend encore le choix explicite de la TV.
+ Future<void> showCastPickerGlobal(BuildContext context, {bool manualPlayback = false}) {
+   final ScaffoldState? noticeHost = Scaffold.maybeOf(context);
+   final ScaffoldMessengerState? noticeMessenger = ScaffoldMessenger.maybeOf(context);
+@@ -80,6 +79,7 @@
+ class CastPickerSheet extends StatefulWidget {
+   const CastPickerSheet({
+     this.manualPlayback = false,
++    this.manager,
+     this.live,
+     this.streamUrl,
+     this.title,
+@@ -99,6 +99,7 @@
+   /// overlay) via les metadonnees Cast. Phase 1+/G1.
+   final String? imageUrl;
+   final bool manualPlayback;
++  final CastManager? manager;
+ 
+   // Le shell Zuno n'a pas de Scaffold. Un message facultatif ne doit
+   // jamais transformer un Cast réussi en échec ni rouvrir le flux local.
+@@ -112,73 +113,104 @@
+ }
+ 
+ class _CastPickerSheetState extends State<CastPickerSheet> {
++  late final CastManager _manager = widget.manager ?? CastManager.instance;
++  static final _scanOwner = Expando<Object>();
++  final Object _scanToken = Object();
++  Object? _action;
++  bool _disconnecting = false;
++
++  bool get _isGlobalMode => widget.streamUrl == null;
++  bool get _routeIsCurrent => ModalRoute.of(context)?.isCurrent == true;
++
+   @override
+   void initState() {
+     super.initState();
+-    // Lance un scan (en gardant la liste chaude pré-warmée) pour ne
+-    // jamais afficher de "page vide" si le warmup a déjà trouvé du
+-    // monde. L'utilisateur voit instantanément les devices connus,
+-    // puis le scan en cours peut en ajouter d'autres.
+-    CastManager.instance.startDiscovery();
++    // Le manager notifie aussi l'accueil et le lecteur, hors de la feuille.
++    // Ne jamais déclencher ces reconstructions pendant le montage.
++    _scanOwner[_manager] = _scanToken;
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (mounted && _routeIsCurrent && _scanOwner[_manager] == _scanToken) {
++        _manager.startDiscovery();
++      }
++    });
+   }
+ 
+   @override
+   void dispose() {
+-    CastManager.instance.stopDiscovery();
++    _action = null;
++    // Une réouverture rapide peut déjà avoir repris la même recherche.
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (_scanOwner[_manager] == _scanToken) {
++        _scanOwner[_manager] = null;
++        _manager.stopDiscovery();
++      }
++    });
+     super.dispose();
+   }
+ 
+-  bool get _isGlobalMode => widget.streamUrl == null;
+-
+   Future<void> _onDeviceTap(CastDevice device) async {
+-    final CastManager mgr = CastManager.instance;
+-
+-    // Chromecast / Google TV : on a maintenant un VRAI bridge SDK
+-    // natif (cf. GoogleCastTransport). Le tap passe par le flow
+-    // normal — castTo → SDK ouvre son dialog → user tap sa TV →
+-    // playback démarre direct, comme Netflix.
+-
+-    // Mode "global" : on mémorise juste la cible. Pas de flux à
+-    // envoyer maintenant — playChannel s'en chargera ensuite.
+-    if (_isGlobalMode) {
+-      mgr.selectDevice(device);
+-      if (!mounted) return;
+-      final String message = widget.manualPlayback
+-          ? context.l10n.castToDevice(device.displayName)
+-          : context.l10n.castConnectedTapChannel(device.displayName);
+-      Navigator.of(context).pop();
+-      _toast(
+-        message,
+-        accent: true,
+-      );
++    final CastManager mgr = _manager;
++    if (!mounted || !_routeIsCurrent || _action != null || mgr.state == CastState.connecting) {
+       return;
+     }
+-
+-    // Mode "flux maintenant" : si on caste déjà ailleurs → coupe propre
+-    if (mgr.isCasting && mgr.device?.id != device.id) {
+-      await mgr.disconnect();
+-    }
+-
++    final Object request = Object();
++    _action = request;
+     try {
+-      await mgr.castTo(
+-        device,
+-        live: widget.live,
+-        streamUrl: widget.streamUrl!,
+-        title: widget.title ?? context.l10n.castPlayDefault,
+-        imageUrl: widget.imageUrl,
+-      );
+-      if (!mounted) return;
++      if (_isGlobalMode) {
++        mgr.selectDevice(device);
++        if (!mounted || !_routeIsCurrent || mgr.selectedDevice != device) return;
++        final String message = widget.manualPlayback
++            ? context.l10n.castToDevice(device.displayName)
++            : context.l10n.castConnectedTapChannel(device.displayName);
++        Navigator.of(context).pop();
++        _toast(message, accent: true);
++        return;
++      }
++
++      if (mgr.isCasting && mgr.device != device) {
++        await mgr.disconnect();
++        if (!mounted || !_routeIsCurrent || _action != request ||
++            mgr.hasActiveSession) {
++          return;
++        }
++      }
++
++      final String title = widget.title ?? context.l10n.castPlayDefault;
++      try {
++        await mgr.castTo(
++          device,
++          live: widget.live,
++          streamUrl: widget.streamUrl!,
++          title: title,
++          imageUrl: widget.imageUrl,
++        );
++      } on Object catch (_) {
++        if (!mounted || !_routeIsCurrent || _action != request) return;
++        final String friendly = mgr.state == CastState.error &&
++                mgr.progress.message.isNotEmpty
++            ? mgr.progress.message
++            : context.l10n.castFailedRetry;
++        // Sur MAX, fermer la feuille rend aussitôt la main au lecteur local.
++        if (CastPlatform.novaTubeMobileCast) {
++          if (widget.noticeHost?.mounted != true) {
++            _showPlayerError(friendly);
++          }
++          Navigator.of(context).pop();
++        }
++        _toast(friendly, error: true);
++        return;
++      }
++      // castTo peut terminer normalement après annulation. Ne jamais fermer
++      // une autre route ou annoncer un envoi qui n'est plus actif.
++      if (!mounted || !_routeIsCurrent || _action != request || !mgr.isCasting ||
++          mgr.device != device || mgr.currentTitle != title) {
++        return;
++      }
+       final String message = context.l10n.castSendingTo(device.displayName);
+       Navigator.of(context).pop();
+       _toast(message, accent: true);
+-    } on Exception catch (_) {
+-      if (!mounted) return;
+-      // Le CastManager a déjà transformé l'exception en message friendly
+-      // français (via _friendlyMessageFor) et l'expose via `progress`.
+-      final String friendly = mgr.progress.message.isNotEmpty
+-          ? mgr.progress.message
+-          : context.l10n.castFailedRetry;
+-      _toast(friendly, error: true);
++    } finally {
++      if (_action == request) _action = null;
+     }
+   }
+ 
+@@ -191,13 +223,63 @@
+       return mgr.progress.message;
+     }
+     if (discovering) return context.l10n.castSearching;
++    if (mgr.state == CastState.error && mgr.progress.message.isNotEmpty) {
++      return mgr.progress.message;
++    }
+     return null;
+   }
+ 
+   Future<void> _disconnect() async {
+-    await CastManager.instance.disconnect();
+-    if (!mounted) return;
+-    _toast(context.l10n.castSessionStopped);
++    if (!mounted || !_routeIsCurrent || _disconnecting) return;
++    _disconnecting = true;
++    final Object stop = Object();
++    _action = stop;
++    try {
++      await _manager.disconnect();
++      if (!mounted || !_routeIsCurrent || _manager.hasActiveSession ||
++          _manager.hasTarget) {
++        return;
++      }
++      _toast(context.l10n.castSessionStopped);
++    } finally {
++      _disconnecting = false;
++      if (_action == stop) _action = null;
++    }
++  }
++
++  // Les lecteurs plein écran ne contiennent pas de Scaffold. Un message
++  // bref et non interactif laisse le contrôle au lecteur dès la reprise.
++  void _showPlayerError(String message) {
++    final OverlayState? overlay = Overlay.maybeOf(context);
++    if (overlay == null) return;
++    final entry = OverlayEntry(
++      builder: (_) => Positioned(
++        left: 32,
++        right: 32,
++        bottom: 40,
++        child: IgnorePointer(
++          child: Center(
++            child: Material(
++              borderRadius: BorderRadius.circular(12),
++              color: AppColors.live,
++              child: Padding(
++                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
++                child: Text(
++                  message,
++                  style: AppTextStyles.bodyLarge.copyWith(color: Colors.white),
++                  textAlign: TextAlign.center,
++                ),
++              ),
++            ),
++          ),
++        ),
++      ),
++    );
++    overlay.insert(entry);
++    Future<void>.delayed(const Duration(seconds: 3), () {
++      entry.remove();
++      entry.dispose();
++    });
+   }
+ 
+   void _toast(String message,
+@@ -241,18 +323,20 @@
+           child: SafeArea(
+             top: false,
+             child: ListenableBuilder(
+-              listenable: CastManager.instance,
++              listenable: _manager,
+               builder: (BuildContext context, _) {
+-                final CastManager mgr = CastManager.instance;
++                final CastManager mgr = _manager;
+                 final List<CastDevice> devices = maxCastGroups(mgr.discoveredDevices)
+                     .expand((group) => group)
+                     .toList(growable: false);
+-                // "Actif" = soit en train de caster, soit pré-sélectionné
+-                // (mode global). Les deux états méritent le marqueur
+-                // "EN COURS" pour rassurer l'utilisateur que sa cible
+-                // est bien en place.
+-                final CastDevice? active =
+-                    mgr.device ?? mgr.selectedDevice;
++                // Une TV mémorisée à l'accueil reste cliquable dans le
++                // lecteur. Après un échec, le manager conserve le dernier
++                // appareil tenté pour le diagnostic, sans session active.
++                final CastDevice? active = mgr.hasActiveSession
++                    ? mgr.device
++                    : (_isGlobalMode && mgr.state != CastState.error
++                        ? mgr.selectedDevice
++                        : null);
+                 final bool discovering = mgr.isDiscovering;
+ 
+                 return Column(
+@@ -295,8 +379,7 @@
+                                 tooltip: context.l10n.castRefresh,
+                                 onPressed: discovering
+                                     ? null
+-                                    : () => CastManager.instance
+-                                        .startDiscovery(
++                                    : () => _manager.startDiscovery(
+                                           keepExisting: false,
+                                         ),
+                               ),
+@@ -392,7 +475,7 @@
+                 child: CircularProgressIndicator(strokeWidth: 2),
+               )
+             else
+-              Icon(Icons.tv_off_rounded,
++              const Icon(Icons.tv_off_rounded,
+                   size: 20, color: AppColors.textMuted),
+             const SizedBox(width: 12),
+             Expanded(
+--- a/android-app/lib/features/tv/desktop/desktop_cast_controls.dart
++++ b/android-app/lib/features/tv/desktop/desktop_cast_controls.dart
+@@ -18,8 +18,9 @@
+ class DesktopCastControls extends StatefulWidget {
+   const DesktopCastControls({super.key, required this.controller,
+     required this.streamUrl, required this.title, this.imageUrl,
+-    this.onHandoffChanged, this.manager, this.picker, this.live});
++    this.onHandoffChanged, this.showRemote = false, this.manager, this.picker, this.live});
+   final bool? live;
++  final bool showRemote;
+   final NativeVideoController controller;
+   final String streamUrl;
+   final String title;
+@@ -179,7 +180,7 @@
+   }
+ 
+   Future<void> togglePause() async {
+-    if (!_owns || _busy) return;
++    if (!_owns || _busy || !_manager.isCasting) return;
+     setState(() => _busy = true);
+     try {
+       if (_manager.state == CastState.paused) { await _manager.resume(); }
+@@ -192,12 +193,12 @@
+       }
+     }
+   }
+-  Future<void> pause() async { if (_owns && !_busy) await _manager.pause(); }
+-  Future<void> resume() async { if (_owns && !_busy) await _manager.resume(); }
+-  Future<void> _stop() async {
++  Future<void> pause() async { if (_owns && !_busy && _manager.state == CastState.casting) await _manager.pause(); }
++  Future<void> resume() async { if (_owns && !_busy && _manager.state == CastState.paused) await _manager.resume(); }
++  Future<void> stop() async {
+     if (_busy) return;
+     ++_revision;
+-    setState(() { _busy = true; _owns = false; });
++    setState(() => _busy = true);
+     try {
+       await _manager.disconnect();
+     } finally {
+@@ -220,8 +221,123 @@
+     if (_pickerPending && !established) unawaited(_manager.disconnect());
+     super.dispose();
+   }
++  // La vue native reste montée sous une surface opaque. Ni vignette réseau
++  // (second flux), ni capture de la dernière image du programme.
++  Widget _remotePanel(BuildContext context) {
++    final t = context.l10n;
++    final playing = _manager.isCasting;
++    final paused = _manager.state == CastState.paused;
++    final device = _manager.device?.displayName;
++    final name = _manager.currentTitle?.trim();
++    final title = name == null || name.isEmpty
++        ? (playing ? t.castInProgressTitle : widget.title) : name;
++    final status = playing
++        ? (device == null ? t.castInProgressTitle : t.castToDevice(device))
++        : (_manager.state == CastState.error ? t.castFailedRetry :
++           device == null ? t.castConnecting : t.castSendingTo(device));
++    final local = switch (Localizations.localeOf(context).languageCode) {
++      'fr' => 'Lecture en pause sur cet appareil',
++      'sv' => 'Uppspelningen är pausad på den här enheten',
++      'es' => 'Reproducción en pausa en este dispositivo',
++      'it' => 'Riproduzione in pausa su questo dispositivo',
++      'de' => 'Wiedergabe auf diesem Gerät pausiert',
++      'pt' => 'Reprodução pausada neste dispositivo',
++      'tr' => 'Bu cihazda oynatma duraklatıldı',
++      'ar' => 'تم إيقاف التشغيل مؤقتًا على هذا الجهاز',
++      'pl' => 'Odtwarzanie wstrzymane na tym urządzeniu',
++      _ => 'Playback paused on this device',
++    };
++    // Le canevas TV est réduit sur téléphone. Rétablir les dp réels pour
++    // le texte et les cibles tactiles, y compris en écran partagé.
++    final view = View.of(context);
++    final width = view.physicalSize.width / view.devicePixelRatio;
++    final scale = width > 0 ? (MediaQuery.sizeOf(context).width / width).clamp(1.0, 6.0) : 1.0;
++    Widget button(String text, IconData icon, VoidCallback? action, bool primary) {
++      final color = primary ? TvTokens.bg : TvTokens.text;
++      return Flexible(child: Tooltip(message: text, child: FilledButton(
++        key: ValueKey(primary ? 'cast-remote-play' : 'cast-remote-stop'),
++        style: FilledButton.styleFrom(
++          backgroundColor: primary ? TvTokens.accentBright : TvTokens.surface3,
++          foregroundColor: color,
++          disabledBackgroundColor: TvTokens.tile,
++          padding: EdgeInsets.symmetric(horizontal: 20 * scale, vertical: 10 * scale),
++          minimumSize: Size(64 * scale, 54 * scale),
++        ),
++        onPressed: action,
++        child: Row(mainAxisSize: MainAxisSize.min, children: [
++          Icon(icon, size: 25 * scale),
++          SizedBox(width: 8 * scale),
++          Flexible(child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis,
++            style: TvTokens.ui(15 * scale, weight: FontWeight.w700,
++              color: action == null ? TvTokens.muted : color))),
++        ]),
++      )));
++    }
++    return GestureDetector(
++      key: const ValueKey('novatube-cast-remote'),
++      behavior: HitTestBehavior.opaque,
++      // Un contact hors des commandes ne doit pas mettre le téléviseur en pause.
++      onTap: () {},
++      child: DecoratedBox(
++        decoration: const BoxDecoration(gradient: RadialGradient(
++          center: Alignment(0, -0.75), radius: 1.28,
++          colors: [TvTokens.sel, TvTokens.panel, TvTokens.bg],
++        )),
++        child: SafeArea(child: LayoutBuilder(builder: (context, box) {
++          final compact = box.maxHeight < 280 * scale;
++          return Center(child: SingleChildScrollView(
++            padding: EdgeInsets.symmetric(horizontal: 16 * scale, vertical: 8 * scale),
++            child: Column(mainAxisSize: MainAxisSize.min, children: [
++              Container(
++                constraints: BoxConstraints(maxWidth: 480 * scale),
++                padding: EdgeInsets.symmetric(horizontal: 16 * scale, vertical: 8 * scale),
++                decoration: BoxDecoration(color: TvTokens.badgeBg,
++                  borderRadius: BorderRadius.circular(30 * scale),
++                  border: Border.all(color: TvTokens.accent.withValues(alpha: .38))),
++                child: Row(mainAxisSize: MainAxisSize.min, children: [
++                  Icon(playing ? Icons.cast_connected : Icons.cast,
++                      size: 20 * scale, color: TvTokens.accentBright),
++                  SizedBox(width: 9 * scale),
++                  Flexible(child: Semantics(liveRegion: true, child: Text(status,
++                    overflow: TextOverflow.ellipsis, maxLines: 1,
++                    style: TvTokens.ui(15 * scale, weight: FontWeight.w600,
++                        color: TvTokens.accentBright)))),
++                ]),
++              ),
++              SizedBox(height: (compact ? 10 : 22) * scale),
++              Text(title, maxLines: compact ? 1 : 2, overflow: TextOverflow.ellipsis,
++                textAlign: TextAlign.center,
++                style: TvTokens.ui((compact ? 22 : 29) * scale, weight: FontWeight.w700)),
++              SizedBox(height: 7 * scale),
++              Row(mainAxisSize: MainAxisSize.min, children: [
++                Icon(Icons.phonelink_off_rounded, color: TvTokens.muted, size: 16 * scale),
++                SizedBox(width: 7 * scale),
++                Flexible(child: Text(local, maxLines: 2, textAlign: TextAlign.center,
++                    overflow: TextOverflow.ellipsis,
++                    style: TvTokens.ui(14 * scale, color: TvTokens.muted))),
++              ]),
++              if (_owns) ...[
++                SizedBox(height: (compact ? 14 : 26) * scale),
++                Row(mainAxisAlignment: MainAxisAlignment.center, children: [
++                  if (playing) ...[
++                    button(paused ? t.buttonResume : t.playerPause,
++                      paused ? Icons.play_arrow : Icons.pause, _busy ? null : togglePause, true),
++                    SizedBox(width: 12 * scale),
++                  ],
++                  button(t.castStopTooltip, Icons.stop_circle_outlined, _busy ? null : stop, false),
++                ]),
++              ],
++            ]),
++          ));
++        })),
++      ),
++    );
++  }
+   @override
+   Widget build(BuildContext context) {
++    if (widget.showRemote && CastPlatform.novaTubeMobileCast) {
++      return _remotePanel(context);
++    }
+     if (!CastPlatform.canSendFromZuno || !widget.streamUrl.startsWith(RegExp(r'https?://'))) return const SizedBox.shrink();
+     return Container(
+       decoration: BoxDecoration(color: TvTokens.panel,
+@@ -238,7 +354,7 @@
+           IconButton(tooltip: _manager.state == CastState.paused ? context.l10n.buttonResume : context.l10n.playerPause,
+             onPressed: _busy ? null : togglePause,
+             icon: Icon(_manager.state == CastState.paused ? Icons.play_arrow : Icons.pause, color: TvTokens.text)),
+-          IconButton(tooltip: context.l10n.castStopTooltip, onPressed: _busy ? null : _stop,
++          IconButton(tooltip: context.l10n.castStopTooltip, onPressed: _busy ? null : stop,
+             icon: const Icon(Icons.stop_circle_outlined, color: TvTokens.accent)),
+         ] else TextButton.icon(onPressed: _busy ? null : _pick,
+           icon: const Icon(Icons.cast, color: TvTokens.accent),
+--- a/android-app/lib/features/tv/presentation/tv_player_screen.dart
++++ b/android-app/lib/features/tv/presentation/tv_player_screen.dart
+@@ -1982,6 +1982,23 @@
+       return KeyEventResult.handled;
+     }
+ 
++    if (_casting && (remote?.action == TvRemoteAction.playPause ||
++        remote?.action == TvRemoteAction.play || remote?.action == TvRemoteAction.pause ||
++        k == LogicalKeyboardKey.mediaStop)) {
++      final cast = _desktopCastKey.currentState;
++      if (event is KeyDownEvent && cast != null && cast.ownsSession) {
++        if (k == LogicalKeyboardKey.mediaStop) {
++          unawaited(cast.stop());
++        } else if (remote?.action == TvRemoteAction.play) {
++          unawaited(cast.resume());
++        } else if (remote?.action == TvRemoteAction.pause) {
++          unawaited(cast.pause());
++        } else {
++          unawaited(cast.togglePause());
++        }
++      }
++      return KeyEventResult.handled;
++    }
+     if (remote?.action == TvRemoteAction.playPause) {
+       _togglePlayPause();
+       return KeyEventResult.handled;
+@@ -2184,13 +2201,16 @@
+                   ),
+                   if (CastPlatform.canSendFromZuno)
+                     Positioned(
+-                      top: TvDimens.safeV,
+-                      right: TvDimens.safeH,
++                      top: _casting && CastPlatform.novaTubeMobileCast ? 0 : TvDimens.safeV,
++                      right: _casting && CastPlatform.novaTubeMobileCast ? 0 : TvDimens.safeH,
++                      left: _casting && CastPlatform.novaTubeMobileCast ? 0 : null,
++                      bottom: _casting && CastPlatform.novaTubeMobileCast ? 0 : null,
+                       child: Offstage(
+                         offstage: _pip.isInPipMode,
+                         child: DesktopCastControls(
+                           live: _current.isLive && !_catchup,
+                           key: _desktopCastKey,
++                          showRemote: _casting,
+                           controller: _controller,
+                           streamUrl: _playingUrl,
+                           title: _current.name,
+--- a/android-app/lib/features/tv/presentation/tv_vod_player_screen.dart
++++ b/android-app/lib/features/tv/presentation/tv_vod_player_screen.dart
+@@ -919,12 +919,15 @@
+           unawaited(cast?.togglePause());
+         } else if (k == LogicalKeyboardKey.mediaPlay) {
+           unawaited(cast?.resume());
+-        } else if (k == LogicalKeyboardKey.mediaPause ||
+-            k == LogicalKeyboardKey.mediaStop) {
++        } else if (k == LogicalKeyboardKey.mediaPause) {
+           unawaited(cast?.pause());
++        } else if (k == LogicalKeyboardKey.mediaStop) {
++          unawaited(cast?.stop());
++        } else {
++          return KeyEventResult.ignored;
+         }
+       }
+-      return KeyEventResult.ignored;
++      return KeyEventResult.handled;
+     }
+ 
+     if (_fatal) {
+@@ -1108,13 +1111,16 @@
+                     _buildError(context),
+                   if (CastPlatform.canSendFromZuno)
+                     Positioned(
+-                      top: TvDimens.safeV,
+-                      right: TvDimens.safeH,
++                      top: _desktopCasting && CastPlatform.novaTubeMobileCast ? 0 : TvDimens.safeV,
++                      right: _desktopCasting && CastPlatform.novaTubeMobileCast ? 0 : TvDimens.safeH,
++                      left: _desktopCasting && CastPlatform.novaTubeMobileCast ? 0 : null,
++                      bottom: _desktopCasting && CastPlatform.novaTubeMobileCast ? 0 : null,
+                       child: Offstage(
+                         offstage: _pip.isInPipMode,
+                         child: DesktopCastControls(
+                           live: false,
+                           key: _desktopCastKey,
++                          showRemote: _desktopCasting,
+                           controller: _c,
+                           streamUrl: _playingUrl ?? _item.url,
+                           title: _item.title,
+--- a/android-app/android_overlay/google_cast/GoogleCastApi.kt
++++ b/android-app/android_overlay/google_cast/GoogleCastApi.kt
+@@ -84,6 +84,9 @@
+     // Identité locale du dernier LOAD. Aucun identifiant de flux n'est
+     // transmis à l'interface ni aux journaux. Réinitialisé à l'arrêt.
+     private var requestedMedia: MediaInfo? = null
++    // Identifiant éphémère du chargement, jamais transmis au récepteur.
++    private var requestedLoadId: String? = null
++    private var loadAccepted = false
+ 
+     /**
+      * Bascule de receiver EN COURS (CAST_HANDOFF §6.2) : on a nous-mêmes
+@@ -236,7 +239,8 @@
+         try {
+             channel.invokeMethod(
+                 "onSessionEvent",
+-                mapOf("event" to event, "errorCode" to errorCode),
++                mapOf("event" to event, "errorCode" to errorCode,
++                    "loadId" to if (event == "load_ok" || event == "load_failed") requestedLoadId else null),
+             )
+         } catch (e: Exception) {
+             Log.w(TAG, "emitSessionEvent: $e")
+@@ -253,6 +257,10 @@
+             // Une notification de l'ancien média peut arriver en plein zap.
+             // Le SDK doit désormais annoncer le même contentId que le LOAD.
+             val requested = requestedMedia
++            // Le statut du média précédent peut arriver pendant load(), y compris
++            // pour une nouvelle lecture de la même URL. Le callback de succès
++            // réémet le statut courant dès validation de la demande.
++            if (requested != null && !loadAccepted) return
+             if (requested != null && (client.isPlaying || client.isPaused) &&
+                 client.mediaInfo?.contentId != requested.contentId) return
+             val playerState = when (client.playerState) {
+@@ -279,6 +287,7 @@
+                 "onMediaStateChanged",
+                 mapOf(
+                     "playerState" to playerState,
++                    "loadId" to if (requested != null) requestedLoadId else null,
+                     "isPlaying" to client.isPlaying,
+                     "isPaused" to client.isPaused,
+                     "isBuffering" to client.isBuffering,
+@@ -609,11 +618,14 @@
+             // Dart via un evenement de session dedie pour que le
+             // diagnostic sache si la TV a ACCEPTE ou REFUSE le flux.
+             requestedMedia = mediaInfo
++            requestedLoadId = args["loadId"] as? String
++            loadAccepted = false
+             client.load(loadRequest).setResultCallback { mediaChannelResult ->
+                 if (requestedMedia !== mediaInfo) return@setResultCallback
+                 val status = mediaChannelResult.status
+                 if (status.isSuccess) {
+                     Log.i(TAG, "receiver accepted load")
++                    loadAccepted = true
+                     emitSessionEvent("load_ok")
+                     // Rejouer l'état si le changement est arrivé avant le retour du pont.
+                     emitMediaState(client)
