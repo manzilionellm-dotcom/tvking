@@ -14,7 +14,14 @@
                          val active = call.argument<Boolean>("active") == true
 --- a/android-app/ci/novatube_tv/cast_tests/max_cast_screen_test.dart
 +++ b/android-app/ci/novatube_tv/cast_tests/max_cast_screen_test.dart
-@@ -120,6 +120,20 @@
+@@ -1,3 +1,6 @@
++import 'dart:async';
++import 'package:tv_king/features/cast/domain/cast_device.dart';
++import 'package:tv_king/features/tv/desktop/desktop_cast_controls.dart';
+ // Écran cinéma réel et canevas mis à l'échelle. Seul le pont Android est simulé.
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+@@ -120,12 +123,38 @@
          final remote=find.byKey(const ValueKey('novatube-cast-remote'));
          final toggle=find.byKey(const ValueKey('cast-remote-play'));
          final stop=find.byKey(const ValueKey('cast-remote-stop'));
@@ -35,6 +42,105 @@
          expect(tester.getRect(remote),Offset.zero & size);
          expect(video.isPlaying,isFalse);
          expect(find.textContaining('Salon'),findsOneWidget);
+         expect(find.text('Lecture en pause sur cet appareil'),findsOneWidget);
+         expect(tester.getRect(toggle).height,greaterThanOrEqualTo(48));
+         expect(tester.getRect(stop).height,greaterThanOrEqualTo(48));
++        final listButton = find.byKey(const ValueKey('cast-channels'));
++        expect(listButton, live ? findsOneWidget : findsNothing);
++        if (live) {
++          await tester.tap(listButton);
++          await frames();
++          expect(find.text('Canal test'), findsOneWidget);
++          await tester.drag(find.text('Canal test'),const Offset(0,-95));
++          await frames();
++          await tester.tap(find.byIcon(Icons.arrow_back_rounded));
++          await frames();
++          expect(video.isPlaying,isFalse);
++        }
+         await tester.tapAt(const Offset(10,12));
+         await frames();
+         expect(calls, isNot(contains('pause')));
+@@ -167,4 +196,80 @@
+     }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+   }
+   }
++  testWidgets('Choisir une chaîne commande uniquement la TV', (tester) async {
++    const capability = MethodChannel('com.sevenmotion.zuno/cast-capability');
++    final mock = tester.binding.defaultBinaryMessenger;
++    mock.setMockMethodCallHandler(capability, (_) async => true);
++    await CastPlatform.initializeZuno();
++    final tv = _Receiver();
++    final phone = _Phone();
++    const list = [
++      Channel(id:'2',name:'France 2',category:'France',streamUrl:'https://example.invalid/2',isLive:true),
++      Channel(id:'24',name:'France 24',category:'France',streamUrl:'https://example.invalid/24',isLive:true),
++      Channel(id:'3',name:'Stade',category:'Sport',streamUrl:'https://example.invalid/3',isLive:true),
++      Channel(id:'4',name:'Film',category:'Sport',streamUrl:'https://example.invalid/4',isLive:false),
++    ];
++    await tester.pumpWidget(MaterialApp(
++      localizationsDelegates: AppLocalizations.localizationsDelegates,
++      supportedLocales: AppLocalizations.supportedLocales, locale:const Locale('fr'),
++      home:Scaffold(body:DesktopCastControls(controller:phone, manager:tv,live:true,
++        showRemote:true, channels:list,initialChannel:list.first,mayCast:(_)=>true,
++        streamUrl:list.first.streamUrl,title:list.first.name))));
++    await tester.tap(find.byKey(const ValueKey('cast-channels')));
++    await tester.pump();
++    expect(find.text('Stade'),findsNothing);
++    await tester.tap(find.text('Sport'));
++    await tester.pump();
++    expect(find.text('Stade'),findsOneWidget);
++    expect(find.text('Film'),findsNothing);
++    expect(tv.sent,isEmpty);
++    await tester.tap(find.text('France'));
++    await tester.pump();
++    await tester.tap(find.text('France 24'));
++    await tester.tap(find.text('France 2'));
++    await tester.pump();
++    expect(tv.sent,[list[1].streamUrl]);
++    tv.pending.complete(true);
++    await tester.pumpAndSettle();
++    expect(tv.currentCastChannel,list[1]);
++    tv.pending=Completer<bool>();
++    await tester.tap(find.text('France 2'));
++    await tester.pump();
++    tv.pending.completeError(Exception('TV'));
++    await tester.pumpAndSettle();
++    expect(find.textContaining('échoué'),findsOneWidget);
++    expect(tv.currentCastChannel,list[1]);
++    expect(phone.events,['pause']);
++    await tester.pumpWidget(const SizedBox.shrink());
++    phone.dispose();
++    tv.dispose();
++    mock.setMockMethodCallHandler(capability,null);
++  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+ }
++
++class _Phone extends NativeVideoController {
++  final events=<String>[];
++  @override Future<void> suspendForCast() async { events.add('pause'); }
++  @override Future<void> resumeAfterCast() async { events.add('reprise'); }
++}
++
++class _Receiver extends ChangeNotifier implements CastManager {
++  @override final device = const CastDevice(id:'tv',name:'Salon',kind:CastDeviceKind.chromecast,host:'192.0.2.1',port:8009,controlUrl:'');
++  @override bool get isCasting => true;
++  @override bool get hasActiveSession => true;
++  @override CastState get state => CastState.casting;
++  @override String? get currentTitle => currentCastChannel?.name;
++  @override Channel? currentCastChannel;
++  final sent=<String>[];
++  var pending=Completer<bool>();
++  @override void setCastPlaylist(List<Channel> list, Channel current) {
++    currentCastChannel=current;
++    notifyListeners();
++  }
++  @override Future<bool> castChannelOnCurrentSession({required String streamUrl,
++    required String title,String? channelName,String? channelGenre,String? imageUrl,Channel? channel}) {
++    sent.add(streamUrl);
++    return pending.future;
++  }
++  @override dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
++}
 --- a/android-app/lib/features/subscription/data/novatube_atlas.dart
 +++ b/android-app/lib/features/subscription/data/novatube_atlas.dart
 @@ -119,6 +119,7 @@
@@ -72,15 +178,107 @@
      _lastTelemetry = DateTime.fromMillisecondsSinceEpoch(0);
 --- a/android-app/lib/features/tv/desktop/desktop_cast_controls.dart
 +++ b/android-app/lib/features/tv/desktop/desktop_cast_controls.dart
-@@ -1,6 +1,7 @@
+@@ -1,6 +1,10 @@
  // Le sélecteur, la découverte et les transports sont ceux de 7 MOTION.
  // Cette petite adaptation relie leur session aux lecteurs Zuno du PC et du téléphone Android.
  import 'dart:async';
++import '../../channels/domain/channel.dart';
++import '../../cast/data/cast_url_resolver.dart';
++import 'cast_channel_list.dart';
 +import 'package:flutter/services.dart';
  import 'package:flutter/material.dart';
  import 'package:native_video_player/native_video_player.dart';
  import '../../../core/i18n/l10n_extension.dart';
-@@ -223,6 +224,16 @@
+@@ -18,7 +22,11 @@
+ class DesktopCastControls extends StatefulWidget {
+   const DesktopCastControls({super.key, required this.controller,
+     required this.streamUrl, required this.title, this.imageUrl,
+-    this.onHandoffChanged, this.showRemote = false, this.manager, this.picker, this.live});
++    this.onHandoffChanged, this.showRemote = false, this.manager, this.picker, this.live,
++    this.channels = const [], this.initialChannel, this.mayCast});
++  final List<Channel> channels;
++  final Channel? initialChannel;
++  final bool Function(Channel)? mayCast;
+   final bool? live;
+   final bool showRemote;
+   final NativeVideoController controller;
+@@ -36,6 +44,56 @@
+ class DesktopCastControlsState extends State<DesktopCastControls> {
+   late final CastManager _manager = widget.manager ?? CastManager.instance;
+   bool _owns = false;
++  bool _browse = false;
++  bool _failed = false;
++  Channel? _sending;
++  Channel? _selected;
++
++  // La cible peut rester joignable après le refus d'un flux.
++  bool get _canSend => _owns && _manager.device != null &&
++      (_manager.isCasting || (_failed && _manager.state == CastState.error));
++
++  // Pas de _zap local : seule la session déjà ouverte reçoit le flux.
++  Future<void> _sendChannel(Channel channel) async {
++    if (_busy || !_canSend) return;
++    final receiver = _manager.device;
++    final ticket = ++_revision;
++    setState(() {
++      _busy = true;
++      _sending = channel;
++    });
++    try {
++      await _localTail;
++      final url = await CastUrlResolver.resolve(channel);
++      if (!mounted || ticket != _revision || !_canSend ||
++          receiver != _manager.device || widget.mayCast?.call(channel) != true) {
++        _failed = true;
++        return;
++      }
++      final sent = await _manager.castChannelOnCurrentSession(
++        streamUrl: url, title: channel.name, channelName: channel.cleanName,
++        channelGenre: channel.category, imageUrl: channel.logoUrl, channel: channel,
++      );
++      if (!mounted || ticket != _revision) return;
++      if (sent && _manager.isCasting && receiver == _manager.device) {
++        _failed = false;
++        _selected = channel;
++        _manager.setCastPlaylist(widget.channels.where((c) => c.isLive).toList(), channel);
++      } else {
++        _failed = true;
++      }
++    } catch (_) {
++      _failed = true;
++    } finally {
++      if (mounted && ticket == _revision) {
++        _busy = false;
++        _sending = null;
++        // Un échec ne doit pas faire repartir le téléphone derrière la liste.
++        if (!_failed || _manager.hasActiveSession) _syncSession();
++        setState(() {});
++      }
++    }
++  }
+   bool _busy = false;
+   bool _dead = false;
+   bool _pickerPending = false;
+@@ -72,12 +130,17 @@
+   void _changed() {
+     if (_dead || !mounted) return;
+     if (_pickerPending && _manager.isCasting) _pickerStartedPlayback = true;
+-    if (!_busy) _syncSession();
++    if (!_busy && !(_failed && _manager.state == CastState.error)) _syncSession();
+     setState(() {});
+   }
+ 
+   void _syncSession() {
+     _owns = _manager.hasActiveSession;
++    if (!_owns) {
++      _browse = false;
++      _selected = null;
++      _failed = false;
++    }
+     unawaited(_setLocalHandoff(_owns).catchError((Object _) {}));
+   }
+ 
+@@ -223,6 +286,16 @@
    }
    // La vue native reste montée sous une surface opaque. Ni vignette réseau
    // (second flux), ni capture de la dernière image du programme.
@@ -97,7 +295,27 @@
    Widget _remotePanel(BuildContext context) {
      final t = context.l10n;
      final playing = _manager.isCasting;
-@@ -319,6 +330,18 @@
+@@ -284,7 +357,18 @@
+           colors: [TvTokens.sel, TvTokens.panel, TvTokens.bg],
+         )),
+         child: SafeArea(child: LayoutBuilder(builder: (context, box) {
+-          final compact = box.maxHeight < 280 * scale;
++          final canBrowse = widget.live == true && widget.channels.isNotEmpty;
++          if (_browse && canBrowse) {
++            return CastChannelList(
++              scale: scale, channels: widget.channels,
++              current: _failed ? _selected : _manager.currentCastChannel ?? _selected ?? widget.initialChannel,
++              status: _sending != null ? t.castConnecting : _failed ? t.castFailedRetry : status,
++              sending: _sending, enabled: !_busy && _canSend,
++              onSelect: _sendChannel, onHome: _home,
++              onClose: () => setState(() => _browse = false),
++            );
++          }
++          final compact = box.maxHeight < (canBrowse ? 345 : 280) * scale;
+           return Center(child: SingleChildScrollView(
+             padding: EdgeInsets.symmetric(horizontal: 16 * scale, vertical: 8 * scale),
+             child: Column(mainAxisSize: MainAxisSize.min, children: [
+@@ -319,6 +403,18 @@
                if (_owns) ...[
                  SizedBox(height: (compact ? 14 : 26) * scale),
                  Row(mainAxisAlignment: MainAxisAlignment.center, children: [
@@ -116,6 +334,27 @@
                    if (playing) ...[
                      button(paused ? t.buttonResume : t.playerPause,
                        paused ? Icons.play_arrow : Icons.pause, _busy ? null : togglePause, true),
+@@ -326,6 +422,20 @@
+                   ],
+                   button(t.castStopTooltip, Icons.stop_circle_outlined, _busy ? null : stop, false),
+                 ]),
++                if (canBrowse) ...[
++                  SizedBox(height: 8 * scale),
++                  TextButton.icon(
++                    key: const ValueKey('cast-channels'),
++                    style: TextButton.styleFrom(
++                      foregroundColor: TvTokens.accentBright,
++                      minimumSize: Size(0, 48 * scale),
++                      textStyle: TvTokens.ui(15 * scale, weight: FontWeight.w600),
++                    ),
++                    icon: Icon(Icons.list_alt_rounded, size: 23 * scale),
++                    label: Text(t.channelCount(widget.channels.length)),
++                    onPressed: () => setState(() => _browse = true),
++                  ),
++                ],
+               ],
+             ]),
+           ));
 --- a/android-app/lib/features/tv/presentation/tv_app.dart
 +++ b/android-app/lib/features/tv/presentation/tv_app.dart
 @@ -12,6 +12,7 @@
@@ -168,7 +407,33 @@
        SubscriptionStatus.banned => _AccessLine(l10n.tvStatusBanned, false),
 --- a/android-app/lib/features/tv/presentation/tv_player_screen.dart
 +++ b/android-app/lib/features/tv/presentation/tv_player_screen.dart
-@@ -2081,6 +2081,8 @@
+@@ -1,3 +1,5 @@
++import '../../profiles/data/active_profile.dart';
++import '../../cast/data/cast_manager.dart';
+ import '../../cast/data/cast_platform.dart';
+ 
+ // =========================================================
+@@ -139,6 +141,19 @@
+   final GlobalKey<_PinnedVideoState> _videoKey = GlobalKey<_PinnedVideoState>();
+   late final Widget _stableVideo;
+   bool _casting = false;
++  final _castProfile = ActiveProfile.instance.id;
++  final _castKids = ParentalControls.instance.kidsMode.value;
++
++  // Le rayon affiché peut survivre à un retrait de chaîne par le panneau.
++  // Revérifier les droits au toucher, sans ouvrir de lecteur local.
++  bool _mayCast(Channel channel) =>
++      _casting && !_catchup && channel.isLive &&
++      !SubscriptionState.instance.shouldBlockUser &&
++      _castProfile == ActiveProfile.instance.id &&
++      _castKids == ParentalControls.instance.kidsMode.value &&
++      (!(_castKids || ProfileRepository.instance.activeIsKids) || _ordinaryChannel(channel)) &&
++      PlaylistRepository.instance.currentChannels.any(
++          (entry) => entry.isLive && CastManager.sameCastSource(entry, channel));
+   final GlobalKey<DesktopCastControlsState> _desktopCastKey =
+       GlobalKey<DesktopCastControlsState>();
+   final FocusNode _focus = FocusNode();
+@@ -2081,6 +2096,8 @@
              behavior: HitTestBehavior.opaque,
              onTap: _toggleOverlay,
              onVerticalDragEnd: (DragEndDetails d) {
@@ -177,3 +442,199 @@
                final double v = d.primaryVelocity ?? 0;
                if (v < -250) {
                  _zap(1); // glissé vers le HAUT → chaîne suivante
+@@ -2211,6 +2228,9 @@
+                           live: _current.isLive && !_catchup,
+                           key: _desktopCastKey,
+                           showRemote: _casting,
++                          channels: widget.channels,
++                          initialChannel: _current,
++                          mayCast: _mayCast,
+                           controller: _controller,
+                           streamUrl: _playingUrl,
+                           title: _current.name,
+--- /dev/null
++++ b/android-app/lib/features/tv/desktop/cast_channel_list.dart
+@@ -0,0 +1,183 @@
++import 'package:flutter/material.dart';
++import '../../../core/i18n/l10n_extension.dart';
++import '../../cast/data/cast_manager.dart';
++import '../../channels/domain/channel.dart';
++import '../core/tv_tokens.dart';
++
++/// Télécommande du direct. Un défilement ou un filtre ne sélectionne rien.
++/// On ne crée que les lignes visibles, sans aperçu vidéo ni logo réseau.
++class CastChannelList extends StatefulWidget {
++  const CastChannelList(
++      {super.key,
++      required this.channels,
++      required this.current,
++      required this.status,
++      required this.scale,
++      required this.sending,
++      required this.enabled,
++      required this.onSelect,
++      required this.onClose,
++      required this.onHome});
++  final List<Channel> channels;
++  final Channel? current, sending;
++  final String status;
++  final double scale;
++  final bool enabled;
++  final ValueChanged<Channel> onSelect;
++  final VoidCallback onClose, onHome;
++  @override
++  State<CastChannelList> createState() => _CastChannelListState();
++}
++
++class _CastChannelListState extends State<CastChannelList> {
++  final _groups = <String, List<Channel>>{};
++  final _all = <Channel>[];
++  String? _group;
++
++  @override
++  void initState() {
++    super.initState();
++    _index(widget.current?.category);
++  }
++
++  @override
++  void didUpdateWidget(CastChannelList oldWidget) {
++    super.didUpdateWidget(oldWidget);
++    if (widget.channels != oldWidget.channels) _index(_group);
++  }
++
++  void _index(String? initial) {
++    _groups.clear();
++    _all.clear();
++    for (final channel in widget.channels) {
++      if (!channel.isLive) continue;
++      _all.add(channel);
++      if (channel.category.trim().isNotEmpty) {
++        (_groups[channel.category] ??= []).add(channel);
++      }
++    }
++    _group = _groups.containsKey(initial) ? initial : null;
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final s = widget.scale;
++    final t = context.l10n;
++    final rows = _groups[_group] ?? _all;
++    final groups = <String?>[null, ..._groups.keys];
++    Widget action(IconData icon, String label, VoidCallback tap) => IconButton(
++        constraints: BoxConstraints.tightFor(width: 50 * s, height: 50 * s),
++        tooltip: label,
++        icon: Icon(icon, size: 25 * s, color: TvTokens.text),
++        onPressed: tap);
++    return Material(
++        color: TvTokens.bg,
++        child: Column(children: [
++          Row(children: [
++            action(
++                Icons.arrow_back_rounded,
++                MaterialLocalizations.of(context).backButtonTooltip,
++                widget.onClose),
++            Icon(Icons.cast_connected,
++                size: 20 * s, color: TvTokens.accentBright),
++            SizedBox(width: 10 * s),
++            Expanded(
++                child: Semantics(
++                    liveRegion: true,
++                    child: Text(widget.status,
++                        maxLines: 1,
++                        overflow: TextOverflow.ellipsis,
++                        style: TvTokens.ui(15 * s,
++                            color: TvTokens.accentBright)))),
++            action(Icons.home_rounded, t.navHome, widget.onHome),
++          ]),
++          if (groups.length > 2 ||
++              _groups.length == 1 && _all.length != _groups.values.first.length)
++            SizedBox(
++                height: 48 * s,
++                child: ListView.builder(
++                    scrollDirection: Axis.horizontal,
++                    itemCount: groups.length,
++                    itemBuilder: (context, i) {
++                      final name = groups[i];
++                      final selected = name == _group;
++                      return Padding(
++                          padding: EdgeInsets.symmetric(
++                              horizontal: 5 * s, vertical: 3 * s),
++                          child: Semantics(
++                              selected: selected,
++                              child: TextButton(
++                                  style: TextButton.styleFrom(
++                                      backgroundColor: selected
++                                          ? TvTokens.accentBright
++                                          : TvTokens.surface3,
++                                      padding: EdgeInsets.symmetric(
++                                          horizontal: 16 * s)),
++                                  onPressed: () =>
++                                      setState(() => _group = name),
++                                  child: Text(name ?? t.filterAll,
++                                      style: TvTokens.ui(14 * s,
++                                          color: selected
++                                              ? TvTokens.bg
++                                              : TvTokens.text)))));
++                    })),
++          Expanded(
++              child: rows.isEmpty
++                  ? Center(
++                      child: Text(t.guideNoChannel, style: TvTokens.ui(16 * s)))
++                  : ListView.builder(
++                      key: ValueKey(_group),
++                      itemExtent: 56 * s,
++                      itemCount: rows.length,
++                      itemBuilder: (context, i) {
++                        final channel = rows[i];
++                        final selected = widget.current != null &&
++                            CastManager.sameCastSource(
++                                channel, widget.current!);
++                        final pending = identical(widget.sending, channel);
++                        final color =
++                            selected ? TvTokens.accentBright : TvTokens.text;
++                        return Semantics(
++                            selected: selected,
++                            button: true,
++                            child: Material(
++                                color: selected ? TvTokens.sel : TvTokens.bg,
++                                child: InkWell(
++                                    onTap: widget.enabled
++                                        ? () => widget.onSelect(channel)
++                                        : null,
++                                    child: Row(children: [
++                                      SizedBox(
++                                          width: 58 * s,
++                                          child: Text('${i + 1}',
++                                              textAlign: TextAlign.center,
++                                              style: TvTokens.ui(14 * s,
++                                                  color: TvTokens.muted))),
++                                      Expanded(
++                                          child: Text(channel.name,
++                                              maxLines: 1,
++                                              overflow: TextOverflow.ellipsis,
++                                              style: TvTokens.ui(16 * s,
++                                                  color: color,
++                                                  weight: FontWeight.w600))),
++                                      if (pending)
++                                        SizedBox.square(
++                                            dimension: 21 * s,
++                                            child: CircularProgressIndicator(
++                                                color: TvTokens.accentBright,
++                                                strokeWidth: 2 * s))
++                                      else
++                                        Icon(
++                                            selected
++                                                ? Icons.equalizer_rounded
++                                                : Icons.play_arrow_rounded,
++                                            size: 24 * s,
++                                            color: selected
++                                                ? color
++                                                : TvTokens.muted),
++                                      SizedBox(width: 18 * s),
++                                    ]))));
++                      })),
++        ]));
++  }
++}

@@ -1,7 +1,7 @@
-name: NovaTube MAX TV · 1.0.12-test.2 · APK et AAB signés TEST
+name: NovaTube MAX TV · 1.0.12-test.3 · Télécommande Cast TEST
 on:
   push:
-    branches: [build/nova6-atlas-bundle-1795880017]
+    branches: [feature/nova-cast-channels]
     paths:
       - '.github/workflows/novatube-instant-test.yml'
 
@@ -14,8 +14,8 @@ env:
   ZUNO_APP_ID: com.sevenmotion.novatube.tv
   ZUNO_APP_LABEL: NOVATUBE MAX
   APP_SHA: ${{ github.sha }}
-  NOVATUBE_VERSION_CODE: '1795880017'
-  NOVATUBE_VERSION_NAME: '1.0.12-test.2'
+  NOVATUBE_VERSION_CODE: '1795880019'
+  NOVATUBE_VERSION_NAME: '1.0.12-test.3'
 
 jobs:
   build:
@@ -209,7 +209,7 @@ jobs:
           "$bt/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/signature.txt"
           grep -F "certificate SHA-256 digest: $cert" "$RUNNER_TEMP/signature.txt"
           "$bt/aapt" dump badging "$apk" > "$RUNNER_TEMP/metadata.txt"
-          grep -F "package: name='com.sevenmotion.novatube.tv.atlastest' versionCode='1795880017'" "$RUNNER_TEMP/metadata.txt"
+          grep -F "package: name='com.sevenmotion.novatube.tv.atlastest' versionCode='1795880019'" "$RUNNER_TEMP/metadata.txt"
           cp "$apk" NOVATUBE-MAX-Atlas-Test.apk
           sha256sum NOVATUBE-MAX-Atlas-Test.apk "$aab"
       - uses: actions/upload-artifact@v4
