@@ -90,6 +90,9 @@ void main() {
         for (final size in [
           const Size(1152, 648),
           const Size(864, 486),
+          const Size(798, 339),
+          const Size(656, 312),
+          const Size(480, 260),
           for (final width in [320.0, 360.0, 390.0, 412.0, 480.0, 600.0, 800.0, 1024.0]) ...[
             Size(width, width * 1.6),
             Size(width * 1.6, width),
@@ -114,6 +117,21 @@ void main() {
             expect(video.aspectRatio, closeTo(16/9, .01));
           }
           final lists = find.byType(ListView);
+          if (size.width > size.height) {
+            final groups = tester.getRect(lists.first);
+            final channels = tester.getRect(lists.last);
+            final preview = tester.getRect(surface);
+            expect(tester.widget<ListView>(lists.first).scrollDirection, Axis.vertical);
+            expect(tester.widget<ListView>(lists.last).scrollDirection, Axis.vertical);
+            expect(groups.overlaps(channels), isFalse);
+            if (locale == 'ar') {
+              expect(preview.right, lessThan(channels.left));
+              expect(channels.right, lessThan(groups.left));
+            } else {
+              expect(groups.right, lessThan(channels.left));
+              expect(channels.right, lessThan(preview.left));
+            }
+          }
           final row = tester.widget<ListView>(lists.last).itemExtent!;
           expect(row, greaterThanOrEqualTo(54));
           final channels = tester.getSize(lists.last);
@@ -143,6 +161,11 @@ void main() {
         home: Scaffold(body: TvLiveScreen()),
       ));
       await tester.pump();
+      // Largeurs du modèle classique, sur la zone utile de la première version.
+      final lists = find.byType(ListView);
+      expect(tester.getSize(lists.first).width, closeTo(300 - 18, 1));
+      expect(tester.getSize(lists.last).width, closeTo(374 - 18, 1));
+      expect(tester.getSize(find.byType(TvLivePreview)).width, closeTo(470, 1));
       Focus.of(tester.element(find.text(names.first).first)).requestFocus();
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);

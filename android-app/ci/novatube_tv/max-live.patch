@@ -29,9 +29,9 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
 +  static const double gap = 12;
 +  static const double smallGap = 8;
 +  static const double touch = 48;
-+  static const double logo = 42;
++  static const double logo = 48;
 +  static const double compactLogo = 36;
-+  static const double digits = 44;
++  static const double digits = 48;
 +  static const double compactDigits = 38;
 +  static const double channel = TvDimens.titleS;
 +  static const double compactChannel = TvDimens.label;
@@ -40,10 +40,10 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
 +      MediaQuery.sizeOf(c).width < 900;
 +  static double groupHeight(BuildContext c) =>
 +      (MediaQuery.textScalerOf(c).scale(TvDimens.body) * 1.4 + 16)
-+          .clamp(compact(c) ? 54.0 : 48.0, double.infinity).toDouble();
++          .clamp(compact(c) ? 54.0 : 46.0, double.infinity).toDouble();
 +  static double rowHeight(BuildContext c) =>
 +      (MediaQuery.textScalerOf(c).scale(channel) * 1.5 + 16)
-+          .clamp(compact(c) ? 56.0 : 64.0, double.infinity).toDouble();
++          .clamp(compact(c) ? 56.0 : 74.0, double.infinity).toDouble();
 +}
 +
  class TvLiveScreen extends StatefulWidget {
@@ -193,7 +193,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
      if (_all.isEmpty) {
        // La saisie reste stable pendant la recherche du panel. Les compteurs
        // fréquents reconstruisent uniquement leur carte, jamais les champs.
-@@ -1012,7 +1108,31 @@
+@@ -1012,7 +1108,37 @@
          // « Mes pays · VIP » et, juste à côté, la recherche : même écran
          // que le micro de la télécommande (chaînes, films, séries).
          if (kNovatubeTv)
@@ -205,18 +205,24 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
 +                onSelect: _openSearch,
 +                builder: (context, focused) {
 +                  final colors = TvAppTokens.of(context);
++                  final compact = _LiveSizes.compact(context);
 +                  return Container(
 +                    alignment: Alignment.center,
-+                    constraints: const BoxConstraints(minHeight: _LiveSizes.touch),
++                    constraints: BoxConstraints(
++                      minHeight: compact ? _LiveSizes.touch : 65,
++                    ),
 +                    padding: const EdgeInsets.all(_LiveSizes.smallGap),
 +                    decoration: BoxDecoration(
-+                      color: focused ? colors.accent : colors.card,
-+                      borderRadius: BorderRadius.circular(TvTokens.rMenuItem),
++                      gradient: colors.ctaGradient,
++                      borderRadius: BorderRadius.circular(TvTokens.rButton),
++                      border: focused ? Border.all(color: colors.text, width: 2) : null,
 +                    ),
-+                    child: Text(context.l10n.tvNavSearch,
-+                      maxLines: 1, overflow: TextOverflow.ellipsis,
-+                      style: colors.ui(TvDimens.body, weight: FontWeight.w600,
-+                          color: focused ? colors.onAccent : colors.text)),
++                    child: FittedBox(
++                      fit: BoxFit.scaleDown,
++                      child: Text(context.l10n.tvNavSearch, maxLines: 1,
++                        style: colors.ui(compact ? TvDimens.label : TvDimens.title,
++                            weight: FontWeight.w600, color: colors.onAccent)),
++                    ),
 +                  );
 +                },
 +              ),
@@ -226,7 +232,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
          else Row(
            children: <Widget>[
              Expanded(
-@@ -1064,23 +1184,94 @@
+@@ -1064,23 +1190,87 @@
      // colonne (cf. _previewCh).
      final Channel? first = _shownList.isNotEmpty ? _shownList.first : null;
  
@@ -266,24 +272,24 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
 +            style: TvAppTokens.of(context).ui(TvDimens.label)),
 +        Expanded(
 +          child: LayoutBuilder(builder: (context, box) {
-+            // Les fractions portent sur le contenu, hors gouttières.
-+            final wide = box.maxWidth >= 860 && box.maxHeight >= 320;
-+            if (wide) {
++            // Disposition d’origine en paysage, rapportée à la zone sûre.
++            // Sur 1184 unités : 300 groupes, 374 chaînes, 470 vidéo + guide.
++            final landscape = box.maxWidth > box.maxHeight && box.maxWidth >= 480;
++            if ((landscape || box.maxWidth >= 860) && box.maxHeight >= 180) {
++              final gap = (TvDimens.gutter * box.maxWidth / 1184)
++                  .clamp(_LiveSizes.smallGap, TvDimens.gutter).toDouble();
 +              return Row(
 +                crossAxisAlignment: CrossAxisAlignment.stretch,
 +                children: [
-+                  Expanded(flex: 22, child: cList),
-+                  const SizedBox(width: _LiveSizes.gap),
-+                  Expanded(flex: 28, child: list),
-+                  const SizedBox(width: _LiveSizes.gap),
-+                  Expanded(flex: 50, child: preview),
++                  Expanded(flex: 300, child: cList),
++                  SizedBox(width: gap),
++                  Expanded(flex: 374, child: list),
++                  SizedBox(width: gap),
++                  Expanded(flex: 470, child: preview),
 +                ],
 +              );
 +            }
-+            // Les groupes horizontaux libèrent la largeur de la liste.
-+            // Petit écran vertical : l'aperçu garde le 16:9 et la liste
-+            // dispose toujours d'au moins deux lignes quand c'est possible.
-+            final side = box.maxWidth >= 570 && box.maxWidth > box.maxHeight;
++            // Conserver le mode portrait des téléphones et les fenêtres réduites.
 +            final railHeight = _LiveSizes.groupHeight(context);
 +            final topHeight = (box.maxHeight * .42)
 +                .clamp(0.0, railHeight + _LiveSizes.smallGap).toDouble();
@@ -313,14 +319,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
 +                  if (sender) const CastButton(manualPlayback: true),
 +                ]),
 +              ),
-+              Expanded(child: side ? Row(
-+                crossAxisAlignment: CrossAxisAlignment.stretch,
-+                children: [
-+                  Expanded(child: list),
-+                  const SizedBox(width: _LiveSizes.smallGap),
-+                  Expanded(child: preview),
-+                ],
-+              ) : Column(children: [
++              Expanded(child: Column(children: [
 +                if (box.maxHeight - topHeight >= 300)
 +                  SizedBox(
 +                    height: ((box.maxHeight - topHeight) * .44)
@@ -338,7 +337,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
    }
  }
  
-@@ -1123,12 +1314,13 @@
+@@ -1123,12 +1313,13 @@
    // Hauteur d'une ligne (itemExtent) et nombre de lignes visibles max : on
    // calcule une hauteur EXACTE (pas de shrinkWrap qui mesurerait des milliers de
    // catégories) → liste paresseuse, fluide même sur d'énormes playlists.
@@ -354,7 +353,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
      final int visible = cats.length < _kMaxVisible ? cats.length : _kMaxVisible;
      return Container(
        decoration: BoxDecoration(
-@@ -1156,9 +1348,9 @@
+@@ -1156,9 +1347,9 @@
              ),
            ),
            if (fill)
@@ -366,7 +365,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
          ],
        ),
      );
-@@ -1166,14 +1358,14 @@
+@@ -1166,14 +1357,14 @@
  
    /// Liste paresseuse des catégories (hauteur fixe par ligne → fluide même
    /// avec des milliers d'entrées).
@@ -384,7 +383,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
        // Comme la grille : on ne garde pas en vie les lignes déjà
        // quittées. Sur une grosse liste, les AutomaticKeepAlive
        // retenaient l'état de chaque catégorie traversée au D-pad.
-@@ -1189,9 +1381,7 @@
+@@ -1189,9 +1380,7 @@
            last: i == cats.length - 1,
            anchor: selectedAnchor,
            onSelect: () => onSelect(cat),
@@ -395,7 +394,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
          );
        },
      );
-@@ -1281,13 +1471,12 @@
+@@ -1281,13 +1470,12 @@
          child: TvFocusBuilder(
            focusNode: _node,
            autofocus: widget.autofocus,
@@ -412,7 +411,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
              final bool active = selected && !focused;
              final Color bg = (focused || active)
                  ? TvAppTokens.of(context).sel
-@@ -1301,14 +1490,12 @@
+@@ -1301,14 +1489,12 @@
                decoration: BoxDecoration(
                  color: bg,
                  borderRadius: BorderRadius.circular(TvTokens.rMenuItem),
@@ -432,7 +431,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
                child: Row(
                  children: <Widget>[
                    Expanded(
-@@ -1325,18 +1512,15 @@
+@@ -1325,18 +1511,15 @@
                        ),
                      ),
                    ),
@@ -460,7 +459,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
                  ],
                ),
              );
-@@ -2055,15 +2239,15 @@
+@@ -2055,15 +2238,15 @@
    Widget build(BuildContext context) {
      // Repli PARESSEUX : `initials` (regex + split) n'est calculé que si le logo
      // manque ou échoue — pas pour chaque ligne qui a un logo.
@@ -479,7 +478,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
      );
      final String? url = channel.logoUrl;
      if (url == null || url.isEmpty) return fallback();
-@@ -2172,11 +2356,11 @@
+@@ -2172,11 +2355,11 @@
    /// Gauche depuis une ligne (cf. [TvListRowKeys.onLeft]).
    final bool Function()? onLeft;
  
@@ -494,7 +493,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
      if (channels.isEmpty) {
        return Center(
          child: Column(
-@@ -2207,13 +2391,13 @@
+@@ -2207,13 +2390,13 @@
        padding: const EdgeInsets.all(8),
        child: ListView.builder(
          padding: EdgeInsets.zero,
@@ -510,13 +509,12 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
                : BoxMemoryBudget.liveListCacheExtent,
          ),
          // Hauteur fixe + pas de keep-alive : au-delà de cette marge,
-@@ -2297,51 +2481,55 @@
+@@ -2297,51 +2480,55 @@
          child: TvFocusBuilder(
            focusNode: _node,
            autofocus: widget.autofocus,
 -          // Liste serrée : le zoom rognait le contour. Le fond or + le
 -          // numéro en or vif disent où l'on est, sans rien déplacer.
-+          showGlow: false,
            scale: TvFocusScale.none,
            onSelect: () => widget.onPlay?.call(widget.index),
            onFocusChange: (bool f) {
@@ -559,20 +557,21 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
 -                  ),
 -                  const SizedBox(width: 14),
 +            final compact = _LiveSizes.compact(context);
++            final screen = MediaQuery.sizeOf(context);
++            final narrow = screen.width > screen.height && screen.width < 700;
 +            final colors = TvAppTokens.of(context);
-+            return Container(
-+              decoration: BoxDecoration(
-+                borderRadius: BorderRadius.circular(TvTokens.rMenuItem),
-+                border: Border.all(
-+                  color: focused ? colors.accentBright : Colors.transparent,
-+                  width: TvDimens.focusOutline,
-+                ),
-+              ),
-+              padding: const EdgeInsets.symmetric(horizontal: _LiveSizes.smallGap),
++            // Sur un téléphone étroit, garder la place du nom et du favori.
++            final digits = narrow ? 22.0
++                : compact ? _LiveSizes.compactDigits : _LiveSizes.digits;
++            final logo = narrow ? 28.0
++                : compact ? _LiveSizes.compactLogo : _LiveSizes.logo;
++            final gap = narrow ? 4.0 : compact ? _LiveSizes.smallGap : _LiveSizes.gap;
++            return Padding(
++              padding: EdgeInsets.symmetric(horizontal: narrow ? 2 : compact ? 6 : 10),
 +              child: Row(
 +                children: <Widget>[
 +                  SizedBox(
-+                    width: compact ? _LiveSizes.compactDigits : _LiveSizes.digits,
++                    width: digits,
 +                    child: FittedBox(
 +                      alignment: AlignmentDirectional.centerEnd,
 +                      fit: BoxFit.scaleDown,
@@ -581,12 +580,12 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
 +                            color: focused ? colors.accentBright : colors.muted)),
 +                    ),
 +                  ),
-+                  const SizedBox(width: _LiveSizes.smallGap),
++                  SizedBox(width: gap),
 +                  SizedBox.square(
-+                    dimension: compact ? _LiveSizes.compactLogo : _LiveSizes.logo,
++                    dimension: logo,
 +                    child: _LogoChip(channel: channel),
 +                  ),
-+                  const SizedBox(width: _LiveSizes.smallGap),
++                  SizedBox(width: compact ? gap : 14),
                    Expanded(
                      child: Text(
                        name,
@@ -598,7 +597,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
                          weight: FontWeight.w600,
                          color: focused
                              ? TvAppTokens.of(context).accentBright
-@@ -2381,10 +2569,15 @@
+@@ -2381,10 +2568,15 @@
    @override
    Widget build(BuildContext context) {
      final Channel? c = channel;
@@ -618,7 +617,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
            aspectRatio: 16 / 9,
            child: (c == null || suspended)
                ? Container(
-@@ -2401,11 +2594,19 @@
+@@ -2401,11 +2593,19 @@
                    ),
                  )
                : TvLivePreview(channel: c),
@@ -643,7 +642,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
    }
  }
  
-@@ -2440,7 +2641,7 @@
+@@ -2440,7 +2640,7 @@
    Widget build(BuildContext context) {
      final Channel c = widget.channel;
      return Container(
@@ -652,7 +651,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
        decoration: BoxDecoration(
          color: TvAppTokens.of(context).card.withValues(alpha: 0.55),
          borderRadius: BorderRadius.circular(TvTokens.rCard),
-@@ -2547,7 +2748,7 @@
+@@ -2547,7 +2747,7 @@
                        Text(
                          '${_hm(now.startTime)} – ${_hm(now.stopTime)}',
                          style: TvAppTokens.of(context)
@@ -661,7 +660,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_live_screen.dart b/andr
                        ),
                        if (next != null) ...<Widget>[
                          const SizedBox(height: 12),
-@@ -2602,8 +2803,8 @@
+@@ -2602,8 +2802,8 @@
          builder: (BuildContext context, bool focused) {
            final TvAppTokens t = TvAppTokens.of(context);
            return Container(
