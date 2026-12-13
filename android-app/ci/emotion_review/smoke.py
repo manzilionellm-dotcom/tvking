@@ -1464,7 +1464,9 @@ class Smoke:
         remote = f"/sdcard/emotion-{name}.mp4"
         self.adb("shell", "rm", "-f", remote, check=False)
         proc = subprocess.Popen(
-            ["adb", "-s", self.serial, "shell", "screenrecord", "--time-limit", str(limit),
+            ["adb", "-s", self.serial, "shell", "screenrecord",
+             *(["--size", "1280x592"] if name=="Emotion-TV-phone" else []),
+             "--time-limit", str(limit),
              "--bit-rate", "3000000", remote],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         # Laisser l'encodeur démarrer avant la première action filmée.
@@ -2183,3 +2185,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     raise SystemExit(Smoke(args.serial, args.out, args.profile).run())
+

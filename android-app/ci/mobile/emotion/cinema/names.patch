@@ -1,0 +1,30 @@
+--- a/lib/features/emotion/presentation/emotion_channels_screen.dart
++++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
+@@ -140,7 +140,8 @@
+     final minimum = _tv
+         ? CinematicSpacing.xxl + CinematicSpacing.micro
+         : CinematicSpacing.xl + CinematicSpacing.xs;
+-    return math.max(text, minimum);
++    final touchHeight = MediaQuery.textScalerOf(context).scale(style.fontSize!) * 2.5 + 12;
++    return _tv ? math.max(text, minimum) : math.max(48.0, touchHeight);
+   }
+ 
+   static const _preferenceTimeout = Duration(milliseconds: 750);
+@@ -1461,7 +1462,7 @@
+               Expanded(
+                 child: Text(
+                   group.label,
+-                  maxLines: 1,
++                  maxLines: _tv ? 1 : 2,
+                   overflow: TextOverflow.ellipsis,
+                   style: _rowStyle.copyWith(
+                     color: chosen ? palette.accentEmber : palette.textPrimary,
+@@ -1577,7 +1578,7 @@
+                 Expanded(
+                   child: Text(
+                     channel.cleanName,
+-                    maxLines: 1,
++                    maxLines: _tv ? 1 : 2,
+                     overflow: TextOverflow.ellipsis,
+                     style: _rowStyle.copyWith(
+                       color: AppColors.lumiere(context).textPrimary,

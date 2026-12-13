@@ -156,6 +156,7 @@ def run(c):
         row['cold'] = not s.adb('shell','pidof',s.package,check=False).strip()
         (proof/'origin.png').write_bytes(c.screen())
         s.adb('logcat','-c')
+        # Keep the entire phone display after the portrait launcher turns.
         record = s.start_recording('Emotion-TV-'+c.profile,limit=175)
         try:
             t = c.ms()
@@ -411,7 +412,12 @@ def run(c):
         if 'Success' not in s.adb('shell','pm','clear',s.package):
             return False
         s.launch()
-        row['empty'] = not s.group_nodes(s.ready())
+        # A visible 'All channels · 0' is also an empty library.
+        root = s.ready()
+        counts = [count for _, _, count in s.group_nodes(root)]
+        row['entryCounts'] = counts
+        row['empty'] = not any(counts)
+        (proof/'empty-channels.png').write_bytes(c.screen())
         labels = ('Ouvrir les chaînes','Open channels')
         s.select(HOME_ENTRY)
         s.wait_labels(labels,timeout=20)

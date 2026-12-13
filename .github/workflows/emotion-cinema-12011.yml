@@ -1,4 +1,4 @@
-name: Emotion TV — 12011, cinéma et essais privés
+name: Emotion TV — 12012, cinéma et essais privés
 on:
   push:
     branches: [test/emotion-cinema-12011-20261213]
@@ -91,7 +91,7 @@ jobs:
           git apply "$recipe/emotion/landscape-featured.patch"
           git apply --check "$recipe/emotion/launch-identity.patch"
           git apply "$recipe/emotion/launch-identity.patch"
-          for patch in connect-deadline early-channels preview-surface fullscreen-frame fullscreen-return intro-volume cinema/home-live cinema/player; do
+          for patch in connect-deadline early-channels preview-surface fullscreen-frame fullscreen-return intro-volume cinema/home-live cinema/names cinema/player; do
             git apply --check "$recipe/emotion/$patch.patch"
             git apply "$recipe/emotion/$patch.patch"
           done
@@ -115,25 +115,25 @@ jobs:
           python3 "$recipe/prepare_play.py"
           python3 "$recipe/emotion/prepare-native-review.py" "$PWD"
           sed -i 's/applicationId = "com.manzilionellm.tvking"/applicationId = "com.manzilionellm.tvking.emotionreview3"/' "$gradle_file"
-          sed -i 's/android:label="Emotion TV"/android:label="Emotion TV (test 8 vidéo 4)"/' "$manifest"
+          sed -i 's/android:label="Emotion TV"/android:label="Emotion TV (test 8 vidéo 5)"/' "$manifest"
           grep -F 'applicationId = "com.manzilionellm.tvking.emotionreview3"' "$gradle_file"
           grep -F 'signingConfigs.getByName("debug")' "$gradle_file"
-          python3 "$recipe/emotion/prepare-release-rules.py" "$PWD" --video-4
+          python3 "$recipe/emotion/prepare-release-rules.py" "$PWD" --video-5
           python3 "$recipe/emotion/cinema/install.py"
           flutter pub get --enforce-lockfile
           flutter gen-l10n
           dart run flutter_launcher_icons -f emotion_launcher_review.yaml
           flutter test --reporter expanded --no-pub --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true test/emotion test/free_play test/features/player/playback_evidence_gate_test.dart test/features/player/phone_video_test.dart || echo "failed" > "$RUNNER_TEMP/failed-tests"
-          flutter build apk --no-pub --release --no-tree-shake-icons --target-platform android-arm,android-arm64,android-x64 --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true --dart-define=EMOTION_NATIVE_CINEMA=true --build-name=0.4.0-emotion-test.8-video.4 --build-number=12011
+          flutter build apk --no-pub --release --no-tree-shake-icons --target-platform android-arm,android-arm64,android-x64 --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true --dart-define=EMOTION_NATIVE_CINEMA=true --build-name=0.4.0-emotion-test.8-video.5 --build-number=12012
           apk=build/app/outputs/flutter-apk/app-release.apk
           bt="$ANDROID_HOME/build-tools/36.0.0"
-          deliverable="$RUNNER_TEMP/Emotion-TV-12011"
+          deliverable="$RUNNER_TEMP/Emotion-TV-12012"
           mkdir -p "$deliverable"
           "$bt/apksigner" verify --verbose --print-certs "$apk" | tee "$deliverable/signature.txt"
           sha256sum "$apk" | cut -d' ' -f1
           "$bt/aapt" dump badging "$apk" > "$deliverable/badging.txt"
-          grep -F "name='com.manzilionellm.tvking.emotionreview3' versionCode='12011' versionName='0.4.0-emotion-test.8-video.4'" "$deliverable/badging.txt"
-          grep -F "application-label:'Emotion TV (test 8 vidéo 4)'" "$deliverable/badging.txt"
+          grep -F "name='com.manzilionellm.tvking.emotionreview3' versionCode='12012' versionName='0.4.0-emotion-test.8-video.5'" "$deliverable/badging.txt"
+          grep -F "application-label:'Emotion TV (test 8 vidéo 5)'" "$deliverable/badging.txt"
           grep -F 'leanback-launchable-activity:' "$deliverable/badging.txt"
           unzip -tq "$apk"
           python3 - "$apk" <<'PY'
@@ -142,6 +142,9 @@ jobs:
               files = set(apk.namelist())
               import hashlib
               clip = 'assets/Emotion-TV-3D-Cinema-60fps.mp4'
+              compact = 'assets/emotion-cinema-720.mp4'
+              assert apk.getinfo(compact).compress_type == zipfile.ZIP_STORED
+              assert hashlib.sha256(apk.read(compact)).hexdigest() == '8708069ef6fa2045c7f0ed1b6f8dad0347e98b98e4d29aa3a0e52b8d011707a1'
               assert apk.getinfo(clip).compress_type == zipfile.ZIP_STORED
               assert hashlib.sha256(apk.read(clip)).hexdigest() == '9803bff0b8bd863060ad9f1723cca7382ac2315d8dc2da82608e84dd7edf682a' 
               for abi in ('armeabi-v7a', 'arm64-v8a', 'x86_64'):
@@ -153,19 +156,19 @@ jobs:
               # Aucune illustration générée ne doit revenir dans l'APK.
               assert not any(name.endswith(('emotion-lighthouse.webp', 'emotion-night-background.webp')) for name in files)
           PY
-          cp "$apk" "$deliverable/Emotion-TV-12011.apk"
-          (cd "$deliverable" && sha256sum Emotion-TV-12011.apk > SHA256SUMS.txt)
+          cp "$apk" "$deliverable/Emotion-TV-12012.apk"
+          (cd "$deliverable" && sha256sum Emotion-TV-12012.apk > SHA256SUMS.txt)
           cat "$deliverable/SHA256SUMS.txt"
           python3 - "$deliverable" <<'PY'
           import hashlib, json, os, pathlib, sys
           out = pathlib.Path(sys.argv[1])
-          apk = out / 'Emotion-TV-12011.apk'
+          apk = out / 'Emotion-TV-12012.apk'
           result = {
               'file': apk.name, 'bytes': apk.stat().st_size,
               'sha256': hashlib.file_digest(apk.open('rb'), 'sha256').hexdigest(),
               'package': 'com.manzilionellm.tvking.emotionreview3',
-              'versionName': '0.4.0-emotion-test.8-video.4', 'versionCode': 12011,
-              'label': 'Emotion TV (test 8 vidéo 4)',
+              'versionName': '0.4.0-emotion-test.8-video.5', 'versionCode': 12012,
+              'label': 'Emotion TV (test 8 vidéo 5)',
               'abis': ['armeabi-v7a', 'arm64-v8a', 'x86_64'],
               'sourceCommit': os.environ['GITHUB_SHA'],
               'runId': os.environ['GITHUB_RUN_ID'],
@@ -184,14 +187,14 @@ jobs:
           set -euo pipefail
           recipients="$GITHUB_WORKSPACE/recipients"
           owner="$GITHUB_WORKSPACE/mission/android-app/ci/mobile/emotion/cinema/recipient.pem"
-          cd "$RUNNER_TEMP/Emotion-TV-12011"
+          cd "$RUNNER_TEMP/Emotion-TV-12012"
           shopt -s nullglob
-          openssl cms -encrypt -binary -aes-256-cbc -outform DER -in Emotion-TV-12011.apk -out candidate.cms "$owner" "$recipients"/*.pem
-          rm Emotion-TV-12011.apk
+          openssl cms -encrypt -binary -aes-256-cbc -outform DER -in Emotion-TV-12012.apk -out candidate.cms "$owner" "$recipients"/*.pem
+          rm Emotion-TV-12012.apk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Emotion-Cinema-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/Emotion-TV-12011/
+          path: ${{ runner.temp }}/Emotion-TV-12012/
           retention-days: 3
           compression-level: 0
           if-no-files-found: error
@@ -206,7 +209,7 @@ jobs:
       fail-fast: false
       matrix:
         profile: [phone, tv]
-        mode: [long, compare, cinema_proof]
+        mode: [long, compare, cinema_proof, format_probe]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -223,7 +226,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cert-${{ matrix.profile }}-${{ matrix.mode }}-${{ github.run_attempt }}
-          path: '*.pem'
+          path: '${{ matrix.profile }}-${{ matrix.mode }}.pem'
           retention-days: 1
           if-no-files-found: error
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -264,19 +267,27 @@ jobs:
       - name: Déchiffrer et vérifier le binaire localement
         run: |
           set -euo pipefail
-          openssl cms -decrypt -binary -inform DER -in candidate/candidate.cms -recip "${{ matrix.profile }}-${{ matrix.mode }}.pem" -inkey "$RUNNER_TEMP/qa.key" -out candidate/Emotion-TV-12011.apk
+          openssl cms -decrypt -binary -inform DER -in candidate/candidate.cms -recip "${{ matrix.profile }}-${{ matrix.mode }}.pem" -inkey "$RUNNER_TEMP/qa.key" -out candidate/Emotion-TV-12012.apk
           cd candidate
           sha256sum -c SHA256SUMS.txt
           test "$(jq -r .sourceCommit build.json)" = "$GITHUB_SHA"
+      - name: Lire les capacités du décodeur dans l'AVD sans installer d'autre APK
+        if: matrix.mode == 'format_probe'
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' > /dev/null
+          jar="$ANDROID_HOME/platforms/android-36/android.jar"
+          javac -source 8 -target 8 -cp "$jar" -d "$RUNNER_TEMP" android-app/ci/emotion_review/qa/FormatProbe.java
+          "$ANDROID_HOME/build-tools/36.0.0/d8" --min-api 30 --lib "$jar" --output "$RUNNER_TEMP/formats.jar" "$RUNNER_TEMP/FormatProbe.class"
       - name: Parcours sur les octets signés
         env:
           EMOTION_HD_QA: '1'
           EMOTION_VIDEO_QA: '1'
-          EMOTION_EXPECTED_VERSION_CODE: '12011'
+          EMOTION_EXPECTED_VERSION_CODE: '12012'
           EMOTION_FOCUS_TEST: ${{ matrix.mode }}
           EMOTION_EIGHT_STABILITY: ${{ matrix.mode == 'long' && '1' || '0' }}
           EMOTION_COMPARE_APK: ${{ github.workspace }}/baseline/Emotion-TV-Test-8-Video-1.apk
-        run: bash android-app/ci/emotion_review/run_emulator.sh candidate/Emotion-TV-12011.apk evidence ${{ matrix.profile }}
+        run: bash android-app/ci/emotion_review/run_emulator.sh candidate/Emotion-TV-12012.apk evidence ${{ matrix.profile }}
       - name: Conserver uniquement les relevés filtrés et les images du banc
         if: always()
         run: |
@@ -286,7 +297,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: Emotion-12011-${{ matrix.profile }}-${{ matrix.mode }}-${{ github.run_attempt }}
+          name: Emotion-12012-${{ matrix.profile }}-${{ matrix.mode }}-${{ github.run_attempt }}
           path: evidence.cms
           compression-level: 0
           retention-days: 3

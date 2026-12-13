@@ -8,7 +8,10 @@ profile="${3:?phone ou tv requis}"
 expected_code="${EMOTION_EXPECTED_VERSION_CODE:-12}"
 expected_version=0.4.0-emotion-test.8
 expected_label='Emotion TV (test 8)'
-if [[ "$expected_code" == 12011 && "${EMOTION_VIDEO_QA:-0}" == 1 && -n "${EMOTION_FOCUS_TEST:-}" ]]; then
+if [[ "$expected_code" == 12012 && "${EMOTION_VIDEO_QA:-0}" == 1 && -n "${EMOTION_FOCUS_TEST:-}" ]]; then
+  expected_version=0.4.0-emotion-test.8-video.5
+  expected_label='Emotion TV (test 8 vidéo 5)'
+elif [[ "$expected_code" == 12011 && "${EMOTION_VIDEO_QA:-0}" == 1 && -n "${EMOTION_FOCUS_TEST:-}" ]]; then
   expected_version=0.4.0-emotion-test.8-video.4
   expected_label='Emotion TV (test 8 vidéo 4)'
 elif [[ "$expected_code" == 12010 && "${EMOTION_VIDEO_QA:-0}" == 1 && -n "${EMOTION_FOCUS_TEST:-}" ]]; then
@@ -175,7 +178,7 @@ if [[ "${EMOTION_HD_QA:-0}" == 1 ]]; then
   if [[ "${EMOTION_FOCUS_TEST:-}" == compare ]]; then
     # Même image démarrée, même serveur et mêmes octets des deux mires.
     # Les signatures de test peuvent différer : retrait entre les deux.
-    test "$expected_code" = 12011
+    test "$expected_code" = 12012
     old="$(readlink -f "${EMOTION_COMPARE_APK:?Référence 12008 requise}")"
     function compare_installed() {
       local code="$1" dir="$out/measure-$1" dest="$out/proof/$1" verdict=0
@@ -192,9 +195,9 @@ if [[ "${EMOTION_HD_QA:-0}" == 1 ]]; then
       echo "$verdict" > "$dest/exit-code.txt"
       echo "Mesures $code sur $profile terminées (code $verdict)"
     }
-    mkdir -p "$out/proof/12011" "$out/proof/12008"
-    mv "$out/proof"/{sha256,cert,identity}.txt "$out/proof/12011/"
-    compare_installed 12011
+    mkdir -p "$out/proof/12012" "$out/proof/12008"
+    mv "$out/proof"/{sha256,cert,identity}.txt "$out/proof/12012/"
+    compare_installed 12012
     oldproof="$out/proof/12008"
     oldhash="$(sha256sum "$old" | awk '{print $1}')"
     test "$oldhash" = b8c6369fc1901baed7b019539e1d01777334d44f04e33894d49925a5e69597c8
@@ -218,7 +221,7 @@ if [[ "${EMOTION_HD_QA:-0}" == 1 ]]; then
     # Un échec produit du témoin historique est un résultat du comparatif.
     # Un arrêt du banc ou un défaut du candidat, eux, font échouer le job.
     test "$(cat "$oldproof/exit-code.txt")" -le 1
-    exit "$(cat "$out/proof/12011/exit-code.txt")"
+    exit "$(cat "$out/proof/12012/exit-code.txt")"
   fi
   probe=hd_video.py
   if [[ "${EMOTION_EIGHT_REPLAY:-0}" == 1 ]]; then probe=probe_eight.py; fi

@@ -48,7 +48,7 @@ def media_stats(s, seen):
     # Seules les séries émises par le lecteur QA sont acceptées.
     # Les compteurs de cadence restent par fenêtre, sans extrapolation.
     raw = s.adb('logcat', '-d', '-v', 'epoch', 'EmotionStats:I', '*:S', check=False)
-    allowed = (r'size \d+ \d+ (?:direct|relay|preview|native|reported|decoded|fallback|unknown)',
+    allowed = (r'size \d+ \d+ (?:renderer_callback|gl_output|direct|relay|preview|native|reported|decoded|fallback|unknown)',
                r'cadence \d+ \d+ \d+', r'view \d+ \d+', r'underrun -?\d+',
                r'source -?\d+ -?\d+ (?:video/[a-z0-9._+-]{1,24}|null) '
                r'(?:null|unknown|SDR|HDR(?:10\+?)?|HLG|PQ|DolbyVision|-?\d+) -?\d+(?:\.\d+)?')

@@ -26,6 +26,20 @@ class EmotionCinema(private val host: Activity) {
     private var consumedKey = KeyEvent.KEYCODE_UNKNOWN
     private val expire = Runnable { close() }
 
+    private var prepared = false
+    private var started = false
+
+    // Prepare in parallel with Flutter startup and surface creation.
+    private fun playIfReady() {
+        val player = decoder ?: return
+        if (surface == null) return
+        if (!prepared || started || cover == null) return
+        started = true
+        try {
+            player.start()
+        } catch (_: Exception) { close() }
+    }
+
     fun attach(restored: Boolean) {
         if (!consumed.compareAndSet(false, true) || restored) return
         try {
@@ -40,6 +54,32 @@ class EmotionCinema(private val host: Activity) {
             cover = layer
             layer.setBackgroundColor(0xff0c1739.toInt())
             layer.setOnClickListener { close() }
+            val player = MediaPlayer()
+            decoder = player
+            player.setVolume(0f, 0f)
+            player.setOnErrorListener { _, _, _ -> close(); true }
+            player.setOnCompletionListener { close() }
+            player.setOnInfoListener { p, what, _ ->
+                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START && p === decoder) {
+                    // Start the display budget only once rendering actually began.
+                    layer.removeCallbacks(expire)
+                    layer.postDelayed(expire, 1880L)
+                    Log.i(tag, "started")
+                }
+                false
+            }
+            player.setOnPreparedListener {
+                if (it === decoder) {
+                    prepared = true
+                    playIfReady()
+                }
+            }
+            val metrics = host.resources.displayMetrics
+            val asset = if (minOf(metrics.widthPixels, metrics.heightPixels) < 900)
+                "emotion-cinema-720.mp4" else "Emotion-TV-3D-Cinema-60fps.mp4"
+            host.assets.openFd(asset).use {
+                player.setDataSource(it.fileDescriptor, it.startOffset, it.length)
+            }
             val video = TextureView(host)
             layer.addView(video, FrameLayout.LayoutParams(1, 1, Gravity.CENTER))
             layer.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
@@ -53,23 +93,7 @@ class EmotionCinema(private val host: Activity) {
                     try {
                         val target = Surface(texture)
                         surface = target
-                        val player = MediaPlayer()
-                        decoder = player
                         player.setSurface(target)
-                        player.setVolume(0f, 0f)
-                        player.setOnErrorListener { _, _, _ -> close(); true }
-                        player.setOnCompletionListener { close() }
-                        player.setOnInfoListener { _, what, _ ->
-                            if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START)
-                                Log.i(tag, "started")
-                            false
-                        }
-                        player.setOnPreparedListener {
-                            if (it === decoder) runCatching { it.start() }.onFailure { close() }
-                        }
-                        host.assets.openFd("Emotion-TV-3D-Cinema-60fps.mp4").use {
-                            player.setDataSource(it.fileDescriptor, it.startOffset, it.length)
-                        }
                         player.prepareAsync()
                     } catch (_: Exception) { layer.post(expire) }
                 }
@@ -81,7 +105,8 @@ class EmotionCinema(private val host: Activity) {
                 }
             }
             host.addContentView(layer, ViewGroup.LayoutParams(-1, -1))
-            layer.postDelayed(expire, 1980L)
+            // Preparation watchdog only. No minimum display time or blocking wait.
+            layer.postDelayed(expire, 2000L)
         } catch (_: Exception) { close() }
     }
 
@@ -104,10 +129,10 @@ class EmotionCinema(private val host: Activity) {
         layer.removeCallbacks(expire)
         val p = decoder
         decoder = null
+        (layer.parent as? ViewGroup)?.removeView(layer)
+        Log.i(tag, "closed")
         runCatching { p?.release() }
         surface?.release()
         surface = null
-        (layer.parent as? ViewGroup)?.removeView(layer)
-        Log.i(tag, "closed")
     }
 }
