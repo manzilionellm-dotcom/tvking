@@ -1,4 +1,4 @@
-name: NovaTube MAX TV · APK Atlas de test 1.0.11-test.8
+name: NovaTube MAX TV · APK Atlas de test 1.0.11-test.9
 on:
   push:
     branches: [qa/novatube-max-direct-6-20261213]
@@ -14,35 +14,35 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          run-id: 49122558610
+          run-id: 49126860445
           github-token: ${{ github.token }}
-          name: NOVATUBE-MAX-1.0.11-test.8-atlas
+          name: NOVATUBE-MAX-1.0.11-test.9-atlas
       - name: Contrôler et publier ce seul binaire, sans remplacement
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag=novatube-max-atlas-1.0.11-test.8
-          apk=NOVATUBE-MAX-1.0.11-test.8-atlas.apk
-          sha=2e03445e5f4f39fa2229a780283d91e5bf315ba99ab1b83c38e08094fd8ef113
-          cert=5ba67cfc6b1050273ec913e37d3a0a9762d394f4ddad5364e649b015ce99f5ea
-          source=d262d47bca48aef1e28b80a5cfd08e6dbf00ef01
+          tag=novatube-max-atlas-1.0.11-test.9
+          apk=NOVATUBE-MAX-1.0.11-test.9-atlas.apk
+          sha=78c577594ad3918e63f75f0c149112fd23f5b6df0bf3a33d91f5d94e9f10f48c
+          cert=8701cdebde7d273ec09291b60a235f6303987a95711922423c229f2689a9476f
+          source=a34b6fa6b4d52d084230e09fdb7f0bdbaadd644b
           test "$(cat source-commit.txt)" = "$source"
           test "$(cat backend.txt)" = https://api.zuno8k.com
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49122558610" --jq .head_sha)" = "$source"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49122558610" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49126860445" --jq .head_sha)" = "$source"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49126860445" --jq .conclusion)" = success
           echo "$sha  $apk" | sha256sum -c -
           bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$bt/apksigner" verify --verbose --print-certs "$apk" > public-signature.txt
           grep -F "certificate SHA-256 digest: $cert" public-signature.txt
           "$bt/aapt2" dump badging "$apk" > public-info.txt
-          grep -F "package: name='com.sevenmotion.novatube.tv' versionCode='1795880013' versionName='1.0.11-test.8'" public-info.txt
+          grep -F "package: name='com.sevenmotion.novatube.tv' versionCode='1795880014' versionName='1.0.11-test.9'" public-info.txt
           grep -F "leanback-launchable-activity:" public-info.txt
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq 'length')" = 0
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 1; fi
           gh release create "$tag" "$apk" -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
-            --title 'NovaTube MAX TV 1.0.11-test.8 · Atlas' \
-            --notes "NovaTube MAX pour Android et Android TV · com.sevenmotion.novatube.tv · 1795880013. Interface de l’AAB 1.0.10 avec les trois colonnes de l’écran Chaînes et la navigation en paysage sur téléphone et TV. La signature de test ne permet pas de mettre la test.6 à jour directement. Pour conserver vos données, utilisez un autre appareil. Le serveur Atlas actuel utilise le code MK. L’activation à six chiffres a été testée en local. Le tag est réservé à la distribution. [Code compilé](https://github.com/$GITHUB_REPOSITORY/commit/$source). SHA-256 $sha"
+            --title 'NovaTube MAX TV 1.0.11-test.9 · Atlas' \
+            --notes "NovaTube MAX pour Android et Android TV · com.sevenmotion.novatube.tv · 1795880014. Films et séries en lecture locale. Touchez la barre ou faites glisser le curseur pour avancer et reculer. Relâchez pour rejoindre le temps affiché. La pause et les flèches de la télécommande sont conservées. La signature de test diffère de la test.8 et empêche la mise à jour directe. Pour conserver vos données, utilisez un autre appareil. Le tag est réservé à la distribution. [Code compilé](https://github.com/$GITHUB_REPOSITORY/commit/$source). SHA-256 $sha"
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$apk"
           for i in {1..12}; do
             if curl -fsSL "$url" -o public.apk && echo "$sha  public.apk" | sha256sum -c -; then
