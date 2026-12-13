@@ -19,6 +19,9 @@ import 'package:tv_king/l10n/generated/app_localizations.dart';
 
 import 'package:tv_king/features/tv/presentation/tv_live_preview.dart';
 
+import 'package:tv_king/features/tv/presentation/tv_scaled_viewport.dart';
+import 'package:tv_king/features/cast/data/cast_platform.dart';
+import 'package:tv_king/features/cast/presentation/cast_button.dart';
 import 'ahem_fonts.dart';
 
 const names = [
@@ -149,10 +152,57 @@ void main() {
     });
   }
 
+  testWidgets('Chaînes en paysage • mêmes positions sur TV et mobile',
+      (tester) async {
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    const channel = MethodChannel('com.sevenmotion.zuno/cast-capability');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    try {
+      for (final (width, height, phone) in [
+        (1280.0, 720.0, false),
+        (832.0, 384.0, true),
+        (720.0, 360.0, true),
+        (512.0, 320.0, true),
+      ]) {
+        tester.view.physicalSize = Size(width, height);
+        messenger.setMockMethodCallHandler(channel, (_) async => phone);
+        await CastPlatform.initializeZuno();
+        await tester.pumpWidget(const MaterialApp(
+          locale: Locale('fr'),
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: TvScaledViewport(child: Scaffold(body: TvLiveScreen())),
+        ));
+        await tester.pump();
+        final lists = find.byType(ListView);
+        final preview = find.byType(TvLivePreview);
+        final ratio = width / 1280;
+        expect(tester.widget<ListView>(lists.first).itemExtent, 46);
+        expect(tester.widget<ListView>(lists.last).itemExtent, 74);
+        expect(tester.getTopLeft(lists.first).dx, closeTo(57 * ratio, .01));
+        expect(tester.getTopLeft(lists.last).dx, closeTo(377 * ratio, .01));
+        expect(tester.getTopLeft(preview).dx, closeTo(762 * ratio, .01));
+        expect(tester.getTopLeft(preview).dy, closeTo(24 * ratio, .01));
+        expect(tester.getSize(preview).width, closeTo(470, .01));
+        expect(find.byType(CastButton), phone ? findsOneWidget : findsNothing);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 10));
+      }
+    } finally {
+      messenger.setMockMethodCallHandler(channel, (_) async => false);
+      await CastPlatform.initializeZuno();
+      messenger.setMockMethodCallHandler(channel, null);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 10));
+    }
+  });
+
   testWidgets('Direct MAX • revenir au groupe puis aux chaînes', (tester) async {
     addTearDown(tester.view.reset);
     tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(1184, 672);
+    tester.view.physicalSize = const Size(1280, 720);
     try {
       await tester.pumpWidget(MaterialApp(
         locale: Locale('fr'),
