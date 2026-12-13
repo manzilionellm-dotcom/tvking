@@ -24,4 +24,5 @@ jobs:
         run: |
           set -euo pipefail
           echo 'd227c30d4c6857774c71fdaa2dc92fceaa302308a973dd375964318526da8e33  NOVATUBE-MAX-Atlas-Test.apk' | sha256sum -c -
-          gh release create novatube-max-atlas-1.0.12-test.1 NOVATUBE-MAX-Atlas-Test.apk --target 8ed56d1e962d71abb32113fd8c78f8cfbbe766f3 --prerelease --latest=false --title 'NovaTube MAX TV 1.0.12-test.1 · Atlas' --notes 'APK de test Android 7 ou supérieur, installation séparée de la version stable. SHA-256 d227c30d4c6857774c71fdaa2dc92fceaa302308a973dd375964318526da8e33'
+          gh api repos/manzilionellm-dotcom/tvking/releases/480761624 | jq -e '.draft and .tag_name == "novatube-max-atlas-1.0.12-test.1" and (.assets | length == 0)'
+          gh release upload novatube-max-atlas-1.0.12-test.1 NOVATUBE-MAX-Atlas-Test.apk
