@@ -33,7 +33,7 @@ jobs:
       LAB_COLD_COUNT: '20'
       LAB_SERIES: ${{ matrix.series }}
       LAB_SCENARIO: ${{ matrix.scenario }}
-      SOURCE_SHA: 570b336c6d9d855e2a9dc560fc7a70a23f8b1af7
+      SOURCE_SHA: f7e774fbe6aa5d1bf5931840a32d5db9c3580964
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -49,15 +49,15 @@ jobs:
         run: |
           set -euo pipefail
           for i in {1..50}; do
-            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/49102817132/artifacts" --jq '.artifacts[].name' | grep -Fxq 'NOVATUBE-MAX-1.0.11-test.2-local'; then exit 0; fi
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/49104356821/artifacts" --jq '.artifacts[].name' | grep -Fxq 'NOVATUBE-MAX-1.0.11-test.3-local'; then exit 0; fi
             sleep 15
           done
           exit 1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          run-id: 49102817132
+          run-id: 49104356821
           github-token: ${{ github.token }}
-          name: NOVATUBE-MAX-1.0.11-test.2-local
+          name: NOVATUBE-MAX-1.0.11-test.3-local
           path: candidate
       - name: Lire la version éprouvée du serveur de licence pour le banc isolé
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
