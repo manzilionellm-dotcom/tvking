@@ -1,0 +1,114 @@
+name: NovaTube MAX TV · téléphone API 36 apres
+on:
+  push:
+    branches: [qa/novatube-max-cast-ui-20261213]
+    paths:
+      - '.github/workflows/novatube-max-phone.yml'
+      - 'android-app/ci/novatube_tv/phone_probe.py'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - series: telephone
+            scenario: phone_probe
+    env:
+      OMP_THREAD_LIMIT: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      LAB_STABILITY_SECONDS: '1800'
+      LAB_COLD_COUNT: '20'
+      LAB_SERIES: ${{ matrix.series }}
+      LAB_SCENARIO: ${{ matrix.scenario }}
+      SOURCE_SHA: f7e774fbe6aa5d1bf5931840a32d5db9c3580964
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Attendre uniquement le paquet local de la révision contrôlée
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in {1..50}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/49104356821/artifacts" --jq '.artifacts[].name' | grep -Fxq 'NOVATUBE-MAX-1.0.11-test.3-local'; then exit 0; fi
+            sleep 15
+          done
+          exit 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          run-id: 49104356821
+          github-token: ${{ github.token }}
+          name: NOVATUBE-MAX-1.0.11-test.3-local
+          path: candidate
+      - name: Lire la version éprouvée du serveur de licence pour le banc isolé
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 77ce78f49b65f674e8493e8573a6dcc7b62eae6d
+          path: atlas
+          persist-credentials: false
+          sparse-checkout: android-app/cloudflare
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Préparer KVM et le décodage optique
+        run: |
+          set -euo pipefail
+          sudo chmod 666 /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg tesseract-ocr python3-pil libpulse0
+          cd candidate
+          sha256sum -c SHA256SUMS.txt
+          test "$(cat source-commit.txt)" = "$SOURCE_SHA"
+          test "$(cat backend.txt)" = http://127.0.0.1:8788
+          mkdir -p "$RUNNER_TEMP/mesures"
+          cp SHA256SUMS.txt source-commit.txt "$RUNNER_TEMP/mesures/"
+      - name: Démarrer Atlas éphémère et la TV isolée
+        run: |
+          set -euo pipefail
+          (cd atlas/android-app/cloudflare && npm ci --no-audit --no-fund)
+          ATLAS_PORT=8788 node android-app/ci/novatube_tv/atlas_local_server.mjs \
+            atlas/android-app/cloudflare "$RUNNER_TEMP/atlas.json" > "$RUNNER_TEMP/atlas.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/atlas.pid"
+          for attempt in $(seq 1 90); do
+            grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log" && break
+            sleep 1
+          done
+          grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log"
+          out="$RUNNER_TEMP/mesures"
+          cd android-app/ci/novatube_tv
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path("lab_tv36.sh").read_text().replace('android-tv;x86_64','google_apis;x86_64').replace('--device tv_1080p','--device pixel_6')
+          s=s.replace('width=960 hw.lcd.height=540 hw.lcd.density=150','width=720 hw.lcd.height=1440 hw.lcd.density=320')
+          s=s.replace('960x540','720x1440').replace('wm density 150','wm density 320').replace('grep -Fxq \'feature:android.software.leanback\'','grep -Fxq \'feature:android.hardware.touchscreen\'')
+          Path("phone.sh").write_text(s[:s.index('case "${LAB_SCENARIO')]+'python3 "$here/phone_probe.py" "$out"\\n'.replace('\\n','\n'))
+          PY
+          sed -i '/retry_adb svc power stayon true/a retry_adb settings put secure immersive_mode_confirmations confirmed' phone.sh
+          sed -i 's/binary=True, timeout=6/binary=True, timeout=24/g' lab_scenario.py
+          bash phone.sh "$GITHUB_WORKSPACE"/candidate/*.apk "$out"
+          jq '{version,code,state,cold_summary,zap_summary,stability,error}' "$out/lab.json"
+      - name: Arrêter le serveur local
+        if: always()
+        run: |
+          if [[ -s "$RUNNER_TEMP/atlas.pid" ]]; then kill "$(cat "$RUNNER_TEMP/atlas.pid")" || true; fi
+      - name: Conserver le bilan complet
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: max-bilan-apres-${{ matrix.series }}
+          path: ${{ runner.temp }}/mesures/
+          if-no-files-found: warn
+          retention-days: 14

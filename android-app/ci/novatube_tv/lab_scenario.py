@@ -553,6 +553,12 @@ def execute(output, report, evidence, snapshot):
             report['video'] = {'error':type(err).__name__}
         snapshot('panel')
     # Les essais suivants sont indépendants du parcours filmé et de son coût.
+    if series=='endurance':
+        if panel.get('motion_s') is None and cold(component,evidence).get('motion_s') is None:
+            raise RuntimeError('no_stability_baseline')
+        report['stability'] = stability(int(os.environ['LAB_STABILITY_SECONDS']),output,evidence)
+        report['state']='complete'
+        return
     trials = report['cold'] = []
     count = int(os.environ.get('LAB_COLD_COUNT','20'))
     for _ in range(0 if series=='zap' else count):
@@ -599,17 +605,17 @@ def execute(output, report, evidence, snapshot):
     if movement(CLOCK(),'A',6)['motion_s'] is None and cold(component,evidence).get('motion_s') is None:
         raise RuntimeError('burst_recovery_failed')
     snapshot('burst')
-    report['wake'] = wake()
-    snapshot('wake')
-    if report['wake']['motion_s'] is None and cold(component,evidence).get('motion_s') is None:
-        raise RuntimeError('wake_recovery_failed')
-    report['reconnect'] = outage(evidence)
-    snapshot('reconnect')
-    duration = int(os.environ.get('LAB_STABILITY_SECONDS','0'))
-    if duration > 0:
-        if movement(CLOCK(),'A',8)['motion_s'] is None and cold(component,evidence).get('motion_s') is None:
-            raise RuntimeError('no_stability_baseline')
-        report['stability'] = stability(duration,output,evidence)
+    for name in ('wake','reconnect'):
+        trials = report[name] = []
+        for _ in range(10):
+            try:
+                trial = wake() if name=='wake' else outage(evidence)
+            except (subprocess.SubprocessError, OSError):
+                trial = {'error':'adb_failure', 'motion_s':None}
+            trials.append(trial)
+            snapshot(name)
+            if trial.get('motion_s') is None and cold(component,evidence).get('motion_s') is None:
+                raise RuntimeError('recovery_failed')
     report['state']='complete'
 
 
@@ -626,6 +632,13 @@ def main():
                 # jamais les journaux bruts, les clés d'installation ou les MAC.
                 reasons = shell('dumpsys','activity','exit-info',PKG,check=False)
                 crash = adb('logcat','-d','-b','crash','-v','brief',check=False)
+                mem = shell('dumpsys','meminfo',PKG,check=False)
+                gfx = shell('dumpsys','gfxinfo',PKG,check=False)
+                cpu = shell('dumpsys','cpuinfo',check=False)
+                report.setdefault('system',{})[stage] = {
+                    'pss_kb':re.findall(r'TOTAL PSS:\s*(\d+)',mem),
+                    'cpu_pct':re.findall(r'([\d.]+)% \d+/'+re.escape(PKG)+':',cpu),
+                    'frames':re.findall(r'(?:Total frames rendered|Janky frames): (\d+)',gfx)}
                 report.setdefault('diagnostics',{})[stage] = {
                     'active':bool(shell('pidof',PKG,check=False)),
                     'exits':re.findall(r'reason=(\d+ *\([A-Z_ ]+\))',reasons)[:6],

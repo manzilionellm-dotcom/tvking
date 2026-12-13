@@ -1,0 +1,1249 @@
+diff --git a/android-app/lib/features/tv/presentation/tv_cinema_common.dart b/android-app/lib/features/tv/presentation/tv_cinema_common.dart
+--- a/android-app/lib/features/tv/presentation/tv_cinema_common.dart
++++ b/android-app/lib/features/tv/presentation/tv_cinema_common.dart
+@@ -244,6 +244,26 @@
+ //  Widgets communs
+ // =========================================================
+ 
++/// Mesures locales à l’édition MAX. La largeur reçue est celle du
++/// catalogue une fois le rail et les marges déduits.
++abstract final class MaxCinemaMetrics {
++  static const double action = 48;
++  static const double gap = 14;
++  static const double coverRatio = 2 / 3;
++
++  static int columns(double width, TextScaler scaler, {int limit = 6}) {
++    final double minimum = (scaler.scale(TvDimens.caption) * 9.5).clamp(128.0, 192.0);
++    return ((width + gap) / (minimum + gap)).floor().clamp(1, limit).toInt();
++  }
++
++  static double cardHeight(double width, TextScaler scaler) =>
++      width / coverRatio + 6 + 2 * (scaler.scale(TvDimens.caption) * 1.3).ceil();
++
++  static double heading(double width) => width < 540
++      ? TvDimens.title
++      : width < 880 ? TvDimens.headline : TvDimens.displayS;
++}
++
+ /// Pilule d'action (même rendu que les actions du Direct).
+ class CinemaPill extends StatelessWidget {
+   const CinemaPill({
+@@ -272,7 +292,8 @@
+             ? TvAppTokens.of(context).onAccent
+             : TvAppTokens.of(context).accentBright;
+         return Container(
+-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
++          constraints: const BoxConstraints(minHeight: MaxCinemaMetrics.action),
++          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+           decoration: BoxDecoration(
+             color: focused
+                 ? TvAppTokens.of(context).accent
+@@ -284,12 +305,14 @@
+             children: <Widget>[
+               Icon(icon, size: 20, color: fg),
+               const SizedBox(width: 9),
+-              Text(
+-                label,
+-                style: TextStyle(
+-                  fontSize: TvDimens.titleS,
+-                  fontWeight: FontWeight.w700,
+-                  color: fg,
++              Flexible(
++                child: Text(
++                  label,
++                  style: TvAppTokens.of(context).ui(
++                    TvDimens.label,
++                    weight: FontWeight.w700,
++                    color: fg,
++                  ),
+                 ),
+               ),
+             ],
+@@ -350,7 +373,8 @@
+                     )
+                   : null,
+             ),
+-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
++            constraints: const BoxConstraints(minHeight: MaxCinemaMetrics.action),
++            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+             child: Row(
+               children: <Widget>[
+                 if (icon != null) ...<Widget>[
+@@ -363,7 +387,7 @@
+                     maxLines: 1,
+                     overflow: TextOverflow.ellipsis,
+                     style: TvAppTokens.of(context).ui(
+-                      TvDimens.body,
++                      TvDimens.label,
+                       weight: (focused || active)
+                           ? FontWeight.w700
+                           : FontWeight.w500,
+@@ -371,7 +395,7 @@
+                     ),
+                   ),
+                 ),
+-                if (count != null) ...<Widget>[
++                if (count != null && MediaQuery.textScalerOf(context).scale(TvDimens.label) <= 21) ...<Widget>[
+                   const SizedBox(width: 10),
+                   Text(
+                     '$count',
+@@ -581,13 +605,15 @@
+             ),
+           ),
+           const SizedBox(width: 14),
+-          Text(
++          Flexible(child: Text(
+             label ?? context.l10n.tvCinemaLoading,
++            maxLines: 2,
++            overflow: TextOverflow.ellipsis,
+             style: TextStyle(
+               fontSize: TvDimens.body,
+               color: TvAppTokens.of(context).mutedDim,
+             ),
+-          ),
++          )),
+         ],
+       ),
+     );
+diff --git a/android-app/lib/features/tv/presentation/tv_cinema_detail_screen.dart b/android-app/lib/features/tv/presentation/tv_cinema_detail_screen.dart
+--- a/android-app/lib/features/tv/presentation/tv_cinema_detail_screen.dart
++++ b/android-app/lib/features/tv/presentation/tv_cinema_detail_screen.dart
+@@ -26,6 +26,8 @@
+ import '../../cinema/domain/cinema_models.dart';
+ import '../../vod/data/download_repository.dart';
+ import '../core/tv_dimens.dart';
++import '../core/max_viewport.dart';
++import '../../cast/data/cast_platform.dart';
+ import '../core/tv_focusable.dart';
+ import '../core/tv_tokens.dart';
+ import '../core/tv_app_tokens.dart';
+@@ -35,151 +37,223 @@
+ //  Commun : fond + en-tête
+ // =========================================================
+ 
++/// Le fond panoramique et l'affiche ne sont pas interchangeables.
++/// Deux dégradés opaques côté texte remplacent les masques imbriqués.
+ class _Backdrop extends StatelessWidget {
+-  const _Backdrop({this.url});
++  const _Backdrop(this.url);
+   final String? url;
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final Color veil = TvAppTokens.of(context).bg;
+-    // Dégradé du fond du thème vers le transparent, côté texte.
+-    // Android TV : un voile sur l'affiche, pas le texte posé cru sur l'image.
+-    // La couleur vient du thème, y compris le confort des yeux.
+-    final Widget scrim = Positioned(
+-      left: 0,
+-      top: 0,
+-      bottom: 0,
+-      width: 920,
+-      child: IgnorePointer(
+-        child: DecoratedBox(
+-          decoration: BoxDecoration(
+-            gradient: LinearGradient(
+-              begin: Alignment.centerLeft,
+-              end: Alignment.centerRight,
+-              colors: <Color>[
+-                veil,
+-                veil.withValues(alpha: 0.82),
+-                veil.withValues(alpha: 0),
+-              ],
+-              stops: const <double>[0, 0.38, 0.78],
+-            ),
+-          ),
++    final palette = TvAppTokens.of(context);
++    final veil = palette.bg;
++    if (url == null || url!.trim().isEmpty) {
++      return DecoratedBox(decoration: BoxDecoration(gradient: palette.bgGradient));
++    }
++    return Stack(
++      fit: StackFit.expand,
++      children: [
++        CachedNetworkImage(
++          imageUrl: url!,
++          fit: BoxFit.cover,
++          alignment: Alignment.topCenter,
++          memCacheWidth: 1280,
++          errorWidget: (_, __, ___) => ColoredBox(color: veil),
+         ),
+-      ),
+-    );
+-    return Positioned.fill(
+-      child: Stack(
+-        children: <Widget>[
+-          if (url != null)
+-            Positioned(
+-              right: 0,
+-              top: 0,
+-              width: 820,
+-              height: 460,
+-              child: _fadedArt(url!),
+-            ),
+-          scrim,
+-        ],
+-      ),
+-    );
+-  }
+-
+-  Widget _fadedArt(String url) {
+-    // Fondu vers la gauche et vers le bas : le texte reste lisible.
+-    return ShaderMask(
+-      shaderCallback: (Rect r) => const LinearGradient(
+-        begin: Alignment.centerRight,
+-        end: Alignment.centerLeft,
+-        colors: <Color>[Colors.white, Colors.transparent],
+-        stops: <double>[0.45, 1],
+-      ).createShader(r),
+-      blendMode: BlendMode.dstIn,
+-      child: ShaderMask(
+-        shaderCallback: (Rect r) => const LinearGradient(
++        DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
++          begin: AlignmentDirectional.centerStart,
++          end: AlignmentDirectional.centerEnd,
++          colors: [veil, veil.withValues(alpha: .89), veil.withValues(alpha: .68)],
++          stops: const [0, .61, 1],
++        ))),
++        DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
+           begin: Alignment.topCenter,
+           end: Alignment.bottomCenter,
+-          colors: <Color>[Colors.white, Colors.transparent],
+-          stops: <double>[0.55, 1],
+-        ).createShader(r),
+-        blendMode: BlendMode.dstIn,
+-        child: Opacity(
+-          opacity: 0.55,
+-          child: CachedNetworkImage(
+-            imageUrl: url,
+-            fit: BoxFit.cover,
+-            memCacheWidth: 960,
+-            errorWidget: (_, __, ___) => const SizedBox.shrink(),
+-          ),
+-        ),
+-      ),
++          colors: [veil.withValues(alpha: .1), veil],
++          stops: const [.10, .87],
++        ))),
++      ],
+     );
+   }
+ }
+ 
+-class _Header extends StatelessWidget {
+-  const _Header({
++/// Mise en page commune aux films et aux séries. Le défilement unique
++/// préserve l'accès aux actions quand les textes sont agrandis.
++class MaxCinemaDetail extends StatelessWidget {
++  const MaxCinemaDetail({
++    super.key,
+     required this.title,
+     required this.meta,
++    required this.actions,
++    this.extra = const [],
++    this.poster,
++    this.backdrop,
+     this.plot,
+-    this.extra,
++    this.progress,
++    this.loading = false,
++    this.slivers = const [],
+   });
++
+   final String title;
+   final List<String> meta;
++  final List<String> extra;
++  final String? poster;
++  final String? backdrop;
+   final String? plot;
+-  final List<String>? extra;
++  final bool loading;
++  final double? progress;
++  final List<Widget> actions;
++  final List<Widget> slivers;
+ 
++  void _read(BuildContext context) {
++    showDialog<void>(
++      context: context,
++      builder: (context) => AlertDialog(
++        backgroundColor: TvAppTokens.of(context).card,
++        scrollable: true,
++        title: Text(title, style: TvAppTokens.of(context).display(TvDimens.title)),
++        content: Text(
++          [...meta, if (plot != null) plot!, ...extra].join('\n\n'),
++          style: TvAppTokens.of(context).body(TvDimens.body),
++        ),
++        actions: [
++          TextButton(
++            autofocus: true,
++            onPressed: () => Navigator.pop(context),
++            child: Text(MaterialLocalizations.of(context).closeButtonLabel),
++          ),
++        ],
++      ),
++    );
++  }
++
+   @override
+   Widget build(BuildContext context) {
+-    return Column(
+-      crossAxisAlignment: CrossAxisAlignment.start,
+-      mainAxisSize: MainAxisSize.min,
+-      children: <Widget>[
+-        Text(
+-          title,
+-          maxLines: 2,
+-          overflow: TextOverflow.ellipsis,
+-          style: TvAppTokens.of(context)
+-              .display(TvDimens.displayL, color: TvAppTokens.of(context).text),
+-        ),
+-        if (meta.isNotEmpty)
+-          Padding(
+-            padding: const EdgeInsets.only(top: 6),
+-            child: Text(
+-              meta.join('  ·  '),
+-              style: TvAppTokens.of(context).ui(
+-                TvDimens.body,
+-                weight: FontWeight.w600,
+-                color: TvAppTokens.of(context).accentBright,
++    final p = TvAppTokens.of(context);
++    return LayoutBuilder(builder: (context, box) {
++      final w = box.maxWidth;
++      final inset = CastPlatform.isAndroidHandset
++          ? const EdgeInsets.all(16)
++          : EdgeInsets.symmetric(horizontal: w * .05, vertical: box.maxHeight * .05);
++      final cover = poster?.trim();
++      final hasPlot = plot?.trim().isNotEmpty ?? false;
++      final wide = w >= 640;
++      final titleSize = MaxCinemaMetrics.heading(w);
++      final showCover = cover != null && cover.isNotEmpty && w >= 300;
++      final coverWidth = (w * (wide ? .15 : .22)).clamp(62.0, 174.0);
++      final head = Row(
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: [
++          if (showCover) ...[
++            SizedBox(
++              width: coverWidth,
++              child: AspectRatio(
++                aspectRatio: MaxCinemaMetrics.coverRatio,
++                child: ClipRRect(
++                  borderRadius: BorderRadius.circular(TvDimens.cardRadius),
++                  child: CachedNetworkImage(
++                    imageUrl: cover,
++                    fit: BoxFit.contain,
++                    memCacheWidth: 360,
++                    errorWidget: (_, __, ___) => ColoredBox(
++                      color: p.tile,
++                      child: Icon(Icons.movie_outlined, color: p.muted),
++                    ),
++                  ),
++                ),
+               ),
+             ),
+-          ),
+-        if (plot != null)
+-          Padding(
+-            padding: const EdgeInsets.only(top: 12),
+-            child: Text(
+-              plot!,
+-              maxLines: 4,
+-              overflow: TextOverflow.ellipsis,
+-              style: TvAppTokens.of(context)
+-                  .body(TvDimens.body, color: TvAppTokens.of(context).text),
+-            ),
+-          ),
+-        for (final String line in extra ?? const <String>[])
+-          Padding(
+-            padding: const EdgeInsets.only(top: 6),
+-            child: Text(
+-              line,
+-              maxLines: 1,
+-              overflow: TextOverflow.ellipsis,
+-              style: TvAppTokens.of(context)
+-                  .ui(TvDimens.label, color: TvAppTokens.of(context).mutedDim),
+-            ),
+-          ),
+-      ],
+-    );
++            SizedBox(width: wide ? TvDimens.gutter : 12),
++          ],
++          Expanded(child: Column(
++            crossAxisAlignment: CrossAxisAlignment.start,
++            children: [
++              Text(title, maxLines: 2, overflow: TextOverflow.ellipsis,
++                style: p.display(titleSize)),
++              if (meta.isNotEmpty)
++                Padding(
++                  padding: const EdgeInsets.only(top: 6),
++                  child: Text(meta.join('  ·  '), maxLines: 2,
++                    overflow: TextOverflow.ellipsis,
++                    style: p.ui(TvDimens.label, weight: FontWeight.w600,
++                      color: p.accentBright)),
++                ),
++              if (wide && hasPlot)
++                Padding(
++                  padding: const EdgeInsets.only(top: 12),
++                  child: Text(plot!, maxLines: 3, overflow: TextOverflow.ellipsis,
++                    style: p.body(TvDimens.body)),
++                ),
++              if (wide)
++                for (final line in extra)
++                  Padding(
++                    padding: const EdgeInsets.only(top: 6),
++                    child: Text(line, maxLines: 1, overflow: TextOverflow.ellipsis,
++                      style: p.ui(TvDimens.label, color: p.muted)),
++                  ),
++            ],
++          )),
++        ],
++      );
++      return Stack(fit: StackFit.expand, children: [
++        _Backdrop(backdrop),
++        Padding(
++          padding: inset,
++          child: CustomScrollView(slivers: [
++            SliverToBoxAdapter(child: Align(
++              alignment: AlignmentDirectional.topStart,
++              child: ConstrainedBox(
++                constraints: BoxConstraints(maxWidth: wide ? w * .80 : w),
++                child: Column(
++                  crossAxisAlignment: CrossAxisAlignment.start,
++                  children: [
++                    head,
++                    if (!wide && hasPlot)
++                      Padding(
++                        padding: const EdgeInsets.only(top: 10),
++                        child: Text(plot!, maxLines: 3, overflow: TextOverflow.ellipsis,
++                          style: p.body(TvDimens.label)),
++                      ),
++                    const SizedBox(height: 14),
++                    if (loading || progress != null)
++                      Padding(
++                        padding: const EdgeInsets.only(bottom: 12),
++                        child: SizedBox(width: 420, child: LinearProgressIndicator(
++                          value: progress?.clamp(0.0, 1.0),
++                          minHeight: 4, color: p.accent, backgroundColor: p.line,
++                        )),
++                      ),
++                    Wrap(
++                      spacing: 12,
++                      runSpacing: 10,
++                      children: [
++                        ...actions,
++                        CinemaPill(
++                          icon: Icons.info_outline_rounded,
++                          label: context.l10n.detailDetails,
++                          onSelect: () => _read(context),
++                        ),
++                      ],
++                    ),
++                    const SizedBox(height: 18),
++                  ],
++                ),
++              ),
++            )),
++            ...slivers,
++          ]),
++        ),
++      ]);
++    });
+   }
+ }
+ 
++/// Les champs non documentés ou vides ne créent jamais un badge.
++List<String> _credits(BuildContext context, CinemaDetails d) => [
++  if (d.director?.trim().isNotEmpty ?? false) context.l10n.tvCinemaDirector(d.director!),
++  if (d.cast?.trim().isNotEmpty ?? false) context.l10n.tvCinemaCast(d.cast!),
++];
++
+ String? _durationLabel(BuildContext context, int sec) {
+   if (sec <= 0) return null;
+   return tvDuration(context, Duration(seconds: sec));
+@@ -290,8 +364,8 @@
+         scale: TvFocusScale.small,
+         onSelect: () => unawaited(_onSelect()),
+         builder: (BuildContext context, bool focused) => Container(
+-          width: 56,
+-          height: 56,
++          width: MaxCinemaMetrics.action,
++          height: MaxCinemaMetrics.action,
+           decoration: BoxDecoration(
+             color: focused
+                 ? TvAppTokens.of(context).accent
+@@ -315,6 +389,7 @@
+                 ),
+               Icon(
+                 icon,
++                semanticLabel: label,
+                 size: 24,
+                 color: focused
+                     ? TvAppTokens.of(context).onAccent
+@@ -396,99 +471,46 @@
+     final VodPlayItem item = VodPlayItem.movie(t);
+     final double? rating = d.rating ?? t.rating;
+     final List<String> meta = <String>[
+-      if (t.year != null)
++      if (t.year?.trim().isNotEmpty ?? false)
+         t.year!
+-      else if (d.releaseDate != null && d.releaseDate!.length >= 4)
++      else if (d.releaseDate != null && RegExp(r'^\d{4}').hasMatch(d.releaseDate!))
+         d.releaseDate!.substring(0, 4),
+       if (_durationLabel(context, d.durationSec) != null)
+         _durationLabel(context, d.durationSec)!,
+-      if (rating != null) '★ ${rating.toStringAsFixed(1)}',
+-      if (d.genre != null) d.genre!,
++      if (rating != null && rating > 0 && rating <= 10) '★ ${rating.toStringAsFixed(1)}',
++      if (d.genre?.trim().isNotEmpty ?? false) d.genre!,
+     ];
+-    return Stack(
+-      children: <Widget>[
+-        _Backdrop(url: d.backdropUrl ?? d.posterUrl ?? t.posterUrl),
+-        Padding(
+-          padding: const EdgeInsets.fromLTRB(
+-            TvDimens.contentMargin,
+-            60,
+-            TvDimens.contentMargin,
+-            40,
++    return MaxViewport(
++      child: MaxCinemaDetail(
++        title: t.name,
++        meta: meta,
++        plot: d.plot ?? t.plot,
++        extra: _credits(context, d),
++        poster: d.posterUrl ?? t.posterUrl,
++        backdrop: d.backdropUrl,
++        progress: resumable ? w.fraction : null,
++        loading: _d == null,
++        actions: [
++          CinemaPill(
++            icon: Icons.play_arrow_rounded,
++            autofocus: true,
++            label: resumable
++                ? context.l10n.tvCinemaResumeAt(
++                    formatClock(Duration(milliseconds: w.posMs)),
++                  )
++                : context.l10n.tvCinemaPlay,
++            onSelect: () => unawaited(openVod(context, item)),
+           ),
+-          child: SizedBox(
+-            width: 700,
+-            child: Column(
+-              crossAxisAlignment: CrossAxisAlignment.start,
+-              children: <Widget>[
+-                _Header(
+-                  title: t.name,
+-                  meta: meta,
+-                  plot: d.plot,
+-                  extra: <String>[
+-                    if (d.cast != null) context.l10n.tvCinemaCast(d.cast!),
+-                    if (d.director != null)
+-                      context.l10n.tvCinemaDirector(d.director!),
+-                  ],
+-                ),
+-                if (_d == null)
+-                  Padding(
+-                    padding: EdgeInsets.only(top: 18),
+-                    child: SizedBox(
+-                      width: 22,
+-                      height: 22,
+-                      child: CircularProgressIndicator(
+-                        strokeWidth: 2.5,
+-                        color: TvAppTokens.of(context).accent,
+-                      ),
+-                    ),
+-                  ),
+-                const SizedBox(height: 30),
+-                if (resumable)
+-                  Padding(
+-                    padding: const EdgeInsets.only(bottom: 12),
+-                    child: SizedBox(
+-                      width: 420,
+-                      child: ClipRRect(
+-                        borderRadius: BorderRadius.circular(3),
+-                        child: LinearProgressIndicator(
+-                          value: w.fraction,
+-                          minHeight: 5,
+-                          color: TvAppTokens.of(context).accent,
+-                          backgroundColor: TvAppTokens.of(context).line,
+-                        ),
+-                      ),
+-                    ),
+-                  ),
+-                Wrap(
+-                  spacing: 14,
+-                  runSpacing: 14,
+-                  crossAxisAlignment: WrapCrossAlignment.start,
+-                  children: <Widget>[
+-                    CinemaPill(
+-                      icon: Icons.play_arrow_rounded,
+-                      autofocus: true,
+-                      label: resumable
+-                          ? context.l10n.tvCinemaResumeAt(
+-                              formatClock(Duration(milliseconds: w.posMs)),
+-                            )
+-                          : context.l10n.tvCinemaPlay,
+-                      onSelect: () => unawaited(openVod(context, item)),
+-                    ),
+-                    if (resumable)
+-                      CinemaPill(
+-                        icon: Icons.replay_rounded,
+-                        label: context.l10n.tvCinemaFromStart,
+-                        onSelect: () =>
+-                            unawaited(openVod(context, item, fromStart: true)),
+-                      ),
+-                    _DownloadPill(item: item),
+-                  ],
+-                ),
+-              ],
++          if (resumable)
++            CinemaPill(
++              icon: Icons.replay_rounded,
++              label: context.l10n.tvCinemaFromStart,
++              onSelect: () =>
++                  unawaited(openVod(context, item, fromStart: true)),
+             ),
+-          ),
+-        ),
+-      ],
++          _DownloadPill(item: item),
++        ],
++      ),
+     );
+   }
+ }
+@@ -590,120 +612,98 @@
+     final bool resumable = pw != null && pw.isResumable && !pw.upNext;
+     final double? rating = d.rating ?? t.rating;
+     final List<String> meta = <String>[
+-      if (t.year != null) t.year!,
+-      if (rating != null) '★ ${rating.toStringAsFixed(1)}',
+-      if (d.genre != null) d.genre!,
++      if (t.year?.trim().isNotEmpty ?? false) t.year!,
++      if (rating != null && rating > 0 && rating <= 10) '★ ${rating.toStringAsFixed(1)}',
++      if (d.genre?.trim().isNotEmpty ?? false) d.genre!,
+       if (s != null && s.seasons.length > 1)
+         context.l10n.tvCinemaSeasons(s.seasons.length.toString()),
+     ];
+-    return Stack(
+-      children: <Widget>[
+-        _Backdrop(url: d.backdropUrl ?? d.posterUrl ?? t.posterUrl),
+-        Padding(
+-          padding: const EdgeInsets.fromLTRB(
+-            TvDimens.contentMargin,
+-            40,
+-            TvDimens.contentMargin,
+-            24,
+-          ),
+-          child: Column(
+-            crossAxisAlignment: CrossAxisAlignment.start,
+-            children: <Widget>[
+-              SizedBox(
+-                width: 760,
+-                child: _Header(
+-                  title: t.name,
+-                  meta: meta,
+-                  plot: d.plot ?? t.plot,
+-                ),
+-              ),
+-              const SizedBox(height: 18),
+-              Row(
+-                children: <Widget>[
+-                  if (primary != null)
+-                    CinemaPill(
+-                      icon: Icons.play_arrow_rounded,
+-                      autofocus: true,
+-                      label: resumable
+-                          ? context.l10n.tvCinemaResumeEpisode(
+-                              primary.season.toString(),
+-                              primary.number.toString(),
+-                            )
+-                          : context.l10n.tvCinemaPlayEpisode(
+-                              primary.season.toString(),
+-                              primary.number.toString(),
+-                            ),
+-                      onSelect: () => _play(primary),
+-                    ),
+-                  if (primary != null) const SizedBox(width: 12),
+-                  // « Télécharger la saison » (façon Netflix) : tous les
+-                  // épisodes de la saison affichée, un par un, en file.
+-                  if (!_loading && (s?.episodes[_season]?.isNotEmpty ?? false))
+-                    ValueListenableBuilder<int>(
+-                      valueListenable: CinemaDownloads.queued,
+-                      builder: (BuildContext context, int n, _) {
+-                        final List<CinemaEpisode> eps = s!.episodes[_season]!;
+-                        final bool active = eps.any(
+-                          (CinemaEpisode e) => CinemaDownloads.isQueued(
+-                            VodPlayItem.episode(e, widget.title).id,
+-                          ),
+-                        );
+-                        return CinemaPill(
+-                          icon: active
+-                              ? Icons.downloading_rounded
+-                              : Icons.download_rounded,
+-                          label: active
+-                              ? context.l10n.tvCinemaSeasonQueue(n)
+-                              : context.l10n.tvCinemaDownloadSeason,
+-                          onSelect: () => unawaited(
+-                            CinemaDownloads.startSeason(<VodMovie>[
+-                              for (final CinemaEpisode e in eps)
+-                                VodPlayItem.episode(
+-                                  e,
+-                                  widget.title,
+-                                ).toVodMovie(),
+-                            ]).then((_) => _refresh()),
+-                          ),
+-                        );
+-                      },
++    return MaxViewport(
++      child: MaxCinemaDetail(
++        title: t.name,
++        meta: meta,
++        plot: d.plot ?? t.plot,
++        extra: _credits(context, d),
++        poster: d.posterUrl ?? t.posterUrl,
++        backdrop: d.backdropUrl,
++        progress: resumable ? pw.fraction : null,
++        loading: _loading,
++        actions: [
++          if (primary != null)
++            CinemaPill(
++              icon: Icons.play_arrow_rounded,
++              autofocus: true,
++              label: resumable
++                  ? context.l10n.tvCinemaResumeEpisode(
++                      primary.season.toString(),
++                      primary.number.toString(),
++                    )
++                  : context.l10n.tvCinemaPlayEpisode(
++                      primary.season.toString(),
++                      primary.number.toString(),
+                     ),
+-                ],
+-              ),
+-              const SizedBox(height: 18),
+-              Expanded(child: _buildEpisodes(context)),
+-            ],
+-          ),
+-        ),
+-      ],
++              onSelect: () => _play(primary),
++            ),
++          // « Télécharger la saison » (façon Netflix) : tous les
++          // épisodes de la saison affichée, un par un, en file.
++          if (!_loading && (s?.episodes[_season]?.isNotEmpty ?? false))
++            ValueListenableBuilder<int>(
++              valueListenable: CinemaDownloads.queued,
++              builder: (BuildContext context, int n, _) {
++                final List<CinemaEpisode> eps = s!.episodes[_season]!;
++                final bool active = eps.any(
++                  (CinemaEpisode e) => CinemaDownloads.isQueued(
++                    VodPlayItem.episode(e, widget.title).id,
++                  ),
++                );
++                return CinemaPill(
++                  icon: active
++                      ? Icons.downloading_rounded
++                      : Icons.download_rounded,
++                  label: active
++                      ? context.l10n.tvCinemaSeasonQueue(n)
++                      : context.l10n.tvCinemaDownloadSeason,
++                  onSelect: () => unawaited(
++                    CinemaDownloads.startSeason(<VodMovie>[
++                      for (final CinemaEpisode e in eps)
++                        VodPlayItem.episode(
++                          e,
++                          widget.title,
++                        ).toVodMovie(),
++                    ]).then((_) => _refresh()),
++                  ),
++                );
++              },
++            ),
++        ],
++        slivers: [
++          if (!_loading) ..._episodes(context),
++        ],
++      ),
+     );
+   }
+ 
+-  Widget _buildEpisodes(BuildContext context) {
+-    if (_loading) return const CinemaLoading();
+-    final SeriesDetails? s = _s;
++  List<Widget> _episodes(BuildContext context) {
++    final s = _s;
+     if (s == null || s.seasons.isEmpty) {
+-      return Center(
+-        child: Text(
+-          context.l10n.tvCinemaNoEpisodes,
+-          style: TextStyle(
+-            fontSize: TvDimens.body,
+-            color: TvAppTokens.of(context).mutedDim,
+-          ),
+-        ),
+-      );
++      return [
++        SliverToBoxAdapter(child: Text(context.l10n.tvCinemaNoEpisodes,
++            style: TvAppTokens.of(context).ui(TvDimens.body))),
++      ];
+     }
+-    final List<CinemaEpisode> eps =
+-        s.episodes[_season] ?? const <CinemaEpisode>[];
+-    return Row(
+-      crossAxisAlignment: CrossAxisAlignment.stretch,
+-      children: <Widget>[
+-        SizedBox(
+-          width: 250,
++    final eps = s.episodes[_season] ?? const <CinemaEpisode>[];
++    return [
++      SliverToBoxAdapter(child: Builder(builder: (context) {
++        final size = MediaQuery.textScalerOf(context).scale(TvDimens.label);
++        return SizedBox(
++          height: size * 1.5 + 38,
+           child: ListView.builder(
+-            itemExtent: 46,
++            scrollDirection: Axis.horizontal,
++            padding: const EdgeInsets.symmetric(vertical: 5),
++            itemExtent: (size * 10 + 48).clamp(174.0, 320.0),
+             itemCount: s.seasons.length,
+-            itemBuilder: (BuildContext context, int i) {
+-              final CinemaSeason se = s.seasons[i];
++            itemBuilder: (context, i) {
++              final se = s.seasons[i];
+               return CinemaRailRow(
+                 label: se.number == 0
+                     ? context.l10n.tvCinemaSpecials
+@@ -711,36 +711,27 @@
+                 count: se.episodeCount,
+                 selected: se.number == _season,
+                 onSelect: () => setState(() => _season = se.number),
+-                onFocused: () {
+-                  if (_season != se.number) {
+-                    WidgetsBinding.instance.addPostFrameCallback((_) {
+-                      if (mounted) setState(() => _season = se.number);
+-                    });
+-                  }
+-                },
+               );
+             },
+           ),
+-        ),
+-        const SizedBox(width: TvDimens.gutter),
+-        Expanded(
+-          child: ListView.builder(
+-            itemExtent: 112,
+-            itemCount: eps.length,
+-            itemBuilder: (BuildContext context, int i) => _EpisodeRow(
+-              episode: eps[i],
+-              series: widget.title,
+-              onPlay: () => _play(eps[i]),
+-            ),
+-          ),
++        );
++      })),
++      SliverList.builder(
++        itemCount: eps.length,
++        itemBuilder: (context, i) => _EpisodeRow(
++          key: ValueKey(eps[i].id),
++          episode: eps[i],
++          series: widget.title,
++          onPlay: () => _play(eps[i]),
+         ),
+-      ],
+-    );
++      ),
++    ];
+   }
+ }
+ 
+ class _EpisodeRow extends StatelessWidget {
+   const _EpisodeRow({
++    super.key,
+     required this.episode,
+     required this.series,
+     required this.onPlay,
+@@ -752,6 +743,8 @@
+   @override
+   Widget build(BuildContext context) {
+     final CinemaEpisode e = episode;
++    final bool compact = MediaQuery.sizeOf(context).width < 620 ||
++        MediaQuery.textScalerOf(context).scale(TvDimens.body) > 24;
+     final WatchEntry? w = WatchProgressRepository.instance.get(e.id);
+     final double? progress = w == null || w.upNext
+         ? null
+@@ -787,8 +780,8 @@
+                     ClipRRect(
+                       borderRadius: BorderRadius.circular(8),
+                       child: SizedBox(
+-                        width: 150,
+-                        height: 84,
++                        width: compact ? 64 : 144,
++                        height: compact ? 56 : 81,
+                         child: Stack(
+                           fit: StackFit.expand,
+                           children: <Widget>[
+@@ -802,7 +795,7 @@
+                                   : CachedNetworkImage(
+                                       imageUrl:
+                                           (e.stillUrl ?? series.posterUrl)!,
+-                                      fit: BoxFit.cover,
++                                      fit: e.stillUrl == null ? BoxFit.contain : BoxFit.cover,
+                                       memCacheWidth: 240,
+                                       errorWidget: (_, __, ___) => Icon(
+                                         Icons.movie_rounded,
+@@ -828,7 +821,7 @@
+                         ),
+                       ),
+                     ),
+-                    const SizedBox(width: 14),
++                    SizedBox(width: compact ? 6 : 14),
+                     Expanded(
+                       child: Column(
+                         crossAxisAlignment: CrossAxisAlignment.start,
+@@ -839,7 +832,7 @@
+                               Expanded(
+                                 child: Text(
+                                   title,
+-                                  maxLines: 1,
++                                  maxLines: compact ? 2 : 1,
+                                   overflow: TextOverflow.ellipsis,
+                                   style: TvAppTokens.of(context).ui(
+                                     TvDimens.titleS,
+@@ -850,7 +843,7 @@
+                                   ),
+                                 ),
+                               ),
+-                              if (dur != null)
++                              if (dur != null && !compact)
+                                 Text(
+                                   dur,
+                                   style: TvAppTokens.of(context).ui(
+@@ -860,7 +853,10 @@
+                                 ),
+                             ],
+                           ),
+-                          if (e.plot != null)
++                          if (compact && dur != null)
++                            Text(dur, maxLines: 1, overflow: TextOverflow.ellipsis,
++                              style: TvAppTokens.of(context).ui(TvDimens.caption)),
++                          if (e.plot != null && !compact)
+                             Padding(
+                               padding: const EdgeInsets.only(top: 4),
+                               child: Text(
+diff --git a/android-app/lib/features/tv/presentation/tv_cinema_screen.dart b/android-app/lib/features/tv/presentation/tv_cinema_screen.dart
+--- a/android-app/lib/features/tv/presentation/tv_cinema_screen.dart
++++ b/android-app/lib/features/tv/presentation/tv_cinema_screen.dart
+@@ -41,6 +41,8 @@
+ import '../../security/data/parental_controls.dart';
+ import '../../vod/data/download_repository.dart';
+ import '../core/tv_dimens.dart';
++import '../core/max_viewport.dart';
++import '../../cast/data/cast_platform.dart';
+ import '../core/tv_focusable.dart';
+ import '../core/tv_tokens.dart';
+ import '../core/tv_app_tokens.dart';
+@@ -567,7 +569,11 @@
+   // ---------------------------------------------------------
+ 
+   @override
+-  Widget build(BuildContext context) {
++  Widget build(BuildContext context) => MaxViewport(
++    child: Builder(builder: _body),
++  );
++
++  Widget _body(BuildContext context) {
+     if (_loadingCats) return const CinemaLoading();
+     if (_accountsMissing) {
+       return TvEmptyState(
+@@ -577,17 +583,36 @@
+       );
+     }
+     if (_catalogMissing) return _unavailable(context);
+-    return Row(
+-      crossAxisAlignment: CrossAxisAlignment.stretch,
+-      children: <Widget>[
+-        SizedBox(width: 300, child: _buildRail(context)),
+-        const SizedBox(width: TvDimens.gutter),
+-        Expanded(child: _buildMain(context)),
+-      ],
+-    );
++    return LayoutBuilder(builder: (context, box) {
++      final scaler = MediaQuery.textScalerOf(context);
++      if (box.maxWidth < 720) {
++        return Column(
++          crossAxisAlignment: CrossAxisAlignment.stretch,
++          children: [
++            SizedBox(
++              height: (scaler.scale(TvDimens.label) * 1.4 + 30).clamp(62.0, 100.0),
++              child: _buildRail(context, horizontal: true),
++            ),
++            const SizedBox(height: 8),
++            Expanded(child: _buildMain(context)),
++          ],
++        );
++      }
++      return Row(
++        crossAxisAlignment: CrossAxisAlignment.stretch,
++        children: [
++          SizedBox(
++            width: (box.maxWidth * 0.22).clamp(184.0, 268.0),
++            child: _buildRail(context),
++          ),
++          const SizedBox(width: TvDimens.gutter),
++          Expanded(child: _buildMain(context)),
++        ],
++      );
++    });
+   }
+ 
+-  Widget _buildRail(BuildContext context) {
++  Widget _buildRail(BuildContext context, {bool horizontal = false}) {
+     final List<CinemaCategory> vis = _visibleCats;
+     final List<WatchEntry> cont = _continue;
+     final List<Download> dls = _myDownloads;
+@@ -651,64 +676,50 @@
+         ),
+     ];
+ 
++    final String? updated = _updatedLabel(context);
++    // Une seule liste paresseuse. Les raccourcis ne repoussent plus les
++    // catégories hors de la zone disponible sur les écrans courts.
+     return Container(
+       decoration: BoxDecoration(
+         color: TvAppTokens.of(context).card.withValues(alpha: 0.55),
+         borderRadius: BorderRadius.circular(TvTokens.rCard),
+         border: Border.all(color: TvAppTokens.of(context).lineSoft),
+       ),
+-      padding: const EdgeInsets.all(8),
+-      child: Column(
+-        crossAxisAlignment: CrossAxisAlignment.stretch,
+-        children: <Widget>[
+-          Padding(
+-            padding: const EdgeInsets.fromLTRB(6, 2, 6, 8),
+-            child: Text(
+-              _movies ? context.l10n.tvNavFilms : context.l10n.tvNavSeries,
+-              style: TvAppTokens.of(context).ui(
+-                TvDimens.caption,
+-                weight: FontWeight.w500,
+-                color: TvAppTokens.of(context).mutedDim,
+-                spacing: 0.5,
+-              ),
+-            ),
+-          ),
+-          ...fixed,
+-          Divider(color: TvAppTokens.of(context).lineSoft, height: 12),
+-          Expanded(
+-            child: ListView.builder(
+-              padding: EdgeInsets.zero,
+-              itemExtent: 46,
+-              itemCount: vis.length,
+-              itemBuilder: (BuildContext context, int i) {
+-                final CinemaCategory c = vis[i];
+-                final _Sel s = _Sel(_View.category, c);
+-                final bool locked = c.isAdult && !_adultUnlocked;
+-                return CinemaRailRow(
+-                  icon: locked ? Icons.lock_rounded : null,
+-                  label: c.name,
+-                  count: locked ? null : _repo.countFor(widget.kind, c.key),
+-                  autofocus: cont.isEmpty && i == 0 && _sel.cat == c,
+-                  selected: _sel.cat?.key == c.key,
+-                  onSelect: () => _select(s, explicit: true),
+-                  onFocused: locked ? null : () => _selectDebounced(s),
+-                );
+-              },
+-            ),
+-          ),
+-          if (_updatedLabel(context) case final String label)
+-            Padding(
+-              padding: const EdgeInsets.fromLTRB(8, 6, 8, 2),
++      padding: EdgeInsets.all(horizontal ? 4 : 8),
++      child: ListView.builder(
++        padding: EdgeInsets.zero,
++        scrollDirection: horizontal ? Axis.horizontal : Axis.vertical,
++        itemExtent: horizontal ? 220 : null,
++        itemCount: fixed.length + vis.length + (updated == null ? 0 : 1),
++        itemBuilder: (context, index) {
++          if (index < fixed.length) return fixed[index];
++          final int i = index - fixed.length;
++          if (i == vis.length) {
++            return Padding(
++              padding: const EdgeInsets.symmetric(horizontal: 8),
+               child: Text(
+-                label,
+-                maxLines: 2,
++                updated!,
++                maxLines: horizontal ? 1 : 2,
+                 overflow: TextOverflow.ellipsis,
+-                style: TvAppTokens.of(
+-                  context,
+-                ).ui(TvDimens.caption, color: TvAppTokens.of(context).mutedDim),
++                style: TvAppTokens.of(context).ui(TvDimens.caption,
++                    color: TvAppTokens.of(context).muted),
+               ),
+-            ),
+-        ],
++            );
++          }
++        final CinemaCategory c = vis[i];
++        final _Sel s = _Sel(_View.category, c);
++        final bool locked = c.isAdult && !_adultUnlocked;
++        return CinemaRailRow(
++          icon: locked ? Icons.lock_rounded : null,
++          label: c.name,
++          count: locked ? null : _repo.countFor(widget.kind, c.key),
++          autofocus: cont.isEmpty && i == 0 && _sel.cat == c,
++          selected: _sel.cat?.key == c.key,
++          onSelect: () => _select(s, explicit: true),
++          onFocused: locked ? null : () => _selectDebounced(s),
++        );
++
++        },
+       ),
+     );
+   }
+@@ -875,11 +886,11 @@
+     },
+   );
+ 
+-  /// Grille d'affiches 5 colonnes (hauteur calculée → liste paresseuse).
++  /// Grille d’affiches adaptative (hauteur calculée → liste paresseuse).
+   Widget _grid({
+     required int count,
+     required Widget Function(int) builder,
+-    int columns = 5,
++    int columns = 6,
+   }) {
+     if (count == 0) {
+       return Center(
+@@ -894,14 +905,16 @@
+     }
+     return LayoutBuilder(
+       builder: (BuildContext context, BoxConstraints c) {
+-        const double gapX = 16;
+-        final double w = (c.maxWidth - gapX * (columns - 1)) / columns;
+-        final double h = w * 1.5 + 42;
++        const double gapX = MaxCinemaMetrics.gap;
++        final scaler = MediaQuery.textScalerOf(context);
++        final n = MaxCinemaMetrics.columns(c.maxWidth, scaler, limit: columns);
++        final double w = (c.maxWidth - gapX * (n - 1)) / n;
++        final double h = MaxCinemaMetrics.cardHeight(w, scaler);
+         return GridView.builder(
+           padding: const EdgeInsets.only(top: 6, bottom: 24),
+           addAutomaticKeepAlives: false,
+           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+-            crossAxisCount: columns,
++            crossAxisCount: n,
+             crossAxisSpacing: gapX,
+             mainAxisSpacing: 18,
+             mainAxisExtent: h,
+@@ -914,29 +927,59 @@
+   }
+ 
+   Widget _withHero(BuildContext context, Widget body) {
+-    return Column(
+-      crossAxisAlignment: CrossAxisAlignment.stretch,
+-      children: <Widget>[
+-        SizedBox(
+-          height: 150,
+-          child: ValueListenableBuilder<Object?>(
++    return LayoutBuilder(builder: (context, box) {
++      // La fiche détaillée garde l’intégralité du texte. Sur petite
++      // surface la grille a priorité sur le bandeau de survol.
++      if (box.maxHeight < 410 || box.maxWidth < 470 ||
++          MediaQuery.textScalerOf(context).scale(TvDimens.label) > 20) {
++        return body;
++      }
++      return Column(
++        crossAxisAlignment: CrossAxisAlignment.stretch,
++        children: [
++          ValueListenableBuilder<Object?>(
+             valueListenable: _focused,
+-            builder: (BuildContext context, Object? f, Widget? _) =>
+-                _Hero(item: f, kind: widget.kind),
++            builder: (context, item, _) => Padding(
++              padding: const EdgeInsets.only(bottom: 10),
++              child: _Hero(item: item, kind: widget.kind),
++            ),
+           ),
+-        ),
+-        const SizedBox(height: 10),
+-        Expanded(child: body),
+-      ],
+-    );
++          Expanded(child: body),
++        ],
++      );
++    });
+   }
+ 
+   Widget _buildSearch(BuildContext context) {
+     final bool indexing = !_repo.indexReady(widget.kind);
++    // Le clavier système libère la place des résultats sur téléphone.
++    if (CastPlatform.isAndroidHandset) {
++      return Column(children: [
++        TextFormField(
++          initialValue: _q,
++          onChanged: _onRemoteQuery,
++          style: TvAppTokens.of(context).ui(TvDimens.label),
++          textInputAction: TextInputAction.search,
++          decoration: InputDecoration(
++            prefixIcon: const Icon(Icons.search_rounded),
++            hintText: context.l10n.tvSearchHint,
++          ),
++        ),
++        if (indexing) const LinearProgressIndicator(),
++        Expanded(
++          child: _results.isEmpty
++              ? Center(child: Text(_q.trim().isEmpty ? '' : context.l10n.tvNoResult))
++              : _titlesGrid(_results),
++        ),
++      ]);
++    }
+     return Row(
+       crossAxisAlignment: CrossAxisAlignment.start,
+       children: <Widget>[
+-        SizedBox(width: 380, child: _keyboard),
++        SizedBox(width: 380, child: FittedBox(
++          fit: BoxFit.scaleDown,
++          child: SizedBox(width: 380, height: 480, child: _keyboard),
++        )),
+         const SizedBox(width: TvDimens.gutter),
+         Expanded(
+           child: Column(
+@@ -1083,7 +1126,9 @@
+     if (it is CinemaTitle) {
+       title = it.name;
+       if (it.year != null) meta.add(it.year!);
+-      if (it.rating != null) meta.add('★ ${it.rating!.toStringAsFixed(1)}');
++      if (it.rating != null && it.rating! > 0 && it.rating! <= 10) {
++        meta.add('★ ${it.rating!.toStringAsFixed(1)}');
++      }
+       plot = it.kind == CinemaKind.movie
+           ? (_plotFor == it.id ? _plot : null)
+           : it.plot;
+@@ -1109,13 +1154,15 @@
+           maxLines: 1,
+           overflow: TextOverflow.ellipsis,
+           style: TvAppTokens.of(context)
+-              .display(32, color: TvAppTokens.of(context).text),
++              .display(TvDimens.headline, color: TvAppTokens.of(context).text),
+         ),
+         if (meta.isNotEmpty)
+           Padding(
+             padding: const EdgeInsets.only(top: 4),
+             child: Text(
+               meta.join('  ·  '),
++              maxLines: 1,
++              overflow: TextOverflow.ellipsis,
+               style: TvAppTokens.of(context).ui(
+                 TvDimens.label,
+                 weight: FontWeight.w600,
+@@ -1128,7 +1175,7 @@
+             padding: const EdgeInsets.only(top: 8),
+             child: Text(
+               plot,
+-              maxLines: 3,
++              maxLines: 2,
+               overflow: TextOverflow.ellipsis,
+               style: TvAppTokens.of(context)
+                   .ui(TvDimens.label, color: TvAppTokens.of(context).muted),

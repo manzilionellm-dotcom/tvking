@@ -2,11 +2,13 @@ name: NovaTube MAX TV · contrôle Atlas et APK de test
 
 on:
   push:
-    branches: [qa/novatube-max-panel-zap-20261213]
+    branches: [qa/novatube-max-cast-ui-20261213]
     paths:
       - '.github/workflows/novatube-max-lab.yml'
       - 'android-app/ci/novatube_tv/fast-*.patch'
       - 'android-app/ci/novatube_tv/fast_tests/*'
+      - 'android-app/ci/novatube_tv/max*'
+      - 'android-app/ci/novatube_tv/max_tests/*'
 
 permissions:
   contents: read
@@ -17,8 +19,8 @@ env:
   ZUNO_APP_ID: com.sevenmotion.novatube.tv
   ZUNO_APP_LABEL: NOVATUBE MAX
   APP_SHA: ${{ github.sha }}
-  NOVATUBE_VERSION_CODE: '1795880006'
-  NOVATUBE_VERSION_NAME: '1.0.11-test.1'
+  NOVATUBE_VERSION_CODE: '1795880008'
+  NOVATUBE_VERSION_NAME: '1.0.11-test.3'
 
 jobs:
   build:
@@ -39,6 +41,12 @@ jobs:
           ref: ${{ env.APP_SHA }}
           fetch-depth: 1
           persist-credentials: false
+      - name: Contrôler les correctifs sur cette révision
+        run: |
+          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/fast-{panel,zap}.patch
+          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/max-{cast,live,cinema}.patch
+          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/max-cast-guard.patch
+          python3 ci/novatube_tv/max_prepare.py
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
         with:
           distribution: temurin
@@ -56,9 +64,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$APP_SHA"
           test ! -f android/key.properties
           # Ces fichiers s'appliquent uniquement à cette recette NovaTube.
-          git -C "$GITHUB_WORKSPACE" apply --check android-app/ci/novatube_tv/fast-{panel,zap}.patch
-          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/fast-{panel,zap}.patch
-          cp ci/novatube_tv/fast_tests/*.dart test/novatube_tv/
+          cp ci/novatube_tv/{fast_tests,max_tests}/*.dart test/novatube_tv/
           python3 ci/tv/patch_manifest.py android/app/src/main/AndroidManifest.xml
           python3 ci/tv/patch_gradle.py android/app/build.gradle.kts
           cp ci/proguard-rules.pro android/app/proguard-rules.pro
@@ -102,6 +108,23 @@ jobs:
           PY
 
 
+      - if: matrix.mode == 'checks'
+        name: Mesurer indépendamment les composants MAX
+        run: |
+          set -euo pipefail
+          export MAX_OUTPUT="$RUNNER_TEMP/max"
+          mkdir -p "$MAX_OUTPUT"
+          flutter test --no-pub -r expanded --concurrency=1 --dart-define=NOVATUBE_TV=true --dart-define=PLAY_BUILD=true \
+            --dart-define=BACKEND_URL=http://127.0.0.1:8788 --dart-define=NOVATUBE_LOCAL_RECORDINGS=true \
+            --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true test/novatube_tv/max_*_test.dart
+      - name: Préserver les données de contrôle
+        if: always() && matrix.mode == 'checks'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: max-controles-candidat
+          path: ${{ runner.temp }}/max/
+          retention-days: 14
+
       - name: Vérifier les scénarios du lecteur et de la liste sans réseau externe
         if: matrix.mode == 'checks'
         run: |
@@ -110,6 +133,7 @@ jobs:
             --dart-define=BACKEND_URL=http://127.0.0.1:8788 --dart-define=PLAY_BUILD=true \
             --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
             test/novatube_tv/fast_*_test.dart test/novatube_tv/novatube_variantes_direct_test.dart test/features/player/playback_epoch_test.dart
+          rm -f test/novatube_tv/max_*_test.dart
           flutter test --no-pub -r expanded --dart-define=NOVATUBE_TV=true --dart-define=BACKEND_URL=http://127.0.0.1:8788 \
             --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
             test/novatube_tv test/features/playlists/keep_old_lists_test.dart
@@ -138,7 +162,7 @@ jobs:
             --dart-define=BACKEND_URL="$endpoint" --target=lib/main_tv.dart
           }
           if ! assemble 2>&1 | tee "$RUNNER_TEMP/compile.log"; then
-            grep -qE '429|Too Many Requests|downloading artifacts from the network' "$RUNNER_TEMP/compile.log" || exit 1
+            grep -qE 'Could not (find|resolve)|429|Too Many Requests|downloading artifacts from the network' "$RUNNER_TEMP/compile.log" || exit 1
             mkdir -p "$HOME/.gradle/init.d"
             cat > "$HOME/.gradle/init.d/central-mirror.gradle" <<'GROOVY'
           def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'

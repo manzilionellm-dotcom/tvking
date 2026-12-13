@@ -1,44 +1,56 @@
-name: NovaTube MAX TV · lien direct Atlas 1.0.11-test.1
+name: NovaTube MAX TV · APK Atlas de test 1.0.11-test.3
 on:
   push:
-    branches: [qa/novatube-max-panel-zap-20261213]
+    branches: [qa/novatube-max-cast-ui-20261213]
     paths: ['.github/workflows/novatube-max-atlas-direct.yml']
 permissions:
   actions: read
   contents: write
 jobs:
   test-apk:
+    if: github.repository == 'manzilionellm-dotcom/tvking'
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 8
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          run-id: 49054292607
+          run-id: 49104356821
           github-token: ${{ github.token }}
-          name: NOVATUBE-MAX-1.0.11-test.1-atlas
-      - name: Vérifier puis distribuer le seul APK de test Atlas
+          name: NOVATUBE-MAX-1.0.11-test.3-atlas
+      - name: Contrôler et publier ce seul binaire, sans remplacement
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag=novatube-max-atlas-1.0.11-test.1
-          apk=NOVATUBE-MAX-1.0.11-test.1-atlas.apk
-          sha=acc286a0dba618a1ca76d2fcfe4f9503795f43ab8a6ad7ffa09b34cae921b4d1
-          source=6fb90ff9693cd1b9ad8e241c3336234592408f6c
+          tag=novatube-max-atlas-1.0.11-test.3
+          apk=NOVATUBE-MAX-1.0.11-test.3-atlas.apk
+          sha=0fc4d04e95d8c7994890bb4da9ba0c36a53af35f47769b2cb297a7e8912d03c7
+          cert=7c7fc60895eb67d2581926eb64e3ef1dfb090b745ac9771bfad36de5b8be6b6f
+          source=f7e774fbe6aa5d1bf5931840a32d5db9c3580964
           test "$(cat source-commit.txt)" = "$source"
           test "$(cat backend.txt)" = https://api.zuno8k.com
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49104356821" --jq .head_sha)" = "$source"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/49104356821" --jq .conclusion)" = success
           echo "$sha  $apk" | sha256sum -c -
-          if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$tag" "$apk" -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
-              --title 'NovaTube MAX TV 1.0.11-test.1 · Atlas' \
-              --notes "Android TV · com.sevenmotion.novatube.tv · 1795880006. Signature de test, installation séparée. Serveur Atlas configuré. Connexion en production et performances sur TV physique non validées. Étiquette de distribution uniquement. Source réelle de l’APK https://github.com/$GITHUB_REPOSITORY/commit/$source . SHA-256 $sha"
-          fi
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$bt/apksigner" verify --verbose --print-certs "$apk" > public-signature.txt
+          grep -F "certificate SHA-256 digest: $cert" public-signature.txt
+          "$bt/aapt2" dump badging "$apk" > public-info.txt
+          grep -F "package: name='com.sevenmotion.novatube.tv' versionCode='1795880008' versionName='1.0.11-test.3'" public-info.txt
+          grep -F "leanback-launchable-activity:" public-info.txt
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq 'length')" = 0
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 1; fi
+          gh release create "$tag" "$apk" -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
+            --title 'NovaTube MAX TV 1.0.11-test.3 · Atlas' \
+            --notes "Test Android · com.sevenmotion.novatube.tv · 1795880008. Signature de test éphémère différente de test.1. Mise à jour directe impossible. Privilégier un appareil séparé pour éviter la perte de données. Google Cast et DLNA expérimentaux sur téléphone et tablette. Aucune lecture distante physique validée. Atlas configuré, activation de production non testée. Le tag identifie uniquement la distribution. [Code compilé](https://github.com/$GITHUB_REPOSITORY/commit/$source). SHA-256 $sha"
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$apk"
-          for i in {1..10}; do
+          for i in {1..12}; do
             if curl -fsSL "$url" -o public.apk && echo "$sha  public.apk" | sha256sum -c -; then
+              cmp "$apk" public.apk
+              gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha
               echo "$url"
               exit 0
             fi
-            sleep 4
+            sleep 5
           done
           exit 1

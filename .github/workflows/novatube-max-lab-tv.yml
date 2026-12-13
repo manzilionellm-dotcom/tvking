@@ -1,7 +1,7 @@
-name: NovaTube MAX TV · Atlas local et mires sur Android TV 36
+name: NovaTube MAX TV · MAX • TV 36 apres
 on:
   push:
-    branches: [qa/novatube-max-panel-zap-20261213]
+    branches: [qa/novatube-max-cast-ui-20261213]
     paths:
       - '.github/workflows/novatube-max-lab-tv.yml'
       - 'android-app/ci/novatube_tv/lab_*'
@@ -18,38 +18,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - version: 'cold-a-1.0.9'
-            source: a3131cc368bbe3df7a6127486e624fc82d7e7da7
-            run: 49053394472
-            archive: NOVATUBE-MAX-1.0.9-lab
+          - series: cold
             scenario: lab_scenario
-            series: cold
-          - version: 'cold-a-1.0.11-test.1'
-            source: 6fb90ff9693cd1b9ad8e241c3336234592408f6c
-            run: 49054292607
-            archive: NOVATUBE-MAX-1.0.11-test.1-local
+          - series: zap
             scenario: lab_scenario
-            series: cold
-          - version: 'cold-b-1.0.9'
-            source: a3131cc368bbe3df7a6127486e624fc82d7e7da7
-            run: 49053394472
-            archive: NOVATUBE-MAX-1.0.9-lab
+          - series: endurance
             scenario: lab_scenario
-            series: cold
-          - version: 'cold-b-1.0.11-test.1'
-            source: 6fb90ff9693cd1b9ad8e241c3336234592408f6c
-            run: 49054292607
-            archive: NOVATUBE-MAX-1.0.11-test.1-local
-            scenario: lab_scenario
-            series: cold
+          - series: video
+            scenario: lab_video
     env:
       OMP_THREAD_LIMIT: '1'
       OPENBLAS_NUM_THREADS: '1'
-      LAB_STABILITY_SECONDS: '0'
-      LAB_COLD_COUNT: '10'
+      LAB_STABILITY_SECONDS: '1800'
+      LAB_COLD_COUNT: '20'
       LAB_SERIES: ${{ matrix.series }}
       LAB_SCENARIO: ${{ matrix.scenario }}
-      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_SHA: f7e774fbe6aa5d1bf5931840a32d5db9c3580964
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -59,11 +43,21 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Attendre uniquement le paquet local de la révision contrôlée
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in {1..50}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/49104356821/artifacts" --jq '.artifacts[].name' | grep -Fxq 'NOVATUBE-MAX-1.0.11-test.3-local'; then exit 0; fi
+            sleep 15
+          done
+          exit 1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          run-id: ${{ matrix.run }}
+          run-id: 49104356821
           github-token: ${{ github.token }}
-          name: ${{ matrix.archive }}
+          name: NOVATUBE-MAX-1.0.11-test.3-local
           path: candidate
       - name: Lire la version éprouvée du serveur de licence pour le banc isolé
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -84,11 +78,7 @@ jobs:
           cd candidate
           sha256sum -c SHA256SUMS.txt
           test "$(cat source-commit.txt)" = "$SOURCE_SHA"
-          if [[ -f NOVATUBE-MAX-1.0.9-lab.apk ]]; then
-            echo "e3621cc1538ffd439fc7eb90857547cf38a8d990e8853ada5fb50dcc554a071e  NOVATUBE-MAX-1.0.9-lab.apk" | sha256sum -c -
-          else
-            test "$(cat backend.txt)" = http://127.0.0.1:8788
-          fi
+          test "$(cat backend.txt)" = http://127.0.0.1:8788
           mkdir -p "$RUNNER_TEMP/mesures"
           cp SHA256SUMS.txt source-commit.txt "$RUNNER_TEMP/mesures/"
       - name: Démarrer Atlas éphémère et la TV isolée
@@ -104,65 +94,8 @@ jobs:
           done
           grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log"
           out="$RUNNER_TEMP/mesures"
-          (
-            set +e
-            bash android-app/ci/novatube_tv/lab_tv36.sh candidate/*.apk "$out"
-            echo "$?" > "$RUNNER_TEMP/result"
-          ) > "$RUNNER_TEMP/television.log" 2>&1 &
-          for attempt in $(seq 1 220); do
-            if [[ -s "$out/lab.json" || -f "$RUNNER_TEMP/result" ]]; then break; fi
-            sleep 5
-          done
-          if [[ ! -s "$out/lab.json" ]]; then tail -40 "$RUNNER_TEMP/television.log"; exit 1; fi
-          jq '{version,code,state,error,panel:(.panel|del(.samples)),video}' "$out/lab.json"
-      - name: Conserver le parcours dès sa capture
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: parcours-${{ matrix.version }}
-          path: ${{ runner.temp }}/mesures/
-          if-no-files-found: warn
-          retention-days: 7
-
-      - name: Relever la navigation du premier démarrage à froid
-        if: matrix.series == 'cold'
-        run: |
-          for i in $(seq 1 36); do
-            if [[ -f "$RUNNER_TEMP/mesures/first-cold-finished" || -f "$RUNNER_TEMP/result" ]]; then break; fi
-            sleep 4
-          done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: success() && matrix.series == 'cold'
-        with:
-          name: focus-${{ matrix.version }}
-          path: |
-            ${{ runner.temp }}/mesures/lab.json
-            ${{ runner.temp }}/mesures/cold-*.png
-          retention-days: 3
-      - name: Contrôler les dix essais de chaque demi-série
-        if: success()
-        run: |
-          set -euo pipefail
-          for i in $(seq 1 360); do
-            if [[ -s "$RUNNER_TEMP/mesures/stability.jsonl" || -f "$RUNNER_TEMP/result" ]]; then break; fi
-            sleep 5
-          done
-          jq '{cold_summary,zap_summary,wake:.wake.motion_s,network:.reconnect.motion_s,error}' "$RUNNER_TEMP/mesures/lab.json"
-      - name: Sauvegarder la demi-série
-        if: success()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: mesures-${{ matrix.version }}
-          path: ${{ runner.temp }}/mesures/lab.json
-          if-no-files-found: warn
-          retention-days: 7
-      - name: Vérifier la fin du banc à froid
-        run: |
-          set -euo pipefail
-          while [[ ! -f "$RUNNER_TEMP/result" ]]; do sleep 8; done
-          tail -10 "$RUNNER_TEMP/television.log"
-          jq '{state,stability,error}' "$RUNNER_TEMP/mesures/lab.json"
-          test "$(cat "$RUNNER_TEMP/result")" = 0
+          bash android-app/ci/novatube_tv/lab_tv36.sh candidate/*.apk "$out"
+          jq '{version,code,state,cold_summary,zap_summary,stability,error}' "$out/lab.json"
       - name: Arrêter le serveur local
         if: always()
         run: |
@@ -171,7 +104,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: bilan-${{ matrix.version }}
+          name: max-bilan-apres-${{ matrix.series }}
           path: ${{ runner.temp }}/mesures/
           if-no-files-found: warn
           retention-days: 14
