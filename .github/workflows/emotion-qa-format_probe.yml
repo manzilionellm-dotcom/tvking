@@ -1,0 +1,107 @@
+name: Emotion TV — contrôle complémentaire format_probe sur 12011
+on:
+  push:
+    branches: [test/emotion-cinema-12011-20261213]
+    paths: ['.github/workflows/emotion-qa-format_probe.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  observe:
+    name: ${{ matrix.profile }} / ${{ matrix.mode }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 92
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [phone, tv]
+        mode: [format_probe]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: node .github/app-release-guard.mjs
+        env:
+          APP_OPERATION: build
+          APP_PUBLISH: 'false'
+          APP_TEST_BOX: 'false'
+          APP_PLAY_AAB: 'false'
+      - name: Certificat temporaire du banc
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=QA-${{ matrix.profile }}-${{ matrix.mode }}' -keyout "$RUNNER_TEMP/qa.key" -out "${{ matrix.profile }}-${{ matrix.mode }}.pem" 2>/dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cert-${{ matrix.profile }}-${{ matrix.mode }}-${{ github.run_attempt }}
+          path: '${{ matrix.profile }}-${{ matrix.mode }}.pem'
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Préparer KVM et les mires locales
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0 ffmpeg python3-pil
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+
+      - name: Empreinte du certificat de lecture éphémère
+        run: sha256sum "${{ matrix.profile }}-${{ matrix.mode }}.pem"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Emotion-Cinema-1
+          run-id: '49103670740'
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Accès à la même archive privée par clé temporaire
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in {1..120}; do
+            uri="repos/$GITHUB_REPOSITORY/contents/android-app/ci/emotion_review/qa/reader-$GITHUB_RUN_ID-${{ matrix.profile }}.json?ref=$GITHUB_REF_NAME"
+            if gh api "$uri" --jq .content 2>/dev/null | base64 -d > reader.json && test -s reader.json; then break; fi
+            sleep 12
+          done
+          test -s reader.json
+          python3 android-app/ci/emotion_review/qa/rebuild.py reader.json candidate/candidate.cms rewrapped.cms
+          openssl cms -decrypt -binary -inform DER -in rewrapped.cms -recip "${{ matrix.profile }}-${{ matrix.mode }}.pem" -inkey "$RUNNER_TEMP/qa.key" -out candidate/Emotion-TV-12011.apk
+          cd candidate
+          test "$(jq -r .sourceCommit build.json)" = "4c9a31edd86edb9da502273f58a8af6ad0ba6281"
+          test "$(jq -r .runId build.json)" = "49103670740"
+          sha256sum -c SHA256SUMS.txt
+      - name: Lire les capacités du décodeur dans l'AVD sans installer d'autre APK
+        if: matrix.mode == 'format_probe'
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' > /dev/null
+          jar="$ANDROID_HOME/platforms/android-36/android.jar"
+          javac -source 8 -target 8 -cp "$jar" -d "$RUNNER_TEMP" android-app/ci/emotion_review/qa/FormatProbe.java
+          "$ANDROID_HOME/build-tools/36.0.0/d8" --min-api 30 --lib "$jar" --output "$RUNNER_TEMP/formats.jar" "$RUNNER_TEMP/FormatProbe.class"
+      - name: Parcours sur les octets signés
+        env:
+          EMOTION_HD_QA: '1'
+          EMOTION_VIDEO_QA: '1'
+          EMOTION_EXPECTED_VERSION_CODE: '12011'
+          EMOTION_FOCUS_TEST: ${{ matrix.mode }}
+          EMOTION_EIGHT_STABILITY: ${{ matrix.mode == 'long' && '1' || '0' }}
+          EMOTION_COMPARE_APK: ${{ github.workspace }}/baseline/Emotion-TV-Test-8-Video-1.apk
+        run: bash android-app/ci/emotion_review/run_emulator.sh candidate/Emotion-TV-12011.apk evidence ${{ matrix.profile }}
+      - name: Conserver uniquement les relevés filtrés et les images du banc
+        if: always()
+        run: |
+          if [ -d evidence/proof ]; then
+            tar -C evidence/proof -cf - . | openssl cms -encrypt -binary -aes-256-cbc -outform DER -out evidence.cms android-app/ci/mobile/emotion/cinema/recipient.pem
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: Emotion-12011-${{ matrix.profile }}-${{ matrix.mode }}-${{ github.run_attempt }}
+          path: evidence.cms
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: warn
