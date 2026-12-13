@@ -48,6 +48,7 @@ def main():
     here = Path(__file__).resolve().parent
     modules = ('novatube4k.js', 'novatube4k-wrapper.js', 'novatube4k-panel.js',
                'novatube4k-panel-admin.js', 'novatube4k-transfer.js', 'novatube4k-trial.js',
+               'novatube4k-pairing.js', 'source_url.js', 'secret_box.js',
                'novatube4k-recovery.js', 'novatube4k-trial-entitlement.js',
                'novatube4k-commerce.js', 'insights.js', 'page_query.js',
                'panel-alerts.js', 'panel-alerts-api.js', 'panel-alerts-blackbox.js')

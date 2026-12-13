@@ -11,6 +11,7 @@
 import {
   PANEL_BODY_LIMITS, handleNovatube4kPanel, readNovatubePanelSignals,
 } from './novatube4k-panel.js';
+import { issuePairingCode } from './novatube4k-pairing.js';
 import { offerNovatubeRecovery } from './novatube4k-recovery.js';
 import {
   ensureNovatubeTrialEntitlements, novatubeTrialEnrollmentStatements, novatubeTrialMetadata,
@@ -397,7 +398,7 @@ async function acknowledge(env, binding, input, deps) {
   return json({ ok: true, mac: binding.mac, source_rev: rev, result: 'config_saved', orders_acked: (orders.results || []).length });
 }
 
-async function readBody(request, limit = BODY_LIMIT) {
+export async function readNovatubeBody(request, limit = BODY_LIMIT) {
   const length = Number(request.headers.get('Content-Length'));
   if (Number.isFinite(length) && length > limit) return { tooLarge: true };
   const reader = request.body?.getReader();
@@ -424,7 +425,7 @@ export async function handleNovatube4k(request, env, deps = {}) {
   if (!path.startsWith(PREFIX)) return null;
   const action = path.slice(PREFIX.length);
   const panelAction = Object.hasOwn(PANEL_BODY_LIMITS, action);
-  if (!['register', 'state', 'ack', 'checkout'].includes(action) && !panelAction) return error('not_found', 404);
+  if (!['register', 'state', 'ack', 'checkout', 'pairing/code'].includes(action) && !panelAction) return error('not_found', 404);
   if (request.method !== 'POST') return error('method_not_allowed', 405);
   if (!env?.DB) return error('storage_unavailable', 503);
 
@@ -432,7 +433,7 @@ export async function handleNovatube4k(request, env, deps = {}) {
   if (!/^[a-f0-9]{64}$/.test(deviceKey)) return error('device_auth_required', 401);
   let input;
   try {
-    const result = await readBody(request, panelAction ? PANEL_BODY_LIMITS[action] : BODY_LIMIT);
+    const result = await readNovatubeBody(request, panelAction ? PANEL_BODY_LIMITS[action] : BODY_LIMIT);
     if (result.tooLarge) return error('body_too_large', 413);
     input = result.input;
   } catch (_) {
@@ -444,8 +445,9 @@ export async function handleNovatube4k(request, env, deps = {}) {
 
   try {
     if (typeof deps.rateLimitOk !== 'function') return error('rate_limit_unavailable', 503);
-    const bucket = panelAction || action === 'checkout' ? 'novatube4k-' + action : 'novatube4k';
-    const limit = action === 'orders-ack' ? 600 : action === 'blackbox' ? 60 : action === 'checkout' ? 10 : 240;
+    const pairing = action === 'pairing/code';
+    const bucket = pairing ? 'novatube4k-pairing' : panelAction || action === 'checkout' ? 'novatube4k-' + action : 'novatube4k';
+    const limit = pairing ? 20 : action === 'orders-ack' ? 600 : action === 'blackbox' ? 60 : action === 'checkout' ? 10 : 240;
     if (!await deps.rateLimitOk(env, request, bucket, limit, 60_000)) return error('rate_limited', 429);
     await ensureSchema(env);
     const keyHash = await sha256(deviceKey);
@@ -456,6 +458,12 @@ export async function handleNovatube4k(request, env, deps = {}) {
     }
     const binding = await bindingForRaw(env, raw);
     if (!binding || !sameHash(binding.device_key_hash, keyHash)) return error('device_auth_required', 401);
+    if (pairing) {
+      const access = await accessFor(env, binding, Date.now());
+      if (!access || ['banned', 'frozen', 'disabled'].includes(access.status)) return error('forbidden', 403);
+      if (access.status !== 'active') return error('inactive_license', 422);
+      return await issuePairingCode(env, binding, deps);
+    }
     if (action === 'checkout') {
       const access = await accessFor(env, binding, Date.now());
       if (!access) return identityError('device_registration_missing', binding.mac);
