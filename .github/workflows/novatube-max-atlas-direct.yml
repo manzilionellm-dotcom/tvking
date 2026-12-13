@@ -40,9 +40,9 @@ jobs:
           grep -F "leanback-launchable-activity:" public-info.txt
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq 'length')" = 0
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 1; fi
-          gh release create "$tag" "$apk" -R "$GITHUB_REPOSITORY" --prerelease --latest=false --target "$source" \
+          gh release create "$tag" "$apk" -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
             --title 'NovaTube MAX TV 1.0.11-test.6 · Atlas' \
-            --notes "NovaTube MAX pour Android et Android TV · com.sevenmotion.novatube.tv · 1795880011. En paysage, les groupes sont à gauche, les chaînes au centre et l’aperçu à droite. Mode portrait conservé. La signature de test diffère de la test.4 et empêche la mise à jour directe. Pour conserver vos données, utilisez un autre appareil. L’activation à six chiffres dépend du serveur et du panel Atlas. [Code compilé](https://github.com/$GITHUB_REPOSITORY/commit/$source). SHA-256 $sha"
+            --notes "NovaTube MAX pour Android et Android TV · com.sevenmotion.novatube.tv · 1795880011. En paysage, les groupes sont à gauche, les chaînes au centre et l’aperçu à droite. Mode portrait conservé. La signature de test diffère de la test.4 et empêche la mise à jour directe. Pour conserver vos données, utilisez un autre appareil. L’activation à six chiffres dépend du serveur et du panel Atlas. Le tag est réservé à la distribution. [Code compilé](https://github.com/$GITHUB_REPOSITORY/commit/$source). SHA-256 $sha"
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$apk"
           for i in {1..12}; do
             if curl -fsSL "$url" -o public.apk && echo "$sha  public.apk" | sha256sum -c -; then
