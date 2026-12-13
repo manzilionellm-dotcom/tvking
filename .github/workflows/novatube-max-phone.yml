@@ -82,10 +82,11 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           s=Path("lab_tv36.sh").read_text().replace('android-tv;x86_64','google_apis;x86_64').replace('--device tv_1080p','--device pixel_6')
-          s=s.replace('width=960 hw.lcd.height=540 hw.lcd.density=150','width=1080 hw.lcd.height=2160 hw.lcd.density=480')
-          s=s.replace('960x540','1080x2160').replace('wm density 150','wm density 480').replace('grep -Fxq \'feature:android.software.leanback\'','grep -Fxq \'feature:android.hardware.touchscreen\'')
+          s=s.replace('width=960 hw.lcd.height=540 hw.lcd.density=150','width=720 hw.lcd.height=1440 hw.lcd.density=320')
+          s=s.replace('960x540','720x1440').replace('wm density 150','wm density 320').replace('grep -Fxq \'feature:android.software.leanback\'','grep -Fxq \'feature:android.hardware.touchscreen\'')
           Path("phone.sh").write_text(s[:s.index('case "${LAB_SCENARIO')]+'python3 "$here/phone_probe.py" "$out"\\n'.replace('\\n','\n'))
           PY
+          sed -i 's/binary=True, timeout=6/binary=True, timeout=24/g' lab_scenario.py
           bash phone.sh "$GITHUB_WORKSPACE"/candidate/*.apk "$out"
           jq '{version,code,state,cold_summary,zap_summary,stability,error}' "$out/lab.json"
       - name: Arrêter le serveur local

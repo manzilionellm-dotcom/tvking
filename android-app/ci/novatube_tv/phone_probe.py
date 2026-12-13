@@ -9,7 +9,13 @@ r={'state':'incomplete','device':'Android phone emulator','captures':[]}
 def save():
     (out/'lab.json').write_text(json.dumps(r,indent=2))
 def snap(name,limit=1):
-    img=capture()
+    for attempt in range(3):
+        try:
+            img=capture()
+            break
+        except subprocess.SubprocessError:
+            if attempt==2:raise
+            time.sleep(2)
     if limit<1:
         ImageDraw.Draw(img).rectangle([0,int(limit*img.height),img.width,img.height],fill='#071612')
     img.save(out/(name+'.png'))
@@ -41,7 +47,7 @@ try:
     shell('settings','put','system','user_rotation','0')
     with streams() as evidence:
         shell('am','start','-n',component)
-        time.sleep(7)
+        time.sleep(13)
         snap('demarrage-portrait',.42)
         shell('settings','put','system','user_rotation','1')
         time.sleep(4)
