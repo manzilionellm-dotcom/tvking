@@ -54,9 +54,8 @@ class _TvNovatubeWelcomeScreenState extends State<TvNovatubeWelcomeScreen> {
   void initState() {
     super.initState();
     DeviceIdentity.instance.mac.then((String mac) {
-      if (mounted) {
+      if (mounted)
         setState(() => _deviceCode = displayMac(mac, showPrefix: true));
-      }
     });
     // Une seule veille réseau assure la synchronisation, y compris pendant
     // le décompte du code. La carte ne déclenche aucun import elle-même.
@@ -144,7 +143,7 @@ class _TvNovatubeWelcomeScreenState extends State<TvNovatubeWelcomeScreen> {
             label: l10n.novatubeAddM3u,
             // Le premier bouton reçoit le focus : la télécommande est
             // immédiatement utilisable, sans chercher où l'on se trouve.
-            autofocus: true,
+            autofocus: !quick,
             onSelect: () => _openEntry(OpenEntryMode.m3u),
           ),
           _BigEntryButton(
@@ -179,13 +178,18 @@ class _TvNovatubeWelcomeScreenState extends State<TvNovatubeWelcomeScreen> {
                     ),
                     if (!widget.deviceOnly) ...[
                       const SizedBox(height: 10),
-                      Text(
-                        receiving
-                            ? l10n.tvChannelLoadingTitle
-                            : l10n.novatubeWelcomeSubtitle,
-                        textAlign: TextAlign.center,
-                        style: t.ui(18, color: t.muted),
-                      ),
+                      if (quick)
+                        TvNovatubePairingCard(
+                          onLegacy: () => setState(() => _legacy = true),
+                        )
+                      else
+                        Text(
+                          receiving
+                              ? l10n.tvChannelLoadingTitle
+                              : l10n.novatubeWelcomeSubtitle,
+                          textAlign: TextAlign.center,
+                          style: t.ui(18, color: t.muted),
+                        ),
                       const SizedBox(height: 28),
                       if (wide)
                         Row(
@@ -202,7 +206,7 @@ class _TvNovatubeWelcomeScreenState extends State<TvNovatubeWelcomeScreen> {
                       ],
                     ],
                     const SizedBox(height: 30),
-                    if (receiving)
+                    if (quick || receiving)
                       _AccessStatus(line: access)
                     else ...[
                       TvCard(
@@ -212,21 +216,50 @@ class _TvNovatubeWelcomeScreenState extends State<TvNovatubeWelcomeScreen> {
                         ),
                         child: Column(
                           children: <Widget>[
-                            if (quick)
-                              TvNovatubePairingCard(
-                                onLegacy: () => setState(() => _legacy = true),
-                              )
-                            else
-                              TvNovatubeCode(
-                                code: code,
-                                help: l10n.novatubeDeviceCodeHelp,
-                                action: AppPlatform.isTv
-                                    ? null
-                                    : l10n.novatubeCopyCode,
-                                onPressed: code == null
-                                    ? null
-                                    : () => _copyDeviceCode(code),
-                              ),
+                            TvSectionLabel(l10n.novatubeDeviceCodeLabel),
+                            const SizedBox(height: 10),
+                            Wrap(
+                              alignment: WrapAlignment.center,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 12,
+                              children: <Widget>[
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    code ?? '…',
+                                    // Un code reste gauche → droite, même en arabe.
+                                    textDirection: TextDirection.ltr,
+                                    style: t.mono(
+                                      34,
+                                      color: t.accentBright,
+                                      spacing: 2,
+                                    ),
+                                  ),
+                                ),
+                                // Sur téléphone, le bouton peut passer sous le code en portrait.
+                                if (!AppPlatform.isTv)
+                                  OutlinedButton.icon(
+                                    key: const ValueKey<String>(
+                                      'novatube-welcome-copy-code',
+                                    ),
+                                    onPressed: code == null
+                                        ? null
+                                        : () => _copyDeviceCode(code),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: t.accentBright,
+                                      minimumSize: const Size(48, 48),
+                                    ),
+                                    icon: const Icon(Icons.copy_rounded),
+                                    label: Text(l10n.novatubeCopyCode),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              l10n.novatubeDeviceCodeHelp,
+                              textAlign: TextAlign.center,
+                              style: t.ui(15, color: t.mutedDim),
+                            ),
                             const SizedBox(height: 16),
                             _AccessStatus(line: access),
                             // Données de l'app effacées : la fiche Atlas est
