@@ -36,4 +36,26 @@ src=src.replace("    key(OK)\n    report.update(movement(action,'A'))","""    ke
         ImageDraw.Draw(img).rectangle([0,int(img.height*.68),img.width,img.height],fill='#071612')
         img.save(Path(sys.argv[1])/'echec.png')""")
 src=src.replace('capture().save(folder/\'cold-failed.png\')','pass')
+src=src.replace('def capture_one():','''def capture_one():
+    try:
+        return capture_raw()
+    except (ValueError,OSError,subprocess.SubprocessError):
+        # Un échec du prélèvement ne doit pas arrêter les 30 min.
+        raw=adb('exec-out','screencap','-p',binary=True,timeout=24)
+        with Image.open(io.BytesIO(raw)) as im:
+            return im.convert('RGB')
+
+def capture_raw():''')
+src=src.replace("""                shot=capture()
+                shell('input','tap',str(round(shot.width*live[0])),str(round(shot.height*live[1])))
+                last=CLOCK()""","""                # La rotation paysage est verrouillée à 1440 × 720.
+                try:
+                    shell('input','tap',str(round(1440*live[0])),str(round(720*live[1])))
+                    last=CLOCK()
+                except subprocess.SubprocessError:
+                    result['tap_errors']=result.get('tap_errors',0)+1""")
+src=src.replace("    raise SystemExit(report['error']) from None","""    if isinstance(err,subprocess.SubprocessError):
+            import traceback
+            report['line_numbers']=[f.lineno for f in traceback.extract_tb(err.__traceback__)]
+        raise SystemExit(report['error']) from None""")
 Path('phone_series.py').write_text(src)
