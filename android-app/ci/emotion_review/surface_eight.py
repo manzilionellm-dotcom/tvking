@@ -11,7 +11,7 @@ from smoke import Smoke, ADD, FULLSCREEN, PLAYLIST_URL
 from hd_video import marker
 
 
-def collect(s, video, frame, pid):
+def collect(s, video, frame, pid, observer=None):
     # La seconde colonne de --latency est l'horodatage de présentation.
     # Les buffers circulaires sont dédoublonnés. Un trou n'est pas attribué
     # au décodeur si le buffer manque ou si le compositeur ne le publie pas.
@@ -67,6 +67,8 @@ def collect(s, video, frame, pid):
                     match = re.search(pattern, mem)
                     if match:
                         samples[-1][name]=int(match[1])
+            if observer is not None:
+                observer(samples[-1], image, mem if alive and os.environ.get('EMOTION_FOCUS_TEST') == 'long' else '')
             if len(samples) in (1, 30, 60):
                 (s.out/f'surface-check-{len(samples)}.png').write_bytes(image)
             (s.out/'surface-stability.json').write_text(json.dumps(samples))
@@ -164,3 +166,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

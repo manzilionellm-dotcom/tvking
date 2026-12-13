@@ -9,6 +9,8 @@ servis normalement, y compris les fixtures du benchmark.
 import argparse
 import functools
 import http.server
+import threading
+import os
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -16,6 +18,34 @@ from urllib.parse import urlsplit
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     release_file = None
+    accounting_lock = threading.Lock()
+    transfer_number = 0
+
+    def send_fixture(self, source, outputfile):
+        # Compteur HTTP côté serveur. Un octet remis au socket n'est
+        # ni un octet décodé ni une preuve de mouvement à l'écran.
+        cls = type(self)
+        with cls.accounting_lock:
+            cls.transfer_number += 1
+            request = cls.transfer_number
+        stats = self.release_file.parent / "sports-progress"
+        sent = 0
+        due = 0
+        previous = 0
+        def snapshot():
+            with cls.accounting_lock, stats.open("a") as log:
+                print(time.monotonic_ns(), request, sent, file=log)
+        try:
+            while chunk := source.read(65536):
+                outputfile.write(chunk)
+                sent += len(chunk)
+                now = time.monotonic()
+                if now >= due or previous < 2**31 <= sent:
+                    snapshot()
+                    due = now + 5
+                previous = sent
+        finally:
+            snapshot()
 
     def do_GET(self):
         path = urlsplit(self.path).path
@@ -64,6 +94,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         print("THROTTLED_SOURCE_COMPLETED", name, flush=True)
 
     def copyfile(self, source, outputfile):
+        if urlsplit(self.path).path == "/sports.ts" and os.getenv("EMOTION_FOCUS_TEST") == "long":
+            return self.send_fixture(source, outputfile)
         if urlsplit(self.path).path != "/emotion-authorized.m3u":
             return super().copyfile(source, outputfile)
         outputfile.write(source.read(32))
@@ -94,3 +126,4 @@ if __name__ == "__main__":
     server = http.server.ThreadingHTTPServer(
         ("127.0.0.1", 18472), functools.partial(Handler, directory=args.directory))
     server.serve_forever()
+
