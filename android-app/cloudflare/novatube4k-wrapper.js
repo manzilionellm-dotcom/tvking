@@ -2,12 +2,13 @@
 // Une MAC inscrite dans ce circuit reçoit uniquement sa licence NOVATUBE ;
 // le mécanisme de fourniture de chaînes Gold ne fait pas partie de ce circuit.
 import {
-  handleNovatube4k, isNovatube4kMac, NOVATUBE4K_APP_ID,
+  handleNovatube4k, readNovatubeBody, isNovatube4kMac, NOVATUBE4K_APP_ID,
 } from './novatube4k.js';
 import { notifyNovatubePanelMutation } from './novatube4k-panel.js';
 import { handleNovatubePanelAdmin } from './novatube4k-panel-admin.js';
 import { handleNovatube4kTransfer } from './novatube4k-transfer.js';
 import { handleNovatube4kTrialExtend } from './novatube4k-trial.js';
+import { handlePairingAdmin } from './novatube4k-pairing.js';
 import { handleNovatubeRecoveryAdmin } from './novatube4k-recovery.js';
 import { handlePanelAlertsApi } from './panel-alerts-api.js';
 import { handleNovatubeStripeWebhook, handleNovatubePaymentReturn } from './novatube4k-commerce.js';
@@ -102,6 +103,11 @@ export function createNovatube4kEntry(legacy, original, hooks = {}) {
         return Response.json({ ok: false, error: 'payment_unavailable',
           message: 'Le paiement sera vérifié de nouveau.' },
         { status: 503, headers: { 'Cache-Control': 'no-store, private' } });
+      }
+      if (url.pathname === '/api/v1/novatube4k/pairing/activate' && request.method !== 'OPTIONS') {
+        try {
+          return await handlePairingAdmin(request, env, ctx, original, hooks, readNovatubeBody);
+        } catch { return unavailable(); }
       }
       const ownerAlerts = await handlePanelAlertsApi(request, env, ctx, original, hooks);
       if (ownerAlerts) return ownerAlerts;
