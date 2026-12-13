@@ -1,4 +1,4 @@
-// Le build MAX copie ce fichier dans test/novatube_tv. Aucun serveur réel,
+// Tests propres au build MAX avec NOVATUBE_QUICK_PAIRING. Aucun serveur réel,
 // aucun code client, aucune liste privée dans ces scénarios.
 import 'dart:convert';
 
@@ -26,19 +26,21 @@ Future<void> _open(WidgetTester tester, {bool handset = false}) async {
     AppPlatform.isTv = oldTv;
     AppPlatform.isZuno = oldZuno;
   });
-  tester.view.physicalSize = handset ? const Size(320, 650) : const Size(1280, 720);
+  tester.view.physicalSize =
+      handset ? const Size(320, 650) : const Size(1280, 720);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(MaterialApp(
-    locale: const Locale('fr'),
+  await tester.pumpWidget(const MaterialApp(
+    locale: Locale('fr'),
     supportedLocales: AppLocalizations.supportedLocales,
     localizationsDelegates: AppLocalizations.localizationsDelegates,
-    home: const Scaffold(body: TvNovatubeWelcomeScreen()),
+    home: Scaffold(body: TvNovatubeWelcomeScreen()),
   ));
   await tester.pumpAndSettle();
 }
 
 void main() {
+  if (!const bool.fromEnvironment('NOVATUBE_QUICK_PAIRING')) return;
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(installAhemFonts);
   tearDownAll(removeAhemFonts);
@@ -62,19 +64,29 @@ void main() {
     lifetime = 600;
     digits = '000742';
     NovatubeAtlas.clientFactory = () => MockClient((req) async {
-      calls.add(req);
-      if (req.url.path.endsWith('/pairing/code')) {
-        return http.Response(jsonEncode({
-          'ok': status == 200,
-          'code': digits,
-          'expires_in': lifetime,
-        }), status);
-      }
-      return http.Response(jsonEncode({
-        'ok': true, 'status': 'active', 'active': true, 'playback_allowed': true,
-        'access_kind': 'trial', 'sources_ok': true, 'sources': [], 'source_rev': 0,
-      }), 200);
-    });
+          calls.add(req);
+          if (req.url.path.endsWith('/pairing/code')) {
+            return http.Response(
+                jsonEncode({
+                  'ok': status == 200,
+                  'code': digits,
+                  'expires_in': lifetime,
+                }),
+                status);
+          }
+          return http.Response(
+              jsonEncode({
+                'ok': true,
+                'status': 'active',
+                'active': true,
+                'playback_allowed': true,
+                'access_kind': 'trial',
+                'sources_ok': true,
+                'sources': <Object>[],
+                'source_rev': 0,
+              }),
+              200);
+        });
     await SubscriptionState.instance.resetForTesting();
     await SubscriptionState.instance.initialize();
   });
@@ -89,7 +101,8 @@ void main() {
     await registration;
     expect(issued.code, '000742');
     expect(calls.map((r) => r.url.path), [
-      '/api/novatube4k/register', '/api/novatube4k/pairing/code',
+      '/api/novatube4k/register',
+      '/api/novatube4k/pairing/code',
     ]);
     final req = calls.last;
     expect(req.method, 'POST');
@@ -98,26 +111,38 @@ void main() {
     expect(req.url.query, isEmpty);
   });
 
-  test('seuls six chiffres ASCII, une durée valide et une réponse positive', () {
+  test('seuls six chiffres ASCII, une durée valide et une réponse positive',
+      () {
     for (final (code, ttl) in <(Object, Object)>[
-      (123456, 30), ('123456', 0), ('123456', 601), ('123456', '90'),
-      ('12345', 30), ('1234567', 30), ('12 345', 30), ('١٢٣٤٥٦', 30),
+      (123456, 30),
+      ('123456', 0),
+      ('123456', 601),
+      ('123456', '90'),
+      ('12345', 30),
+      ('1234567', 30),
+      ('12 345', 30),
+      ('١٢٣٤٥٦', 30),
     ]) {
       final result = NovatubePairing.parse(NovatubeReply(200, {
-        'ok': true, 'code': code, 'expires_in': ttl,
+        'ok': true,
+        'code': code,
+        'expires_in': ttl,
       }));
       expect(result.code, isNull);
     }
     for (final error in [401, 403, 404, 409, 422, 429, 503]) {
-      final result = NovatubePairing.parse(NovatubeReply(error, {
-        'ok': false, 'code': '123456', 'expires_in': 25,
+      final result = NovatubePairing.parse(NovatubeReply(error, const {
+        'ok': false,
+        'code': '123456',
+        'expires_in': 25,
       }));
       expect(result.code, isNull);
     }
   });
 
   for (final handset in [false, true]) {
-    testWidgets('code immédiat et copie exacte, tactile=$handset', (tester) async {
+    testWidgets('code immédiat et copie exacte, tactile=$handset',
+        (tester) async {
       final writes = <String>[];
       final messenger = tester.binding.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
@@ -149,25 +174,34 @@ void main() {
     });
   }
 
-  testWidgets('expiration, renouvellement explicite et retrait à la réception', (tester) async {
+  testWidgets('expiration, renouvellement explicite et retrait à la réception',
+      (tester) async {
     lifetime = 5;
     await _open(tester);
     await tester.pump(const Duration(seconds: 6));
     expect(find.text('000742'), findsNothing);
     expect(find.text('Code expiré'), findsOneWidget);
-    expect(calls.where((r) => r.url.path.endsWith('/pairing/code')), hasLength(1));
+    expect(
+        calls.where((r) => r.url.path.endsWith('/pairing/code')), hasLength(1));
     digits = '091234';
     await tester.tap(find.text('Nouveau code'));
     await tester.pumpAndSettle();
     expect(find.text('091234'), findsOneWidget);
-    atlas.servedSources = {'sources': [{'type': 'm3u'}], 'rev': 1};
+    atlas.servedSources = {
+      'sources': [
+        {'type': 'm3u'}
+      ],
+      'rev': 1
+    };
     await tester.pumpWidget(const SizedBox.shrink());
     await _open(tester);
     expect(find.text('091234'), findsNothing);
-    expect(calls.where((r) => r.url.path.endsWith('/pairing/code')), hasLength(2));
+    expect(
+        calls.where((r) => r.url.path.endsWith('/pairing/code')), hasLength(2));
   });
 
-  testWidgets('ancienne API, secours par identifiant et ajout manuel intact', (tester) async {
+  testWidgets('ancienne API, secours par identifiant et ajout manuel intact',
+      (tester) async {
     status = 404;
     await _open(tester);
     expect(find.textContaining('MK:'), findsOneWidget);
@@ -176,7 +210,8 @@ void main() {
     expect(find.text('Ajouter une liste M3U'), findsOneWidget);
   });
 
-  testWidgets('réinstallation, aucun code à six chiffres sur un conflit', (tester) async {
+  testWidgets('réinstallation, aucun code à six chiffres sur un conflit',
+      (tester) async {
     atlas.recoveryCode.value = 'ABCD-EFGH-TEST';
     await _open(tester);
     expect(find.textContaining('ABCD-EFGH-TEST'), findsOneWidget);
