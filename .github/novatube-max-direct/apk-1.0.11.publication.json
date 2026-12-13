@@ -1,0 +1,10 @@
+{
+  "app_sha": "980bde16df5c1e52e86e93800f2d0ecaf877d345",
+  "source_sha": "980bde16df5c1e52e86e93800f2d0ecaf877d345",
+  "build_run_id": "49130249497",
+  "base_sha256": "c2a162c7f2d5d8227c255eb7d050f6f73e4d09eff31299fdeb8e3c645e6f6dcd",
+  "final_sha256": "ef709c5ef686b38d3d9f4dc4934e4205116e9f434b745333c4645778dfcd83e2",
+  "patch_sha256": "bad5bef21cb32df2b7d281d011e82161e5db2cdde6520a13b10839e64bbe7a9d",
+  "previous_sha256": "846698f00ca56dc4238403e52abdf32847aa22a0ca29ff13eb3a8d008a74cf8a",
+  "publication_revision": 1
+}
