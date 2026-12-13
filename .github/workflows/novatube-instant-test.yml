@@ -1,7 +1,7 @@
-name: NovaTube MAX TV · 1.0.12-test.1 · APK de test séparé
+name: NovaTube MAX TV · 1.0.12-test.2 · APK de test séparé
 on:
   push:
-    branches: [feature/atlas-instant-test-1795880016]
+    branches: [build/nova6-home-1795880017]
     paths:
       - '.github/workflows/novatube-instant-test.yml'
 
@@ -14,8 +14,8 @@ env:
   ZUNO_APP_ID: com.sevenmotion.novatube.tv
   ZUNO_APP_LABEL: NOVATUBE MAX
   APP_SHA: ${{ github.sha }}
-  NOVATUBE_VERSION_CODE: '1795880016'
-  NOVATUBE_VERSION_NAME: '1.0.12-test.1'
+  NOVATUBE_VERSION_CODE: '1795880017'
+  NOVATUBE_VERSION_NAME: '1.0.12-test.2'
 
 jobs:
   build:
@@ -62,6 +62,8 @@ jobs:
           # Sources de présentation de l’AAB 1795880005 (43e51b3).
           cd android-app
           sha256sum --check ci/novatube_tv/max-aab-ui.sha256
+          cd "$GITHUB_WORKSPACE"
+          git apply android-app/ci/novatube_tv/nova6-home.patch
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
         with:
           distribution: temurin
@@ -190,7 +192,7 @@ jobs:
           bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$bt/apksigner" verify --print-certs "$apk"
           "$bt/aapt" dump badging "$apk" > "$RUNNER_TEMP/metadata.txt"
-          grep -F "package: name='com.sevenmotion.novatube.tv.atlastest' versionCode='1795880016'" "$RUNNER_TEMP/metadata.txt"
+          grep -F "package: name='com.sevenmotion.novatube.tv.atlastest' versionCode='1795880017'" "$RUNNER_TEMP/metadata.txt"
           cp "$apk" NOVATUBE-MAX-Atlas-Test.apk
           sha256sum NOVATUBE-MAX-Atlas-Test.apk
       - uses: actions/upload-artifact@v4
