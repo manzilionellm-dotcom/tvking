@@ -45,6 +45,7 @@ jobs:
         run: |
           git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/fast-{panel,zap}.patch
           git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/max-{cast,live,cinema}.patch
+          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/max-cast-guard.patch
           python3 ci/novatube_tv/max_prepare.py
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
         with:

@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import '../../cast/data/cast_platform.dart';
 
@@ -49,5 +50,26 @@ class MaxViewport extends StatelessWidget {
         child:ConstrainedBox(constraints:BoxConstraints.tightFor(width:width)
           .copyWith(maxHeight:height),child:content)));
     });
+  }
+}
+
+/// Seules les pages migrées peuvent tourner. Les écrans hérités et le plein
+/// écran vidéo conservent leur mise en page paysage. Les boîtes modales
+/// (dont le sélecteur de diffusion) n'interrompent pas la rotation.
+class MaxRouteOrientation extends NavigatorObserver {
+  static final instance = MaxRouteOrientation();
+  static const adaptive = RouteSettings(name:'/max/adaptive');
+  bool? _wasAdaptive;
+  @override
+  void didChangeTop(Route<dynamic> topRoute, Route<dynamic>? previousTopRoute) {
+    super.didChangeTop(topRoute, previousTopRoute);
+    if (!CastPlatform.isAndroidHandset || topRoute is! PageRoute) return;
+    final allow = topRoute.isFirst || topRoute.settings.name == adaptive.name;
+    if (_wasAdaptive == allow) return;
+    _wasAdaptive = allow;
+    SystemChrome.setPreferredOrientations([
+      if (allow) DeviceOrientation.portraitUp,
+      DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight,
+    ]);
   }
 }

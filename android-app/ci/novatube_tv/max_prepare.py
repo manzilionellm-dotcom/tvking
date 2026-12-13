@@ -126,3 +126,16 @@ edit(welcome,('const TvLogo(width: 300)','TvLogo(width: wide ? 260 : 176)'),
           alignment:AlignmentDirectional.centerStart,'''),
      ('Icon(icon, size: 40,','Icon(icon, size: AppPlatform.isTv ? 32 : 24,'),
      ('t.ui(\n                    21,','t.ui(\n                    AppPlatform.isTv ? 20 : 16,'))
+
+# La route mobile reprend la taille de la fenêtre. La télé reste en paysage.
+edit(gate,('navigatorKey: VoiceNavigation.navigatorKey,',
+  'navigatorKey: VoiceNavigation.navigatorKey,\n          navigatorObservers: [if (CastPlatform.isAndroidHandset) MaxRouteOrientation.instance],'))
+edit(hub,('MaterialPageRoute<void>(builder: (_) => TvShell(\n          applySafeArea: !(CastPlatform',
+  '''MaterialPageRoute<void>(
+          settings: (page is TvLiveScreen || page is TvCinemaScreen) ? MaxRouteOrientation.adaptive : null,
+          builder: (_) => TvShell(
+          applySafeArea: !(CastPlatform'''))
+edit(ui/'tv_cinema_screen.dart',('MaterialPageRoute<void>(\n        builder: (_) => TvShell(',
+  'MaterialPageRoute<void>(\n        settings:MaxRouteOrientation.adaptive,\n        builder: (_) => TvShell('))
+edit(app/'lib/main_tv.dart',('SystemChrome.setPreferredOrientations(<DeviceOrientation>[',
+  'SystemChrome.setPreferredOrientations(<DeviceOrientation>[\n        if (CastPlatform.isAndroidHandset) DeviceOrientation.portraitUp,'))
