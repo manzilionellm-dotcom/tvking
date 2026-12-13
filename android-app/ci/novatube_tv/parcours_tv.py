@@ -86,7 +86,7 @@ def profile(report):
 
     with tv.streams() as evidence:
         tv.start_activity(comp)
-        time.sleep(7)
+        time.sleep(11)
         save('ouverture',.45)
         time.sleep(3)
         state=report['panel']={}
@@ -115,31 +115,55 @@ def profile(report):
         tv.key('KEYCODE_F')
         time.sleep(1)
         save('favori')
-        tv.key('KEYCODE_GUIDE')
+        tv.shell('input','tap','371','467')
         time.sleep(3)
         save('guide')
-        tv.key('KEYCODE_BACK')
-        time.sleep(2)
-        tv.key('KEYCODE_BACK')
-        time.sleep(2)
-        save('retour')
+        for _ in range(3):
+            tv.key('KEYCODE_BACK')
+            time.sleep(2.5)
+            if tv.labels(True)=='grid':break
+        save('retour',.85)
         tv.key('KEYCODE_DPAD_LEFT')
         time.sleep(1)
         save('groupes')
-        tv.shell('input','tap','130','52')
-        time.sleep(3)
-        save('recherche',.91)
-        tv.key('KEYCODE_BACK')
-        time.sleep(2)
-        tv.key('KEYCODE_BACK')
-        time.sleep(4)
+        def home():
+            tv.shell('am','force-stop',tv.PKG)
+            time.sleep(1.5)
+            tv.start_activity(comp)
+            time.sleep(10)
+        home()
         save('accueil',.82)
-        for word in ('movies','series','favorites','settings'):
-            if tap(word):
+        for word,x,y in [('movies',149,99),('series',223,99),('favorites',309,99),('settings',489,99),('search',724,42)]:
+            if not tap(word):tv.shell('input','tap',str(x),str(y))
+            time.sleep(4)
+            save(word,.70 if word=='settings' else .83)
+            if word=='search':
+                tv.shell('input','text','Mire')
                 time.sleep(3)
-                save(word,.74 if word=='settings' else .86)
-                tv.key('KEYCODE_BACK')
-                time.sleep(3)
+                save('requete',.8)
+            tv.key('KEYCODE_BACK')
+            time.sleep(3)
+        # Zéro changement de densité/résolution AVANT la fin des mesures.
+        tv.shell('am','force-stop',tv.PKG)
+        changes = report['resolutions']=[]
+        for w,h,dpi in [(1280,720,213),(1920,1080,320),(3840,2160,640)]:
+            trial={'requested':[w,h],'dpi':dpi}
+            changes.append(trial)
+            try:
+                tv.shell('wm','size',f'{w}x{h}')
+                tv.shell('wm','density',str(dpi))
+                time.sleep(4)
+                tv.start_activity(comp)
+                time.sleep(12)
+                trial.update(screen=tv.shell('wm','size'),density=tv.shell('wm','density'))
+                save(f'accueil-{w}',.82)
+                tv.shell('input','tap',str(round(w*.081)),str(round(h*.183)))
+                time.sleep(10)
+                save(f'direct-{w}',.86)
+            except Exception as e:
+                trial.update(error=type(e).__name__)
+            finally:
+                tv.shell('am','force-stop',tv.PKG,timeout=45,check=False)
 
 
 if __name__=='__main__':

@@ -25,9 +25,9 @@ jobs:
             sha: 6fb90ff9693cd1b9ad8e241c3336234592408f6c
           - series: apres
             scenario: lab_scenario
-            run: 49102817132
-            version: 1.0.11-test.2
-            sha: 570b336c6d9d855e2a9dc560fc7a70a23f8b1af7
+            run: 49104356821
+            version: 1.0.11-test.3
+            sha: f7e774fbe6aa5d1bf5931840a32d5db9c3580964
     env:
       OMP_THREAD_LIMIT: '1'
       OPENBLAS_NUM_THREADS: '1'
@@ -51,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           for i in {1..50}; do
-            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/49102817132/artifacts" --jq '.artifacts[].name' | grep -Fxq 'NOVATUBE-MAX-1.0.11-test.2-local'; then exit 0; fi
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/49104356821/artifacts" --jq '.artifacts[].name' | grep -Fxq 'NOVATUBE-MAX-1.0.11-test.3-local'; then exit 0; fi
             sleep 15
           done
           exit 1
@@ -97,6 +97,7 @@ jobs:
           grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log"
           out="$RUNNER_TEMP/mesures"
           sed -i 's|python3 "$here/lab_scenario.py"|python3 "$here/parcours_tv.py"|' android-app/ci/novatube_tv/lab_tv36.sh
+          sed -i 's/binary=True, timeout=6/binary=True, timeout=38/g' android-app/ci/novatube_tv/lab_scenario.py
           bash android-app/ci/novatube_tv/lab_tv36.sh candidate/*.apk "$out"
           jq '{version,code,state,cold_summary,zap_summary,stability,error}' "$out/lab.json"
       - name: Arrêter le serveur local

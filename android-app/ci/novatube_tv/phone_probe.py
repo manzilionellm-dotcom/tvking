@@ -29,12 +29,18 @@ def words():
     return [] if a=='grid' else a
 def movie():
     remote='/sdcard/nt-phone.mp4'
-    proc=subprocess.Popen(['adb','-s',os.environ['ANDROID_SERIAL'],'shell','screenrecord','--bit-rate','3200000','--time-limit','14',remote],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    time.sleep(2)
+    proc=subprocess.Popen(['adb','-s',os.environ['ANDROID_SERIAL'],'shell','screenrecord','--bit-rate','3200000','--time-limit','41',remote],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    time.sleep(3)
+    tap(.96,.155)
+    time.sleep(10)
+    key('KEYCODE_BACK')
+    time.sleep(3)
     key('KEYCODE_DPAD_CENTER')
-    time.sleep(6)
+    time.sleep(10)
     key('KEYCODE_CHANNEL_DOWN')
-    proc.wait(timeout=32)
+    time.sleep(8)
+    key('KEYCODE_CHANNEL_UP')
+    proc.wait(timeout=65)
     if proc.returncode==0:
         adb('pull',remote,str(out/'telephone.mp4'),timeout=35)
 try:
@@ -50,7 +56,7 @@ try:
         time.sleep(13)
         snap('demarrage-portrait',.42)
         shell('settings','put','system','user_rotation','1')
-        time.sleep(8)
+        time.sleep(12)
         snap('demarrage-paysage',.42)
         panel=r['panel']={}
         origin,done=provision(panel,SimpleNamespace())
@@ -65,7 +71,7 @@ try:
                 if any(t in names for t in ['films','movies','series','tonight']):
                     direct=next(((x,y) for t,x,y in data if t in ['live','direct'] and y<.7),None)
                     if direct and CLOCK()-last>8:
-                        snap('accueil',.43)
+                        snap('accueil',.75)
                         tap(*direct)
                         last=CLOCK()
                 time.sleep(1)
@@ -83,10 +89,10 @@ try:
                 key('KEYCODE_BACK')
                 time.sleep(3)
                 shell('settings','put','system','user_rotation','0')
-                time.sleep(4)
+                time.sleep(9)
                 snap('chaines-portrait')
                 shell('settings','put','system','user_rotation','1')
-                time.sleep(3)
+                time.sleep(9)
                 r['media']=len(evidence['A'])
                 try: movie()
                 except Exception as e: r['movie_error']=type(e).__name__
