@@ -43,32 +43,45 @@ def run(result):
             tv.shell('am','force-stop',tv.PKG,timeout=30)
             time.sleep(1.6)
             assert not tv.shell('pidof',tv.PKG,check=False)
-            launch=tv.start_activity(component)
+            launch=tv.CLOCK()
+            desc=tv.shell('am','start','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LEANBACK_LAUNCHER','-n',component,timeout=45)
+            elapsed=tv.re.search(r'TotalTime: (\d+)',desc)
+            row['android_total_ms']=int(elapsed[1]) if elapsed else None
+            time.sleep(max(0,1.8-(tv.CLOCK()-launch)))
             tapped=None
-            while tv.CLOCK()-launch < 26:
-                shot=tv.capture()
+            shot=None
+            while tv.CLOCK()-launch < 52:
+                try:
+                    shot=tv.capture()
+                except tv.subprocess.SubprocessError:
+                    row['capture_errors']=row.get('capture_errors',0)+1
+                    time.sleep(.65)
+                    continue
                 at=tv.elapsed(launch)
                 h=score(shot,'home')
                 a=score(shot,'alpha')
                 b=score(shot,'bravo')
                 row['samples'].append([at,h,a,b])
-                if tapped is None and h>=.62:
-                    row['home_s']=at
+                if h>=.62 and (tapped is None or tv.CLOCK()-tapped>8):
+                    row.setdefault('home_s',at)
                     tapped=tv.CLOCK()
                     tv.shell('input','tap','76','99')
-                    row['touch_s']=round(tapped-launch,4)
+                    row.setdefault('touch_s',round(tapped-launch,4))
                 if min(a,b)>=.56:
                     row['grid_s']=at
-                    if tapped is not None:row['touch_grid_s']=tv.elapsed(tapped)
+                    if tapped is not None:row['touch_grid_s']=round(at-row['touch_s'],4)
                     break
                 time.sleep(.15)
             if 'grid_s' not in row:
                 row['error']='grid_unconfirmed'
-            if i in (0,10,19) or ('error' in row and i < 4):
+            if shot is not None and (i in (0,10,19) or ('error' in row and i < 4)):
                 shot.crop((0,0,490,128)).save(out/f'controle-{i+1}.png')
             time.sleep(max(0,12-(tv.CLOCK()-launch)))
         except Exception as e:
             row['error']=type(e).__name__
+            import traceback
+            row['line_numbers']=[x.lineno for x in traceback.extract_tb(e.__traceback__)]
+            time.sleep(2)
         (out/'lab.json').write_text(json.dumps(result,indent=2))
     result['state']='complete'
 if __name__=='__main__':
