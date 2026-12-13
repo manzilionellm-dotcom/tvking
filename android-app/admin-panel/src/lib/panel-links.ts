@@ -20,6 +20,6 @@ export function readPanelTarget(value: unknown, origin: string): PanelTarget | n
 
 /** Destination conservée dans l'état du routeur, sans stocker de jeton. */
 export function loginDestination(value: unknown, origin: string): string {
-  if (value === '/' || value === '/account') return value;
+  if (value === '/' || value === '/account' || value === '/novatube/activation') return value;
   return readPanelTarget(value, origin)?.url || '/';
 }

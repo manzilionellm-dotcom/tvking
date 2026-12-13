@@ -31,6 +31,7 @@ const STR: Record<string, Record<Lang, string>> = {
 
   // --- Navigation ---
   'nav.dashboard': { fr: 'Tableau de bord', en: 'Dashboard', ar: 'لوحة التحكم' },
+  'nav.novatubeCode': { fr: 'NovaTube · Code à 6 chiffres', en: 'NovaTube · 6-digit code', ar: 'NovaTube · رمز من 6 أرقام' },
   'nav.activate': { fr: 'Activer une box', en: 'Activate a box', ar: 'تفعيل جهاز' },
   'nav.pushSource': { fr: 'Pousser une playlist', en: 'Push a playlist', ar: 'إرسال قائمة تشغيل' },
   'nav.controlCenter': { fr: 'Centre de contrôle', en: 'Control center', ar: 'مركز التحكم' },

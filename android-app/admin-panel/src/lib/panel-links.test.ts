@@ -20,6 +20,8 @@ describe('Liens d’alerte et retour après connexion', () => {
   ])('refuse la destination non autorisée %s', (value) => { expect(readPanelTarget(value, ORIGIN)).toBeNull(); });
   it('préserve un lien de fiche après login et rejette les retours externes', () => {
     expect(loginDestination(target, ORIGIN)).toBe(target);
+    expect(loginDestination('/novatube/activation', ORIGIN)).toBe('/novatube/activation');
+    expect(loginDestination('/novatube/activation?code=123456', ORIGIN)).toBe('/');
     expect(loginDestination('/account', ORIGIN)).toBe('/account');
     expect(loginDestination('https://evil.invalid', ORIGIN)).toBe('/');
     expect(loginDestination({ url: target }, ORIGIN)).toBe('/');

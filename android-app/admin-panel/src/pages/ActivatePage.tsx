@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { AppLayout } from '@/components/AppLayout';
+import { NovatubePairing } from '@/components/NovatubePairing';
 import { MacInput, initialMac } from '@/components/MacInput';
 import { Alert } from '@/components/ui';
 import { PlanPicker } from '@/components/PlanPicker';
@@ -27,7 +28,8 @@ import { createSingleFlight } from '@/lib/robust';
 //  « Activation à distance ». L'ancienne adresse /activation-distance mène
 //  ici (App.tsx), MAC comprise.
 //
-//  Ici : la licence, et seulement elle. MAC (comme sur la box, « MK: »
+//  Le raccourci NovaTube associe une première liste sans modifier la licence.
+//  Le parcours MAC reste dédié à la licence. MAC (comme sur la box, « MK: »
 //  ajouté tout seul), nom du client, durée (essai gratuit ou abonnement),
 //  un bouton. Les listes de chaînes se gèrent dans « Listes » (/chaines) :
 //  décision du propriétaire, « listes à part, applications à part ».
@@ -133,6 +135,7 @@ export function ActivatePage({ onLogout }: { onLogout: () => void }) {
       }
     >
       <div className="mx-auto w-full max-w-md space-y-5">
+      <NovatubePairing disabled={busy} onLogout={onLogout}>
       <form onSubmit={submit}>
       <fieldset disabled={busy} className="space-y-5">
         <div>
@@ -196,6 +199,7 @@ export function ActivatePage({ onLogout }: { onLogout: () => void }) {
           <CopyLine label="Téléphone" url={DOWNLOAD_URL} code={DOWNLOADER_CODE} />
           <CopyLine label="TV" url={DOWNLOAD_URL_TV} code={DOWNLOADER_CODE_TV} />
         </div>
+      </NovatubePairing>
       </div>
     </AppLayout>
   );
