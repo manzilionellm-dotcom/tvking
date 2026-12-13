@@ -41,7 +41,7 @@ s=s.replace('      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);','''
         return [r.left,r.top,r.width,r.height];
       }
       final rects={'lists':[bounds(find.byType(ListView).first),bounds(find.byType(ListView).last)],
-        'preview':bounds(find.byType(TvLivePreview)), 'long_label':bounds(find.text(names[2]).first)};
+        'preview':bounds(find.byType(TvLivePreview)), 'labels': [for (final t in find.descendant(of:find.byType(ListView).last,matching:find.byType(Text)).evaluate()) if(t.renderObject is RenderBox) (t.renderObject as RenderBox).size.width]};
       await tester.runAsync(() async {
         final image=await box.toImage();
         final bytes=await image.toByteData(format:ui.ImageByteFormat.png);
