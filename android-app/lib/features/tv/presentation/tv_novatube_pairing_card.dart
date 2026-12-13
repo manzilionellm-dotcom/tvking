@@ -8,11 +8,9 @@ import '../../../core/i18n/l10n_extension.dart';
 import '../../subscription/data/novatube_atlas.dart';
 import '../../subscription/data/remote_activation_watch.dart';
 import '../core/tv_app_tokens.dart';
-import '../core/tv_focusable.dart';
-import '../core/tv_tokens.dart';
+import 'tv_components.dart';
 
-/// Carte unique pour le tactile et la télécommande. Le premier affichage
-/// demande le code. Toute la carte permet ensuite de copier les six chiffres.
+/// Gère le code temporaire à l’intérieur de la carte appareil existante.
 class TvNovatubePairingCard extends StatefulWidget {
   const TvNovatubePairingCard({required this.onLegacy, super.key});
 
@@ -158,7 +156,6 @@ class _TvNovatubePairingCardState extends State<TvNovatubePairingCard> {
 
   @override
   Widget build(BuildContext context) {
-    final t = TvAppTokens.of(context);
     final l10n = context.l10n;
     final code = _pending?.code;
     final time = '${(_remaining ~/ 60).toString().padLeft(2, '0')}:'
@@ -181,109 +178,98 @@ class _TvNovatubePairingCardState extends State<TvNovatubePairingCard> {
                 : _pending?.status == NovatubePairingStatus.rateLimited
                     ? l10n.novatubeCodeRateLimited
                     : l10n.novatubeCodeUnavailable;
-    final radius = BorderRadius.circular(TvTokens.rCard);
-    return Semantics(
-      button: true,
-      enabled: !_busy,
-      child: TvFocusBuilder(
-        key: const ValueKey<String>('novatube-pairing'),
-        autofocus: true,
-        scale: TvFocusScale.small,
-        onSelect: _busy ? null : _select,
-        borderRadius: radius,
-        builder: (_, focused) => AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-          decoration: BoxDecoration(
-            color: focused ? t.sel : t.card,
-            borderRadius: radius,
-            border: Border.all(
-              color: focused ? t.accentBright : t.line,
-              width: 2,
+    return TvNovatubeCode(
+      key: const ValueKey<String>('novatube-pairing'),
+      code: code,
+      expires: code == null ? null : l10n.tvRemoteLeft(time),
+      action: action,
+      icon: _busy
+          ? Icons.hourglass_top_rounded
+          : code == null
+              ? Icons.refresh_rounded
+              : _copied
+                  ? Icons.check_rounded
+                  : Icons.copy_rounded,
+      // Garder la sélection TV pendant le renouvellement. _select ignore
+      // les pressions supplémentaires tant que la demande est en cours.
+      onPressed: _select,
+      help: hint,
+    );
+  }
+}
+
+/// Une seule présentation pour les deux modes d’association.
+class TvNovatubeCode extends StatelessWidget {
+  const TvNovatubeCode({
+    required this.code,
+    required this.help,
+    required this.action,
+    required this.onPressed,
+    this.icon = Icons.copy_rounded,
+    this.expires,
+    super.key,
+  });
+
+  final String? code;
+  final String help;
+  final String? action;
+  final VoidCallback? onPressed;
+  final IconData icon;
+  final String? expires;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = TvAppTokens.of(context);
+    final title = TvSectionLabel(context.l10n.novatubeDeviceCodeLabel);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        if (expires == null)
+          title
+        else
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 12,
+            children: [title, TvSectionLabel(expires!)],
+          ),
+        const SizedBox(height: 10),
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          children: <Widget>[
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                code ?? '…',
+                key: expires == null
+                    ? null
+                    : const ValueKey<String>('novatube-pairing-digits'),
+                semanticsLabel: expires == null ? null : code?.split('').join(' '),
+                textDirection: TextDirection.ltr,
+                style: t.mono(34, color: t.accentBright, spacing: 2),
+              ),
             ),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Wrap(
-                alignment: WrapAlignment.center,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 16,
-                children: [
-                  Text(l10n.tvActivationCodeLabel,
-                      textAlign: TextAlign.center,
-                      style: t.ui(17, weight: FontWeight.w700)),
-                  if (code != null)
-                    Text(l10n.tvRemoteLeft(time),
-                        style: t.ui(15, color: t.muted)),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                alignment: WrapAlignment.center,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 24,
-                runSpacing: 8,
-                children: [
-                  if (code != null)
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        code,
-                        key: const ValueKey<String>('novatube-pairing-digits'),
-                        textDirection: TextDirection.ltr,
-                        semanticsLabel: code.split('').join(' '),
-                        style: t.mono(46, color: t.text, spacing: 5),
-                      ),
-                    ),
-                  Container(
-                    constraints: const BoxConstraints(minHeight: 48),
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    decoration: BoxDecoration(
-                      color: t.accentBright,
-                      borderRadius: BorderRadius.circular(TvTokens.rButton),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          _busy
-                              ? Icons.hourglass_top_rounded
-                              : code == null
-                                  ? Icons.refresh_rounded
-                                  : _copied
-                                      ? Icons.check_rounded
-                                      : Icons.copy_rounded,
-                          color: t.onAccent,
-                          size: 21,
-                        ),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(action, textAlign: TextAlign.center,
-                              style: t.ui(16, color: t.onAccent,
-                                  weight: FontWeight.w700)),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Text(hint, textAlign: TextAlign.center,
-                  style: t.ui(15, color: t.muted)),
-              if (code != null) ...[
-                const SizedBox(height: 12),
-                LinearProgressIndicator(
-                  value: _remaining / _pending!.seconds,
-                  backgroundColor: t.line,
-                  color: t.accentBright,
-                  minHeight: 3,
+            if (action != null)
+              OutlinedButton.icon(
+                key: const ValueKey<String>('novatube-welcome-copy-code'),
+                onPressed: onPressed,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: t.accentBright,
+                  minimumSize: const Size(48, 48),
                 ),
-              ],
-            ],
-          ),
+                icon: Icon(icon),
+                label: Text(action!),
+              ),
+          ],
         ),
-      ),
+        const SizedBox(height: 10),
+        Text(
+          help,
+          textAlign: TextAlign.center,
+          style: t.ui(15, color: t.mutedDim),
+        ),
+      ],
     );
   }
 }
