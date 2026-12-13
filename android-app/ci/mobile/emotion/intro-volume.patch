@@ -1,0 +1,389 @@
+diff --git a/lib/features/emotion/presentation/emotion_logo.dart b/lib/features/emotion/presentation/emotion_logo.dart
+index 338f35a..af718ac 100644
+--- a/lib/features/emotion/presentation/emotion_logo.dart
++++ b/lib/features/emotion/presentation/emotion_logo.dart
+@@ -3,6 +3,7 @@ import 'dart:math' as math;
+ import 'package:flutter/material.dart';
+ 
+ import '../../../core/branding/emotion_brand.dart';
++import 'emotion_volume.dart';
+ 
+ // =========================================================
+ //  Logo Emotion TV (fourni par le propriétaire le 12/12/2026)
+@@ -80,44 +81,60 @@ class EmotionLogo extends StatelessWidget {
+     required this.side,
+     this.travel,
+     this.play = 0,
++    this.turn = 1,
+   });
+ 
+   final double side;
+   final double? travel;
+   final double play;
++  final double turn;
+ 
+   @override
+   Widget build(BuildContext context) {
+     final scale = side / 512;
+     final glow = travel;
++    final face = Image.asset(
++      kEmotionMark,
++      fit: BoxFit.contain,
++      gaplessPlayback: true,
++      filterQuality: FilterQuality.medium,
++    );
++    final moving = turn < 1;
++    final layers = Stack(
++      fit: StackFit.expand,
++      children: <Widget>[
++        if (moving)
++          Image.asset(kEmotionLogoPulse, fit: BoxFit.contain, filterQuality: FilterQuality.medium)
++        else
++          face,
++        if (glow != null && glow > 0 && glow < 1)
++          _SmileLight(
++            key: const ValueKey<String>('emotion-smile-glow'),
++            center: emotionSmilePoint(glow) * scale,
++            radius: 44 * scale,
++            // Entre doucement, s'efface en arrivant sur le triangle.
++            strength: math.sin(math.pi * glow).clamp(0.0, 1.0) * .4 + .6,
++          ),
++        if (play > 0)
++          _SmileLight(
++            key: const ValueKey<String>('emotion-play-light'),
++            center: kEmotionPlayCenter * scale,
++            radius: kEmotionPlayRadius * 1.35 * scale,
++            strength: play,
++          ),
++      ],
++    );
+     return SizedBox.square(
+       dimension: side,
+-      child: Stack(
+-        fit: StackFit.expand,
+-        children: <Widget>[
+-          Image.asset(
+-            kEmotionMark,
+-            fit: BoxFit.contain,
+-            gaplessPlayback: true,
+-            filterQuality: FilterQuality.medium,
+-          ),
+-          if (glow != null && glow > 0 && glow < 1)
+-            _SmileLight(
+-              key: const ValueKey<String>('emotion-smile-glow'),
+-              center: emotionSmilePoint(glow) * scale,
+-              radius: 44 * scale,
+-              // Entre doucement, s'efface en arrivant sur le triangle.
+-              strength: math.sin(math.pi * glow).clamp(0.0, 1.0) * .4 + .6,
+-            ),
+-          if (play > 0)
+-            _SmileLight(
+-              key: const ValueKey<String>('emotion-play-light'),
+-              center: kEmotionPlayCenter * scale,
+-              radius: kEmotionPlayRadius * 1.35 * scale,
+-              strength: play,
+-            ),
+-        ],
+-      ),
++      child: moving
++          ? EmotionVolume(
++              side: side,
++              t: turn,
++              centerShift: kEmotionMarkCenterShift,
++              face: face,
++              relief: layers,
++            )
++          : layers,
+     );
+   }
+ }
+diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/features/emotion/presentation/emotion_opening.dart
+index bb0f358..8c9704b 100644
+--- a/lib/features/emotion/presentation/emotion_opening.dart
++++ b/lib/features/emotion/presentation/emotion_opening.dart
+@@ -20,6 +20,7 @@ import 'emotion_logo.dart';
+ //
+ //  Geste signature (≈ 1,5 s, sans son, sans flash, sans particule) :
+ //    0,00 → 0,12 s  le logo apparaît sur le bleu du lanceur ;
++//    0,00 → 1,04 s  pivot en relief réservé au démarrage ;
+ //    0,20 → 1,05 s  une lueur turquoise suit le sourire jusqu'au triangle ;
+ //    1,00 → 1,50 s  le triangle Lecture s'allume UNE fois ;
+ //    puis fondu (240 ms) vers Chaînes.
+@@ -456,6 +457,9 @@ class _EmotionOpeningState extends State<EmotionOpening>
+                       scale: still ? 1.0 : (.97 + .03 * logoIn) * (1 + .03 * fade),
+                       child: EmotionLogo(
+                         side: side,
++                        turn: !still && _mode == _OpeningMode.startup
++                            ? _span(seconds, 0, 1.04)
++                            : 1.0,
+                         travel: travel,
+                         play: play,
+                       ),
+diff --git a/lib/features/emotion/presentation/emotion_volume.dart b/lib/features/emotion/presentation/emotion_volume.dart
+new file mode 100644
+index 0000000..f89f5ad
+--- /dev/null
++++ b/lib/features/emotion/presentation/emotion_volume.dart
+@@ -0,0 +1,138 @@
++import 'dart:math' as math;
++import 'dart:ui' as ui;
++import 'package:flutter/material.dart';
++
++// The artwork stays on the front plane. Only the two side meshes are
++// procedural. Their clockwise outlines follow the 50% alpha boundaries
++// of mark.png and logo-pulse.png at 512 px, simplified to subpixel error.
++class EmotionVolume extends StatelessWidget {
++  const EmotionVolume({
++    super.key,
++    required this.side,
++    required this.t,
++    required this.centerShift,
++    required this.face,
++    required this.relief,
++  });
++
++  final double side;
++  final double t;
++  final double centerShift;
++  final Widget face;
++  final Widget relief;
++
++  @override
++  Widget build(BuildContext context) {
++    final s = side / 512;
++    final pivot = Offset(side * .5, side * (.5 + centerShift));
++    final turn = Curves.easeInOutCubicEmphasized.transform((t / .79).clamp(0, 1));
++    final settle = Curves.easeInOut.transform(((t - .79) / .21).clamp(0, 1));
++    final yaw = -1.03 * (1 - turn) + .105 * (turn - settle);
++    final pitch = .25 * (1 - turn) - .055 * (turn - settle);
++    final zoom = .79 + .24 * turn - .03 * settle;
++    final view = Matrix4.translationValues(pivot.dx, pivot.dy, 0)
++      ..setEntry(3, 2, -1 / (990 * s))
++      ..setEntry(0, 2, -pivot.dx / (990 * s))
++      ..setEntry(1, 2, -pivot.dy / (990 * s))
++      ..rotateX(pitch)
++      ..rotateY(yaw)
++      ..scaleByDouble(zoom, zoom, zoom, 1)
++      ..translateByDouble(-pivot.dx, -pivot.dy, 0, 1);
++    Matrix4 plane(double z) => view.clone()..translateByDouble(0, 0, z * s, 1);
++    final raised = plane(9 * (1 - t));
++    return Stack(
++      fit: StackFit.expand,
++      clipBehavior: Clip.none,
++      children: [
++        CustomPaint(painter: _Rim(_body, plane(-49), view, yaw, false)),
++        Transform(transform: view, child: face),
++        CustomPaint(painter: _Rim(_smile, view, raised, yaw, true)),
++        Transform(transform: raised, child: relief),
++      ],
++    );
++  }
++}
++
++class _Rim extends CustomPainter {
++  const _Rim(this.contour, this.back, this.front, this.yaw, this.mint);
++
++  final List<int> contour;
++  final Matrix4 back, front;
++  final double yaw;
++  final bool mint;
++
++  @override
++  void paint(Canvas canvas, Size size) {
++    final points = <Offset>[];
++    final colors = <Color>[];
++    final n = contour.length ~/ 2;
++    final shape = List.generate(n, (i) =>
++        Offset(contour[2*i].toDouble(), contour[2*i+1].toDouble()) * (size.width / 512));
++    final near = [for (final p in shape) MatrixUtils.transformPoint(front, p)];
++    final far = [for (final p in shape) MatrixUtils.transformPoint(back, p)];
++    final dark = Color(mint ? 0xff03505e : 0xff721d08);
++    final mid = Color(mint ? 0xff04baa8 : 0xffed5404);
++    final light = Color(mint ? 0xffafffe7 : 0xffffce72);
++    final visible = <int>[];
++    for (int i = 0; i < n; i++) {
++      final edge = near[(i+1)%n] - near[i];
++      final depth = far[i] - near[i];
++      if (edge.dy * depth.dx - edge.dx * depth.dy > 0) visible.add(i);
++    }
++    // Draw distant edges first where the two aerials overlap.
++    double z(int i) => front.entry(2, 0) * shape[i].dx + front.entry(2, 1) * shape[i].dy;
++    visible.sort((a,b) => z(a).compareTo(z(b)));
++    for (final i in visible) {
++      final j = (i + 1) % n;
++      final e = shape[j] - shape[i];
++      final normal = math.atan2(-e.dx, e.dy);
++      final diffuse = .5 + .5 * math.cos(normal + .95);
++      final glint = math.pow(math.max(0.0, math.cos(normal + .58 + yaw)), 14).toDouble();
++      final base = Color.lerp(dark, mid, .18 + .70 * diffuse)!;
++      final tip = Color.lerp(base, light, .24 + .74 * glint)!;
++      final rear = Color.lerp(dark, base, .38)!;
++      void strip(double a, double b, Color c, Color d) {
++        final u = Offset.lerp(far[i], near[i], a)!;
++        final v = Offset.lerp(far[j], near[j], a)!;
++        final w = Offset.lerp(far[i], near[i], b)!;
++        final x = Offset.lerp(far[j], near[j], b)!;
++        points.addAll([u, v, w, v, x, w]);
++        colors.addAll([c, c, d, c, d, d]);
++      }
++      strip(0, .13, tip, rear);
++      strip(.13, .86, rear, base);
++      strip(.86, 1, base, tip);
++    }
++    if (points.isEmpty) return;
++    final mesh = ui.Vertices(ui.VertexMode.triangles, points, colors: colors);
++    canvas.drawVertices(mesh, BlendMode.srcOver, Paint());
++    mesh.dispose();
++  }
++
++  @override
++  bool shouldRepaint(_Rim old) =>
++      old.back != back || old.front != front || old.mint != mint;
++}
++
++const _body = <int>[
++  319, 78, 326, 79, 333, 82, 336, 89, 337, 92, 336, 97, 290, 144,
++  287, 149, 288, 155, 292, 156, 365, 147, 378, 148, 395, 152, 410, 158,
++  419, 165, 427, 173, 438, 188, 444, 206, 450, 237, 450, 266, 448, 287,
++  436, 355, 429, 379, 423, 395, 411, 413, 396, 428, 373, 439, 350, 445,
++  319, 449, 285, 451, 201, 451, 165, 449, 146, 446, 134, 443, 118, 438,
++  109, 433, 98, 424, 91, 417, 82, 405, 73, 382, 66, 346, 61, 294,
++  61, 274, 66, 247, 73, 226, 81, 213, 92, 202, 107, 191, 119, 185,
++  151, 176, 229, 163, 234, 152, 234, 149, 186, 101, 185, 90, 193, 82,
++  199, 80, 203, 81, 213, 85, 254, 140, 258, 141, 266, 141, 270, 140,
++  310, 84,
++];
++const _smile = <int>[
++  156, 246, 166, 247, 172, 253, 184, 296, 191, 312, 201, 325, 215, 338,
++  226, 346, 242, 351, 251, 353, 268, 353, 284, 349, 297, 344, 311, 334,
++  328, 316, 334, 307, 339, 293, 342, 280, 342, 257, 343, 252, 346, 249,
++  349, 246, 359, 247, 398, 270, 401, 275, 401, 283, 396, 288, 354, 311,
++  345, 325, 334, 341, 319, 356, 305, 366, 288, 373, 278, 376, 267, 378,
++  252, 378, 234, 374, 214, 366, 201, 356, 187, 342, 177, 329, 171, 318,
++  159, 277, 147, 307, 140, 314, 132, 316, 88, 315, 86, 312, 86, 301,
++  91, 296, 96, 295, 128, 295, 132, 294, 147, 255, 153, 249,
++];
+diff --git a/test/emotion/opening_test.dart b/test/emotion/opening_test.dart
+index 468c5bd..e6c9a7e 100644
+--- a/test/emotion/opening_test.dart
++++ b/test/emotion/opening_test.dart
+@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
+ import 'package:flutter_test/flutter_test.dart';
+ import 'package:tv_king/features/emotion/data/emotion_import_session.dart';
+ import 'package:tv_king/features/emotion/presentation/emotion_logo.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_volume.dart';
+ import 'package:tv_king/features/emotion/presentation/emotion_opening.dart';
+ import 'package:tv_king/features/playlists/data/import_progress.dart';
+ 
+@@ -146,6 +147,7 @@ void main() {
+     await tester.pumpWidget(_app(ready: loading.future, reduced: true));
+     await tester.pump(const Duration(milliseconds: 600));
+     expect(_key('emotion-opening-still'), findsOneWidget);
++    expect(find.byType(EmotionVolume), findsNothing);
+     expect(_key('emotion-smile-glow'), findsNothing);
+     expect(_key('emotion-play-light'), findsNothing);
+     expect(find.text('Press Play. Feel at Home.'), findsOneWidget);
+@@ -212,7 +214,9 @@ void main() {
+       await tester.pump();
+       // Dès la première image du formulaire validé, logo et étape sont là.
+       expect(_key('emotion-opening-still'), findsOneWidget);
++    expect(find.byType(EmotionVolume), findsNothing);
+       expect(_key('emotion-connect-step'), findsOneWidget);
++      expect(find.byType(EmotionVolume), findsNothing);
+       expect(_continue, findsOneWidget);
+       expect(find.text('Press Play. Feel at Home.'), findsOneWidget);
+       report!(
+diff --git a/test/emotion/volume_test.dart b/test/emotion/volume_test.dart
+new file mode 100644
+index 0000000..3dcc6d5
+--- /dev/null
++++ b/test/emotion/volume_test.dart
+@@ -0,0 +1,88 @@
++import 'dart:async';
++import 'dart:io';
++import 'dart:ui' as ui;
++import 'package:flutter/material.dart';
++import 'package:flutter/rendering.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:tv_king/core/branding/emotion_brand.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_logo.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_opening.dart';
++import 'package:tv_king/features/emotion/presentation/emotion_volume.dart';
++
++void main() {
++  setUp(debugResetEmotionOpening);
++
++  testWidgets('No volume outside launch. Front artwork returns before play light', (tester) async {
++    await tester.pumpWidget(const Directionality(textDirection: TextDirection.ltr, child: Center(child: EmotionLogo(side: 180))));
++    expect(find.byType(EmotionVolume), findsNothing);
++    final ready = Completer<void>();
++    await tester.pumpWidget(MaterialApp(home: EmotionOpening(
++      ready: ready.future, child: const SizedBox.expand(),
++    )));
++    await tester.pump(const Duration(milliseconds: 150));
++    final volume = find.byType(EmotionVolume);
++    expect(volume, findsOneWidget);
++    final face = find.descendant(of: volume, matching: find.byType(Transform)).first;
++    final t = tester.widget<Transform>(face).transform;
++    expect(t.entry(2, 0).abs(), greaterThan(.35));
++    final size = tester.getSize(volume);
++    final pivot = Offset(size.width / 2, size.height * (.5 + kEmotionMarkCenterShift));
++    expect((MatrixUtils.transformPoint(t, pivot) - pivot).distance, lessThan(.001));
++    await tester.pump(const Duration(milliseconds: 960));
++    expect(volume, findsNothing);
++    expect(find.byKey(const ValueKey('emotion-play-light')), findsOneWidget);
++    ready.complete();
++    await tester.pump();
++    await tester.pump(const Duration(milliseconds: 400));
++    await tester.pump();
++    expect(emotionOpeningDone.value, isTrue);
++  });
++
++  final dir = Platform.environment['EMOTION_FRAMES'];
++  if (dir == null) return;
++  testWidgets('Render the actual launch widget over an empty night background', (tester) async {
++    tester.view.physicalSize = const Size(1280, 720);
++    tester.view.devicePixelRatio = 1;
++    addTearDown(tester.view.resetPhysicalSize);
++    addTearDown(tester.view.resetDevicePixelRatio);
++    const key = ValueKey('capture');
++    final ready = Completer<void>();
++    await tester.pumpWidget(const MaterialApp(key: ValueKey('warm'), home: SizedBox.expand()));
++    final context = tester.element(find.byType(ScaffoldMessenger));
++    await tester.runAsync(() async {
++      final font = FontLoader('PreviewSans')
++        ..addFont(File('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')
++            .readAsBytes().then((b) => ByteData.sublistView(b)));
++      await font.load();
++      for (final name in [kEmotionMark, kEmotionLogoPulse]) {
++        await precacheImage(AssetImage(name), context);
++      }
++      await Directory(dir).create(recursive: true);
++    });
++    await tester.pumpWidget(MaterialApp(
++      theme: ThemeData(fontFamily: 'PreviewSans'),
++      home: RepaintBoundary(
++        key: key,
++        child: EmotionOpening(
++          ready: ready.future,
++          child: const ColoredBox(color: Color(0xff0b1220)),
++        ),
++      ),
++    ));
++    final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(key));
++    for (var i = 0; i < 80; i++) {
++      if (i == 64) ready.complete();
++      await tester.pump(Duration(milliseconds: i == 0 ? 0 : 25));
++      await tester.runAsync(() async {
++        final image = await boundary.toImage();
++        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
++        image.dispose();
++        await File('$dir/${i.toString().padLeft(3, '0')}.png').writeAsBytes(
++          bytes!.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
++        );
++      });
++    }
++    expect(emotionOpeningDone.value, isTrue);
++  }, timeout: const Timeout(Duration(minutes: 2)));
++}
