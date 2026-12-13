@@ -251,6 +251,9 @@ def trial(i, case='normal', record=True):
 
 def main():
     prepare()
+    if mode=='cinema_proof':
+        from cinema_proof import run
+        return run(sys.modules[__name__])
     if mode=='long':
         from fullscreen_long import run
         return run(sys.modules[__name__])

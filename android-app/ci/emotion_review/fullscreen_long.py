@@ -44,6 +44,20 @@ def server_progress(c, start_ns):
     return list(by_transfer.values())
 
 
+def media_stats(s, seen):
+    # Seules les séries émises par le lecteur QA sont acceptées.
+    # Les compteurs de cadence restent par fenêtre, sans extrapolation.
+    raw = s.adb('logcat', '-d', '-v', 'epoch', 'EmotionStats:I', '*:S', check=False)
+    allowed = (r'size \d+ \d+ (?:direct|relay|preview|native|reported|decoded|fallback|unknown)',
+               r'cadence \d+ \d+ \d+', r'view \d+ \d+', r'underrun -?\d+',
+               r'source -?\d+ -?\d+ (?:video/[a-z0-9._+-]{1,24}|null) '
+               r'(?:null|unknown|SDR|HDR(?:10\+?)?|HLG|PQ|DolbyVision|-?\d+) -?\d+(?:\.\d+)?')
+    for line in raw.splitlines():
+        m = re.match(r'^\s*(\d+\.\d+)\s+.*\bEmotionStats\s*:\s*(.+?)\s*$', line)
+        if m and any(re.fullmatch(pattern, m[2], re.I) for pattern in allowed):
+            seen.add((float(m[1]), m[2]))
+
+
 def stalls(events):
     # Les acquittements sont horodatés côté Android. Un intervalle ouvert
     # ou un changement d'instance ne devient jamais une durée nulle.
@@ -89,6 +103,8 @@ def run(c):
     data['startMs'] = c.ms()
     start_ns = time.monotonic_ns()
     events = set(tuple(item) for item in data['logs'])
+    probes = set()
+    media_stats(s, probes)
     checks = []
 
     def observe(sample, image, mem):
@@ -107,6 +123,8 @@ def run(c):
         else:
             sample['pairOk'] = False
         checks.append(sample)
+        media_stats(s, probes)
+        data['media3'] = sorted(probes)
         c.logs()
         events.update(tuple(item) for item in data['logs'])
         data.update(sampleCount=len(checks), motionSamples=sum(x['pairOk'] for x in checks),
@@ -151,6 +169,8 @@ def run(c):
     events.update(tuple(item) for item in data['logs'])
     data['bufferingAfterFirstRender'] = stalls(events)
     data['logsBeforeReturn'] = sorted(events)
+    media_stats(s, probes)
+    data['media3'] = sorted(probes)
     c.save()
     if samples and samples[-1]['sameProcess']:
         c.s.key('KEYCODE_BACK')

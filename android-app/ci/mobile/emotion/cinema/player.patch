@@ -1,0 +1,367 @@
+diff --git a/lib/features/player/data/local_stream_relay.dart b/lib/features/player/data/local_stream_relay.dart
+index 22b0b11..290bcb7 100644
+--- a/lib/features/player/data/local_stream_relay.dart
++++ b/lib/features/player/data/local_stream_relay.dart
+@@ -292,7 +292,7 @@ class LocalStreamRelay {
+       StreamDiagnostics.instance.recordEvent(
+         'relay',
+         'Changement de chaîne → session précédente fermée '
+-            '(${StreamDiagnostics.maskCredentials(s.realUrl)})',
++            '[flux]',
+       );
+       // Annulation PROPRE du fetch amont en vol AVANT la fermeture du reste.
+       try {
+@@ -374,7 +374,7 @@ class LocalStreamRelay {
+         StreamDiagnostics.instance.recordEvent(
+           'hls',
+           'Playlist amont HTTP ${resp.statusCode} '
+-              '(${StreamDiagnostics.maskCredentials(realUrl)}) — 502 à mpv',
++              '[flux] — 502 à mpv',
+           level: 'error',
+         );
+         req.response.statusCode = HttpStatus.badGateway;
+@@ -417,7 +417,7 @@ class LocalStreamRelay {
+       StreamDiagnostics.instance.recordEvent(
+         'hls',
+         'Normalisation playlist impossible '
+-            '(${StreamDiagnostics.maskCredentials(realUrl)}) : $e',
++            '[flux]',
+         level: 'error',
+       );
+       try {
+@@ -452,6 +452,7 @@ class LocalStreamRelay {
+         return false;
+       }
+       session.recordSink = writer;
++      session.updatePlaybackPressure();
+       session.recordPath = filePath;
+       session.recordBytes = 0;
+       _ensureUpstream(session);
+@@ -536,6 +537,7 @@ class LocalStreamRelay {
+       }
+       final IOSink sink = File(path).openWrite();
+       session.shiftSink = sink;
++      session.updatePlaybackPressure();
+       session.shiftPath = path;
+       session.shiftBytes = 0;
+       session.shiftStartedAt = DateTime.now();
+@@ -546,7 +548,7 @@ class LocalStreamRelay {
+     StreamDiagnostics.instance.recordEvent(
+       'timeshift',
+       'Direct mis en pause → tampon différé ouvert '
+-          '(${StreamDiagnostics.maskCredentials(realUrl)})',
++          '[flux]',
+     );
+     return true;
+   }
+@@ -792,6 +794,7 @@ class LocalStreamRelay {
+       await consumer.closed.future;
+     } finally {
+       session.players.remove(consumer);
++      session.updatePlaybackPressure();
+       if (kDebugMode) {
+         debugPrint('[Relay] lecteur parti (${session.players.length} restants)');
+       }
+@@ -1040,7 +1043,7 @@ class LocalStreamRelay {
+     StreamDiagnostics.instance.recordEvent(
+       'relay',
+       'Reconnexion amont forcée (gel/silence détecté) — '
+-          '${StreamDiagnostics.maskCredentials(realUrl)}',
++          '[flux]',
+       level: 'warn',
+     );
+     session.reconnectCount++;
+@@ -1134,7 +1137,8 @@ class LocalStreamRelay {
+       // Playlist HLS = document (pas de flux continu) ; avant le 1er octet
+       // c'est le timeout de démarrage du lecteur qui gère ; plus personne
+       // n'écoute = rien à surveiller.
+-      if (session.upstreamIsPlaylist ||
++      if (session.sub?.isPaused == true ||
++          session.upstreamIsPlaylist ||
+           !session.everStreamed ||
+           !session.hasConsumers) {
+         return;
+@@ -1195,6 +1199,25 @@ class LocalStreamRelay {
+     );
+   }
+ 
++  // HttpResponse.add n'attend pas l'écriture sur la socket. Une source
++  // rapide peut ainsi remplir le tas pendant que Media3 a assez de données.
++  // Une seule vidange en vol par lecteur. Un changement de chaîne ou une reprise
++  // réseau ne doit jamais pouvoir relancer un abonnement remplacé.
++  Future<void> _drainPlayback(
++    _RelaySession session,
++    _PlayerConsumer reader,
++  ) async {
++    reader.draining = true;
++    try {
++      await reader.res.flush();
++    } catch (_) {
++      reader.markClosed();
++    } finally {
++      reader.draining = false;
++      session.updatePlaybackPressure();
++    }
++  }
++
+   /// Recopie un paquet vers TOUS les consommateurs : le(s) lecteur(s) et
+   /// le fichier d'enregistrement s'il est actif.
+   void _fanout(_RelaySession session, List<int> chunk) {
+@@ -1225,7 +1248,20 @@ class LocalStreamRelay {
+         continue;
+       }
+       try {
++        // En REC/différé, ne jamais arrêter la source pour un lecteur
++        // local bloqué. Débrancher ce seul lecteur si sa file dépasse 2 Mio.
++        if (c.draining && c.pendingBytes + data.length > 2 * 1024 * 1024) {
++          c.markClosed();
++          dead.add(c);
++          c.res.close().then<void>((_) {}, onError: (Object _) {});
++          continue;
++        }
+         c.res.add(data);
++        c.pendingBytes += data.length;
++        if (!c.draining && c.pendingBytes >= 128 * 1024) {
++          c.pendingBytes = 0;
++          unawaited(_drainPlayback(session, c));
++        }
+       } catch (_) {
+         c.markClosed();
+         dead.add(c);
+@@ -1234,6 +1270,7 @@ class LocalStreamRelay {
+     for (final _PlayerConsumer c in dead) {
+       session.players.remove(c);
+     }
++    session.updatePlaybackPressure();
+ 
+     // Écriture asynchrone bornée ; toutes les erreurs sont consommées par
+     // le writer, y compris celles qui arrivent après le retour de add().
+@@ -1444,8 +1481,7 @@ class LocalStreamRelay {
+     }
+   }
+ 
+-  String _short(String url) =>
+-      url.length <= 48 ? url : '${url.substring(0, 45)}…';
++  String _short(String _) => '[flux]';
+ }
+ 
+ /// Un lecteur branché sur une session (la réponse HTTP locale vers mpv).
+@@ -1454,6 +1490,8 @@ class _PlayerConsumer {
+   final HttpResponse res;
+   final Completer<void> closed = Completer<void>();
+   bool isClosed = false;
++  int pendingBytes = 0;
++  bool draining = false;
+ 
+   void markClosed() {
+     if (isClosed) return;
+@@ -1483,6 +1521,22 @@ class _RelaySession {
+ 
+   HttpClient? client;
+   StreamSubscription<List<int>>? sub;
++
++  // La lecture seule suit le débit du décodeur. Le démarrage d'un
++  // enregistrement ou du différé lève immédiatement cette contre-pression.
++  void updatePlaybackPressure() {
++    final current = sub;
++    if (current == null) return;
++    final blocked = recordSink == null && shiftSink == null &&
++        players.any((p) => p.draining && !p.isClosed);
++    if (blocked && !current.isPaused) {
++      current.pause();
++    } else if (!blocked && current.isPaused) {
++      lastByteAt = DateTime.now();
++      current.resume();
++    }
++  }
++
+   bool upstreamActive = false;
+   int reconnectFailures = 0;
+ 
+diff --git a/lib/features/tv/presentation/tv_live_preview.dart b/lib/features/tv/presentation/tv_live_preview.dart
+index be2a482..957aa13 100644
+--- a/lib/features/tv/presentation/tv_live_preview.dart
++++ b/lib/features/tv/presentation/tv_live_preview.dart
+@@ -146,7 +146,8 @@ class TvLivePreview extends StatefulWidget {
+   /// cascade + signature (UA) gagnante de la source + relais local pour le
+   /// live TS (1 connexion, reconnexion, DoH). Best-effort : si le relais ne
+   /// démarre pas, on retombe sur l'URL directe.
+-  static Future<TvPreviewSource> resolveSource(Channel channel) async {
++  static Future<TvPreviewSource> resolveSource(Channel channel,
++      {bool Function()? isCancelled}) async {
+     String url = channel.streamUrl;
+     String? userAgent;
+     final pl.Playlist? src = StreamBlockedFallback.xtreamPlaylistFor(channel);
+@@ -172,9 +173,15 @@ class TvLivePreview extends StatefulWidget {
+     }
+     final String lower = url.toLowerCase();
+     final bool isHls = lower.contains('.m3u8') || lower.contains('.m3u');
+-    if (!isHls) {
++    if (isCancelled?.call() == true) throw StateError('Aperçu annulé');
++    if (isHls && isCancelled != null) {
++      // Un HLS direct doit aussi rendre le relais TS du canal précédent.
++      await LocalStreamRelay.instance.closeOtherPlaybacks('');
++    } else if (!isHls) {
+       try {
+-        url = await LocalStreamRelay.instance.playUrlFor(url);
++        url = await LocalStreamRelay.instance.playUrlFor(
++          url, isCancelled: isCancelled,
++        );
+       } catch (_) {
+         // Relais indisponible → URL directe (ExoPlayer se débrouille).
+       }
+@@ -327,8 +334,9 @@ class _TvLivePreviewState extends State<TvLivePreview>
+       // Ne pas arrêter deux fois. Avec une surface neuve, _reset confie
+       // l'arrêt au StreamSlot et le prochain claim attend sa fermeture.
+       // Aucun nouveau lecteur tant que le focus ne s'est pas stabilisé.
+-      if (!widget.freshSurfaceOnZap) _ctrl?.stop();
+-      _reset(disposePlayer: widget.freshSurfaceOnZap);
++      final recreate = widget.freshSurfaceOnZap || widget.showFailureActions;
++      if (!recreate) _ctrl?.stop();
++      _reset(disposePlayer: recreate);
+       if (widget.enabled) _schedule();
+     } else if (widget.enabled &&
+         widget.startImmediately &&
+@@ -344,7 +352,8 @@ class _TvLivePreviewState extends State<TvLivePreview>
+ 
+   @override
+   void dispose() {
+-    StreamSlot.instance.unregister(this);
++    // _reset transfère le créneau avec le Future de fermeture. Un
++    // unregister prématuré le ferait disparaître avant la passation.
+     WidgetsBinding.instance.removeObserver(this);
+     TvLivePreview.routeObserver.unsubscribe(this);
+     _reset(disposePlayer: true);
+@@ -429,7 +438,8 @@ class _TvLivePreviewState extends State<TvLivePreview>
+     // répit (churn de connexions, revue de code 2026-07-16).
+     // PETITE BOX : anti-rebond rallongé (×2) — on n'ouvre un flux qu'après
+     // une vraie pause du défilement (moins de churn décodeur/réseau).
+-    final Duration base = afterRouteReturn
++    // Emotion attend la restitution effective dans StreamSlot.
++    final Duration base = afterRouteReturn && !widget.showFailureActions
+         ? (_kResumeAfterRoute > widget.debounce
+               ? _kResumeAfterRoute
+               : widget.debounce)
+@@ -502,7 +512,10 @@ class _TvLivePreviewState extends State<TvLivePreview>
+     // le créneau. Best-effort : un échec laisse le comportement historique.
+     // (En tests widget, aucune playlist Xtream n'est chargée → aucun saut
+     // asynchrone ajouté : le contrat « même frame » des tests est préservé.)
+-    if (StreamDiagnostics.instance.xtreamMaxConnections == null &&
++    // Sur Emotion, l'aperçu possède le créneau unique et le cède au
++    // plein écran. Aucun second lecteur à ouvrir en parallèle.
++    if (!widget.showFailureActions &&
++        StreamDiagnostics.instance.xtreamMaxConnections == null &&
+         !_accountProbeAttempted) {
+       final pl.Playlist? src = StreamBlockedFallback.xtreamPlaylistFor(
+         widget.channel,
+@@ -541,7 +554,8 @@ class _TvLivePreviewState extends State<TvLivePreview>
+     // le panel peut garder la session quelques secondes → « limite
+     // atteinte » au moment de la vraie lecture). Logo + infos restent
+     // affichés ; seul le lecteur plein écran ouvre un flux.
+-    if (StreamDiagnostics.instance.singleConnectionLine) {
++    if (!widget.showFailureActions &&
++        StreamDiagnostics.instance.singleConnectionLine) {
+       // Aperçu volontairement interdit pour préserver l'unique connexion :
+       // ce cas ne doit pas devenir une fausse erreur au bout de 12 secondes.
+       _failureDeadline?.cancel();
+@@ -599,9 +613,13 @@ class _TvLivePreviewState extends State<TvLivePreview>
+     }
+     TvPreviewSource? src;
+     try {
+-      src = await (widget.resolver ?? TvLivePreview.resolveSource)(
+-        widget.channel,
+-      );
++      final resolver = widget.resolver;
++      src = resolver != null
++          ? await resolver(widget.channel)
++          : await TvLivePreview.resolveSource(
++              widget.channel,
++              isCancelled: () => !_canStart || session != _session,
++            );
+     } catch (e) {
+       src = null; // échec de résolution → on reste sur le logo
+       _diag('[$name] résolution impossible : $e', level: 'warn');
+@@ -711,13 +729,17 @@ class _TvLivePreviewState extends State<TvLivePreview>
+     if (c == null) return;
+     if (widget.showFailureActions) {
+       if (_loadedSession != _session || !_canStart) return;
+-      if (c.hasError) {
++      if (c.hasError || c.isEnded) {
+         _fail(_session);
+         return;
+       }
+-      if (c.firstFrame) {
++      if (c.firstFrame && c.isPlaying) {
+         _failureDeadline?.cancel();
+         _failureDeadline = null;
++      } else if (c.firstFrame && c.isBuffering && _failureDeadline == null) {
++        // Une coupure après le démarrage doit elle aussi rendre Réessayer.
++        final expected = _session;
++        _failureDeadline = Timer(_firstFrameBudget, () => _fail(expected));
+       }
+     }
+     if (c.firstFrame && !_loggedFirstFrame) {
+@@ -888,7 +910,7 @@ class _TvLivePreviewState extends State<TvLivePreview>
+       child: Stack(
+         fit: StackFit.expand,
+         children: <Widget>[
+-          if (c != null) NativeVideoView(controller: c),
++          if (c != null) NativeVideoView(key: ObjectKey(c), controller: c),
+           if (widget.showFailureActions && _failed)
+             _failureActions()
+           else if (!videoReady)
+diff --git a/packages/novatube_video/android/src/main/kotlin/com/manzilionellm/novatube_video/NativeVideoView.kt b/packages/novatube_video/android/src/main/kotlin/com/manzilionellm/novatube_video/NativeVideoView.kt
+index 397fced..5b38447 100644
+--- a/packages/novatube_video/android/src/main/kotlin/com/manzilionellm/novatube_video/NativeVideoView.kt
++++ b/packages/novatube_video/android/src/main/kotlin/com/manzilionellm/novatube_video/NativeVideoView.kt
+@@ -715,6 +715,7 @@ class NativeVideoView(
+             return
+         }
+         videoCadencePublished = true
++        android.util.Log.i("EmotionStats", "cadence ${sample.renderedFrames} ${sample.droppedFrames} ${sample.windowMs}")
+         // Sortie du décodeur seulement. Les pertes éventuelles dans le GL,
+         // le compositeur Android ou la dalle ne sont pas mesurées ici.
+         emit("videoCadence", mapOf(
+@@ -752,6 +753,7 @@ class NativeVideoView(
+         if (size == lastReportedOutputSize && origin == lastReportedOutputOrigin) return
+         lastReportedOutputSize = size
+         lastReportedOutputOrigin = origin
++        android.util.Log.i("EmotionStats", "size ${size.width} ${size.height} $origin")
+         emit("videoSize", mapOf("width" to size.width, "height" to size.height, "origin" to origin))
+     }
+ 
+@@ -1131,7 +1133,9 @@ class NativeVideoView(
+             )
+             .setPrioritizeTimeOverSizeThresholds(true)
+             .setBackBuffer(0, false)
+-        lowRamTargetBufferBytes()?.let { loadControlBuilder.setTargetBufferBytes(it) }
++        // Seuil de chargement Media3 sur toutes les TV de revue.
++        // La durée minimale reste prioritaire pour les flux à fort débit.
++        loadControlBuilder.setTargetBufferBytes(lowRamTargetBufferBytes() ?: (48 * 1024 * 1024))
+         val loadControl = loadControlBuilder.build()
+ 
+         // DÉCODEUR VIDÉO. Matériel d'abord (MediaCodec Android, le plus
+@@ -2050,6 +2054,7 @@ class NativeVideoView(
+         emit("reconnecting", false)
+         emit("buffering", false)
+         unmuteIfThisSession()
++        android.util.Log.i("EmotionStats", "view ${surfaceView.width} ${surfaceView.height}")
+         emit("firstFrame", null)
+         emitNativeAiStatus()
+         // Une copie tôt : si la coupure arrive dans les secondes qui
+@@ -2112,6 +2117,7 @@ class NativeVideoView(
+             format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_SDR -> "sdr"
+             else -> null
+         }
++        android.util.Log.i("EmotionStats", "source ${format.width} ${format.height} ${format.sampleMimeType} $dynamicRange ${format.frameRate}")
+         emit("videoSource", mapOf(
+             "width" to positive(format.width),
+             "height" to positive(format.height),
+@@ -3012,6 +3018,7 @@ class NativeVideoView(
+         elapsedSinceLastFeedMs: Long,
+     ) {
+         if (!fresh(eventTime)) return
++        android.util.Log.i("EmotionStats", "underrun $elapsedSinceLastFeedMs")
+         diag = diag.copy(underruns = diag.underruns + 1)
+         val now = SystemClock.elapsedRealtime()
+         if (now - diagLastUnderrunSentMs >= 30_000L) {

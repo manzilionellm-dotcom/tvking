@@ -1,0 +1,293 @@
+name: Emotion TV — 12011, cinéma et essais privés
+on:
+  push:
+    branches: [test/emotion-cinema-12011-20261213]
+    paths:
+      - '.github/workflows/emotion-cinema-12011.yml'
+      - 'android-app/ci/mobile/emotion/cinema/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  apk:
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: mission
+          persist-credentials: false
+      - run: node .github/app-release-guard.mjs
+        working-directory: mission
+        env:
+          APP_OPERATION: build
+          APP_PUBLISH: 'false'
+          APP_TEST_BOX: 'false'
+          APP_PLAY_AAB: 'false'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 37fdf3305c5de9d35e20fd6567df38008fc7a7ee
+          path: phone
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8ea5a55075d8b5ad334643b780067c486a917f61
+          path: mobile-reviewed
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: false
+          pub-cache: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Préparer Android
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+      - name: Préparer et compiler sans clé de production
+        working-directory: phone
+        run: |
+          set -euo pipefail
+          recipe="$GITHUB_WORKSPACE/mission/android-app/ci/mobile"
+          bash "$recipe/prepare-production-video.sh" "$GITHUB_WORKSPACE/mobile-reviewed"
+          python3 "$recipe/prepare_novatube_video.py"
+          bash "$recipe/free/prepare-sources.sh"
+          bash "$recipe/emotion/prepare-emotion-review.sh" "$PWD"
+          git apply --check "$recipe/emotion-startup/startup.patch"
+          git apply "$recipe/emotion-startup/startup.patch"
+          git apply --check "$recipe/emotion-startup/hardening.patch"
+          git apply "$recipe/emotion-startup/hardening.patch"
+          git apply --check "$recipe/emotion/tv-navigation.patch"
+          git apply "$recipe/emotion/tv-navigation.patch"
+          git apply --check "$recipe/emotion/cinema-remote.patch"
+          git apply "$recipe/emotion/cinema-remote.patch"
+          git apply --check "$recipe/emotion/catalogue-semantics.patch"
+          git apply "$recipe/emotion/catalogue-semantics.patch"
+          git apply --check "$recipe/emotion/source-form-remote.patch"
+          git apply "$recipe/emotion/source-form-remote.patch"
+          git apply --check "$recipe/emotion/import-performance.patch"
+          git apply "$recipe/emotion/import-performance.patch"
+          git apply --check "$recipe/emotion/channels-screen.patch"
+          git apply "$recipe/emotion/channels-screen.patch"
+          git apply --check "$recipe/emotion/cinema-home.patch"
+          git apply "$recipe/emotion/cinema-home.patch"
+          git apply --check "$recipe/emotion/tmdb-backdrops.patch"
+          git apply "$recipe/emotion/tmdb-backdrops.patch"
+          git apply --check "$recipe/emotion/import-background.patch"
+          git apply "$recipe/emotion/import-background.patch"
+          git apply --check "$recipe/emotion/opening-mascot.patch"
+          git apply "$recipe/emotion/opening-mascot.patch"
+          git apply --check "$recipe/emotion/remote-focus.patch"
+          git apply "$recipe/emotion/remote-focus.patch"
+          git apply --check "$recipe/emotion/channels-look.patch"
+          git apply "$recipe/emotion/channels-look.patch"
+          git apply --check "$recipe/emotion/home-tiles.patch"
+          git apply "$recipe/emotion/home-tiles.patch"
+          git apply --check "$recipe/emotion/landscape-featured.patch"
+          git apply "$recipe/emotion/landscape-featured.patch"
+          git apply --check "$recipe/emotion/launch-identity.patch"
+          git apply "$recipe/emotion/launch-identity.patch"
+          for patch in connect-deadline early-channels preview-surface fullscreen-frame fullscreen-return intro-volume cinema/home-live cinema/player; do
+            git apply --check "$recipe/emotion/$patch.patch"
+            git apply "$recipe/emotion/$patch.patch"
+          done
+          cp pubspec.lock "$RUNNER_TEMP/emotion-pubspec.lock"
+          flutter create --no-pub --platforms=android --org com.manzilionellm.tvking --project-name tv_king .
+          cp "$RUNNER_TEMP/emotion-pubspec.lock" pubspec.lock
+          gradle_file=android/app/build.gradle.kts
+          manifest=android/app/src/main/AndroidManifest.xml
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/' "$gradle_file"
+          sed -i 's|<application|<application android:usesCleartextTraffic="true" android:allowBackup="false"|' "$manifest"
+          bash android_overlay/google_cast/apply_cast_patch.sh
+          # Match the existing Android notification recipe's Java 8 API support.
+          grep -F 'compileOptions {' "$gradle_file"
+          sed -i '/compileOptions {/a\        isCoreLibraryDesugaringEnabled = true' "$gradle_file"
+          printf '\n%s\n' 'dependencies { coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4") }' >> "$gradle_file"
+          sed -i 's|android:name=".MainActivity"|android:name=".MainActivity" android:supportsPictureInPicture="true" android:resizeableActivity="true" android:screenOrientation="sensorLandscape"|' "$manifest"
+          grep -F 'android:screenOrientation="sensorLandscape"' "$manifest"
+          python3 -m venv "$RUNNER_TEMP/emotion-audio"
+          "$RUNNER_TEMP/emotion-audio/bin/python" -m pip install --only-binary=:all: numpy==2.4.0
+          "$RUNNER_TEMP/emotion-audio/bin/python" "$recipe/prepare_notifications.py"
+          python3 "$recipe/prepare_play.py"
+          python3 "$recipe/emotion/prepare-native-review.py" "$PWD"
+          sed -i 's/applicationId = "com.manzilionellm.tvking"/applicationId = "com.manzilionellm.tvking.emotionreview3"/' "$gradle_file"
+          sed -i 's/android:label="Emotion TV"/android:label="Emotion TV (test 8 vidéo 4)"/' "$manifest"
+          grep -F 'applicationId = "com.manzilionellm.tvking.emotionreview3"' "$gradle_file"
+          grep -F 'signingConfigs.getByName("debug")' "$gradle_file"
+          python3 "$recipe/emotion/prepare-release-rules.py" "$PWD" --video-4
+          python3 "$recipe/emotion/cinema/install.py"
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run flutter_launcher_icons -f emotion_launcher_review.yaml
+          flutter test --reporter expanded --no-pub --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true test/emotion test/free_play test/features/player/playback_evidence_gate_test.dart test/features/player/phone_video_test.dart || echo "failed" > "$RUNNER_TEMP/failed-tests"
+          flutter build apk --no-pub --release --no-tree-shake-icons --target-platform android-arm,android-arm64,android-x64 --dart-define=PLAY_BUILD=true --dart-define=EMOTION_BRAND=true --dart-define=EMOTION_NATIVE_CINEMA=true --build-name=0.4.0-emotion-test.8-video.4 --build-number=12011
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          deliverable="$RUNNER_TEMP/Emotion-TV-12011"
+          mkdir -p "$deliverable"
+          "$bt/apksigner" verify --verbose --print-certs "$apk" | tee "$deliverable/signature.txt"
+          sha256sum "$apk" | cut -d' ' -f1
+          "$bt/aapt" dump badging "$apk" > "$deliverable/badging.txt"
+          grep -F "name='com.manzilionellm.tvking.emotionreview3' versionCode='12011' versionName='0.4.0-emotion-test.8-video.4'" "$deliverable/badging.txt"
+          grep -F "application-label:'Emotion TV (test 8 vidéo 4)'" "$deliverable/badging.txt"
+          grep -F 'leanback-launchable-activity:' "$deliverable/badging.txt"
+          unzip -tq "$apk"
+          python3 - "$apk" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              files = set(apk.namelist())
+              import hashlib
+              clip = 'assets/Emotion-TV-3D-Cinema-60fps.mp4'
+              assert apk.getinfo(clip).compress_type == zipfile.ZIP_STORED
+              assert hashlib.sha256(apk.read(clip)).hexdigest() == '9803bff0b8bd863060ad9f1723cca7382ac2315d8dc2da82608e84dd7edf682a' 
+              for abi in ('armeabi-v7a', 'arm64-v8a', 'x86_64'):
+                  assert f'lib/{abi}/libapp.so' in files, abi
+                  assert f'lib/{abi}/libflutter.so' in files, abi
+              assert all('assets/flutter_assets/assets/emotion/' + name in files for name in ('mark.png','wordmark.png','coast.webp','mountain.webp','logo-pulse.png','decor-chemin-des-lanternes.webp','decor-baie-tranquille.webp','decor-petite-serre.webp','tmdb-logo.png'))
+              # L'ancienne mascotte (calques du clin d'œil) n'est plus livrée.
+              assert not any(name.endswith(('mark-eye-right.png', 'mark-eye-cover.png', 'mark-eye-closed.png')) for name in files)
+              # Aucune illustration générée ne doit revenir dans l'APK.
+              assert not any(name.endswith(('emotion-lighthouse.webp', 'emotion-night-background.webp')) for name in files)
+          PY
+          cp "$apk" "$deliverable/Emotion-TV-12011.apk"
+          (cd "$deliverable" && sha256sum Emotion-TV-12011.apk > SHA256SUMS.txt)
+          cat "$deliverable/SHA256SUMS.txt"
+          python3 - "$deliverable" <<'PY'
+          import hashlib, json, os, pathlib, sys
+          out = pathlib.Path(sys.argv[1])
+          apk = out / 'Emotion-TV-12011.apk'
+          result = {
+              'file': apk.name, 'bytes': apk.stat().st_size,
+              'sha256': hashlib.file_digest(apk.open('rb'), 'sha256').hexdigest(),
+              'package': 'com.manzilionellm.tvking.emotionreview3',
+              'versionName': '0.4.0-emotion-test.8-video.4', 'versionCode': 12011,
+              'label': 'Emotion TV (test 8 vidéo 4)',
+              'abis': ['armeabi-v7a', 'arm64-v8a', 'x86_64'],
+              'sourceCommit': os.environ['GITHUB_SHA'],
+              'runId': os.environ['GITHUB_RUN_ID'],
+              'distribution': 'private-preview-only',
+          }
+          (out / 'build.json').write_text(json.dumps(result, indent=2) + '\n')
+          PY
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: cert-*-${{ github.run_attempt }}
+          path: recipients
+          merge-multiple: true
+      - name: Chiffrer pour les émulateurs et la remise privée
+        run: |
+          set -euo pipefail
+          recipients="$GITHUB_WORKSPACE/recipients"
+          owner="$GITHUB_WORKSPACE/mission/android-app/ci/mobile/emotion/cinema/recipient.pem"
+          cd "$RUNNER_TEMP/Emotion-TV-12011"
+          shopt -s nullglob
+          openssl cms -encrypt -binary -aes-256-cbc -outform DER -in Emotion-TV-12011.apk -out candidate.cms "$owner" "$recipients"/*.pem
+          rm Emotion-TV-12011.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Emotion-Cinema-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/Emotion-TV-12011/
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Verdict des tests Flutter
+        run: test ! -f "$RUNNER_TEMP/failed-tests"
+  observe:
+    name: ${{ matrix.profile }} / ${{ matrix.mode }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 92
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [phone, tv]
+        mode: [long, compare, cinema_proof]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: node .github/app-release-guard.mjs
+        env:
+          APP_OPERATION: build
+          APP_PUBLISH: 'false'
+          APP_TEST_BOX: 'false'
+          APP_PLAY_AAB: 'false'
+      - name: Certificat temporaire du banc
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=QA-${{ matrix.profile }}-${{ matrix.mode }}' -keyout "$RUNNER_TEMP/qa.key" -out "${{ matrix.profile }}-${{ matrix.mode }}.pem" 2>/dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cert-${{ matrix.profile }}-${{ matrix.mode }}-${{ github.run_attempt }}
+          path: '*.pem'
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: matrix.mode == 'compare'
+        with:
+          name: Emotion-TV-Test-8-Video-1-universal
+          run-id: '49030905647'
+          github-token: ${{ github.token }}
+          path: baseline
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Préparer KVM et les mires locales
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0 ffmpeg python3-pil
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Attendre le binaire unique ou arrêter si la compilation échoue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in {1..160}; do
+            base="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            if gh api "$base/artifacts?per_page=80" --jq '.artifacts[].name' | grep -Fxq "Emotion-Cinema-$GITHUB_RUN_ATTEMPT"; then exit 0; fi
+            if gh api "$base/jobs" --jq '.jobs[]|select(.name=="apk")|.conclusion' | grep -Eq 'failure|cancelled|skipped'; then exit 1; fi
+            sleep 15
+          done
+          exit 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Emotion-Cinema-${{ github.run_attempt }}
+          path: candidate
+      - name: Déchiffrer et vérifier le binaire localement
+        run: |
+          set -euo pipefail
+          openssl cms -decrypt -binary -inform DER -in candidate/candidate.cms -recip "${{ matrix.profile }}-${{ matrix.mode }}.pem" -inkey "$RUNNER_TEMP/qa.key" -out candidate/Emotion-TV-12011.apk
+          cd candidate
+          sha256sum -c SHA256SUMS.txt
+          test "$(jq -r .sourceCommit build.json)" = "$GITHUB_SHA"
+      - name: Parcours sur les octets signés
+        env:
+          EMOTION_HD_QA: '1'
+          EMOTION_VIDEO_QA: '1'
+          EMOTION_EXPECTED_VERSION_CODE: '12011'
+          EMOTION_FOCUS_TEST: ${{ matrix.mode }}
+          EMOTION_EIGHT_STABILITY: ${{ matrix.mode == 'long' && '1' || '0' }}
+          EMOTION_COMPARE_APK: ${{ github.workspace }}/baseline/Emotion-TV-Test-8-Video-1.apk
+        run: bash android-app/ci/emotion_review/run_emulator.sh candidate/Emotion-TV-12011.apk evidence ${{ matrix.profile }}
+      - name: Conserver uniquement les relevés filtrés et les images du banc
+        if: always()
+        run: |
+          if [ -d evidence/proof ]; then
+            tar -C evidence/proof -cf - . | openssl cms -encrypt -binary -aes-256-cbc -outform DER -out evidence.cms android-app/ci/mobile/emotion/cinema/recipient.pem
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: Emotion-12011-${{ matrix.profile }}-${{ matrix.mode }}-${{ github.run_attempt }}
+          path: evidence.cms
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: warn

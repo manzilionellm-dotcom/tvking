@@ -8,7 +8,10 @@ profile="${3:?phone ou tv requis}"
 expected_code="${EMOTION_EXPECTED_VERSION_CODE:-12}"
 expected_version=0.4.0-emotion-test.8
 expected_label='Emotion TV (test 8)'
-if [[ "$expected_code" == 12010 && "${EMOTION_VIDEO_QA:-0}" == 1 && -n "${EMOTION_FOCUS_TEST:-}" ]]; then
+if [[ "$expected_code" == 12011 && "${EMOTION_VIDEO_QA:-0}" == 1 && -n "${EMOTION_FOCUS_TEST:-}" ]]; then
+  expected_version=0.4.0-emotion-test.8-video.4
+  expected_label='Emotion TV (test 8 vidéo 4)'
+elif [[ "$expected_code" == 12010 && "${EMOTION_VIDEO_QA:-0}" == 1 && -n "${EMOTION_FOCUS_TEST:-}" ]]; then
   expected_version=0.4.0-emotion-test.8-video.3
   expected_label='Emotion TV (test 8 vidéo 3)'
 elif [[ "$expected_code" == 12009 && "${EMOTION_VIDEO_QA:-0}" == 1 && -n "${EMOTION_FOCUS_TEST:-}" ]]; then
@@ -108,7 +111,7 @@ else
 fi
 adb -s "$serial" shell svc power stayon true
 adb -s "$serial" shell settings put global window_animation_scale 0
-adb -s "$serial" shell settings put global transition_animation_scale 0
+adb -s "$serial" shell settings put global transition_animation_scale 1
 # Garder les animations de l'app actives : le démarrage doit traverser
 # l'intro Emotion normale, pas uniquement le chemin de mouvement réduit.
 adb -s "$serial" shell settings put global animator_duration_scale 1
@@ -169,6 +172,54 @@ python3 -u "$scripts/media_server.py" --directory "$media" --release-file "$out/
 media_pid=$!
 adb -s "$serial" reverse tcp:18472 tcp:18472
 if [[ "${EMOTION_HD_QA:-0}" == 1 ]]; then
+  if [[ "${EMOTION_FOCUS_TEST:-}" == compare ]]; then
+    # Même image démarrée, même serveur et mêmes octets des deux mires.
+    # Les signatures de test peuvent différer : retrait entre les deux.
+    test "$expected_code" = 12011
+    old="$(readlink -f "${EMOTION_COMPARE_APK:?Référence 12008 requise}")"
+    function compare_installed() {
+      local code="$1" dir="$out/measure-$1" dest="$out/proof/$1" verdict=0
+      mkdir -p "$dir" "$dest"
+      ln -s "$dest" "$dir/proof"
+      ln -s "$out/media-http.txt" "$dir/media-http.txt"
+      ln -s "$out/slow-source-release" "$dir/slow-source-release"
+      cp "$media"/{direct,sports}.json "$dest/"
+      for setting in transition_animation_scale animator_duration_scale; do
+        adb -s "$serial" shell settings get global "$setting" > "$dest/$setting.txt"
+      done
+      EMOTION_EXPECTED_VERSION_CODE="$code" /usr/bin/python3 "$scripts/compare_motion.py" \
+        "$serial" "$dir" "$profile" >"$RUNNER_TEMP/qa-ui-$code.txt" 2>&1 || verdict=$?
+      echo "$verdict" > "$dest/exit-code.txt"
+      echo "Mesures $code sur $profile terminées (code $verdict)"
+    }
+    mkdir -p "$out/proof/12011" "$out/proof/12008"
+    mv "$out/proof"/{sha256,cert,identity}.txt "$out/proof/12011/"
+    compare_installed 12011
+    oldproof="$out/proof/12008"
+    oldhash="$(sha256sum "$old" | awk '{print $1}')"
+    test "$oldhash" = b8c6369fc1901baed7b019539e1d01777334d44f04e33894d49925a5e69597c8
+    "$sdk/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$old" > "$out/old-cert.txt"
+    "$sdk/build-tools/36.0.0/aapt2" dump badging "$old" > "$out/old-badging.txt"
+    grep -Fq "name='$candidate_package' versionCode='12008' versionName='0.4.0-emotion-test.8-video.1'" "$out/old-badging.txt"
+    grep -Fq "application-label:'Emotion TV (test 8 vidéo 1)'" "$out/old-badging.txt"
+    grep -Fq 'leanback-launchable-activity:' "$out/old-badging.txt"
+    adb -s "$serial" shell am force-stop "$candidate_package"
+    adb -s "$serial" uninstall "$candidate_package" > "$out/remove-candidate.txt"
+    adb -s "$serial" install --no-streaming "$old" > "$out/old-install.txt" 2>&1
+    grep -q Success "$out/old-install.txt"
+    remote="$(adb -s "$serial" shell pm path "$candidate_package" | tr -d '\r' | sed -n 's/^package://p')"
+    test -n "$remote"
+    remotehash="$(adb -s "$serial" shell sha256sum "$remote" | tr -d '\r' | awk '{print $1}')"
+    test "$remotehash" = "$oldhash"
+    printf '%s\n' "$oldhash" "$remotehash" > "$oldproof/sha256.txt"
+    awk '/certificate SHA-256 digest:/ {print $NF}' "$out/old-cert.txt" > "$oldproof/cert.txt"
+    printf '%s\n' 12008 0.4.0-emotion-test.8-video.1 "$profile" > "$oldproof/identity.txt"
+    compare_installed 12008
+    # Un échec produit du témoin historique est un résultat du comparatif.
+    # Un arrêt du banc ou un défaut du candidat, eux, font échouer le job.
+    test "$(cat "$oldproof/exit-code.txt")" -le 1
+    exit "$(cat "$out/proof/12011/exit-code.txt")"
+  fi
   probe=hd_video.py
   if [[ "${EMOTION_EIGHT_REPLAY:-0}" == 1 ]]; then probe=probe_eight.py; fi
   if [[ "${EMOTION_EIGHT_SURFACE:-0}" == 1 ]]; then probe=surface_eight.py; fi

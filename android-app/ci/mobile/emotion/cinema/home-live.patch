@@ -1,0 +1,415 @@
+diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/lib/features/emotion/presentation/emotion_channels_screen.dart
+index 5bd452b..f56ebc4 100644
+--- a/lib/features/emotion/presentation/emotion_channels_screen.dart
++++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
+@@ -75,6 +75,7 @@ class EmotionChannelsScreen extends StatefulWidget {
+     required this.onAdd,
+     this.onSettings,
+     this.active = true,
++    this.homeBuilder,
+     this.partial = false,
+     this.player,
+     this.previewResolver,
+@@ -91,8 +92,9 @@ class EmotionChannelsScreen extends StatefulWidget {
+   final VoidCallback onAdd;
+   final VoidCallback? onSettings;
+ 
+-  /// IndexedStack conserve le groupe et le défilement, mais ne doit jamais
+-  /// conserver un flux derrière l'autre accueil.
++  /// Le parent fournit le décor et les actions, jamais un second lecteur.
++  final Widget Function(Widget? preview, String? name)? homeBuilder;
++
+   final bool active;
+ 
+   @visibleForTesting
+@@ -174,7 +176,24 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+   /// État réel de l'aperçu : « En direct » et l'indicateur ▶ n'apparaissent
+   /// que quand la vidéo joue VRAIMENT (annoncé par l'aperçu lui-même).
+   TvPreviewPresentation _presentation = TvPreviewPresentation.idle;
+-  bool get _previewPlaying => _presentation == TvPreviewPresentation.playing;
++  // La même sous-arborescence (vue Android et contrôleur inclus) passe de
++  // Chaînes à Accueil dans la même frame. Aucun nouvel appel au résolveur.
++  final _liveKey = GlobalKey(debugLabel: 'emotion-live-session');
++  Channel? _playingChannel;
++  bool get _previewPlaying =>
++      _presentation == TvPreviewPresentation.playing &&
++      _playingChannel != null &&
++      _playingChannel!.sourceScopedId == _selected?.sourceScopedId &&
++      _playingChannel!.streamUrl == _selected?.streamUrl;
++
++  Channel? get _homeChannel {
++    final c = _selected;
++    if (widget.active || !_ready || _opening || !_previewPlaying || c == null ||
++        (!_wide && _previewHidden) ||
++        HiddenCategoriesStore.instance.isHidden(c.category) ||
++        ContentPartition.isAdult(c.name, c.category)) return null;
++    return c;
++  }
+   // _tv : télécommande (focus, flèches, OK). _wide : trois panneaux.
+   // Les deux sont indépendants : un téléphone en paysage est _wide sans _tv.
+   bool _tv = false;
+@@ -824,7 +843,7 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+       final palette = AppColors.lumiere(context);
+       // Déclarer l'interception avant OK, dès que Chaînes est la racine.
+       // Le lecteur et les dialogues au-dessus gèrent leur propre Retour.
+-      return PopScope<Object?>(
++      final browser = PopScope<Object?>(
+         canPop: !_tv || !widget.active || _covered ||
+             ModalRoute.of(context)?.isFirst != true,
+         onPopInvokedWithResult: _backWhileOpening,
+@@ -877,12 +896,31 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+         ),
+         ),
+       );
++      final home = widget.homeBuilder;
++      if (home == null) return browser;
++      final live = _homeChannel;
++      return IndexedStack(
++        index: widget.active ? 0 : 1,
++        children: <Widget>[
++          TickerMode(enabled: widget.active, child: browser),
++          ExcludeFocus(
++            excluding: widget.active,
++            child: TickerMode(
++              enabled: !widget.active,
++              child: home(
++                live == null ? null : _previewVideo(live, home: true),
++                live?.cleanName,
++              ),
++            ),
++          ),
++        ],
++      );
+     },
+   );
+ 
+   Widget _menu() {
+     final destinations = <({String label, VoidCallback action})>[
+-      (label: 'Accueil', action: () => _openDestination(widget.onHome)),
++      (label: 'Accueil', action: widget.onHome),
+       (
+         label: 'Chaînes',
+         action: () {
+@@ -1560,7 +1598,8 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+   /// Vidéo d'aperçu 16:9 (lecteur muet existant). Une seule source de
+   /// vérité pour les trois gabarits : panneau TV, panneau téléphone en
+   /// paysage et carte du portrait.
+-  Widget _previewVideo(Channel channel) => Semantics(
++  Widget _previewVideo(Channel channel, {bool home = false}) => Semantics(
++    key: _liveKey,
+     label: 'Aperçu vidéo de ${channel.cleanName}',
+     container: true,
+     explicitChildNodes: true,
+@@ -1575,7 +1614,7 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+         child: GestureDetector(
+           key: const ValueKey<String>('emotion-channels-preview-tap'),
+           behavior: HitTestBehavior.opaque,
+-          onTap: _tv ? null : () => unawaited(_openPlayer(channel)),
++          onTap: _tv || home ? null : () => unawaited(_openPlayer(channel)),
+           child: Stack(
+           fit: StackFit.expand,
+           children: <Widget>[
+@@ -1584,7 +1623,7 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+               freshSurfaceOnZap: _tv,
+               channel: channel,
+               enabled:
+-                  widget.active &&
++                  (widget.active || home) &&
+                   !_covered &&
+                   !_opening &&
+                   !_background &&
+@@ -1606,9 +1645,13 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+               ),
+               showChooseAnother: false,
+               onPresentation: (TvPreviewPresentation state) {
+-                if (mounted && state != _presentation) {
+-                  setState(() => _presentation = state);
+-                }
++                if (!mounted || channel.sourceScopedId != _selected?.sourceScopedId ||
++                    channel.streamUrl != _selected?.streamUrl) return;
++                setState(() {
++                  _presentation = state;
++                  _playingChannel = state == TvPreviewPresentation.playing
++                      ? channel : null;
++                });
+               },
+               onChooseAnother: () {
+                 if (_tv) {
+diff --git a/lib/features/emotion/presentation/emotion_cinema_home.dart b/lib/features/emotion/presentation/emotion_cinema_home.dart
+index f0fec5d..26a569d 100644
+--- a/lib/features/emotion/presentation/emotion_cinema_home.dart
++++ b/lib/features/emotion/presentation/emotion_cinema_home.dart
+@@ -27,8 +27,14 @@ class EmotionCinemaHome extends StatefulWidget {
+     this.importSession,
+     this.active = true,
+     this.featuredFilm,
++    this.livePreview,
++    this.liveName,
++    this.onDirect,
+   });
+ 
++  final Widget? livePreview;
++  final String? liveName;
++  final VoidCallback? onDirect;
+   final List<EmotionShortcut> shortcuts;
+   final VoidCallback onSettings;
+ 
+@@ -56,6 +62,7 @@ class EmotionCinemaHome extends StatefulWidget {
+ 
+ class _EmotionCinemaHomeState extends State<EmotionCinemaHome> {
+   EmotionBackdropItem? _featured;
++  final FocusNode _liveFocus = FocusNode(debugLabel: 'emotion-home-live');
+   final FocusNode _firstTile = FocusNode(debugLabel: 'emotion-home-first-tile');
+ 
+   EmotionFeaturedFilm get _film =>
+@@ -79,6 +86,7 @@ class _EmotionCinemaHomeState extends State<EmotionCinemaHome> {
+ 
+   @override
+   void dispose() {
++    _liveFocus.dispose();
+     _firstTile.dispose();
+     super.dispose();
+   }
+@@ -351,6 +359,67 @@ class _EmotionCinemaHomeState extends State<EmotionCinemaHome> {
+     );
+   }
+ 
++  Widget _liveCard(BuildContext context) {
++    final video = widget.livePreview;
++    final label = video == null
++        ? emotionText(context, 'Ouvrir les chaînes', 'Open channels')
++        : "${emotionText(context, 'En direct', 'Live')} · ${widget.liveName}";
++    final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(14));
++    return Semantics(
++      key: const ValueKey<String>('emotion-home-live'),
++      focusable: true,
++      focused: _liveFocus.hasFocus,
++      container: true,
++      explicitChildNodes: true,
++      label: label,
++      button: true,
++      onTap: widget.onDirect,
++      child: Material(
++        color: const Color(0xff081a31),
++        shape: shape,
++        clipBehavior: Clip.antiAlias,
++        child: InkWell(
++          focusNode: _liveFocus,
++          onFocusChange: (_) {
++            if (mounted) setState(() {});
++          },
++          onTap: widget.onDirect,
++          excludeFromSemantics: true,
++          focusColor: const Color(0xff106360),
++          customBorder: shape,
++          child: Padding(
++            padding: const EdgeInsets.all(5),
++            child: Column(
++              mainAxisSize: MainAxisSize.min,
++              children: <Widget>[
++                if (video != null) Flexible(child: IgnorePointer(child: video)),
++                ExcludeSemantics(
++                  child: SizedBox(
++                    height: video == null ? 42 : 30,
++                    child: Row(
++                      children: <Widget>[
++                        const SizedBox(width: 4),
++                        Icon(video == null ? Icons.live_tv : Icons.circle,
++                            color: const Color(0xff5fe6d6), size: video == null ? 18 : 10),
++                        const SizedBox(width: 6),
++                        Expanded(
++                          child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
++                              style: const TextStyle(color: Colors.white,
++                                  fontSize: 14, fontWeight: FontWeight.w600)),
++                        ),
++                        const Icon(Icons.chevron_right, color: Colors.white, size: 18),
++                      ],
++                    ),
++                  ),
++                ),
++              ],
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++
+   /// Tuiles de l'Accueil, branchées sur l'état d'import partagé.
+   Widget _tiles({
+     required bool wide,
+@@ -392,13 +461,27 @@ class _EmotionCinemaHomeState extends State<EmotionCinemaHome> {
+               children: <Widget>[
+                 _brand(context, short: short, settings: false),
+                 Expanded(
+-                  child: Align(
+-                    alignment: Alignment.bottomRight,
+-                    child: SingleChildScrollView(
+-                      reverse: true,
+-                      physics: const NeverScrollableScrollPhysics(),
+-                      child: _title(context, wide: true, short: short),
+-                    ),
++                  child: Row(
++                    children: <Widget>[
++                      if (widget.active && widget.onDirect != null)
++                        Padding(
++                          padding: EdgeInsets.only(left: short ? 12 : 28, bottom: 8),
++                          child: SizedBox(
++                            width: (bounds.maxWidth * .30).clamp(182.0, 340.0),
++                            child: _liveCard(context),
++                          ),
++                        ),
++                      Expanded(
++                        child: Align(
++                          alignment: Alignment.bottomRight,
++                          child: SingleChildScrollView(
++                            reverse: true,
++                            physics: const NeverScrollableScrollPhysics(),
++                            child: _title(context, wide: true, short: short),
++                          ),
++                        ),
++                      ),
++                    ],
+                   ),
+                 ),
+                 // Tuiles carrées : environ un cinquième de la hauteur, comme
+@@ -444,6 +527,9 @@ class _EmotionCinemaHomeState extends State<EmotionCinemaHome> {
+                 ],
+               ),
+             ),
++            if (widget.active && widget.onDirect != null)
++              SizedBox(width: 250, height: widget.livePreview == null ? 56 : 180,
++                  child: Center(child: _liveCard(context))),
+             _tiles(
+               wide: false,
+               maxTile: portraitMaxTile,
+diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib/features/simple_home/presentation/simple_home_screen.dart
+index 64ab2e3..2f45db3 100644
+--- a/lib/features/simple_home/presentation/simple_home_screen.dart
++++ b/lib/features/simple_home/presentation/simple_home_screen.dart
+@@ -172,44 +172,29 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen> {
+           child: Column(
+             children: <Widget>[
+               Expanded(
+-                child: IndexedStack(
+-                  index: _emotionHomeSelected ? 1 : 0,
+-                  children: <Widget>[
+-                    ExcludeFocus(
+-                      excluding: _emotionHomeSelected,
+-                      child: TickerMode(
+-                        enabled: !_emotionHomeSelected,
+-                        child: EmotionChannelsScreen(
+-                          channels: channels,
+-                          partial: partial,
+-                          active: !_emotionHomeSelected,
+-                          onHome: _showEmotionHome,
+-                          onMovies: () => unawaited(
+-                            _openEmotionPage(const CinemaScreen(initialTab: 0)),
+-                          ),
+-                          onSeries: () => unawaited(
+-                            _openEmotionPage(const CinemaScreen(initialTab: 1)),
+-                          ),
+-                          onSearch: () =>
+-                              unawaited(_openEmotionPage(const SearchScreen())),
+-                          onAdd: _addEmotionList,
+-                          onSettings: _showEmotionSettings,
+-                        ),
+-                      ),
+-                    ),
+-                    ExcludeFocus(
+-                      excluding: !_emotionHomeSelected,
+-                      child: TickerMode(
+-                        enabled: _emotionHomeSelected,
+-                        child: EmotionCinemaHome(
+-                          shortcuts: _emotionShortcuts(),
+-                          onSettings: _showEmotionSettings,
+-                          onRefresh: () => unawaited(_refreshEmotionLists()),
+-                          active: _emotionHomeSelected,
+-                        ),
+-                      ),
+-                    ),
+-                  ],
++                child: EmotionChannelsScreen(
++                  channels: channels,
++                  partial: partial,
++                  active: !_emotionHomeSelected,
++                  onHome: _showEmotionHome,
++                  onMovies: () => unawaited(
++                    _openEmotionPage(const CinemaScreen(initialTab: 0)),
++                  ),
++                  onSeries: () => unawaited(
++                    _openEmotionPage(const CinemaScreen(initialTab: 1)),
++                  ),
++                  onSearch: () => unawaited(_openEmotionPage(const SearchScreen())),
++                  onAdd: _addEmotionList,
++                  onSettings: _showEmotionSettings,
++                  homeBuilder: (preview, name) => EmotionCinemaHome(
++                    shortcuts: _emotionShortcuts(),
++                    onSettings: _showEmotionSettings,
++                    onRefresh: () => unawaited(_refreshEmotionLists()),
++                    active: _emotionHomeSelected,
++                    livePreview: preview,
++                    liveName: name,
++                    onDirect: _showEmotionDirect,
++                  ),
+                 ),
+               ),
+               EmotionImportBanner(onChooseAnother: _addEmotionList),
+diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_screen_test.dart
+index 69e81cb..20c5d11 100644
+--- a/test/emotion/channels_screen_test.dart
++++ b/test/emotion/channels_screen_test.dart
+@@ -46,6 +46,7 @@ Widget _host({
+   EmotionChannelPlayer? player,
+   TvPreviewResolver? resolver,
+   bool active = true,
++  Widget Function(Widget? preview, String? name)? homeBuilder,
+   bool partial = false,
+   VoidCallback? onAdd,
+   double textScale = 1,
+@@ -81,6 +82,7 @@ Widget _host({
+             previewResolver: resolver,
+             favoritesInitializer: () async {},
+             active: active,
++            homeBuilder: homeBuilder,
+             importSession: banner,
+           ),
+         ),
+@@ -149,6 +151,37 @@ void main() {
+   });
+   tearDown(() => TvLivePreview.debugDisableAutoStart = false);
+ 
++  testWidgets('Accueil conserve le même état vidéo et ne démarre rien à vide',
++      (tester) async {
++    await _size(tester, DeviceClass.tv);
++    Widget home(Widget? preview, String? name) => Center(
++      child: preview == null
++          ? const Text('Ouvrir les chaînes')
++          : SizedBox(width: 320, height: 180, child: preview),
++    );
++    final video = find.byType(TvLivePreview, skipOffstage: false);
++    await tester.pumpWidget(_host(active: false, homeBuilder: home));
++    await _frames(tester);
++    expect(video, findsNothing);
++    expect(find.text('Ouvrir les chaînes'), findsOneWidget);
++    await tester.pumpWidget(_host(homeBuilder: home));
++    await _frames(tester);
++    expect(video, findsOneWidget);
++    final state = tester.state(video);
++    // Simule seulement le signal du lecteur, pas une image décodée.
++    tester.widget<TvLivePreview>(video).onPresentation!(TvPreviewPresentation.playing);
++    await tester.pump();
++    for (final active in <bool>[false, true]) {
++      await tester.pumpWidget(_host(active: active, homeBuilder: home));
++      await _frames(tester);
++      expect(video, findsOneWidget);
++      expect(tester.state(video), same(state));
++      expect(tester.widget<TvLivePreview>(video).enabled, isTrue);
++      expect(tester.takeException(), isNull);
++    }
++    await tester.pumpWidget(const SizedBox());
++  });
++
+   testWidgets('TV : Retour avant la fin du retrait de la miniature', (tester) async {
+     await _size(tester, DeviceClass.tv);
+     final semantics = tester.ensureSemantics();
