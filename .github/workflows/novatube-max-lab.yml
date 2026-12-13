@@ -21,8 +21,8 @@ env:
   ZUNO_APP_ID: com.sevenmotion.novatube.tv
   ZUNO_APP_LABEL: NOVATUBE MAX
   APP_SHA: ${{ github.sha }}
-  NOVATUBE_VERSION_CODE: '1795880012'
-  NOVATUBE_VERSION_NAME: '1.0.11-test.7'
+  NOVATUBE_VERSION_CODE: '1795880013'
+  NOVATUBE_VERSION_NAME: '1.0.11-test.8'
 
 jobs:
   build:
@@ -43,12 +43,28 @@ jobs:
           ref: ${{ env.APP_SHA }}
           fetch-depth: 1
           persist-credentials: false
-      - name: Contrôler les correctifs sur cette révision
+      - name: Conserver la présentation de l’AAB 1.0.10 avec Atlas, le zapping et les transports Cast
         run: |
-          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/fast-{panel,zap}.patch
-          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/max-{cast,live,cinema}.patch
-          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/max-cast-guard.patch
-          python3 ci/novatube_tv/max_prepare.py
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          ci=android-app/ci/novatube_tv
+          # Conserver la navigation et l’introduction de l’AAB.
+          git apply --exclude='android-app/lib/features/tv/presentation/*' "$ci/fast-panel.patch"
+          git apply "$ci/fast-zap.patch"
+          # Les vues du nouveau sélecteur Cast et les adaptations de la grille
+          # sont réservées au profil adaptatif. Le protocole est commun.
+          git apply --exclude='android-app/lib/features/cast/presentation/*' "$ci/max-cast.patch"
+          git apply "$ci/max-cast-guard.patch"
+          git apply --include='android-app/lib/features/cast/data/*' \
+            --include='android-app/android_overlay/google_cast/*' \
+            --include='android-app/lib/features/tv/desktop/desktop_cast_controls.dart' \
+            --include='android-app/lib/features/tv/presentation/tv_player_screen.dart' \
+            --include='android-app/lib/features/tv/presentation/tv_vod_player_screen.dart' \
+            "$ci/max-followup.patch"
+          git apply "$ci/max-aab.patch"
+          # Sources de présentation de l’AAB 1795880005 (43e51b3).
+          cd android-app
+          sha256sum --check ci/novatube_tv/max-aab-ui.sha256
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
         with:
           distribution: temurin
@@ -66,7 +82,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$APP_SHA"
           test ! -f android/key.properties
           # Ces fichiers s'appliquent uniquement à cette recette NovaTube.
-          cp ci/novatube_tv/{fast_tests,max_tests}/*.dart test/novatube_tv/
+          cp ci/novatube_tv/fast_tests/*.dart \
+            ci/novatube_tv/max_tests/max_cast_restore_test.dart \
+            ci/novatube_tv/max_aab_layout_test.dart test/novatube_tv/
           python3 ci/tv/patch_manifest.py android/app/src/main/AndroidManifest.xml
           python3 ci/tv/patch_gradle.py android/app/build.gradle.kts
           cp ci/proguard-rules.pro android/app/proguard-rules.pro

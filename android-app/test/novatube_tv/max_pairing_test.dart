@@ -50,6 +50,7 @@ void main() {
   late int status;
   late int lifetime;
   late String digits;
+  Duration latency = Duration.zero;
 
   setUp(() async {
     GoogleFonts.config.allowRuntimeFetching = false;
@@ -63,9 +64,11 @@ void main() {
     status = 200;
     lifetime = 600;
     digits = '000742';
+    latency = Duration.zero;
     NovatubeAtlas.clientFactory = () => MockClient((req) async {
           calls.add(req);
           if (req.url.path.endsWith('/pairing/code')) {
+            if (latency > Duration.zero) await Future<void>.delayed(latency);
             return http.Response(
                 jsonEncode({
                   'ok': status == 200,
@@ -158,12 +161,22 @@ void main() {
       expect(find.textContaining('MK:'), findsNothing);
       expect(find.text('Ajouter une liste M3U'), findsOneWidget);
       expect(find.text('Se connecter avec Xtream Codes'), findsOneWidget);
+      expect(find.text('Ajoutez la liste de votre fournisseur pour commencer.'),
+          findsOneWidget);
+      final digitsY = tester.getTopLeft(find.text('000742')).dy;
+      for (final entry in ['Ajouter une liste M3U', 'Se connecter avec Xtream Codes']) {
+        expect(tester.getBottomLeft(find.text(entry)).dy, lessThan(digitsY));
+      }
+      expect(tester.getTopLeft(find.text('Synchroniser mes listes')).dy,
+          greaterThan(digitsY));
       expect(writes, isEmpty);
       if (handset) {
         final copy = find.text('Copier le code');
         await tester.ensureVisible(copy);
         await tester.tap(copy);
       } else {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
         await tester.sendKeyEvent(LogicalKeyboardKey.select);
       }
       await tester.pump();
@@ -184,6 +197,7 @@ void main() {
     expect(
         calls.where((r) => r.url.path.endsWith('/pairing/code')), hasLength(1));
     digits = '091234';
+    await tester.ensureVisible(find.text('Nouveau code'));
     await tester.tap(find.text('Nouveau code'));
     await tester.pumpAndSettle();
     expect(find.text('091234'), findsOneWidget);
@@ -198,6 +212,27 @@ void main() {
     expect(find.text('091234'), findsNothing);
     expect(
         calls.where((r) => r.url.path.endsWith('/pairing/code')), hasLength(2));
+  });
+
+  testWidgets('la télécommande garde la sélection après renouvellement',
+      (tester) async {
+    lifetime = 5;
+    await _open(tester);
+    expect(Focus.of(tester.element(find.text('Ajouter une liste M3U'))).hasFocus,
+        isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 6));
+    expect(Focus.of(tester.element(find.text('Nouveau code'))).hasFocus, isTrue);
+    digits = '001208';
+    latency = const Duration(milliseconds: 350);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(find.text('001208'), findsOneWidget);
+    expect(Focus.of(tester.element(find.text('Copier le code'))).hasFocus, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('ancienne API, secours par identifiant et ajout manuel intact',
