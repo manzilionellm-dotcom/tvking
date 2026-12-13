@@ -251,6 +251,9 @@ def trial(i, case='normal', record=True):
 
 def main():
     prepare()
+    if mode=="controls":
+        from controls import run
+        return run(sys.modules[__name__])
     if mode=="format_probe":
         from format_probe import run
         return run(sys.modules[__name__])
