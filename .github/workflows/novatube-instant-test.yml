@@ -1,7 +1,7 @@
-name: NovaTube MAX TV · 1.0.12-test.2 · APK de test séparé
+name: NovaTube MAX TV · 1.0.12-test.2 · APK et AAB signés TEST
 on:
   push:
-    branches: [build/nova6-home-1795880017]
+    branches: [build/nova6-atlas-bundle-1795880017]
     paths:
       - '.github/workflows/novatube-instant-test.yml'
 
@@ -136,11 +136,17 @@ jobs:
           sed -i 's/applicationId = "com.sevenmotion.novatube.tv"/applicationId = "com.sevenmotion.novatube.tv.atlastest"/' android/app/build.gradle.kts
           grep -F 'applicationId = "com.sevenmotion.novatube.tv.atlastest"' android/app/build.gradle.kts
           sed -i 's/android:label="NOVATUBE MAX"/android:label="NOVATUBE MAX TEST"/g' android/app/src/main/AndroidManifest.xml
+          umask 077
+          ks="$RUNNER_TEMP/atlas-test.p12"
+          pass="$RUNNER_TEMP/test.pass"
+          openssl rand -hex 32 > "$pass"
+          keytool -genkeypair -alias atlas-test -keystore "$ks" -storepass:file "$pass" -storetype PKCS12 -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=NovaTube MAX Atlas Test"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=atlas-test\nkeyPassword=%s\n' "$ks" "$(cat "$pass")" "$(cat "$pass")" > android/key.properties
           endpoint=https://api.zuno8k.com
           # En cas de limitation de Maven Central, donner la priorité au miroir
           # public de Google. Ne pas réessayer les échecs de compilation Dart.
           assemble() {
-            flutter build apk --release --no-pub --no-tree-shake-icons \
+            flutter build appbundle --release --no-pub --no-tree-shake-icons \
             --android-skip-build-dependency-validation --target-platform android-arm,android-arm64,android-x64 \
             --build-name="$NOVATUBE_VERSION_NAME" --build-number="$NOVATUBE_VERSION_CODE" \
             --obfuscate --split-debug-info=build/symbols \
@@ -188,16 +194,29 @@ jobs:
             trap - EXIT
           fi
 
-          apk=build/app/outputs/flutter-apk/app-release.apk
+          aab=NOVATUBE-MAX-Atlas-Test.aab
+          cp build/app/outputs/bundle/release/app-release.aab "$aab"
+          jarsigner -verify "$aab" | grep 'jar verified'
+          cert=$(keytool -exportcert -alias atlas-test -keystore "$ks" -storepass:file "$pass" | sha256sum | cut -d' ' -f1)
+          keytool -printcert -jarfile "$aab" | tr -d ':' | grep -i "$cert"
+          curl -fsSL --retry 3 https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar -o "$RUNNER_TEMP/bundletool.jar"
+          echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
+          java -jar "$RUNNER_TEMP/bundletool.jar" validate --bundle="$aab" > "$RUNNER_TEMP/validation.txt"
+          java -jar "$RUNNER_TEMP/bundletool.jar" build-apks --bundle="$aab" --output=test.apks --mode=universal --ks="$ks" --ks-pass=file:"$pass" --ks-key-alias=atlas-test --key-pass=file:"$pass"
+          unzip test.apks universal.apk
+          apk=universal.apk
           bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-          "$bt/apksigner" verify --print-certs "$apk"
+          "$bt/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/signature.txt"
+          grep -F "certificate SHA-256 digest: $cert" "$RUNNER_TEMP/signature.txt"
           "$bt/aapt" dump badging "$apk" > "$RUNNER_TEMP/metadata.txt"
           grep -F "package: name='com.sevenmotion.novatube.tv.atlastest' versionCode='1795880017'" "$RUNNER_TEMP/metadata.txt"
           cp "$apk" NOVATUBE-MAX-Atlas-Test.apk
-          sha256sum NOVATUBE-MAX-Atlas-Test.apk
+          sha256sum NOVATUBE-MAX-Atlas-Test.apk "$aab"
       - uses: actions/upload-artifact@v4
         with:
           name: NOVATUBE-MAX-Atlas-Test
-          path: android-app/NOVATUBE-MAX-Atlas-Test.apk
+          path: |
+            android-app/NOVATUBE-MAX-Atlas-Test.apk
+            android-app/NOVATUBE-MAX-Atlas-Test.aab
           compression-level: 0
           if-no-files-found: error
