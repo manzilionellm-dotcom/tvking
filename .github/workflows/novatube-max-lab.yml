@@ -181,23 +181,41 @@ jobs:
           }
           if ! assemble 2>&1 | tee "$RUNNER_TEMP/compile.log"; then
             grep -qE 'Could not (find|resolve)|429|Too Many Requests|downloading artifacts from the network' "$RUNNER_TEMP/compile.log" || exit 1
-            mkdir -p "$HOME/.gradle/init.d"
-            cat > "$HOME/.gradle/init.d/central-mirror.gradle" <<'GROOVY'
+            init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+            mkdir -p "$init_dir"
+            cat > "$init_dir/central-mirror.gradle" <<'GROOVY'
           def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
-          beforeSettings { settings -> settings.pluginManagement.repositories {
-              google()
-              maven { url = uri(mirror) }
-              gradlePluginPortal()
-          } }
-          beforeProject { project ->
-              project.buildscript.repositories.maven { url = uri(mirror) }
-              project.repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
-                  if (repo.url.host == 'repo.maven.apache.org') repo.url = uri(mirror)
+          def redirectCentral = { repositories ->
+              repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                  if (repo.url?.host == 'repo.maven.apache.org') repo.url = new java.net.URI(mirror)
               }
           }
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  google()
+                  maven { url = new java.net.URI(mirror) }
+                  gradlePluginPortal()
+              }
+              redirectCentral(settings.pluginManagement.repositories)
+              // Le build inclus de Flutter déclare lui-même ses dépôts ici et
+              // refuse les dépôts de projet (FAIL_ON_PROJECT_REPOS).
+              redirectCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          beforeProject { project ->
+              project.buildscript.repositories.maven { url = new java.net.URI(mirror) }
+              redirectCentral(project.buildscript.repositories)
+              redirectCentral(project.repositories)
+          }
           GROOVY
-            sleep 15
+            # Le module Gradle du SDK est inclus par settings.gradle.kts.
+            # Restreindre la substitution au runner et restaurer le cache du SDK.
+            settings="$FLUTTER_ROOT/packages/flutter_tools/gradle/settings.gradle.kts"
+            cp "$settings" "$RUNNER_TEMP/flutter-settings.orig"
+            trap 'cp "$RUNNER_TEMP/flutter-settings.orig" "$settings"' EXIT
+            sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }|g' "$settings"
             assemble
+            cp "$RUNNER_TEMP/flutter-settings.orig" "$settings"
+            trap - EXIT
           fi
           out=build/bench
           mkdir -p "$out"
