@@ -1,0 +1,106 @@
+"""Adaptation exclusive du checkout jetable MAX après les correctifs du lecteur."""
+import os
+from pathlib import Path
+import shutil
+
+if os.environ.get('ZUNO_APP_ID') != 'com.sevenmotion.novatube.tv':
+    raise SystemExit('Édition incompatible')
+app = Path(__file__).resolve().parents[2]
+tv = app/'lib/features/tv'
+ui = tv/'presentation'
+core = tv/'core'
+shutil.copyfile(Path(__file__).with_name('max_viewport.dart'), core/'max_viewport.dart')
+
+def edit(p, *changes):
+    s = p.read_text()
+    for before, after in changes:
+        if before not in s:
+            raise SystemExit(f'Ancre absente dans {p.name}: {before[:60]}')
+        s = s.replace(before,after)
+    p.write_text(s)
+
+def viewport(p):
+    p.write_text("import '../core/max_viewport.dart';\n" + p.read_text())
+
+# Marge extérieure calculée une seule fois à partir du canevas réel.
+shell = ui/'tv_shell.dart'
+viewport(shell)
+edit(shell, ('''const EdgeInsets.symmetric(
+                      horizontal: TvDimens.safeH,
+                      vertical: TvDimens.safeV,
+                    )''','MaxMetrics.tvSafety(MediaQuery.of(context))'))
+hub=ui/'tv_hub_screen.dart'
+viewport(hub)
+edit(hub,
+    ('TvShell(child: page)', '''TvShell(
+          applySafeArea: !(CastPlatform.isAndroidHandset &&
+              (page is TvLiveScreen || page is TvCinemaScreen)), child:page)'''),
+    ('''compact ? const EdgeInsets.symmetric(horizontal: 12, vertical: 6) : const EdgeInsets.symmetric(
+                          horizontal: TvDimens.safeH,
+                          vertical: TvDimens.safeV,
+                        )''','''compact ? EdgeInsets.symmetric(
+                          horizontal:MaxMetrics.margin(MediaQuery.sizeOf(context)),vertical:6)
+                          : MaxMetrics.tvSafety(MediaQuery.of(context))'''),
+    ('const TvLogo(width: 110),','const Flexible(child: TvLogo(width: 110)),'),
+    ('if (!hasPersonal) ...<Widget>[','if (!hasPersonal && (!compact || MediaQuery.sizeOf(context).height > 440)) ...<Widget>['),
+    ('if (compact) Wrap(','''if (compact && MediaQuery.sizeOf(context).height <= 440)
+                              const SizedBox.shrink()
+                            else if (compact) Wrap('''),
+    ('if (header != null) ...<Widget>[','if (header != null && (!compact || MediaQuery.sizeOf(context).height > 440)) ...<Widget>['),
+    ('''Text(
+                                _hello(context),''','''if (!compact || MediaQuery.sizeOf(context).height > 440) Text(
+                                _hello(context),'''),
+    ('''Text(
+                                    src,
+                                    style:''','''Flexible(child: Text(
+                                    src, maxLines:1, overflow:TextOverflow.ellipsis,
+                                    style:'''),
+    ('''color: TvAppTokens.of(context).mutedDim,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ],
+                        ),''','''color: TvAppTokens.of(context).mutedDim,
+                                    ),
+                                  )),
+                                ],
+                              ],
+                            ),
+                          ],
+                        ),'''))
+home=ui/'tv_cinematic_home.dart'
+viewport(home)
+edit(home,
+    ('TvAppTokens.of(context).ghost ? TvAppTokens.of(context).bg : TvTokens.bg','TvAppTokens.of(context).bg'),
+    ('TvAppTokens.of(context).ghost ? TvAppTokens.of(context).accent : TvTokens.accent','TvAppTokens.of(context).accent'),
+    ('''TvAppTokens.of(context).ghost
+    ? TvAppTokens.of(context).accentBright
+    : TvTokens.accentBright''','TvAppTokens.of(context).accentBright'),
+    ('TvAppTokens.of(context).ghost ? TvAppTokens.of(context).onAccent : TvTokens.onAccent','TvAppTokens.of(context).onAccent'),
+    ('height: 44,','height: compact ? (MediaQuery.textScalerOf(context).scale(14) + 26).clamp(MaxMetrics.touch, double.infinity).toDouble() : 46,'),
+    ('height: heroHeight,','height: heroHeight + (MediaQuery.textScalerOf(context).scale(22) - 22).clamp(0, double.infinity) * 5,'),
+    ('alignment: Alignment.centerLeft,','alignment: AlignmentDirectional.centerStart,'),
+    ('weight: FontWeight.w300,','weight: FontWeight.w500,'),
+    ('compact ? 22 : 40,','compact ? MaxMetrics.heading(MediaQuery.sizeOf(context).width) : 36,'),
+    ('Icon(icon, size: 18, color: fg)','Icon(icon, size: MaxMetrics.icon, color: fg)'),
+    ('BorderRadius.circular(14)','BorderRadius.circular(MaxMetrics.radius)'))
+# Adaptation des mesures et du focus. Les constantes servent aussi aux contrôles vidéo.
+edit(core/'tv_dimens.dart',('safeH = 48;', 'safeH = 64;'), ('safeV = 24;', 'safeV = 36;'),
+     ('focusAnim = Duration(milliseconds: 180)','focusAnim = Duration(milliseconds: 135)'),
+     ('focusGlowBlur = 32;', 'focusGlowBlur = 14;'),('focusElevBlur = 40;', 'focusElevBlur = 20;'),
+     ('focusScaleSmall = 1.06;', 'focusScaleSmall = 1.035;'),
+     ('focusScaleMedium = 1.04;', 'focusScaleMedium = 1.025;'))
+edit(core/'tv_novatube_palette.dart', ('0xFF7D8E8A','0xFF9AABA8'))
+edit(core/'tv_focusable.dart',('duration: TvDimens.focusAnim,',
+     'duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : TvDimens.focusAnim,'))
+search=ui/'tv_search_screen.dart'
+viewport(search)
+edit(search,('Timer(const Duration(milliseconds: 250),','Timer(MaxMetrics.searchDelay,'))
+# Le Navigator est dans le canevas TV. Une feuille tactile ouvre sa propre
+# fenêtre à la résolution disponible au lieu de rapetisser ses icônes.
+picker=tv.parent/'cast/presentation/cast_picker_sheet.dart'
+picker.write_text("import '../../tv/core/max_viewport.dart';\n"+picker.read_text())
+edit(picker, ('builder: (_) => CastPickerSheet(', 'constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width < 1280 ? 1280 : MediaQuery.sizeOf(context).width),\n    builder: (_) => MaxViewport(sheet:true, child: CastPickerSheet('),
+    ('noticeMessenger: noticeMessenger,\n    ),','noticeMessenger: noticeMessenger,\n    )),'))

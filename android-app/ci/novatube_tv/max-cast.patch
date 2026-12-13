@@ -1,0 +1,1780 @@
+diff --git a/android-app/lib/features/cast/data/cast_platform.dart b/android-app/lib/features/cast/data/cast_platform.dart
+--- a/android-app/lib/features/cast/data/cast_platform.dart
++++ b/android-app/lib/features/cast/data/cast_platform.dart
+@@ -52,6 +52,7 @@
+     }
+   }
+ 
++  // L'édition MAX n'émet aucune commande ECP, même si ssdp:all reçoit un Roku.
+   static bool supports(CastDeviceKind kind) =>
+-      !isWindows || kind == CastDeviceKind.dlna || kind == CastDeviceKind.roku;
++      kind == CastDeviceKind.dlna || (!isWindows && kind != CastDeviceKind.roku);
+ }
+diff --git a/android-app/lib/features/cast/data/cast_transport.dart b/android-app/lib/features/cast/data/cast_transport.dart
+--- a/android-app/lib/features/cast/data/cast_transport.dart
++++ b/android-app/lib/features/cast/data/cast_transport.dart
+@@ -15,7 +15,6 @@
+ import '../domain/cast_device.dart';
+ import 'cast_platform.dart';
+ import 'google_cast_transport.dart';
+-import 'roku_ecp_transport.dart';
+ import 'upnp_av_transport.dart';
+ 
+ abstract class CastTransport {
+@@ -48,13 +47,13 @@
+   /// [playStream].
+   static CastTransport forDevice(CastDevice device) {
+     if (!CastPlatform.supports(device.kind)) {
+-      throw UnsupportedError('Ce protocole nécessite le SDK Android. Sur Windows, utilisez un récepteur DLNA ou Roku.');
++      throw UnsupportedError('Protocole non disponible.');
+     }
+     switch (device.kind) {
+       case CastDeviceKind.dlna:
+         return UpnpAvTransport(device);
+       case CastDeviceKind.roku:
+-        return RokuEcpTransport(device);
++        throw UnsupportedError('ECP');
+       case CastDeviceKind.chromecast:
+       case CastDeviceKind.googleCast:
+         // Vraie intégration Google Cast SDK natif (le même que YouTube
+diff --git a/android-app/lib/features/cast/data/ssdp_discovery.dart b/android-app/lib/features/cast/data/ssdp_discovery.dart
+--- a/android-app/lib/features/cast/data/ssdp_discovery.dart
++++ b/android-app/lib/features/cast/data/ssdp_discovery.dart
+@@ -34,7 +34,6 @@
+ import '../../../core/observability/structured_logger.dart';
+ import '../domain/cast_device.dart';
+ import 'multicast_lock.dart';
+-import 'roku_ecp_transport.dart';
+ 
+ class SsdpDiscovery {
+   SsdpDiscovery._();
+@@ -87,12 +86,11 @@
+       });
+ 
+       // Envoie les M-SEARCH pour MediaRenderer + AVTransport (DLNA),
+-      // pour roku:ecp (TVs / dongles Roku) et "ssdp:all" comme filet
++      // et "ssdp:all" comme filet
+       // de sécurité (certains devices ne répondent qu'à ssdp:all).
+       final List<String> targets = <String>[
+         'urn:schemas-upnp-org:device:MediaRenderer:1',
+         'urn:schemas-upnp-org:service:AVTransport:1',
+-        'roku:ecp',
+         'ssdp:all',
+       ];
+       bool socketClosed = false;
+@@ -217,71 +215,50 @@
+       // valide). Si la 1ère annonce ne donne rien, les autres ont
+       // leur chance.
+ 
+-      // ----- Branche Roku -----
+-      // Roku répond avec ST = "roku:ecp" et LOCATION pointant vers
+-      // http://<ip>:8060/. Pas de descripteur UPnP — on interroge
+-      // directement /query/device-info pour le nom.
+-      if ((st != null && st.contains('roku:ecp')) ||
+-          location.contains(':8060')) {
+-        final CastDevice? device =
+-            await _parseRokuDevice(location, rootId);
+-        if (device == null) return;
+-        seenRootIds.add(rootId);
+-        if (!controller.isClosed) controller.add(device);
+-        return;
++      // Ne suivre ni redirection, ni description déportée, ni annonce ECP.
++      // Le descripteur doit provenir du même hôte privé que le datagramme.
++      if ((st ?? '').toLowerCase().contains('roku')) return;
++      final Uri? target = endpoint(location, dg.address.address);
++      if (target == null) return;
++      final client = http.Client();
++      late final http.Response resp;
++      try {
++        final request = http.Request('GET', target)..followRedirects = false;
++        final response = await client.send(request).timeout(const Duration(seconds: 3));
++        if (response.statusCode != 200) return;
++        const maxLength = 512 * 1024;
++        if ((response.contentLength ?? 0) > maxLength) return;
++        final bytes = <int>[];
++        await for (final part in response.stream.timeout(const Duration(seconds: 3))) {
++          if (controller.isClosed || bytes.length + part.length > maxLength) return;
++          bytes.addAll(part);
++        }
++        resp = http.Response.bytes(bytes, 200, headers: response.headers);
++      } finally {
++        client.close();
+       }
+-
+-      // ----- Branche DLNA / UPnP standard -----
+-      // Télécharge le descripteur UPnP
+-      final http.Response resp = await http
+-          .get(Uri.parse(location))
+-          .timeout(const Duration(seconds: 3));
+-      if (resp.statusCode != 200) return;
+-
+       final CastDevice? device =
+           _parseDeviceDescriptor(resp.body, location, rootId);
+       if (device == null) return;
+-      seenRootIds.add(rootId);
++      if (!seenRootIds.add(rootId)) return;
+       if (!controller.isClosed) controller.add(device);
+     } catch (e) {
+       if (kDebugMode) debugPrint('[SSDP] parse error: $e');
+     }
+   }
+ 
+-  /// Construit un CastDevice à partir d'une réponse SSDP Roku.
+-  /// Roku n'a pas de descripteur UPnP : on interroge son endpoint
+-  /// `/query/device-info` (XML simple) pour récupérer le nom de
+-  /// l'appareil et son modèle.
+-  Future<CastDevice?> _parseRokuDevice(
+-    String location,
+-    String rootId,
+-  ) async {
+-    try {
+-      final Uri loc = Uri.parse(location);
+-      final Map<String, String> info =
+-          await RokuEcpTransport.queryDeviceInfo(loc.host);
+-
+-      final String friendly = info['user-device-name'] ??
+-          info['friendly-device-name'] ??
+-          info['default-device-name'] ??
+-          'Roku';
+-      final String? model =
+-          info['model-name'] ?? info['model-number'];
+-
+-      return CastDevice(
+-        id: rootId,
+-        name: friendly,
+-        kind: CastDeviceKind.roku,
+-        host: loc.host,
+-        port: loc.port == 0 ? 8060 : loc.port,
+-        controlUrl: 'http://${loc.host}:${loc.port == 0 ? 8060 : loc.port}',
+-        manufacturer: 'Roku',
+-        model: model,
+-      );
+-    } catch (e) {
+-      if (kDebugMode) debugPrint('[SSDP] Roku parse error: $e');
+-      return null;
+-    }
++  /// Cette recette accepte uniquement les réponses du LAN IPv4 local.
++  static Uri? endpoint(String raw, String sender) {
++    final uri = Uri.tryParse(raw);
++    final ip = InternetAddress.tryParse(sender);
++    if (uri == null || ip == null || ip.type != InternetAddressType.IPv4 ||
++        uri.host != ip.address || uri.userInfo.isNotEmpty ||
++        (uri.scheme != 'http' && uri.scheme != 'https') ||
++        uri.port < 1 || uri.port > 65535 || uri.port == 8060) return null;
++    final b = ip.rawAddress;
++    if (b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] < 32) ||
++        (b[0] == 192 && b[1] == 168)) return uri;
++    return null;
+   }
+ 
+   Map<String, String> _parseHeaders(String text) {
+@@ -332,6 +309,7 @@
+       final Uri loc = Uri.parse(locationUrl);
+       final Uri controlUrl =
+           loc.resolve(avTransportControlUrl);
++      if (endpoint(controlUrl.toString(), loc.host) == null) return null;
+ 
+       return CastDevice(
+         id: usn,
+diff --git a/android-app/lib/features/cast/data/cast_manager.dart b/android-app/lib/features/cast/data/cast_manager.dart
+--- a/android-app/lib/features/cast/data/cast_manager.dart
++++ b/android-app/lib/features/cast/data/cast_manager.dart
+@@ -380,6 +380,10 @@
+ 
+   @override
+   void dispose() {
++    _warmupTimer?.cancel();
++    _discoveryTimer?.cancel();
++    _discoverySub?.cancel();
++    _mdnsSub?.cancel();
+     _nativeSessionSub?.cancel();
+     _nativeMediaSub?.cancel();
+     super.dispose();
+@@ -499,6 +503,10 @@
+   StreamSubscription<CastDevice>? _discoverySub;
+   StreamSubscription<CastDevice>? _mdnsSub;
+   Timer? _discoveryTimer;
++  // La recherche ne doit jamais effacer une lecture, une pause ou une
++  // reconnexion. Son état est indépendant de la session en cours.
++  bool get isDiscovering => _discoveryTimer?.isActive ?? false;
++  int _scanId = 0;
+   Timer? _warmupTimer;
+ 
+   // ----- Getters -----
+@@ -539,68 +547,41 @@
+     Duration timeout = const Duration(seconds: 5),
+     bool keepExisting = true,
+   }) async {
+-    if (_state == CastState.discovering) return;
++    if (isDiscovering || _state == CastState.connecting) return;
+     if (!keepExisting) _discovered.clear();
+-    _state = CastState.discovering;
+-    notifyListeners();
+-
+-    _discoverySub?.cancel();
+-    _mdnsSub?.cancel();
+-    _discoveryTimer?.cancel();
+-
++    final scan = ++_scanId;
+     void onDevice(CastDevice d) {
+-      if (!CastPlatform.supports(d.kind)) return;
+-      // Double dédup : par id ET par host+port pour ne jamais lister
+-      // la même TV plusieurs fois même si SSDP et mDNS la renvoient
+-      // tous les deux (cas typique des Google TV qui font SSDP +
+-      // Chromecast en même temps).
+-      final bool already = _discovered.any((CastDevice e) =>
+-          e.id == d.id ||
+-          (e.host == d.host && e.port == d.port));
+-      if (already) return;
+-      _discovered.add(d);
++      if (_scanId != scan || !CastPlatform.supports(d.kind)) return;
++      // Deux protocoles sur la même TV restent deux choix. Un même
++      // identifiant ou point de contrôle n'apparaît qu'une fois par route.
++      final index = _discovered.indexWhere((e) => e.kind == d.kind &&
++          (e.id == d.id || e.controlUrl == d.controlUrl));
++      if (index < 0) {
++        _discovered.add(d);
++      } else {
++        _discovered[index] = d;
++      }
+       notifyListeners();
+     }
+ 
+-    // SSDP en parallèle (DLNA + Roku)
+-    _discoverySub =
+-        SsdpDiscovery.instance.discover(timeout: timeout).listen(onDevice);
+-
+-    // mDNS en parallèle (Chromecast / Google TV)
++    _discoveryTimer = Timer(timeout, stopDiscovery);
++    _discoverySub = SsdpDiscovery.instance.discover(timeout: timeout).listen(onDevice);
+     if (!CastPlatform.isWindows) {
+       _mdnsSub = MdnsDiscovery.instance.discover(timeout: timeout).listen(onDevice);
+     }
+-
+-    _discoveryTimer = Timer(timeout, () {
+-      // On COUPE aussi les abonnements au timeout, pas seulement l'état.
+-      // Sans ça, les générateurs SSDP/mDNS restaient vivants jusqu'à la
+-      // PROCHAINE découverte (60s en warmup) : leur `finally` (fermeture
+-      // socket UDP + release du MulticastLock) ne tournait jamais à
+-      // temps → lock multicast tenu quasi en permanence (batterie) et
+-      // sockets orphelines. Annuler la subscription complète le
+-      // générateur async* → son finally s'exécute immédiatement.
+-      _discoverySub?.cancel();
+-      _mdnsSub?.cancel();
+-      _discoverySub = null;
+-      _mdnsSub = null;
+-      if (_state == CastState.discovering) {
+-        _state = isCasting ? CastState.casting : CastState.idle;
+-        notifyListeners();
+-      }
+-    });
++    notifyListeners();
+   }
+ 
+   void stopDiscovery() {
++    if (_discoveryTimer == null) return;
++    ++_scanId;
+     _discoverySub?.cancel();
+     _mdnsSub?.cancel();
+     _discoveryTimer?.cancel();
+     _discoverySub = null;
+     _mdnsSub = null;
+     _discoveryTimer = null;
+-    if (_state == CastState.discovering) {
+-      _state = isCasting ? CastState.casting : CastState.idle;
+-      notifyListeners();
+-    }
++    notifyListeners();
+   }
+ 
+   /// Démarre un cycle de scan silencieux en arrière-plan : un premier
+@@ -647,6 +628,7 @@
+   /// `playChannel()` enverra automatiquement les chaînes vers ce
+   /// device tant qu'il n'est pas désélectionné via [clearTarget].
+   void selectDevice(CastDevice device) {
++    if (!CastPlatform.supports(device.kind)) return;
+     _selectedDevice = device;
+     notifyListeners();
+   }
+@@ -666,6 +648,9 @@
+     String? channelGenre,
+     String? imageUrl,
+   }) async {
++    if (_testTransportFactory == null && !CastPlatform.supports(device.kind)) {
++      throw UnsupportedError('Protocole non disponible');
++    }
+     final int mySeq = ++_sessionSeq;
+     _nativeSessionSuspended = false;
+     final Duration timeout = _testTimeout ?? (device.kind == CastDeviceKind.dlna ? kCastTotalTimeoutDlna : kCastTotalTimeout);
+@@ -1039,6 +1024,7 @@
+         // résolu par le probe du téléphone. Cf. GoogleCastTransport
+         // .originalUpstreamUrl (diag SHIELD 2026-07-06 : redirect /live/).
+         if (myTransport is GoogleCastTransport) {
++          (myTransport as GoogleCastTransport).stillCurrent = () => _sessionSeq == mySeq;
+           (myTransport as GoogleCastTransport).originalUpstreamUrl =
+               probe.originalUrl;
+         }
+@@ -1147,7 +1133,7 @@
+         return;
+       }
+       _state = CastState.error;
+-      _errorMessage = e.toString();
++      _errorMessage = friendlyMessageFor(e);
+       // Le cast a echoue → plus personne a alimenter : coupe le
+       // foreground service d'une eventuelle session relais precedente.
+       _stopRelayKeepAlive();
+@@ -1989,10 +1975,11 @@
+     if (s.contains('google play services') ||
+         s.contains('cast indisponible') ||
+         s.contains('google cast indisponible')) {
+-      return l10nNow.castFriendlyNoGms;
++      return 'Google Cast · Google Play Services ⚠  /  DLNA';
+     }
+ 
+     // --- DNS / hostname (Phase 1+) ---
++    if (s.contains('route_mismatch')) return l10nNow.castFriendlyTvUnreachable;
+     if (s.contains('hostname') ||
+         s.contains('no address') ||
+         s.contains('failed host lookup') ||
+@@ -2223,6 +2210,7 @@
+     _castPlaylist = null;
+     _castIndex = -1;
+     _state = CastState.idle;
++    _errorMessage = null;
+     _setProgress(CastProgress.idle);
+     if (relay != null) LocalCastServer.instance.clearRelay(relay);
+     try {
+diff --git a/android-app/android_overlay/google_cast/GoogleCastApi.kt b/android-app/android_overlay/google_cast/GoogleCastApi.kt
+--- a/android-app/android_overlay/google_cast/GoogleCastApi.kt
++++ b/android-app/android_overlay/google_cast/GoogleCastApi.kt
+@@ -286,6 +286,45 @@
+                 "hasActiveSession" -> result.success(
+                     sessionManager?.currentCastSession?.isConnected == true,
+                 )
++                // Le destinataire mDNS et la route Google peuvent diverger.
++                // Aucune commande de volume ou de recherche sur une autre TV.
++                "maxCommand" -> {
++                    val session = sessionManager?.currentCastSession
++                    val expected = call.argument<String>("host")
++                    val client = session?.remoteMediaClient
++                    if (expected.isNullOrBlank() || session == null || !session.isConnected ||
++                        session.castDevice?.inetAddress?.hostAddress != expected || client == null) {
++                        result.success(false)
++                        return
++                    }
++                    val delta = call.argument<Int>("delta") ?: 0
++                    when (call.argument<String>("action")) {
++                        "volume" -> {
++                            val current = session.volume
++                            if (!current.isFinite() || current !in 0.0..1.0) {
++                                result.success(false)
++                                return
++                            }
++                            session.setVolume((current + delta.coerceIn(-1, 1) * 0.05).coerceIn(0.0, 1.0))
++                            result.success(true)
++                        }
++                        "seek", "canSeek" -> {
++                            val duration = client.streamDuration
++                            val enabled = duration > 0L && client.mediaInfo?.streamType == MediaInfo.STREAM_TYPE_BUFFERED &&
++                                client.mediaStatus?.isMediaCommandSupported(MediaStatus.COMMAND_SEEK) == true
++                            if (!enabled || call.argument<String>("action") == "canSeek") {
++                                result.success(enabled)
++                                return
++                            }
++                            val target = (client.approximateStreamPosition +
++                                delta.coerceIn(-1, 1) * 120000L).coerceIn(0L, duration)
++                            val options = com.google.android.gms.cast.MediaSeekOptions.Builder()
++                                .setPosition(target).build()
++                            client.seek(options).setResultCallback { result.success(it.status.isSuccess) }
++                        }
++                        else -> result.success(false)
++                    }
++                }
+                 "showRoutePicker" -> showRoutePicker(result)
+                 "setReceiverApplicationId" -> {
+                     @Suppress("UNCHECKED_CAST")
+@@ -450,6 +489,14 @@
+      * la TV, MediaInfo, autoplay, etc.
+      */
+     private fun loadMedia(args: Map<String, Any?>, result: MethodChannel.Result) {
++        // Vérification au moment même de l'envoi. Le SDK peut avoir repris
++        // une autre session ou l'utilisateur sélectionné une autre route.
++        val expected = args["receiverHost"] as? String
++        if (expected.isNullOrBlank() ||
++            sessionManager?.currentCastSession?.castDevice?.inetAddress?.hostAddress != expected) {
++            result.error("ROUTE_MISMATCH", "ROUTE_MISMATCH", null)
++            return
++        }
+         val streamUrl = args["streamUrl"] as? String
+         val title = args["title"] as? String ?: "7 MOTION"
+         val mime = args["mime"] as? String ?: "video/mp2t"
+@@ -480,7 +527,7 @@
+             }
+ 
+             // LIVE pour IPTV — pas de barre de progression, pas de seek.
+-            val streamType = if (mime.contains("mpegurl") || mime.contains("mp2t")) {
++            val streamType = if (mime.contains("mpegurl", ignoreCase = true) || mime.contains("mp2t")) {
+                 MediaInfo.STREAM_TYPE_LIVE
+             } else {
+                 MediaInfo.STREAM_TYPE_BUFFERED
+@@ -506,15 +553,6 @@
+                 .setAutoplay(true)
+                 .build()
+ 
+-            // DIAGNOSTIC (brief cast §4.3) — trace EXACTEMENT ce qu'on
+-            // pousse au recepteur. C'est le point de verite : si l'URL
+-            // est un .ts brut en video/mp2t, le Default Media Receiver
+-            // (CC1AD845) ne la decode pas → ecran noir. On loggue aussi
+-            // le STREAM_TYPE pour verifier l'alignement LIVE/BUFFERED.
+-            val streamTypeName =
+-                if (streamType == MediaInfo.STREAM_TYPE_LIVE) "LIVE" else "BUFFERED"
+-            Log.i(TAG, "loadMedia → url=$streamUrl mime=$mime streamType=$streamTypeName")
+-
+             // Le resultat du load est ASYNCHRONE : client.load() renvoie
+             // tout de suite, mais le recepteur peut rejeter le media
+             // (codec non supporte, URL injoignable depuis la TV…)
+@@ -527,18 +565,12 @@
+                     Log.i(TAG, "receiver accepted load")
+                     emitSessionEvent("load_ok")
+                 } else {
+-                    Log.e(
+-                        TAG,
+-                        "receiver REJECTED load: code=${status.statusCode} " +
+-                            "msg=${status.statusMessage}",
+-                    )
+                     emitSessionEvent("load_failed", status.statusCode)
+                 }
+             }
+             result.success(true)
+         } catch (e: Exception) {
+-            Log.e(TAG, "loadMedia: $e")
+-            result.error("LOAD_FAILED", e.message, null)
++            result.error("LOAD_FAILED", "LOAD_FAILED", null)
+         }
+     }
+ }
+diff --git a/android-app/lib/features/cast/data/google_cast_api.dart b/android-app/lib/features/cast/data/google_cast_api.dart
+--- a/android-app/lib/features/cast/data/google_cast_api.dart
++++ b/android-app/lib/features/cast/data/google_cast_api.dart
+@@ -257,6 +257,7 @@
+   /// Retourne `true` si l'ordre a été pris ; la lecture effective dépend
+   /// du décodeur de la TV — on observera `hasActiveSession()` pour suivre.
+   Future<bool> loadMedia({
++    String? receiverHost,
+     required String streamUrl,
+     required String title,
+     String mime = 'video/mp2t',
+@@ -269,6 +270,7 @@
+         'loadMedia',
+         <String, dynamic>{
+           'streamUrl': streamUrl,
++          'receiverHost': receiverHost,
+           'title': title,
+           'mime': mime,
+           if (subtitle != null) 'subtitle': subtitle,
+@@ -282,6 +284,17 @@
+     }
+   }
+ 
++  /// Commande réservée au destinataire Google actif. Refus, délai ou
++  /// changement de route ne génèrent jamais une confirmation fictive.
++  Future<bool> maxCommand(String host, String action, int delta) async {
++    try {
++      return await _channel.invokeMethod<bool>('maxCommand',
++        {'host':host,'action':action,'delta':delta}).timeout(const Duration(seconds: 4)) == true;
++    } catch (_) {
++      return false;
++    }
++  }
++
+   Future<void> play() async {
+     try {
+       await _channel.invokeMethod<void>('play');
+diff --git a/android-app/lib/features/cast/data/google_cast_transport.dart b/android-app/lib/features/cast/data/google_cast_transport.dart
+--- a/android-app/lib/features/cast/data/google_cast_transport.dart
++++ b/android-app/lib/features/cast/data/google_cast_transport.dart
+@@ -88,7 +88,8 @@
+ ///        diag terrain 2026-07-06 : upstream=456) → relais HLS du téléphone
+ ///        envoyé au Default Media Receiver CC1AD845 (la page custom HTTPS ne
+ ///        peut pas fetch un relais HTTP — mixed content).
+-const bool kCastUseCustomReceiver = true;
++// MAX ne signe ni ne transmet les URL privées au proxy externe.
++const bool kCastUseCustomReceiver = false;
+ 
+ /// App ID du récepteur custom « 7 MOTION TS » (page mpegts.js du Worker).
+ /// Doit rester aligné avec CUSTOM_RECEIVER_ID (CastOptionsProviderImpl.kt).
+@@ -175,6 +176,11 @@
+ 
+ class GoogleCastTransport implements CastTransport {
+   GoogleCastTransport(this.device);
++  // Un ancien dialogue SDK peut répondre après Stop ou après un nouveau zap.
++  bool Function()? stillCurrent;
++  void _requireActiveRequest() {
++    if (stillCurrent?.call() == false) throw StateError('Cast cancelled');
++  }
+ 
+   final CastDevice device;
+ 
+@@ -660,16 +666,6 @@
+       ctx: <String, Object?>{
+         'path': castPath,
+         'mime': mime,
+-        'url': redactStreamUrl(urlToCast),
+-        'receiverHost': device.host,
+-        'receiverName': device.name,
+-        // Modèle/fabricant BRUTS (mDNS) : la boîte noire doit nous
+-        // dire ce que les box Google TV/onn/MiBox du terrain annoncent
+-        // VRAIMENT avant d'élargir isExoPlayerReceiver au-delà de
+-        // SHIELD — élargir à l'aveugle ferait payer 12 s d'essai
+-        // TV-direct à des récepteurs web mal classés.
+-        'receiverModel': device.model,
+-        'receiverMaker': device.manufacturer,
+         'isExoPlayerDevice': isExoPlayerReceiver(device),
+       },
+     );
+@@ -677,7 +673,9 @@
+     lastCastPath = castPath;
+     lastCastUrlRedacted = _redactCastToken(redactStreamUrl(urlToCast));
+ 
++    _requireActiveRequest();
+     final bool loaded = await api.loadMedia(
++      receiverHost: device.host,
+       streamUrl: urlToCast,
+       title: title,
+       mime: mime,
+@@ -852,6 +850,7 @@
+     // L'utilisateur sélectionne sa TV. Le SDK gère la négociation,
+     // le pairing, etc. — c'est exactement le flow Netflix / YouTube.
+     if (!hasSession) {
++      _requireActiveRequest();
+       await api.showRoutePicker();
+       // Le dialog est asynchrone côté utilisateur (il doit tap sa TV).
+       // On poll hasActiveSession pendant 30s max — au-delà on suppose
+@@ -860,6 +859,7 @@
+           DateTime.now().add(const Duration(seconds: 30));
+       while (DateTime.now().isBefore(deadline)) {
+         await Future<void>.delayed(const Duration(milliseconds: 500));
++        _requireActiveRequest();
+         if (await api.hasActiveSession()) {
+           hasSession = true;
+           break;
+diff --git a/android-app/android_overlay/google_cast/CastOptionsProviderImpl.kt b/android-app/android_overlay/google_cast/CastOptionsProviderImpl.kt
+--- a/android-app/android_overlay/google_cast/CastOptionsProviderImpl.kt
++++ b/android-app/android_overlay/google_cast/CastOptionsProviderImpl.kt
+@@ -43,34 +43,8 @@
+ class CastOptionsProviderImpl : OptionsProvider {
+ 
+     companion object {
+-        // ⚠️ BASCULEMENT CUSTOM RECEIVER — USE_CUSTOM_RECEIVER (ici) et
+-        // kCastUseCustomReceiver (lib/features/cast/data/google_cast_transport.dart)
+-        // DOIVENT TOUJOURS valoir LA MÊME CHOSE. Les désynchroniser = écran
+-        // noir. Les deux sont à `true` ci-dessous.
+-        //
+-        // ✅ ACTIVÉ (2026-06-25) : `5BDFD969` est désormais PUBLISHED dans la
+-        // Google Cast Developer Console (Custom Receiver →
+-        // https://app.7themotion.com/cast-receiver). Étant publié, il se
+-        // charge sur TOUS les Chromecast/SHIELD/Google TV (clients inclus,
+-        // aucun numéro de série à enregistrer) et la box réapparaît dans le
+-        // picker.
+-        //
+-        //   false : Default Media Receiver public CC1AD845. Il ne décode PAS le
+-        //     MPEG-TS brut → il fallait lui servir le relais HLS du téléphone,
+-        //     mais un flux IPTV .ts (codecs HEVC/AC3, segment unique) reste
+-        //     refusé par le Shaka du DMR (« format non supporté » ~10 s).
+-        //   true (ACTUEL) : custom receiver 5BDFD969 (mpegts.js, /cast-receiver).
+-        //     Il décode le MPEG-TS LUI-MÊME sur la TV. L'échec CORS / contenu
+-        //     mixte du diagnostic 2026-06-29 (fetch HTTPS→HTTP sans CORS) est
+-        //     désormais RÉSOLU : le sender n'envoie plus le .ts HTTP brut mais
+-        //     l'URL HTTPS https://app.7themotion.com/cast-proxy?u=… (même origine
+-        //     que le receiver, en-têtes CORS ouverts) → mpegts.js la fetch sans
+-        //     blocage. cf. google_cast_transport.dart playStream (stratégie
+-        //     cast_proxy) + worker.js route /cast-proxy.
+-        //
+-        // ✅ ACTIVÉ (2026-07-01). Garder SYNCHRONE avec kCastUseCustomReceiver
+-        //    (Dart) — les deux valent `true`.
+-        private const val USE_CUSTOM_RECEIVER = true
++        // MAX utilise le récepteur par défaut, sans proxy de signature distant.
++        private const val USE_CUSTOM_RECEIVER = false
+ 
+         // Default Media Receiver public de Google (toujours actif).
+         private const val DEFAULT_RECEIVER_ID = "CC1AD845"
+diff --git a/android-app/lib/features/cast/data/local_cast_server.dart b/android-app/lib/features/cast/data/local_cast_server.dart
+--- a/android-app/lib/features/cast/data/local_cast_server.dart
++++ b/android-app/lib/features/cast/data/local_cast_server.dart
+@@ -35,7 +35,9 @@
+ 
+ /// Entrée dans la table des relays actifs. Une par session de cast.
+ class _RelayEntry {
++  final String? receiverHost;
+   _RelayEntry({
++    this.receiverHost,
+     required this.upstreamUrl,
+     required this.profile,
+     required this.createdAt,
+@@ -166,6 +168,21 @@
+   Future<void> _handleRequest(HttpRequest req) async {
+     try {
+       final String path = req.uri.path;
++      // Une URL signée par le jeton du relais ne suffit pas. Le client
++      // doit aussi être le destinataire qui a été choisi. Ne jamais
++      // autoriser un autre chemin d'interprétation du même jeton.
++      if (path.startsWith('/relay/') || path.startsWith('/hls/')) {
++        final parts = req.uri.pathSegments;
++        final valid = (parts.length == 2 || (parts.length == 3 &&
++            parts.first == 'hls' && parts.last.endsWith('.ts')));
++        final key = !valid ? '' : parts.length == 3 ? parts[1] : parts[1].split('.').first;
++        final peer = _relays[key]?.receiverHost;
++        if (!valid || peer == null || peer != req.connectionInfo?.remoteAddress.address) {
++          req.response.statusCode = HttpStatus.notFound;
++          await req.response.close();
++          return;
++        }
++      }
+       // VRAI HLS live (2026-07-09) : /hls/<token>.m3u8 = playlist
+       // GLISSANTE (segments finis ~3 s découpés par TsHlsSegmenter),
+       // /hls/<token>/<seq>.ts = segment fini. Le Default Media
+@@ -443,6 +460,7 @@
+ 
+     final String token = _randomToken();
+     _relays[token] = _RelayEntry(
++      receiverHost: receiverHost,
+       upstreamUrl: upstreamUrl,
+       profile: profile,
+       createdAt: DateTime.now(),
+@@ -469,7 +487,7 @@
+       StructuredLogger.instance.info(
+         domain: 'cast',
+         event: 'hls_relay.start',
+-        ctx: <String, Object?>{'token': token},
++        ctx: const <String, Object?>{},
+       );
+       return 'http://$lanIp:$_port/hls/$token.m3u8';
+     }
+@@ -544,7 +562,7 @@
+         'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+     final Random rng = Random.secure();
+     return List<String>.generate(
+-      10,
++      24,
+       (int _) => alphabet[rng.nextInt(alphabet.length)],
+     ).join();
+   }
+@@ -699,7 +717,7 @@
+         StructuredLogger.instance.info(
+           domain: 'cast',
+           event: 'relay.upstream_reconnect',
+-          ctx: <String, Object?>{'token': token},
++          ctx: const <String, Object?>{},
+         );
+       }
+       await Future<void>.delayed(
+diff --git a/android-app/lib/features/cast/presentation/cast_picker_sheet.dart b/android-app/lib/features/cast/presentation/cast_picker_sheet.dart
+--- a/android-app/lib/features/cast/presentation/cast_picker_sheet.dart
++++ b/android-app/lib/features/cast/presentation/cast_picker_sheet.dart
+@@ -1,27 +1,14 @@
+-// =========================================================
+-//  cast_picker_sheet.dart — Sheet de sélection (refonte v2)
+-// =========================================================
+-//  Améliorations vs v1 :
+-//    - Layout en colonne avec Flexible → la liste scrolle si
+-//      elle dépasse, plus de RenderFlex overflow.
+-//    - Hauteur max = 80% de l'écran.
+-//    - Bandeau en haut "Casting vers <device>" + bouton
+-//      "Déconnecter" si une session est active.
+-//    - L'appareil actuellement connecté est marqué d'un check
+-//      doré et n'est plus cliquable comme un nouveau target.
+-//    - Switch propre : si on tap un autre device alors qu'on
+-//      caste déjà, on disconnect d'abord puis on connecte au
+-//      nouveau.
+-//    - Bouton "Arrêter" toujours visible quand session active.
+-//    - Le bouton "Rechercher à nouveau" relance la discovery.
+-// =========================================================
+-
+-import 'dart:ui';
++// Centre de diffusion NovaTube MAX • la sélection et la lecture sont distinctes.
++import 'dart:async';
++import 'dart:convert';
++import 'package:cryptography/cryptography.dart' show Sha256;
++import 'package:shared_preferences/shared_preferences.dart';
++import '../data/google_cast_api.dart';
++import '../../tv/core/tv_novatube_palette.dart';
+ 
+ import 'package:flutter/material.dart';
+ 
+ import '../../../core/i18n/l10n_extension.dart';
+-import '../../../core/theme/app_colors.dart';
+ import '../../../core/theme/app_text_styles.dart';
+ import '../data/cast_manager.dart';
+ import '../data/cast_platform.dart';
+@@ -111,11 +98,10 @@
+   @override
+   void initState() {
+     super.initState();
+-    // Lance un scan (en gardant la liste chaude pré-warmée) pour ne
+-    // jamais afficher de "page vide" si le warmup a déjà trouvé du
+-    // monde. L'utilisateur voit instantanément les devices connus,
+-    // puis le scan en cours peut en ajouter d'autres.
+-    CastManager.instance.startDiscovery();
++    unawaited(_readPrefs());
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (mounted) CastManager.instance.startDiscovery(keepExisting: false);
++    });
+   }
+ 
+   @override
+@@ -124,598 +110,257 @@
+     super.dispose();
+   }
+ 
+-  bool get _isGlobalMode => widget.streamUrl == null;
+-
+-  Future<void> _onDeviceTap(CastDevice device) async {
+-    final CastManager mgr = CastManager.instance;
+-
+-    // Chromecast / Google TV : on a maintenant un VRAI bridge SDK
+-    // natif (cf. GoogleCastTransport). Le tap passe par le flow
+-    // normal — castTo → SDK ouvre son dialog → user tap sa TV →
+-    // playback démarre direct, comme Netflix.
+-
+-    // Mode "global" : on mémorise juste la cible. Pas de flux à
+-    // envoyer maintenant — playChannel s'en chargera ensuite.
+-    if (_isGlobalMode) {
+-      mgr.selectDevice(device);
+-      if (!mounted) return;
+-      final String message = widget.manualPlayback
+-          ? context.l10n.castToDevice(device.displayName)
+-          : context.l10n.castConnectedTapChannel(device.displayName);
+-      Navigator.of(context).pop();
+-      _toast(
+-        message,
+-        accent: true,
+-      );
+-      return;
+-    }
+-
+-    // Mode "flux maintenant" : si on caste déjà ailleurs → coupe propre
+-    if (mgr.isCasting && mgr.device?.id != device.id) {
+-      await mgr.disconnect();
+-    }
++  // Les préférences n'enregistrent ni IP, ni nom de téléviseur, ni média.
++  // Une route favorite ou récente doit être redécouverte à chaque ouverture.
++  static const _stars = 'nova.max.cast.star.v1';
++  static const _recent = 'nova.max.cast.last.v1';
++  final _favorites = <String>{};
++  final _history = <String>[];
++  final _keys = <String, String>{};
++  bool _busy = false;
++  bool _failed = false;
++  String? _commandFailed;
+ 
++  Future<void> _readPrefs() async {
+     try {
+-      await mgr.castTo(
+-        device,
+-        streamUrl: widget.streamUrl!,
+-        title: widget.title ?? context.l10n.castPlayDefault,
+-        imageUrl: widget.imageUrl,
+-      );
+-      if (!mounted) return;
+-      final String message = context.l10n.castSendingTo(device.displayName);
+-      Navigator.of(context).pop();
+-      _toast(message, accent: true);
+-    } on Exception catch (_) {
++      final prefs = await SharedPreferences.getInstance();
+       if (!mounted) return;
+-      // Le CastManager a déjà transformé l'exception en message friendly
+-      // français (via _friendlyMessageFor) et l'expose via `progress`.
+-      final String friendly = mgr.progress.message.isNotEmpty
+-          ? mgr.progress.message
+-          : context.l10n.castFailedRetry;
+-      _toast(friendly, error: true);
+-    }
++      setState(() {
++        _favorites.addAll(prefs.getStringList(_stars) ?? const []);
++        _history.addAll(prefs.getStringList(_recent) ?? const []);
++      });
++    } catch (_) { /* La lecture n'est jamais bloquée par les favoris. */ }
+   }
+ 
+-  /// Sous-titre du picker — adaptatif. Au repos = `null` (rien affiché,
+-  /// pas de jargon protocolaire). Pendant un connect on relaye le
+-  /// `CastProgress.message` pour montrer le failover en direct.
+-  String? _statusLine(CastManager mgr, {required bool discovering}) {
+-    if (mgr.state == CastState.connecting &&
+-        mgr.progress.message.isNotEmpty) {
+-      return mgr.progress.message;
+-    }
+-    if (discovering) return context.l10n.castSearching;
+-    return null;
++  Future<String> _key(CastDevice device) async {
++    final raw = '${device.kind.name}/${device.id}';
++    return _keys[raw] ??= base64UrlEncode((await Sha256().hash(utf8.encode(raw))).bytes);
+   }
+ 
+-  Future<void> _disconnect() async {
+-    await CastManager.instance.disconnect();
+-    if (!mounted) return;
+-    _toast(context.l10n.castSessionStopped);
++  Future<void> _save(CastDevice device, {required bool favorite}) async {
++    try {
++      final key = await _key(device);
++      if (favorite) {
++        if (!_favorites.remove(key)) _favorites.add(key);
++      } else {
++        _history.remove(key);
++        _history.insert(0, key);
++        if (_history.length > 10) _history.removeLast();
++      }
++      if (mounted) setState(() {});
++      final prefs = await SharedPreferences.getInstance();
++      if (favorite) {
++        await prefs.setStringList(_stars, _favorites.toList());
++      } else {
++        await prefs.setStringList(_recent, _history);
++      }
++    } catch (_) { /* Espace de stockage indisponible. */ }
+   }
+ 
+-  void _toast(String message,
+-      {bool error = false, bool accent = false}) {
+-    final ScaffoldMessengerState? messenger = widget.noticeMessenger;
+-    if (widget.noticeHost?.mounted != true || messenger == null || !messenger.mounted) return;
+-    messenger.clearSnackBars();
+-    messenger.showSnackBar(
+-      SnackBar(
+-        behavior: SnackBarBehavior.floating,
+-        backgroundColor: error
+-            ? AppColors.live
+-            : accent
+-                ? AppColors.accent
+-                : AppColors.surfaceHigh,
+-        content: Text(
+-          message,
+-          style: AppTextStyles.bodyMedium.copyWith(
+-            color: accent ? Colors.black : Colors.white,
+-            fontWeight: accent ? FontWeight.w700 : FontWeight.w400,
+-          ),
+-        ),
+-      ),
+-    );
++  Future<void> _choose(CastDevice device) async {
++    if (_busy) return;
++    final mgr = CastManager.instance;
++    setState(() { _busy = true; _failed = false; _commandFailed = null; });
++    try {
++      if (mgr.hasActiveSession && mgr.device?.id != device.id) {
++        await mgr.disconnect();
++        if (!mounted) return;
++      }
++      if (widget.streamUrl == null) {
++        mgr.selectDevice(device);
++      } else {
++        await mgr.castTo(device, streamUrl: widget.streamUrl!,
++            title: widget.title ?? context.l10n.castPlayDefault, imageUrl: widget.imageUrl);
++        if (!mgr.isCasting || mgr.device?.id != device.id) return;
++        unawaited(_save(device, favorite: false));
++      }
++      if (mounted) Navigator.of(context).pop();
++    } catch (_) {
++      if (mounted) setState(() => _failed = true);
++    } finally {
++      if (mounted) setState(() => _busy = false);
++    }
+   }
+ 
+-  @override
+-  Widget build(BuildContext context) {
+-    final double maxH = MediaQuery.of(context).size.height * 0.8;
+-
+-    return ClipRRect(
+-      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+-      child: BackdropFilter(
+-        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+-        child: Container(
+-          constraints: BoxConstraints(maxHeight: maxH),
+-          decoration: BoxDecoration(
+-            color: AppColors.background.withValues(alpha: 0.95),
+-            border: Border(top: BorderSide(color: AppColors.border)),
+-          ),
+-          child: SafeArea(
+-            top: false,
+-            child: ListenableBuilder(
+-              listenable: CastManager.instance,
+-              builder: (BuildContext context, _) {
+-                final CastManager mgr = CastManager.instance;
+-                final List<CastDevice> devices = mgr.discoveredDevices;
+-                // "Actif" = soit en train de caster, soit pré-sélectionné
+-                // (mode global). Les deux états méritent le marqueur
+-                // "EN COURS" pour rassurer l'utilisateur que sa cible
+-                // est bien en place.
+-                final CastDevice? active =
+-                    mgr.device ?? mgr.selectedDevice;
+-                final bool discovering = mgr.state == CastState.discovering;
+-
+-                return Column(
+-                  mainAxisSize: MainAxisSize.min,
+-                  children: <Widget>[
+-                    // ----- Grabber -----
+-                    Padding(
+-                      padding: const EdgeInsets.only(top: 10, bottom: 6),
+-                      child: Container(
+-                        width: 44,
+-                        height: 4,
+-                        decoration: BoxDecoration(
+-                          color: Colors.white.withValues(alpha: 0.25),
+-                          borderRadius: BorderRadius.circular(2),
+-                        ),
+-                      ),
+-                    ),
+-
+-                    // ----- Titre + bandeau session -----
+-                    Padding(
+-                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+-                      child: Column(
+-                        crossAxisAlignment: CrossAxisAlignment.start,
+-                        children: <Widget>[
+-                          Row(
+-                            children: <Widget>[
+-                              Icon(Icons.cast_rounded,
+-                                  color: AppColors.accent, size: 22),
+-                              const SizedBox(width: 10),
+-                              Text(context.l10n.castSendTo,
+-                                  style: AppTextStyles.headlineMedium),
+-                              const Spacer(),
+-                              IconButton(
+-                                icon: Icon(
+-                                  Icons.refresh_rounded,
+-                                  color: discovering
+-                                      ? AppColors.accent
+-                                      : AppColors.textSecondary,
+-                                ),
+-                                tooltip: context.l10n.castRefresh,
+-                                onPressed: discovering
+-                                    ? null
+-                                    : () => CastManager.instance
+-                                        .startDiscovery(
+-                                          keepExisting: false,
+-                                        ),
+-                              ),
+-                            ],
+-                          ),
+-                          // Sous-titre : affiché UNIQUEMENT pendant un
+-                          // connect ou une discovery active. Au repos on
+-                          // ne montre rien — pas de jargon protocolaire
+-                          // ("DLNA · Roku · navigateur web") qui pollue.
+-                          if (_statusLine(mgr, discovering: discovering) !=
+-                              null) ...<Widget>[
+-                            const SizedBox(height: 2),
+-                            Text(
+-                              _statusLine(mgr, discovering: discovering)!,
+-                              style: AppTextStyles.bodyMedium.copyWith(
+-                                fontSize: 12,
+-                                color: mgr.state == CastState.connecting
+-                                    ? AppColors.accent
+-                                    : AppColors.textMuted,
+-                              ),
+-                            ),
+-                          ],
+-                          if (CastPlatform.isWindows)
+-                            Text(context.l10n.castWindowsHelp,
+-                                style: AppTextStyles.bodyMedium),
+-                          if (active != null) ...<Widget>[
+-                            const SizedBox(height: 14),
+-                            _ActiveSessionBanner(
+-                              device: active,
+-                              onDisconnect: _disconnect,
+-                            ),
+-                          ],
+-                        ],
+-                      ),
+-                    ),
+-
+-                    const SizedBox(height: 14),
+-
+-                    // ----- Liste devices (scroll si besoin) -----
+-                    Flexible(
+-                      child: devices.isEmpty
+-                          ? _empty(discovering)
+-                          : ListView.separated(
+-                              padding: const EdgeInsets.fromLTRB(
+-                                  20, 0, 20, 12),
+-                              physics: const BouncingScrollPhysics(),
+-                              shrinkWrap: true,
+-                              itemCount: devices.length,
+-                              separatorBuilder:
+-                                  (BuildContext _, int __) =>
+-                                      const SizedBox(height: 8),
+-                              itemBuilder: (BuildContext context,
+-                                  int index) {
+-                                final CastDevice d = devices[index];
+-                                final bool isActive =
+-                                    active?.id == d.id;
+-                                return _DeviceTile(
+-                                  device: d,
+-                                  isActive: isActive,
+-                                  onTap: () => _onDeviceTap(d),
+-                                );
+-                              },
+-                            ),
+-                    ),
+-
+-                    const SizedBox(height: 8),
+-                  ],
+-                );
+-              },
+-            ),
+-          ),
+-        ),
+-      ),
+-    );
++  Future<void> _control(CastDevice device, String name, int direction) async {
++    final ok = await GoogleCastApi.instance.maxCommand(device.host, name, direction);
++    if (mounted) setState(() => _commandFailed = ok ? null : context.l10n.castFailedRetry);
+   }
+ 
+-  Widget _empty(bool searching) {
+-    return Padding(
+-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+-      child: Container(
+-        padding: const EdgeInsets.all(18),
+-        decoration: BoxDecoration(
+-          color: AppColors.surface,
+-          borderRadius: BorderRadius.circular(12),
+-          border: Border.all(color: AppColors.border),
+-        ),
+-        child: Row(
+-          children: <Widget>[
+-            if (searching)
+-              const SizedBox(
+-                width: 18,
+-                height: 18,
+-                child: CircularProgressIndicator(strokeWidth: 2),
+-              )
+-            else
+-              Icon(Icons.tv_off_rounded,
+-                  size: 20, color: AppColors.textMuted),
+-            const SizedBox(width: 12),
+-            Expanded(
+-              child: Text(
+-                searching
+-                    ? context.l10n.castSearchingShort
+-                    : context.l10n.castNoReceiver,
+-                style: AppTextStyles.bodyMedium,
+-              ),
+-            ),
++  Widget _icon(IconData icon, String label, VoidCallback? tap) => IconButton(
++      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
++      tooltip: label, color: TvNovatube.accentBright, icon: Icon(icon), onPressed: tap);
++
++  Widget _remote(CastManager mgr) {
++    final d = mgr.device ?? mgr.selectedDevice;
++    final paused = mgr.state == CastState.paused;
++    final google = d != null && d.kind != CastDeviceKind.dlna;
++    final nav = context.l10n;
++    return Container(
++      padding: const EdgeInsets.all(12),
++      decoration: BoxDecoration(color: TvNovatube.sel, borderRadius: BorderRadius.circular(14)),
++      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
++        Row(children: [
++          Icon(mgr.isCasting ? Icons.cast_connected : Icons.cast, color: TvNovatube.accentBright),
++          const SizedBox(width: 10),
++          Expanded(child: Text(d?.displayName ?? 'Google Cast',
++              style: AppTextStyles.bodyLarge, maxLines: 2, overflow: TextOverflow.ellipsis)),
++          _icon(mgr.hasActiveSession ? Icons.stop_circle_outlined : Icons.clear,
++              mgr.hasActiveSession ? nav.castStop : MaterialLocalizations.of(context).closeButtonTooltip,
++              () async {
++                await mgr.disconnect();
++                if (mounted) Navigator.of(context).pop();
++              }),
++        ]),
++        if (!mgr.hasActiveSession && d != null)
++          Text(_copy(context, 1), style: AppTextStyles.bodyMedium),
++        if (mgr.currentTitle != null && mgr.isCasting)
++          Text(mgr.currentTitle!, style: AppTextStyles.bodyMedium, maxLines: 2, overflow: TextOverflow.ellipsis),
++        if (mgr.isCasting) Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
++          if (mgr.canZapOnCast)
++            _icon(Icons.skip_previous, nav.tvPrevChannel, mgr.zapCastPrev),
++          _icon(paused ? Icons.play_arrow : Icons.pause,
++              paused ? nav.buttonResume : nav.playerPause, paused ? mgr.resume : mgr.pause),
++          if (mgr.canZapOnCast)
++            _icon(Icons.skip_next, nav.tvNextChannel, mgr.zapCastNext),
++          if (google) ...[
++            _icon(Icons.volume_down, '${_copy(context, 2)} −', () => _control(d, 'volume', -1)),
++            _icon(Icons.volume_up, '${_copy(context, 2)} +', () => _control(d, 'volume', 1)),
++            FutureBuilder<bool>(
++              future: GoogleCastApi.instance.maxCommand(d.host, 'canSeek', 0),
++              builder: (_, state) => state.data == true ? Wrap(children: [
++                _icon(Icons.fast_rewind, nav.seekRewind, () => _control(d, 'seek', -1)),
++                _icon(Icons.fast_forward, nav.seekForward, () => _control(d, 'seek', 1)),
++              ]) : const SizedBox.shrink()),
+           ],
+-        ),
+-      ),
++        ]),
++        if (_commandFailed != null) Text(_commandFailed!, style: AppTextStyles.bodyMedium),
++      ]),
+     );
+   }
+ 
+-}
+-
+-// ============================================================
+-//  Tile d'un device
+-// ============================================================
+-
+-class _DeviceTile extends StatelessWidget {
+-  const _DeviceTile({
+-    required this.device,
+-    required this.isActive,
+-    required this.onTap,
+-  });
+-
+-  final CastDevice device;
+-  final bool isActive;
+-  final VoidCallback onTap;
+-
+   @override
+   Widget build(BuildContext context) {
+-    final _BrandInfo brand = _brandFor(device);
+-    return Material(
+-      color: Colors.transparent,
+-      child: InkWell(
+-        borderRadius: BorderRadius.circular(14),
+-        onTap: isActive ? null : onTap,
+-        child: Container(
+-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+-          decoration: BoxDecoration(
+-            color:
+-                isActive ? AppColors.accentSurface : AppColors.surface,
+-            borderRadius: BorderRadius.circular(14),
+-            border: Border.all(
+-              color: isActive ? AppColors.accent : AppColors.border,
+-              width: isActive ? 1.4 : 1,
+-            ),
+-          ),
+-          child: Row(
+-            children: <Widget>[
+-              // ----- Monogramme de la marque (style télécommande universelle) -----
+-              //  Une box ronde avec les 2-4 lettres de la marque
+-              //  (LG, SAM, TCL, SONY...). Plus identifiable visuellement
+-              //  qu'une icône TV générique + badge protocolaire.
+-              _BrandMonogram(brand: brand, active: isActive),
+-              const SizedBox(width: 14),
+-              Expanded(
+-                child: Column(
+-                  crossAxisAlignment: CrossAxisAlignment.start,
+-                  children: <Widget>[
+-                    Text(
+-                      device.displayName,
+-                      style: AppTextStyles.bodyLarge.copyWith(
+-                        fontSize: 15,
+-                        fontWeight: FontWeight.w600,
+-                        color: isActive
+-                            ? AppColors.accent
+-                            : AppColors.textPrimary,
+-                      ),
+-                      maxLines: 1,
+-                      overflow: TextOverflow.ellipsis,
+-                    ),
+-                    if (brand.subtitle != null) ...<Widget>[
+-                      const SizedBox(height: 2),
+-                      Text(
+-                        brand.subtitle!,
+-                        style: AppTextStyles.bodyMedium.copyWith(
+-                          fontSize: 11,
+-                          color: AppColors.textMuted,
+-                          letterSpacing: 0.4,
+-                        ),
+-                        maxLines: 1,
+-                        overflow: TextOverflow.ellipsis,
+-                      ),
+-                    ],
+-                  ],
+-                ),
+-              ),
+-              if (isActive)
+-                Container(
+-                  padding: const EdgeInsets.symmetric(
+-                      horizontal: 8, vertical: 4),
+-                  decoration: BoxDecoration(
+-                    color: AppColors.accent,
+-                    borderRadius: BorderRadius.circular(6),
+-                  ),
+-                  child: Row(
+-                    children: <Widget>[
+-                      const Icon(Icons.check_rounded,
+-                          color: Colors.black, size: 14),
+-                      const SizedBox(width: 4),
+-                      Text(
+-                        context.l10n.castInProgress,
+-                        style: AppTextStyles.labelSmall.copyWith(
+-                          color: Colors.black,
+-                          fontSize: 9,
+-                          letterSpacing: 0.6,
++    final nav = context.l10n;
++    return ConstrainedBox(
++      constraints: BoxConstraints(maxWidth: 560, maxHeight: MediaQuery.sizeOf(context).height * .85),
++      child: Material(
++        color: TvNovatube.panel,
++        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
++        clipBehavior: Clip.antiAlias,
++        child: SafeArea(top: false, child: ListenableBuilder(
++          listenable: CastManager.instance,
++          builder: (context, _) {
++            final mgr = CastManager.instance;
++            final discovering = mgr.isDiscovering;
++            final target = mgr.device ?? mgr.selectedDevice;
++            final connecting = mgr.state == CastState.connecting;
++            final failed = _failed || mgr.state == CastState.error;
++            final devices = mgr.discoveredDevices;
++            final groups = maxCastGroups(devices);
++            return ListView(
++              padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
++              shrinkWrap: true,
++              children: [
++                Row(children: [
++                  const Icon(Icons.cast_rounded, color: TvNovatube.accentBright),
++                  const SizedBox(width: 12),
++                  Expanded(child: Text(nav.castSendTo, style: AppTextStyles.headlineMedium)),
++                  _icon(Icons.refresh, nav.castRefresh, discovering || connecting ? null :
++                      () => mgr.startDiscovery(keepExisting: false)),
++                  _icon(Icons.close, MaterialLocalizations.of(context).closeButtonTooltip,
++                      () => Navigator.of(context).pop()),
++                ]),
++                if (discovering || connecting) const LinearProgressIndicator(
++                    minHeight: 2, color: TvNovatube.accentBright, backgroundColor: TvNovatube.line),
++                if (failed || connecting || discovering)
++                  Semantics(liveRegion: true, child: Padding(
++                    padding: const EdgeInsets.symmetric(vertical: 8),
++                    child: Text(failed ? (mgr.state == CastState.error && mgr.progress.message.isNotEmpty
++                        ? mgr.progress.message : nav.castFailedRetry)
++                        : connecting ? mgr.progress.message : nav.castSearching,
++                        style: AppTextStyles.bodyMedium.copyWith(color: TvNovatube.text)))),
++                if (target != null || mgr.hasActiveSession) _remote(mgr),
++                if (devices.isEmpty && !discovering && !mgr.hasActiveSession)
++                  Padding(padding: const EdgeInsets.symmetric(vertical: 18),
++                    child: Text(nav.castNoReceiver, style: AppTextStyles.bodyMedium)),
++                for (final group in groups) ...[
++                  const SizedBox(height: 12),
++                  DecoratedBox(
++                    decoration: BoxDecoration(color: TvNovatube.card,
++                        border: Border.all(color: TvNovatube.line),
++                        borderRadius: BorderRadius.circular(14)),
++                    child: Column(children: [
++                      for (final device in group)
++                        FutureBuilder<String>(
++                          key: ValueKey('${device.kind}/${device.id}'),
++                          future: _key(device),
++                          builder: (context, snapshot) {
++                            final favorite = _favorites.contains(snapshot.data);
++                            final recent = _history.contains(snapshot.data);
++                            final selected = target?.id == device.id && target?.kind == device.kind;
++                            final protocol = device.kind == CastDeviceKind.dlna ? 'DLNA' : 'Google Cast';
++                            final disabled = _busy || connecting || (selected && mgr.hasActiveSession);
++                            return Row(children: [
++                              Expanded(child: InkWell(
++                                onTap: disabled ? null : () => _choose(device),
++                                child: Padding(
++                                  padding: const EdgeInsets.all(12),
++                                  child: Row(children: [
++                                    Icon(device.kind == CastDeviceKind.dlna ? Icons.tv : Icons.cast,
++                                        color: selected ? TvNovatube.accentBright : TvNovatube.muted),
++                                    const SizedBox(width: 10),
++                                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
++                                      Text(device.displayName, style: AppTextStyles.bodyLarge,
++                                          maxLines: 2, overflow: TextOverflow.ellipsis),
++                                      Text([protocol, _copy(context, 0), if (recent) nav.searchRecent].join(' · '),
++                                          style: AppTextStyles.bodyMedium.copyWith(color: TvNovatube.accentBright)),
++                                    ])),
++                                  ]),
++                                ),
++                              )),
++                              _icon(favorite ? Icons.star_rounded : Icons.star_outline_rounded,
++                                  favorite ? nav.tooltipRemoveFavorite : nav.tooltipAddFavorite,
++                                  () => _save(device, favorite: true)),
++                            ]);
++                          },
+                         ),
+-                      ),
+-                    ],
++                    ]),
+                   ),
+-                )
+-              else
+-                Icon(
+-                  Icons.cast_connected_rounded,
+-                  color: AppColors.accent,
+-                  size: 20,
+-                ),
+-            ],
+-          ),
+-        ),
++                ],
++              ],
++            );
++          },
++        )),
+       ),
+     );
+   }
+ }
+ 
+-/// Box ronde 48×48 contenant les lettres de la marque (LG, SAM, TCL…).
+-/// Style "télécommande universelle" — l'utilisateur reconnaît
+-/// visuellement sa TV au lieu de lire "DLNA 192.168.8.4".
+-class _BrandMonogram extends StatelessWidget {
+-  const _BrandMonogram({required this.brand, required this.active});
+-
+-  final _BrandInfo brand;
+-  final bool active;
+-
+-  @override
+-  Widget build(BuildContext context) {
+-    return Container(
+-      width: 48,
+-      height: 48,
+-      alignment: Alignment.center,
+-      decoration: BoxDecoration(
+-        color: active
+-            ? AppColors.accent.withValues(alpha: 0.18)
+-            : AppColors.surfaceHigh,
+-        borderRadius: BorderRadius.circular(12),
+-        border: Border.all(
+-          color: active
+-              ? AppColors.accent.withValues(alpha: 0.5)
+-              : AppColors.border,
+-          width: 1,
+-        ),
+-      ),
+-      child: Text(
+-        brand.monogram,
+-        style: AppTextStyles.labelSmall.copyWith(
+-          fontSize: brand.monogram.length >= 4 ? 11 : 13,
+-          fontWeight: FontWeight.w800,
+-          color: active ? AppColors.accent : AppColors.textPrimary,
+-          letterSpacing: 1.0,
+-        ),
+-      ),
+-    );
++/// Une carte par hôte, un choix par technologie. Les appareils homonymes
++/// dont les IP diffèrent ne fusionnent jamais. Aucune connexion automatique.
++List<List<CastDevice>> maxCastGroups(Iterable<CastDevice> devices) {
++  final groups = <String, List<CastDevice>>{};
++  for (final d in devices) {
++    if (!CastPlatform.supports(d.kind)) continue;
++    final items = groups.putIfAbsent(d.host, () => <CastDevice>[]);
++    if (items.any((e) => e.kind == d.kind && (e.id == d.id || e.controlUrl == d.controlUrl))) continue;
++    items.add(d);
+   }
+-}
+-
+-// ============================================================
+-//  Bandeau "Session active" (avec bouton Arrêter)
+-// ============================================================
+-
+-class _ActiveSessionBanner extends StatelessWidget {
+-  const _ActiveSessionBanner({
+-    required this.device,
+-    required this.onDisconnect,
+-  });
+-
+-  final CastDevice device;
+-  final VoidCallback onDisconnect;
+-
+-  @override
+-  Widget build(BuildContext context) {
+-    return Container(
+-      padding: const EdgeInsets.all(12),
+-      decoration: BoxDecoration(
+-        color: AppColors.accentSurface,
+-        borderRadius: BorderRadius.circular(12),
+-        border: Border.all(
+-          color: AppColors.accent.withValues(alpha: 0.5),
+-          width: 1,
+-        ),
+-      ),
+-      child: Row(
+-        children: <Widget>[
+-          Icon(
+-            Icons.cast_connected_rounded,
+-            color: AppColors.accent,
+-            size: 20,
+-          ),
+-          const SizedBox(width: 10),
+-          Expanded(
+-            child: Column(
+-              crossAxisAlignment: CrossAxisAlignment.start,
+-              mainAxisSize: MainAxisSize.min,
+-              children: <Widget>[
+-                Text(
+-                  context.l10n.castConnected,
+-                  style: AppTextStyles.labelSmall.copyWith(
+-                    color: AppColors.accent,
+-                    fontSize: 10,
+-                  ),
+-                ),
+-                const SizedBox(height: 1),
+-                Text(
+-                  device.displayName,
+-                  style: AppTextStyles.bodyLarge.copyWith(
+-                    fontSize: 13,
+-                    fontWeight: FontWeight.w700,
+-                  ),
+-                  maxLines: 1,
+-                  overflow: TextOverflow.ellipsis,
+-                ),
+-              ],
+-            ),
+-          ),
+-          TextButton.icon(
+-            onPressed: onDisconnect,
+-            style: TextButton.styleFrom(
+-              foregroundColor: AppColors.live,
+-              padding: const EdgeInsets.symmetric(
+-                  horizontal: 10, vertical: 6),
+-              minimumSize: const Size(0, 32),
+-            ),
+-            icon: const Icon(Icons.stop_circle_outlined, size: 16),
+-            label: Text(context.l10n.castStop),
+-          ),
+-        ],
+-      ),
+-    );
++  for (final group in groups.values) {
++    group.sort((a, b) => a.kind.index.compareTo(b.kind.index) * -1);
+   }
+-}
+-
+-// ============================================================
+-//  Détection de marque — style télécommande universelle
+-// ============================================================
+-//  On déduit la marque du device depuis manufacturer / model /
+-//  name. Le monogramme s'affiche dans la tile (LG, SAM, SONY...).
+-//  Le sous-titre OS (webOS / Tizen / Android TV) reste discret.
+-//
+-//  Pas de logos officiels checkés (poids APK + droits brand),
+-//  juste de la typo dans une box ronde — minimaliste premium.
+-// ============================================================
+-
+-class _BrandInfo {
+-  const _BrandInfo({required this.monogram, this.subtitle});
+-
+-  /// 2-4 lettres affichées dans la box ronde.
+-  final String monogram;
+-
+-  /// Ligne discrète sous le nom : "LG webOS", "Samsung Tizen",
+-  /// "Android TV", "Apple TV"… ou `null` si on n'a aucune info.
+-  final String? subtitle;
++  return groups.values.toList();
+ }
+ 
+-_BrandInfo _brandFor(CastDevice d) {
+-  final String haystack =
+-      '${d.manufacturer ?? ""} ${d.model ?? ""} ${d.name}'
+-          .toLowerCase();
+-
+-  bool has(String needle) => haystack.contains(needle);
+-
+-  // ----- Marques de TV courantes -----
+-  if (has('lg')) return const _BrandInfo(monogram: 'LG', subtitle: 'LG · webOS');
+-  if (has('samsung')) {
+-    return const _BrandInfo(monogram: 'SAM', subtitle: 'Samsung · Tizen');
+-  }
+-  if (has('sony') || has('bravia')) {
+-    return const _BrandInfo(monogram: 'SONY', subtitle: 'Sony · Android TV');
+-  }
+-  if (has('tcl')) {
+-    return const _BrandInfo(monogram: 'TCL', subtitle: 'TCL · Android TV');
+-  }
+-  if (has('hisense')) {
+-    return const _BrandInfo(
+-        monogram: 'HIS', subtitle: 'Hisense · VIDAA / Android');
+-  }
+-  if (has('philips')) {
+-    return const _BrandInfo(
+-        monogram: 'PHIL', subtitle: 'Philips · Android TV / SAPHI');
+-  }
+-  if (has('vizio')) {
+-    return const _BrandInfo(monogram: 'VIZ', subtitle: 'Vizio · SmartCast');
+-  }
+-  if (has('panasonic')) {
+-    return const _BrandInfo(monogram: 'PAN', subtitle: 'Panasonic');
+-  }
+-  if (has('sharp')) return const _BrandInfo(monogram: 'SHRP', subtitle: 'Sharp');
+-  if (has('toshiba')) {
+-    return const _BrandInfo(monogram: 'TOSH', subtitle: 'Toshiba');
+-  }
+-  if (has('xiaomi') || has('mi tv') || has('redmi')) {
+-    return const _BrandInfo(monogram: 'MI', subtitle: 'Xiaomi · Android TV');
+-  }
+-  // ----- Boîtiers / dongles -----
+-  if (has('shield')) {
+-    return const _BrandInfo(monogram: 'SHLD', subtitle: 'NVIDIA SHIELD');
+-  }
+-  if (has('fire') || has('amazon')) {
+-    return const _BrandInfo(monogram: 'FIRE', subtitle: 'Amazon Fire TV');
+-  }
+-  if (has('roku')) {
+-    return const _BrandInfo(monogram: 'ROKU', subtitle: 'Roku');
+-  }
+-  if (has('apple') || has('appletv')) {
+-    return const _BrandInfo(monogram: 'APPL', subtitle: 'Apple TV');
+-  }
+-  if (has('chromecast') || has('google')) {
+-    return const _BrandInfo(monogram: 'GOOG', subtitle: 'Google · Chromecast');
+-  }
+-  // ----- Fallbacks par kind -----
+-  switch (d.kind) {
+-    case CastDeviceKind.chromecast:
+-    case CastDeviceKind.googleCast:
+-      return const _BrandInfo(monogram: 'CAST', subtitle: 'Google Cast');
+-    case CastDeviceKind.roku:
+-      return const _BrandInfo(monogram: 'ROKU', subtitle: 'Roku');
+-    case CastDeviceKind.dlna:
+-      return const _BrandInfo(monogram: 'TV', subtitle: null);
+-  }
++String _copy(BuildContext context, int index) {
++  const values = {
++    'fr': ['Expérimental', 'Cible sélectionnée, sans lecture', 'Volume'],
++    'en': ['Experimental', 'Selected, no playback', 'Volume'],
++    'de': ['Experimentell', 'Ausgewählt, keine Wiedergabe', 'Lautstärke'],
++    'sv': ['Experimentell', 'Vald, ingen uppspelning', 'Volym'],
++    'pl': ['Eksperymentalne', 'Wybrano, bez odtwarzania', 'Głośność'],
++    'ar': ['تجريبي', 'تم الاختيار دون تشغيل', 'الصوت'],
++  };
++  return (values[Localizations.localeOf(context).languageCode] ?? values['en']!)[index];
+ }
+diff --git a/android-app/lib/features/cast/presentation/cast_button.dart b/android-app/lib/features/cast/presentation/cast_button.dart
+--- a/android-app/lib/features/cast/presentation/cast_button.dart
++++ b/android-app/lib/features/cast/presentation/cast_button.dart
+@@ -42,7 +42,7 @@
+         final CastManager mgr = CastManager.instance;
+         final bool hasTarget = mgr.hasTarget;
+         final bool isActive = mgr.isCasting;
+-        final bool scanning = mgr.state == CastState.discovering;
++        final bool scanning = mgr.isDiscovering;
+         final bool hasDevices = mgr.discoveredDevices.isNotEmpty;
+ 
+         // Phase 1+/G4 : la spec exige que l'icone Cast ne s'affiche
+@@ -62,12 +62,12 @@
+             ? AppColors.accent
+             : AppColors.textSecondary;
+ 
+-        final IconData icon = hasTarget
++        final IconData icon = isActive
+             ? Icons.cast_connected_rounded
+             : Icons.cast_rounded;
+ 
+         Widget child = Icon(icon, color: color, size: 22);
+-        if (scanning && !hasTarget) {
++        if (scanning && !hasTarget && !MediaQuery.disableAnimationsOf(context)) {
+           child = _PulseIcon(icon: icon, color: AppColors.accent);
+         } else if (isActive) {
+           // Petit halo doré quand un flux est réellement en cours
+@@ -185,7 +185,7 @@
+       backgroundColor: AppColors.live,
+       content: Text(
+         context.l10n.castFailedLocal(
+-            error.toString().replaceFirst('Exception: ', '')),
++            CastManager.instance.friendlyMessageFor(error)),
+         style: AppTextStyles.bodyMedium,
+       ),
+     ),
+diff --git a/android-app/lib/features/cast/presentation/cast_mini_bar.dart b/android-app/lib/features/cast/presentation/cast_mini_bar.dart
+--- a/android-app/lib/features/cast/presentation/cast_mini_bar.dart
++++ b/android-app/lib/features/cast/presentation/cast_mini_bar.dart
+@@ -15,6 +15,8 @@
+ import '../../../core/theme/app_colors.dart';
+ import '../../../core/theme/app_text_styles.dart';
+ import '../data/cast_manager.dart';
++import 'cast_picker_sheet.dart';
++import '../../tv/core/tv_novatube_palette.dart';
+ 
+ class CastMiniBar extends StatelessWidget {
+   const CastMiniBar({super.key, this.keepSuspendedSession = false});
+@@ -32,19 +34,21 @@
+         if (!mgr.isCasting && mgr.state != CastState.connecting && !reconnecting) {
+           return const SizedBox.shrink();
+         }
+-        return Container(
++        return Material(color: Colors.transparent, child: InkWell(
++          onTap: () => showCastPickerGlobal(context, manualPlayback: true),
++          child: Container(
+           margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+           decoration: BoxDecoration(
+-            color: AppColors.surface,
++            color: TvNovatube.panel,
+             borderRadius: BorderRadius.circular(14),
+             border: Border.all(
+-              color: AppColors.accent.withValues(alpha: 0.6),
++              color: TvNovatube.accentBright.withValues(alpha: 0.6),
+               width: 1.2,
+             ),
+             boxShadow: <BoxShadow>[
+               BoxShadow(
+-                color: AppColors.accent.withValues(alpha: 0.15),
++                color: TvNovatube.accentBright.withValues(alpha: 0.15),
+                 blurRadius: 16,
+               ),
+             ],
+@@ -53,7 +57,7 @@
+             children: <Widget>[
+               Icon(
+                 Icons.cast_connected_rounded,
+-                color: AppColors.accent,
++                color: TvNovatube.accentBright,
+                 size: 20,
+               ),
+               const SizedBox(width: 10),
+@@ -67,7 +71,7 @@
+                           ? context.l10n.castConnecting
+                           : context.l10n.castInProgressTitle,
+                       style: AppTextStyles.labelSmall.copyWith(
+-                        color: AppColors.accent,
++                        color: TvNovatube.accentBright,
+                         fontSize: 10,
+                       ),
+                     ),
+@@ -106,7 +110,7 @@
+                 tooltip: mgr.state == CastState.paused
+                     ? context.l10n.buttonResume
+                     : context.l10n.playerPause,
+-                onPressed: reconnecting ? null : () {
++                onPressed: !mgr.isCasting ? null : () {
+                   if (mgr.state == CastState.paused) {
+                     mgr.resume();
+                   } else {
+@@ -124,7 +128,7 @@
+               ),
+             ],
+           ),
+-        );
++        )));
+       },
+     );
+   }
+diff --git a/android-app/test/novatube_tv/max_cast_test.dart b/android-app/test/novatube_tv/max_cast_test.dart
+new file mode 100644
+--- /dev/null
++++ b/android-app/test/novatube_tv/max_cast_test.dart
+@@ -0,0 +1,64 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:flutter/services.dart';
++import 'package:tv_king/features/cast/data/cast_manager.dart';
++import 'package:tv_king/features/cast/data/cast_transport.dart';
++import 'package:tv_king/features/cast/data/cast_platform.dart';
++import 'package:tv_king/features/cast/data/google_cast_api.dart';
++import 'package:tv_king/features/cast/data/google_cast_transport.dart';
++import 'package:tv_king/features/cast/data/ssdp_discovery.dart';
++import 'package:tv_king/features/cast/domain/cast_device.dart';
++import 'package:tv_king/features/cast/presentation/cast_picker_sheet.dart';
++
++CastDevice _route(String id, CastDeviceKind kind, [String host = '192.168.3.8']) =>
++  CastDevice(id: id, kind: kind, name: 'Salon', host: host, port: 8080, controlUrl: 'http://$host/av');
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  final dlna = _route('a', CastDeviceKind.dlna);
++  final cast = _route('b', CastDeviceKind.chromecast);
++  final roku = _route('c', CastDeviceKind.roku);
++  test('Une carte par hôte, deux technologies, homonyme séparé et doublon retiré', () {
++    final groups = maxCastGroups([dlna, cast, dlna, roku,
++        _route('d', CastDeviceKind.dlna, '192.168.3.9')]);
++    expect(groups, hasLength(2));
++    expect(groups.first, [cast, dlna]);
++    expect(groups.last.single.id, 'd');
++  });
++  test('ECP inaccessible depuis la sélection et la fabrique', () {
++    expect(CastPlatform.supports(roku.kind), isFalse);
++    expect(() => CastTransport.forDevice(roku), throwsUnsupportedError);
++    final m = CastManager.instance;
++    m.selectDevice(roku);
++    expect(m.hasTarget, isFalse);
++    expect(kCastUseCustomReceiver, isFalse);
++  });
++  test('La présélection ne crée pas de session de lecture', () {
++    final m = CastManager.instance;
++    m.selectDevice(cast);
++    expect(m.selectedDevice, cast);
++    expect(m.isCasting, isFalse);
++    expect(m.hasActiveSession, isFalse);
++    m.clearTarget();
++  });
++  test('SSDP refuse le changement de destinataire, les identifiants et les routes interdites', () {
++    const host = '192.168.3.8';
++    expect(SsdpDiscovery.endpoint('http://$host:8080/av', host)?.host, host);
++    for (final url in ['http://192.168.3.7/', 'http://$host:8060/', 'http://user@$host/',
++        'ftp://$host/', 'http://localhost/', 'http://127.0.0.1/']) {
++      expect(SsdpDiscovery.endpoint(url,host), isNull);
++    }
++    expect(SsdpDiscovery.endpoint('http://127.0.0.1/', '127.0.0.1'), isNull);
++  });
++  test('Pont Android simulé, refus du contrôle et transmission de la destination', () async {
++    const bridge = MethodChannel('com.manzilionellm.tvking/cast');
++    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
++    final calls = <MethodCall>[];
++    messenger.setMockMethodCallHandler(bridge, (c) async { calls.add(c); return false; });
++    addTearDown(() => messenger.setMockMethodCallHandler(bridge,null));
++    expect(await GoogleCastApi.instance.maxCommand(cast.host, 'volume', 1), isFalse);
++    expect(await GoogleCastApi.instance.loadMedia(streamUrl: 'https://example.invalid/a.mp4',
++        title: 'Témoin', receiverHost: cast.host), isFalse);
++    expect(calls.first.arguments['host'], cast.host);
++    expect(calls.last.arguments['receiverHost'], cast.host);
++  });
++}
+diff --git a/android-app/lib/features/cast/data/mdns_discovery.dart b/android-app/lib/features/cast/data/mdns_discovery.dart
+--- a/android-app/lib/features/cast/data/mdns_discovery.dart
++++ b/android-app/lib/features/cast/data/mdns_discovery.dart
+@@ -6,13 +6,7 @@
+ //  via mDNS sur le service `_googlecast._tcp.local`. On émet
+ //  un PTR, on suit les SRV/TXT pour récupérer le nom et l'IP.
+ //
+-//  Pour cette première version, on n'utilise PAS le protocole
+-//  CASTV2 natif (énorme implémentation protobuf + TLS). À la
+-//  place, dès que l'utilisateur sélectionne un Chromecast dans
+-//  le picker, on bascule automatiquement sur le fallback web
+-//  via QR code — qui marche parfaitement sur Google TV puisque
+-//  ces appareils ont tous un navigateur Chrome.
+-// =========================================================
++//  La découverte ne prouve ni la connexion SDK, ni le décodage vidéo.
+ 
+ import 'dart:async';
+ 
+@@ -75,12 +69,17 @@
+       // Chromecast / Google TV. Pris pour la durée du scan, relâché
+       // dans `finish()` (ne pas le garder = batterie).
+       await MulticastLock.instance.acquire();
++      if (finished) {
++        await MulticastLock.instance.release();
++        return;
++      }
+       lockAcquired = true;
+       final MDnsClient c = MDnsClient();
+       client = c;
+       final Set<String> seenTargets = <String>{};
+       try {
+         await c.start();
++        if (finished) { c.stop(); return; }
+ 
+         await for (final PtrResourceRecord ptr in c
+             .lookup<PtrResourceRecord>(
+@@ -103,12 +102,12 @@
+           );
+           if (srv == null) continue;
+ 
+-          final List<TxtResourceRecord> txts = await c
+-              .lookup<TxtResourceRecord>(
+-                ResourceRecordQuery.text(serviceName),
+-              )
+-              .toList();
+-          final Map<String, String> meta = _parseTxt(txts);
++          // Le premier TXT regroupe les clés de ce service. Attendre la fin
++          // du flux consommait presque tout le délai pour le premier écran.
++          final txt = await _firstOrNull(c.lookup<TxtResourceRecord>(
++              ResourceRecordQuery.text(serviceName)));
++          final meta = _parseTxt([if (txt != null) txt]);
++          if (finished) break;
+ 
+           final IPAddressResourceRecord? ip = await _firstOrNull(
+             c.lookup<IPAddressResourceRecord>(
