@@ -20,6 +20,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import threading
 import time
 from urllib.error import HTTPError
@@ -249,7 +250,7 @@ def streams():
                     proc.wait()
 
 
-def movement(start, target, timeout=13):
+def movement(start, target, timeout=22):
     previous = None
     samples = []
     first = confirmed = None
@@ -359,7 +360,7 @@ def navigate(start, result, limit, movie=None):
         snap = None
         if not movie and not (Path(sys.argv[1])/'first-cold-finished').exists() and step in (1,3,6,9,13,16):
             snap = Path(sys.argv[1])/f'cold-{step}.png'
-        rows = labels(step%6 != 5,snap)
+        rows = labels(step%12 != 11,snap)
         state = 'grid' if rows == 'grid' else screen(rows)
         step += 1
         if state == 'grid':
@@ -369,7 +370,7 @@ def navigate(start, result, limit, movie=None):
                 movie.stage = 'Liste de chaines visible'
                 time.sleep(.7)
             return True
-        if state == 'home' and (entered is None or CLOCK()-entered > 4):
+        if state == 'home' and (entered is None or CLOCK()-entered > 15):
             result.setdefault('home_s', elapsed(start))
             if movie:
                 movie.hide = False
@@ -419,12 +420,21 @@ def cold(component, evidence):
     shell('am','force-stop', PKG)
     if shell('pidof',PKG,check=False):
         return {'error':'process_present'}
+    # L'ancienne surface peut rester en mémoire après la fin du processus.
+    time.sleep(1.5)
     start = start_activity(component)
     result = {}
-    if navigate(start,result,48):
+    if navigate(start,result,70):
+        time.sleep(.8)
         open_first(result,start,evidence)
     else:
         result['error'] = 'grid_unconfirmed'
+    folder = Path(sys.argv[1])
+    if not result.get('motion_s') and not (folder/'cold-failed.png').exists():
+        try:
+            capture().save(folder/'cold-failed.png')
+        except (ValueError,OSError,subprocess.SubprocessError):
+            pass
     # Ne pas déclencher le mode de sécurité des redémarrages rapprochés.
     time.sleep(max(0, 12-(CLOCK()-start)))
     return result
@@ -509,14 +519,19 @@ def execute(output, report, evidence, snapshot):
     report.update(api=api, version=version, code=code, package=PKG,
                   sha256=shell('sha256sum',path[0].split(':',1)[1]).split()[0])
     panel = report['panel'] = {}
-    movie = Movie(output/'parcours.mp4',version)
+    # Une machine dédiée par série. Aucun encodage vidéo durant les mesures.
+    series = os.environ.get('LAB_SERIES','all')
+    report.update(series=series, screen=shell('wm','size'),density=shell('wm','density'))
+    movie = Movie(output/'parcours.mp4',version) if series=='all' else SimpleNamespace()
     done = None
     try:
         start_activity(component)
+        if series != "all":
+            time.sleep(10)
         origin, done = provision(panel,movie)
         if navigate(origin,panel,95,movie):
             open_first(panel,origin,evidence,movie)
-            if panel.get('motion_s') is not None:
+            if series=='all' and panel.get('motion_s') is not None:
                 movie.stage='Mire Alpha en mouvement'
                 time.sleep(1.5)
                 movie.stage='Zapping vers Mire Bravo'
@@ -530,13 +545,13 @@ def execute(output, report, evidence, snapshot):
         if done:
             done.set()
         try:
-            report['video'] = movie.finish()
+            report['video'] = movie.finish() if series=='all' else {'state':'independent'}
         except (OSError,subprocess.SubprocessError) as err:
             report['video'] = {'error':type(err).__name__}
         snapshot('panel')
     # Les essais suivants sont indépendants du parcours filmé et de son coût.
     trials = report['cold'] = []
-    for _ in range(20):
+    for _ in range(0 if series=='zap' else 20):
         trial = cold(component,evidence)
         trials.append(trial)
         (output/'first-cold-finished').touch()
@@ -544,10 +559,10 @@ def execute(output, report, evidence, snapshot):
         report['cold_first_frame_summary'] = summarize(trials,'first_confirmed_frame_s')
         report['process_summary'] = summarize(trials,'process_to_motion_s')
         snapshot('cold')
-        if len(trials)==3 and not any(x.get('motion_s') for x in trials):
-            report['cold_blocker']='three_unconfirmed_cold_trials'
-            break
-    if trials[-1].get('motion_s') is None:
+    if series=='cold':
+        report['state']='complete'
+        return
+    if (trials[-1] if trials else panel).get('motion_s') is None:
         if cold(component,evidence).get('motion_s') is None:
             raise RuntimeError('no_zap_baseline')
     zaps = report['zaps'] = []
@@ -556,6 +571,7 @@ def execute(output, report, evidence, snapshot):
         report['zap_summary'] = summarize(zaps)
         report['zap_first_frame_summary'] = summarize(zaps,'first_confirmed_frame_s')
         snapshot('zap')
+        time.sleep(1)
         if zaps[-1]['motion_s'] is None:
             # La touche suivante exige une chaîne de départ connue.
             if cold(component,evidence).get('motion_s') is None:

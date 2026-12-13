@@ -40,6 +40,9 @@ mkdir -p "$HOME/.android"
 if [[ ! -f "$HOME/.android/adbkey" ]]; then adb keygen "$HOME/.android/adbkey"; fi
 adb start-server
 printf 'no\n' | avdmanager create avd --force --name novatube-launch --package "$image" --device tv_1080p
+# Conserver 1024 x 576 dp, limiter la charge du compositeur logiciel sur le runner.
+sed -i -E '/^hw.lcd.(width|height|density) *=/d; /^skin.(name|path) *=/d' "$ANDROID_AVD_HOME/novatube-launch.avd/config.ini"
+printf '%s\n' hw.lcd.width=960 hw.lcd.height=540 hw.lcd.density=150 skin.name=960x540 >> "$ANDROID_AVD_HOME/novatube-launch.avd/config.ini"
 # L'image Android TV officielle est un build user. Isoler le processus émulateur
 # sur l'hôte permet de bloquer Internet tout en conservant adb reverse et les mires locales.
 sudo useradd --system --no-create-home --home-dir "$work/emu-home" --shell /usr/sbin/nologin "$emu_user"
@@ -84,8 +87,8 @@ retry_adb() {
 retry_adb input keyevent KEYCODE_WAKEUP
 # La TV officielle n'affiche pas toujours un keyguard. L'absence de service n'empêche pas l'essai TV.
 adb shell wm dismiss-keyguard || true
-retry_adb wm size 1280x720
-retry_adb wm density 200
+retry_adb wm size 960x540
+retry_adb wm density 150
 for setting in animator_duration_scale transition_animation_scale window_animation_scale; do
   retry_adb settings put global "$setting" 0
 done
