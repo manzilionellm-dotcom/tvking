@@ -359,64 +359,64 @@ diff --git a/android-app/lib/features/cast/data/upnp_av_transport.dart b/android
      await _waitForPlaying(
        maxWait: const Duration(seconds: 4),
        assumeSuccessWhenUnknown: assumeSuccessWhenUnknown,
-@@ -308,84 +310,17 @@
+@@ -308,84 +310,71 @@
    //  Polling GetTransportInfo
    // ============================================================
  
--  /// Poll GetTransportInfo jusqu'à ce que CurrentTransportState
--  /// ne soit plus TRANSITIONING. Beaucoup de récepteurs renvoient
--  /// 500 sur Play s'ils sont encore en transition.
--  Future<void> _waitOutOfTransition({
--    required Duration maxWait,
--    Duration pollEvery = const Duration(milliseconds: 250),
--  }) async {
--    final DateTime deadline = DateTime.now().add(maxWait);
--    while (DateTime.now().isBefore(deadline)) {
--      final String? state = await _getTransportState()
--          .timeout(const Duration(seconds: 2), onTimeout: () => null);
--      if (state == null || state != 'TRANSITIONING') return;
--      await Future<void>.delayed(pollEvery);
--    }
--  }
--
--  /// Poll GetTransportInfo jusqu'à ce que le renderer soit VRAIMENT libéré
--  /// (STOPPED / NO_MEDIA_PRESENT / état inconnu) après un Stop. Évite de
--  /// réenvoyer SetAVTransportURI pendant que la TV est encore PLAYING/
--  /// TRANSITIONING — ce qui fige l'appel sur webOS/LG (zapping cassé).
--  /// Chaque sonde est bornée à 2s pour ne jamais bloquer si la TV ne
--  /// répond pas à GetTransportInfo.
--  /// Renvoie `true` si le renderer est confirmé libéré (ou muet —
--  /// `null` = pas de GetTransportInfo, on ne peut pas faire mieux),
--  /// `false` si le délai expire alors qu'il est ENCORE occupé — le
--  /// rattrapage 701 s'en sert pour tracer l'issue dans la boîte noire.
--  Future<bool> _waitUntilStopped({
--    required Duration maxWait,
--    Duration pollEvery = const Duration(milliseconds: 200),
--  }) async {
--    final DateTime deadline = DateTime.now().add(maxWait);
--    while (DateTime.now().isBefore(deadline)) {
--      final String? state = await _getTransportState()
--          .timeout(const Duration(seconds: 2), onTimeout: () => null);
--      if (state == null ||
--          state == 'STOPPED' ||
--          state == 'NO_MEDIA_PRESENT') {
--        return true;
--      }
--      await Future<void>.delayed(pollEvery);
--    }
--    return false;
--  }
--
--  /// Le message d'erreur SOAP correspond-il au refus UPnP 701
--  /// « Transition not available » ? (TV verrouillée sur la lecture
--  /// précédente — LG webOS surtout). Pur et statique → testable.
--  @visibleForTesting
--  static bool isTransitionNotAvailable(String message) {
--    final String m = message.toLowerCase();
--    return m.contains('transition not available') ||
--        m.contains('code upnp 701');
--  }
--
+   /// Poll GetTransportInfo jusqu'à ce que CurrentTransportState
+   /// ne soit plus TRANSITIONING. Beaucoup de récepteurs renvoient
+   /// 500 sur Play s'ils sont encore en transition.
+   Future<void> _waitOutOfTransition({
+     required Duration maxWait,
+     Duration pollEvery = const Duration(milliseconds: 250),
+   }) async {
+     final DateTime deadline = DateTime.now().add(maxWait);
+     while (DateTime.now().isBefore(deadline)) {
+       final String? state = await _getTransportState()
+           .timeout(const Duration(seconds: 2), onTimeout: () => null);
+       if (state == null || state != 'TRANSITIONING') return;
+       await Future<void>.delayed(pollEvery);
+     }
+   }
+ 
+   /// Poll GetTransportInfo jusqu'à ce que le renderer soit VRAIMENT libéré
+   /// (STOPPED / NO_MEDIA_PRESENT / état inconnu) après un Stop. Évite de
+   /// réenvoyer SetAVTransportURI pendant que la TV est encore PLAYING/
+   /// TRANSITIONING — ce qui fige l'appel sur webOS/LG (zapping cassé).
+   /// Chaque sonde est bornée à 2s pour ne jamais bloquer si la TV ne
+   /// répond pas à GetTransportInfo.
+   /// Renvoie `true` si le renderer est confirmé libéré (ou muet —
+   /// `null` = pas de GetTransportInfo, on ne peut pas faire mieux),
+   /// `false` si le délai expire alors qu'il est ENCORE occupé — le
+   /// rattrapage 701 s'en sert pour tracer l'issue dans la boîte noire.
+   Future<bool> _waitUntilStopped({
+     required Duration maxWait,
+     Duration pollEvery = const Duration(milliseconds: 200),
+   }) async {
+     final DateTime deadline = DateTime.now().add(maxWait);
+     while (DateTime.now().isBefore(deadline)) {
+       final String? state = await _getTransportState()
+           .timeout(const Duration(seconds: 2), onTimeout: () => null);
+       if (state == null ||
+           state == 'STOPPED' ||
+           state == 'NO_MEDIA_PRESENT') {
+         return true;
+       }
+       await Future<void>.delayed(pollEvery);
+     }
+     return false;
+   }
+ 
+   /// Le message d'erreur SOAP correspond-il au refus UPnP 701
+   /// « Transition not available » ? (TV verrouillée sur la lecture
+   /// précédente — LG webOS surtout). Pur et statique → testable.
+   @visibleForTesting
+   static bool isTransitionNotAvailable(String message) {
+     final String m = message.toLowerCase();
+     return m.contains('transition not available') ||
+         m.contains('code upnp 701');
+   }
+ 
 -  /// Poll GetTransportInfo jusqu'à PLAYING (ou PAUSED_PLAYBACK).
 -  /// Si on n'y arrive pas dans le délai, on lève — le caller
 -  /// déclenchera un retry avec un autre profil/mode.
@@ -447,7 +447,7 @@ diff --git a/android-app/lib/features/cast/data/upnp_av_transport.dart b/android
        // STOPPED après Play = le récepteur a refusé silencieusement
        // (cas typique d'un codec non supporté). On le déclare en
        // échec immédiatement pour déclencher le failover.
-@@ -397,15 +332,7 @@
+@@ -397,15 +386,7 @@
        await Future<void>.delayed(pollEvery);
      }
      if (lastState == null) {
@@ -464,7 +464,7 @@ diff --git a/android-app/lib/features/cast/data/upnp_av_transport.dart b/android
        throw Exception(
          'Lecture non confirmée (récepteur muet : GetTransportInfo absent)',
        );
-@@ -532,13 +459,23 @@
+@@ -532,13 +513,23 @@
        );
      }
  

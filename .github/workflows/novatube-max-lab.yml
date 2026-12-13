@@ -162,7 +162,7 @@ jobs:
             --dart-define=BACKEND_URL="$endpoint" --target=lib/main_tv.dart
           }
           if ! assemble 2>&1 | tee "$RUNNER_TEMP/compile.log"; then
-            grep -qE '429|Too Many Requests|downloading artifacts from the network' "$RUNNER_TEMP/compile.log" || exit 1
+            grep -qE 'Could not (find|resolve)|429|Too Many Requests|downloading artifacts from the network' "$RUNNER_TEMP/compile.log" || exit 1
             mkdir -p "$HOME/.gradle/init.d"
             cat > "$HOME/.gradle/init.d/central-mirror.gradle" <<'GROOVY'
           def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
