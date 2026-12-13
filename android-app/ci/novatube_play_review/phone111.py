@@ -94,7 +94,14 @@ class Phone(Scenario):
         (self.out/'before.png').write_bytes((self.out/'04-local-playback.png').read_bytes())
         self.step('Mire en mouvement dans le lecteur local',opens=len(self.native()))
         self.tap(self.cast_point(12) or self.accessibility_point('cast to a tv|cast vers une tv'))
-        p=self.find('receiver',timeout=7) or self.accessibility_point(r'NOVATUBE QA Receiver') or self.find('receiver',timeout=15)
+        # « No receiver » ne constitue pas un choix. Le récepteur doit avoir
+        # répondu à la requête GET du téléphone, puis être visible sous son nom.
+        for _ in range(45):
+            if any(e['event']=='device_description' and e.get('host','').endswith(':18998') for e in self.history()): break
+            time.sleep(.35)
+        self.screenshot('picker')
+        assert any(e['event']=='device_description' and e.get('host','').endswith(':18998') for e in self.history()),'Descripteur non demandé par le téléphone'
+        p=self.accessibility_point(r'NOVATUBE QA Receiver') or self.find('receiver',timeout=6)
         assert p,'Le récepteur n’est pas proposé'
         start=time.monotonic_ns()
         self.tap(p)
@@ -161,6 +168,7 @@ if __name__=='__main__':
         try:
             visible=[(w,x,y) for w,x,y in s.words() if w in 'add m3u url playlist provider cast receiver home live channels movies favorites mire locale direct novatube max pause stop casting paused play resume options ok confirm next settings source code select search category error failed loading connect retry continue activate ready import'.split()]
             (s.out/'last-screen.txt').write_text(json.dumps(visible))
+            (s.out/'test-state.txt').write_text(json.dumps([e['event'] for e in s.history() if e['event']!='http']))
             s.step("Diagnostic de la mire locale", connections=s.native(), requests=len(s.history()), receiver=s.receiver()['state'])
         except Exception:
             pass

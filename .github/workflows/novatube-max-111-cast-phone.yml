@@ -59,6 +59,7 @@ jobs:
           export NOVATUBE_REVIEW_APK_SHA256="$(sha256sum base/universal-base.apk | cut -d' ' -f1)"
           cd android-app/ci/novatube_play_review
           python3 setup_phone111.py
+          python3 adapt_receiver.py
           cd "$GITHUB_WORKSPACE"
           bash android-app/ci/novatube_play_review/run_emulator.sh base/universal-base.apk proof
           jq -e '.validated==true' proof/scenario-report.json
@@ -75,4 +76,7 @@ jobs:
             proof/cast-trace.jsonl
             proof/exit-code.txt
             proof/last-screen.txt
+            proof/ssdp-discovery.txt
+            proof/picker.png
+            proof/test-state.txt
           retention-days: 7
