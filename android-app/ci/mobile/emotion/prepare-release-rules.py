@@ -25,8 +25,20 @@ application_ids = re.findall(
 application = ET.parse(manifest).getroot().find("application")
 if application_ids != [expected_id] or application is None:
     raise SystemExit("Règles R8 réservées au package Emotion de revue")
-if application.get(f"{{{android}}}label") != "Emotion TV (test 8)":
-    raise SystemExit("Libellé Emotion TV (test 8) attendu avant la copie R8")
+# La recette historique conserve son libellé obligatoire. Le seul autre
+# choix admis correspond au candidat vidéo, contrôlé aussi dans le binaire.
+if sys.argv[2:] == ["--video-3"]:
+    expected_label = "Emotion TV (test 8 vidéo 3)"
+elif sys.argv[2:] == ["--video-2"]:
+    expected_label = "Emotion TV (test 8 vidéo 2)"
+elif sys.argv[2:] == ["--video-1"]:
+    expected_label = "Emotion TV (test 8 vidéo 1)"
+elif len(sys.argv) == 2:
+    expected_label = "Emotion TV (test 8)"
+else:
+    raise SystemExit("Variante de revue Emotion inconnue")
+if application.get(f"{{{android}}}label") != expected_label:
+    raise SystemExit(f"Libellé {expected_label} attendu avant la copie R8")
 
 source = root / "ci/proguard-rules.pro"
 rules = {

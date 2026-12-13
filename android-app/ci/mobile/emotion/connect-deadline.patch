@@ -1,0 +1,260 @@
+diff --git a/lib/features/emotion/presentation/emotion_opening.dart b/lib/features/emotion/presentation/emotion_opening.dart
+index d92f24b..bb0f358 100644
+--- a/lib/features/emotion/presentation/emotion_opening.dart
++++ b/lib/features/emotion/presentation/emotion_opening.dart
+@@ -118,6 +118,7 @@ class _EmotionOpeningState extends State<EmotionOpening>
+   bool _painted = false;
+   bool _reduced = false;
+   Timer? _limit;
++  Timer? _hardDeadline;
+   Timer? _fadeTimer;
+   late int _connectSeen;
+   final Stopwatch _clock = Stopwatch();
+@@ -164,18 +165,28 @@ class _EmotionOpeningState extends State<EmotionOpening>
+     _clock
+       ..reset()
+       ..start();
+-    // Durée maximale : le fondu (et son filet) doit être fini à 2 s.
+-    _limit = Timer(
+-      kEmotionOpeningMax -
+-          kEmotionOpeningFade -
+-          const Duration(milliseconds: 80),
+-      _dismiss,
+-    );
++    _armDeadline(kEmotionOpeningMax);
+     // Liste déjà lue : ce rappel passe AVANT que le logo soit marqué
+     // « affiché » (voir build), donc l'ouverture se retire sans fondu.
++    void localReadFinished() {
++      // Une lecture locale tardive ne doit pas fermer la connexion suivante.
++      if (_mode == _OpeningMode.startup) _dismiss();
++    }
+     ready.then<void>(
+-      (_) => _dismiss(),
+-      onError: (Object _) => _dismiss(),
++      (_) => localReadFinished(),
++      onError: (Object _) => localReadFinished(),
++    );
++  }
++
++  /// Le délai inclut le fondu et sa marge. L'échéance indépendante reste
++  /// armée même si le ticker est suspendu ou si le début du fondu est tardif.
++  void _armDeadline(Duration maximum) {
++    _limit?.cancel();
++    _hardDeadline?.cancel();
++    _hardDeadline = Timer(maximum, _finalize);
++    _limit = Timer(
++      maximum - kEmotionOpeningFade - const Duration(milliseconds: 80),
++      _dismiss,
+     );
+   }
+
+@@ -191,7 +202,7 @@ class _EmotionOpeningState extends State<EmotionOpening>
+       // geste s'arrête net et le logo reste fixe.
+       if (_reduced) _intro.stop();
+     }
+-    if (_visible && !_closing) {
++    if (_mode == _OpeningMode.startup && _visible && !_closing) {
+       // Décodage lancé tout de suite : le logo arrive avec sa lueur.
+       precacheImage(const AssetImage(kEmotionMark), context, onError: (_, __) {});
+       precacheImage(
+@@ -211,7 +222,7 @@ class _EmotionOpeningState extends State<EmotionOpening>
+     if (emotionConnectRequests.value == _connectSeen) return;
+     _connectSeen = emotionConnectRequests.value;
+     if (!mounted) return;
+-    _limit?.cancel();
++    _intro.stop();
+     _fadeTimer?.cancel();
+     _fade.value = 0;
+     setState(() {
+@@ -223,8 +234,18 @@ class _EmotionOpeningState extends State<EmotionOpening>
+     _clock
+       ..reset()
+       ..start();
+-    _limit = Timer(kEmotionConnectBlocking, _dismiss);
+-    if (!_reduced) unawaited(_intro.forward(from: 0));
++    _armDeadline(kEmotionConnectBlocking);
++    // Ce repère marque le rendu soumis par Flutter, pas sa présentation
++    // physique. La vidéo reste nécessaire pour dater le premier logo visible.
++    final request = _connectSeen;
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (!mounted || _mode != _OpeningMode.connect || request != _connectSeen) {
++        return;
++      }
++      debugPrint(
++        'EMOTION_TIMING connect_frame_submitted ms=${_clock.elapsedMilliseconds}',
++      );
++    });
+     // Import déjà fini (liste minuscule) : Chaînes tout de suite.
+     if (!_session.running) scheduleMicrotask(_dismiss);
+   }
+@@ -254,6 +275,7 @@ class _EmotionOpeningState extends State<EmotionOpening>
+   }
+
+   void _finalize() {
++    _hardDeadline?.cancel();
+     _fadeTimer?.cancel();
+     _limit?.cancel();
+     if (!mounted || !_visible) return;
+@@ -282,6 +304,7 @@ class _EmotionOpeningState extends State<EmotionOpening>
+
+   @override
+   void dispose() {
++    _hardDeadline?.cancel();
+     _limit?.cancel();
+     _fadeTimer?.cancel();
+     emotionConnectRequests.removeListener(_onConnectRequest);
+@@ -374,7 +397,9 @@ class _EmotionOpeningState extends State<EmotionOpening>
+   Widget _frame(BuildContext context) {
+     final seconds =
+         _intro.value * kEmotionIntroLength.inMilliseconds / 1000;
+-    final still = _reduced;
++    // La connexion affiche le PNG et l'étape à pleine opacité dès la
++    // première image. Le geste du démarrage ne se rejoue pas à chaque liste.
++    final still = _reduced || _mode == _OpeningMode.connect;
+     final logoIn = still ? 1.0 : Curves.easeOut.transform(_span(seconds, 0, .12));
+     final sloganIn =
+         still ? 1.0 : Curves.easeOut.transform(_span(seconds, .10, .40));
+@@ -428,7 +453,7 @@ class _EmotionOpeningState extends State<EmotionOpening>
+                   child: Opacity(
+                     opacity: logoIn,
+                     child: Transform.scale(
+-                      scale: (.97 + .03 * logoIn) * (1 + .03 * fade),
++                      scale: still ? 1.0 : (.97 + .03 * logoIn) * (1 + .03 * fade),
+                       child: EmotionLogo(
+                         side: side,
+                         travel: travel,
+diff --git a/lib/features/playlists/presentation/m3u_login_sheet.dart b/lib/features/playlists/presentation/m3u_login_sheet.dart
+index 40dd100..18375f7 100644
+--- a/lib/features/playlists/presentation/m3u_login_sheet.dart
++++ b/lib/features/playlists/presentation/m3u_login_sheet.dart
+@@ -58,9 +58,13 @@ Future<void> showM3uLoginSheet(BuildContext context, {bool xtream = false}) {
+     // formulaire (voile dense derrière les champs). Même formulaire, même
+     // import qu'avant.
+     return Navigator.of(context).push<void>(
+-      MaterialPageRoute<void>(
++      // Le logo est sur la route racine. Après OK, la transition inverse
++      // d'une page Material pouvait le cacher derrière le décor animé.
++      PageRouteBuilder<void>(
+         settings: const RouteSettings(name: 'emotion-add-list'),
+-        builder: (_) => _EmotionAddListPage(
++        transitionDuration: Duration.zero,
++        reverseTransitionDuration: Duration.zero,
++        pageBuilder: (_, __, ___) => _EmotionAddListPage(
+           xtream: xtream || (_lastDraft?.mode == 'xtream'),
+         ),
+       ),
+@@ -126,6 +130,12 @@ class _EmotionAddListPageState extends State<_EmotionAddListPage> {
+     super.didChangeDependencies();
+     final animation = ModalRoute.of(context)?.animation;
+     if (!identical(animation, _routeAnimation)) {
++      // Décoder la marque locale pendant la saisie, avant l'appui sur OK.
++      unawaited(precacheImage(
++        const AssetImage(kEmotionMark),
++        context,
++        onError: (_, __) {},
++      ));
+       _routeAnimation?.removeStatusListener(_onRoute);
+       _routeAnimation = animation?..addStatusListener(_onRoute);
+     }
+@@ -308,6 +318,8 @@ class _M3uLoginSheetState extends State<_M3uLoginSheet> {
+         );
+         return;
+       }
++      // Point de départ après validation locale, sans enregistrer la saisie.
++      debugPrint('EMOTION_TIMING connect_validated');
+       // Saisie gardée EN MÉMOIRE seulement : en cas d'échec, « Modifier le
+       // lien » rouvre ce formulaire déjà rempli. Rien n'est écrit ni
+       // journalisé (ni lien, ni identifiant).
+diff --git a/test/emotion/opening_test.dart b/test/emotion/opening_test.dart
+index 872b0db..468c5bd 100644
+--- a/test/emotion/opening_test.dart
++++ b/test/emotion/opening_test.dart
+@@ -209,7 +209,10 @@ void main() {
+         return done.future;
+       });
+       emotionConnectRequests.value++;
+-      await tester.pump(const Duration(milliseconds: 100));
++      await tester.pump();
++      // Dès la première image du formulaire validé, logo et étape sont là.
++      expect(_key('emotion-opening-still'), findsOneWidget);
++      expect(_key('emotion-connect-step'), findsOneWidget);
+       expect(_continue, findsOneWidget);
+       expect(find.text('Press Play. Feel at Home.'), findsOneWidget);
+       report!(
+@@ -224,9 +227,8 @@ void main() {
+         find.text('Analyzing channels… · 1,240 channels found'),
+         findsOneWidget,
+       );
+-      // 2 s : le logo laisse la place à l'app (bandeau non bloquant).
++      // 100 ms + 1 900 ms, sans aucune tolérance ajoutée pour le fondu.
+       await tester.pump(const Duration(milliseconds: 1900));
+-      await tester.pump(const Duration(milliseconds: 330));
+       await tester.pump();
+       expect(_continue, findsNothing);
+       expect(session.running, isTrue);
+@@ -237,6 +239,39 @@ void main() {
+     },
+   );
+
++  testWidgets('connexion sans ticker : retrait à 2 s, même après un démarrage lent', (
++    tester,
++  ) async {
++    final local = Completer<void>();
++    final session = EmotionImportSession();
++    addTearDown(session.dispose);
++    await tester.pumpWidget(
++      TickerMode(
++        enabled: false,
++        child: _app(ready: local.future, session: session),
++      ),
++    );
++    await tester.pump(const Duration(seconds: 2));
++    await tester.pump();
++    expect(_skip, findsNothing);
++    final done = Completer<int>();
++    final future = session.run<int>((_) => done.future);
++    emotionConnectRequests.value++;
++    await tester.pump();
++    local.complete();
++    await tester.pump();
++    await tester.pump(const Duration(milliseconds: 1600));
++    // Le rappel de l'ancienne ouverture ne coupe pas le nouvel import.
++    expect(_continue, findsOneWidget);
++    await tester.pump(const Duration(milliseconds: 400));
++    await tester.pump();
++    expect(_continue, findsNothing);
++    expect(session.running, isTrue);
++    done.complete(1);
++    await tester.pump();
++    expect(await future, 1);
++  });
++
+   testWidgets('connexion rapide : Chaînes dès que la liste est enregistrée', (
+     tester,
+   ) async {
+diff --git a/test/emotion/source_form_remote_test.dart b/test/emotion/source_form_remote_test.dart
+index 487a83c..e7299fa 100644
+--- a/test/emotion/source_form_remote_test.dart
++++ b/test/emotion/source_form_remote_test.dart
+@@ -66,6 +66,21 @@ void main() {
+   });
+   tearDown(() => EmotionDecorBackdrop.debugFreezeMotion = false);
+
++  testWidgets(
++    'TV : le formulaire ne masque plus la route racine pendant le retour',
++    (tester) async {
++      await _openForm(tester, DeviceClass.tv);
++      final context = tester.element(find.byType(TextField).first);
++      expect(ModalRoute.of(context)?.reverseTransitionDuration, Duration.zero);
++      Navigator.of(context).pop();
++      await tester.pump();
++      expect(find.text('Ouvrir le formulaire'), findsOneWidget);
++      expect(find.byType(TextField), findsNothing);
++      expect(tester.takeException(), isNull);
++    },
++    skip: !kEmotionBrand,
++  );
++
+   testWidgets(
+     'TV : URL, nom puis chargement au D-pad ; édition gauche/droite conservée',
+     (tester) async {

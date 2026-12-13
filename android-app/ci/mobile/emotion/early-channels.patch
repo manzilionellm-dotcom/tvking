@@ -1,0 +1,683 @@
+diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/lib/features/emotion/presentation/emotion_channels_screen.dart
+index 3c9bac1..94ef74e 100644
+--- a/lib/features/emotion/presentation/emotion_channels_screen.dart
++++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
+@@ -29,6 +29,10 @@ import '../data/emotion_import_session.dart';
+ import 'emotion_import_banner.dart' show emotionImportBannerAction;
+ import 'emotion_opening.dart';
+
++/// Créé par main pour le seul démarrage du processus. Le signal est rendu
++/// par Chaînes après application des règles d'accès du profil actif.
++Completer<void>? emotionFirstChannelPaint;
++
+ typedef EmotionChannelPlayer = Future<void> Function(
+   BuildContext context,
+   Channel channel,
+@@ -71,6 +75,7 @@ class EmotionChannelsScreen extends StatefulWidget {
+     required this.onAdd,
+     this.onSettings,
+     this.active = true,
++    this.partial = false,
+     this.player,
+     this.previewResolver,
+     this.favoritesInitializer,
+@@ -78,6 +83,7 @@ class EmotionChannelsScreen extends StatefulWidget {
+   });
+
+   final List<Channel> channels;
++  final bool partial;
+   final VoidCallback onHome;
+   final VoidCallback onMovies;
+   final VoidCallback onSeries;
+@@ -181,6 +187,8 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+   bool _covered = false;
+   bool _background = false;
+   bool _touched = false;
++  bool _usableReported = false;
++  ({String group, String? channel})? _savedChoice;
+   int _accessGeneration = 0;
+   int _focusGeneration = 0;
+   Timer? _saveTimer;
+@@ -258,12 +266,10 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+           if (saved is Map<String, dynamic>) {
+             final group = saved['group'];
+             // Un choix 18+ mémorisé n'est jamais une autorisation.
+-            if (group is String &&
+-                group != _adult &&
+-                _groups.any((g) => g.id == group)) {
++            if (group is String && group != _adult) {
+               setState(() {
+-                _group = group;
+-                _channelId = saved['channel'] as String?;
++                // La chaîne peut appartenir à un lot encore en lecture.
++                _savedChoice = (group: group, channel: saved['channel'] as String?);
+                 _rebuildGroups();
+               });
+             }
+@@ -297,7 +303,14 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+   @override
+   void didUpdateWidget(covariant EmotionChannelsScreen oldWidget) {
+     super.didUpdateWidget(oldWidget);
+-    if (!identical(widget.channels, oldWidget.channels)) _rebuildGroups();
++    if (!identical(widget.channels, oldWidget.channels) ||
++        widget.partial != oldWidget.partial) {
++      final previous = _channelId;
++      _rebuildGroups();
++      if (!_touched && previous != _channelId && emotionOpeningDone.value) {
++        _restoreChannelFocus();
++      }
++    }
+     if (widget.active != oldWidget.active) {
+       _covered = false;
+       if (!widget.active) {
+@@ -340,6 +353,7 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+     _accessGeneration++;
+     _adultUnlocked = false;
+     _touched = false;
++    _savedChoice = null;
+     _group = _all;
+     _channelId = null;
+     _previewHidden = true;
+@@ -399,6 +413,25 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+         ),
+       if (adult.isNotEmpty) (id: _adult, label: '18+', channels: adult),
+     ];
++    final choice = _savedChoice;
++    if (choice != null && _ready && !_touched) {
++      // Ne restaurer qu'un choix réellement présent et autorisé. Si la
++      // personne a déjà navigué, la lecture tardive ne lui vole pas le focus.
++      final pending = widget.partial ||
++          (widget.channels.isEmpty && !emotionLocalListLoaded.value);
++      for (final group in _groups) {
++        if (group.id != choice.group || group.id == _adult) continue;
++        if (pending &&
++            !group.channels.any((c) => c.sourceScopedId == choice.channel)) {
++          break;
++        }
++        _group = group.id;
++        _channelId = choice.channel;
++        _savedChoice = null;
++        break;
++      }
++      if (!pending) _savedChoice = null;
++    }
+     if (!_groups.any((g) => g.id == _group) ||
+         (_group == _adult && !_adultUnlocked))
+       _group = _all;
+@@ -517,6 +550,7 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+
+   Future<void> _openPlayer(Channel channel) async {
+     if (_opening || !_allowed(channel)) return;
++    _touched = true;
+     final remembered = channel.sourceScopedId;
+     final generation = _accessGeneration;
+     final playlist = List<Channel>.of(_shown.where(_allowed));
+@@ -634,6 +668,7 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+   /// sinon l'onglet Chaînes — jamais un écran sans focus.
+   void _focusAfterOpening() {
+     if (!emotionOpeningDone.value) return;
++    _observeFirstRow();
+     WidgetsBinding.instance.addPostFrameCallback((_) {
+       if (!mounted || !_tv || !widget.active || _covered || !_ready) return;
+       final index = _shownIndices[_channelId] ?? -1;
+@@ -653,6 +688,27 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+     WidgetsBinding.instance.ensureVisualUpdate();
+   }
+
++  // Distinguer quatre instants : première image Flutter, page en mémoire,
++  // ligne rendue, puis action possible sans voile (avec focus sur la TV).
++  // Ni la présence d'un flux réseau ni sa première image ne sont inférées.
++  void _observeFirstRow() {
++    if (_usableReported || !_ready || _shown.isEmpty) return;
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (!mounted || _usableReported || _covered || _background ||
++          !_ready || _opening || !widget.active || _selected == null ||
++          !_allowed(_selected!)) return;
++      final rows = _channelNodes.values.where((node) => node.context != null);
++      if (rows.isEmpty) return;
++      final first = emotionFirstChannelPaint;
++      if (first != null && !first.isCompleted) first.complete();
++      if (!emotionOpeningDone.value || (_tv && !rows.any((n) => n.hasFocus))) {
++        return;
++      }
++      _usableReported = true;
++      debugPrint('EMOTION_TIMING channels_usable partial=${widget.partial}');
++    });
++  }
++
+   void _restoreChannelFocus() {
+     WidgetsBinding.instance.addPostFrameCallback((_) {
+       if (!mounted || !_tv || !widget.active || _covered) return;
+@@ -739,6 +795,7 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+       // retombait sur le parcours en trois étapes du portrait.
+       _tv = DeviceClassRepository.instance.isTvFor(context);
+       _wide = emotionChannelsWide(bounds.biggest, tv: _tv);
++      _observeFirstRow();
+       final palette = AppColors.lumiere(context);
+       return ExcludeFocus(
+         excluding: !widget.active,
+@@ -1004,7 +1061,9 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+         child: _panel(
+           key: const ValueKey<String>('emotion-channels-channels'),
+           semanticsLabel: 'Panneau des chaînes',
+-          title: 'Chaînes · ${_shown.length}',
++          title: widget.partial
++              ? 'Chaînes · ${_shown.length}…'
++              : 'Chaînes · ${_shown.length}',
+           child: _channelList(),
+         ),
+       ),
+@@ -1354,6 +1413,7 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+   );
+
+   Widget _channelList() {
++    if (widget.partial && _shown.isEmpty) return _loadingLocal();
+     if (_shown.isEmpty)
+       return widget.channels.isEmpty
+           ? _empty()
+@@ -1398,6 +1458,7 @@ class _EmotionChannelsScreenState extends State<EmotionChannelsScreen>
+             },
+             onFocused: () {
+               if (_tv) _chooseChannel(channel, open: false);
++              _observeFirstRow();
+             },
+             onKey: (event) => _channelKey(event, index),
+             onPressed: () => _chooseChannel(channel, open: true),
+diff --git a/lib/features/playlists/data/playlist_repository.dart b/lib/features/playlists/data/playlist_repository.dart
+index 1fdf917..433860b 100644
+--- a/lib/features/playlists/data/playlist_repository.dart
++++ b/lib/features/playlists/data/playlist_repository.dart
+@@ -42,6 +42,7 @@ import '../../epg/data/epg_alias_index.dart';
+ import '../../epg/data/epg_repository.dart';
+ import '../../player/data/stream_diagnostics.dart';
+ import '../../vod/data/vod_download_service.dart';
++import '../../vod/domain/content_partition.dart';
+ import '../../vod/domain/m3u_vod_classifier.dart';
+ import '../domain/playlist.dart';
+ import 'import_progress.dart';
+@@ -92,6 +93,26 @@ class PlaylistRepository {
+   // Toute nouvelle lecture ou suppression invalide le calcul précédent.
+   int _emitRevision = 0;
+
++  // Une fenêtre de lecture locale, réservée à l'écran Chaînes au démarrage.
++  // Aucun import, favori, index ou abonné de channelsStream ne doit prendre
++  // ces quelques lignes pour le catalogue complet. Aucun stockage dupliqué.
++  final _firstPage = ValueNotifier<List<Channel>>(const <Channel>[]);
++  ValueListenable<List<Channel>> get startupPage => _firstPage;
++  List<Playlist>? _startupSources;
++
++  void _clearPage() {
++    _startupSources = null;
++    _firstPage.value = const <Channel>[];
++  }
++
++  int _nextRevision() {
++    final revision = ++_emitRevision;
++    // Suppression, désactivation ou nouvelle lecture pendant le calcul :
++    // invalider aussi la page en cours, avant tout autre await.
++    _clearPage();
++    return revision;
++  }
++
+   /// Observation du vrai départ en isolate ; aucun calcul remplacé en test.
+   @visibleForTesting
+   void Function()? debugMetadataPreparationStarted;
+@@ -120,7 +141,9 @@ class PlaylistRepository {
+   List<Channel> get currentChannels => _applyFlavorFilter(_channelsCache);
+
+   /// Snapshot synchrone des playlists actuellement chargées.
+-  List<Playlist> get currentPlaylists => _playlistsCache;
++  // Le lecteur doit pouvoir vérifier la limite de connexions Xtream dès
++  // la première ligne jouable. Cette liste de sources est déjà complète.
++  List<Playlist> get currentPlaylists => _startupSources ?? _playlistsCache;
+
+   /// TESTS UNIQUEMENT : injecte le cache mémoire des playlists. Les
+   /// tests d'intégration du lecteur (cascade sur le chemin réel) n'ont
+@@ -173,7 +196,7 @@ class PlaylistRepository {
+     // Prépare la clé de chiffrement AVANT toute lecture (déchiffrement des
+     // mots de passe Xtream). Fail-open : si indisponible, lecture en clair.
+     await SecretCipher.instance.ensureReady();
+-    await _emitCurrentState();
++    await _emitCurrentState(startup: kEmotionBrand && _channelsCache.isEmpty);
+   }
+
+   /// Construit une [Playlist] depuis une ligne SQLite en DÉCHIFFRANT le mot de
+@@ -195,7 +218,11 @@ class PlaylistRepository {
+   //  LECTURE
+   // ============================================================
+
+-  Future<List<Channel>> getAllChannels() async {
++  Future<List<Channel>> getAllChannels() => _readCatalog();
++
++  Future<List<Channel>> _readCatalog({
++    void Function(List<Channel>)? onFirstPage,
++  }) async {
+     final Database db = await PlaylistDatabase.instance.database;
+
+     // Les sources cochées composent UN catalogue. Aucune source active
+@@ -209,7 +236,10 @@ class PlaylistRepository {
+     // planter/redémarrer les petites box. On lit désormais par tranches
+     // (keyset sur local_id, l'ordre natif de la playlist est préservé) et on
+     // s'arrête au plafond. Voir _readChannelsBounded.
+-    final List<Channel> all = await _readChannelsBounded(db);
++    final List<Channel> all = await _readChannelsBounded(
++      db,
++      onFirstPage: onFirstPage,
++    );
+
+     // Filtre adultOnly du flavor Red Room. On le pose ICI (point
+     // unique de lecture) pour que TOUS les consommateurs (home,
+@@ -239,8 +269,12 @@ class PlaylistRepository {
+   /// Lit les chaînes par lots successifs et borne le total à
+   /// [kMaxInMemoryChannels]. Keyset pagination : `local_id > dernier` (O(1) par
+   /// lot grâce à l'index PK), l'ORDRE NATIF de la playlist est préservé.
+-  Future<List<Channel>> _readChannelsBounded(Database db,
+-      {String filter = '1 = 1', int? limit}) async {
++  Future<List<Channel>> _readChannelsBounded(
++    Database db, {
++    String filter = '1 = 1',
++    int? limit,
++    void Function(List<Channel>)? onFirstPage,
++  }) async {
+     final int cap = limit ?? kMaxInMemoryChannels;
+     if (cap <= 0) return const <Channel>[];
+     final List<Map<String, Object?>> sources = await db.query('playlists',
+@@ -253,20 +287,40 @@ class PlaylistRepository {
+     // Lecture équitable : la première très grosse liste ne masque pas les
+     // neuf suivantes. Le plafond RAM reste global, les autres pages en SQL.
+     final int share = (cap ~/ sources.length).clamp(1, _kReadChunk).toInt();
++    final startup = onFirstPage != null;
++    var pageSent = false;
+     while (out.length < cap && cursors.isNotEmpty) {
+       for (final int id in cursors.keys.toList(growable: false)) {
+         final int remaining = cap - out.length;
+         if (remaining <= 0) break;
+-        final int batchSize = share < remaining ? share : remaining;
+-        final List<Map<String, Object?>> rows = await db.query('channels',
+-            where: 'playlist_id = ? AND local_id > ? AND ($filter)',
+-            whereArgs: <Object>[id, cursors[id]!],
+-            orderBy: 'local_id ASC', limit: batchSize);
+-        out.addAll(rows.map(_channelFromMap));
+-        if (rows.length < batchSize) {
+-          cursors.remove(id);
+-        } else {
++        // Conserver exactement le tour et le quota de chaque source. Seule
++        // la taille des lectures SQL change, sans relire le début du lot.
++        var quota = share < remaining ? share : remaining;
++        while (quota > 0) {
++          final window = !startup ? quota : out.isEmpty ? 64 : 512;
++          final batchSize = window < quota ? window : quota;
++          final rows = await db.query('channels',
++              where: 'playlist_id = ? AND local_id > ? AND ($filter)',
++              whereArgs: <Object>[id, cursors[id]!],
++              orderBy: 'local_id ASC', limit: batchSize);
++          final start = out.length;
++          out.addAll(rows.map(_channelFromMap));
++          if (!pageSent && onFirstPage != null && out.length >= 64) {
++            // Si le catalogue commence par de la VOD, chercher sur le lot
++            // suivant. Les contrôles d'accès de l'écran restent obligatoires.
++            final live = out.skip(start < 64 ? 0 : start).where(ContentPartition.isLive)
++                .take(64).toList(growable: false);
++            if (live.isNotEmpty) {
++              pageSent = true;
++              onFirstPage(List<Channel>.unmodifiable(_applyFlavorFilter(live)));
++            }
++          }
++          if (rows.length < batchSize) {
++            cursors.remove(id);
++            break;
++          }
+           cursors[id] = rows.last['local_id'] as int;
++          quota -= rows.length;
+         }
+       }
+     }
+@@ -1333,7 +1387,7 @@ class PlaylistRepository {
+   // ============================================================
+
+   Future<void> deletePlaylist(int playlistId, {bool rememberDeletion = true}) async {
+-    ++_emitRevision;
++    _nextRevision();
+     // Vidage SYNCHRONE du cache mémoire + émission immédiate d'une
+     // liste vide AVANT le DELETE SQL. Sur grosses playlists (20k+
+     // chaînes), le delete cascade prend 10-30s — sans ce vidage,
+@@ -1369,7 +1423,7 @@ class PlaylistRepository {
+   /// utilisable très tôt au démarrage, avant `initialize()`). Sert au bouton
+   /// « Supprimer ma source / Réinitialiser » de l'écran de récupération.
+   Future<void> deleteAllPlaylists() async {
+-    ++_emitRevision;
++    _nextRevision();
+     final Database db = await PlaylistDatabase.instance.database;
+     await SourceOptOuts.migrateLegacy();
+     await db.transaction((Transaction tx) async {
+@@ -1637,7 +1691,7 @@ class PlaylistRepository {
+   }
+
+   Future<void> _deletePlaylist(int id, {bool rememberDeletion = false}) async {
+-    ++_emitRevision;
++    _nextRevision();
+     await SourceOptOuts.migrateLegacy();
+     final Database db = await PlaylistDatabase.instance.database;
+     await db.transaction((Transaction tx) async {
+@@ -1727,11 +1781,30 @@ class PlaylistRepository {
+     if (count == 0) throw const PlaylistDeletedException();
+   }
+
+-  Future<void> _emitCurrentState() async {
+-    final int revision = ++_emitRevision;
++  Future<void> _emitCurrentState({bool startup = false}) async {
++    final int revision = _nextRevision();
++    try {
++      await _loadState(revision, startup: startup);
++    } finally {
++      // Même une erreur de classement ne transforme pas la page partielle
++      // en liste permanente. Une lecture plus récente reste propriétaire.
++      if (startup && revision == _emitRevision) _clearPage();
++    }
++  }
++
++  Future<void> _loadState(int revision, {required bool startup}) async {
+     final bool legacy = RepairFlags.mobileChannelMetadataLegacy;
+-    final List<Channel> channels = await getAllChannels();
+-    final List<Playlist> playlists = await getAllPlaylists();
++    final sources = startup ? await getAllPlaylists() : null;
++    if (revision != _emitRevision) return;
++    final List<Channel> channels = await _readCatalog(
++      onFirstPage: !startup ? null : (page) {
++        if (revision != _emitRevision || page.isEmpty) return;
++        _startupSources = sources;
++        _firstPage.value = page;
++        debugPrint('EMOTION_TIMING local_page_ready channels=${page.length}');
++      },
++    );
++    final List<Playlist> playlists = sources ?? await getAllPlaylists();
+     if (revision != _emitRevision) return;
+     if (!legacy) {
+       final Stopwatch timer = Stopwatch()..start();
+diff --git a/lib/features/simple_home/presentation/simple_home_screen.dart b/lib/features/simple_home/presentation/simple_home_screen.dart
+index 37d8846..64ab2e3 100644
+--- a/lib/features/simple_home/presentation/simple_home_screen.dart
++++ b/lib/features/simple_home/presentation/simple_home_screen.dart
+@@ -148,7 +148,7 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen> {
+
+   // Les deux vues restent montées : revenir du cinéma conserve exactement
+   // la catégorie, la ligne, les défilements et les nœuds de focus du Direct.
+-  Widget _emotionShell(List<Channel> channels) {
++  Widget _emotionShell(List<Channel> channels, {required bool partial}) {
+     final isTv = DeviceClassRepository.instance.isTvFor(context);
+     // Téléphone en paysage : comme sur TV, la barre supérieure de Chaînes
+     // et les raccourcis de l'Accueil remplacent le dock du bas. Sans cela,
+@@ -181,6 +181,7 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen> {
+                         enabled: !_emotionHomeSelected,
+                         child: EmotionChannelsScreen(
+                           channels: channels,
++                          partial: partial,
+                           active: !_emotionHomeSelected,
+                           onHome: _showEmotionHome,
+                           onMovies: () => unawaited(
+@@ -510,7 +511,21 @@ class _SimpleHomeScreenState extends State<SimpleHomeScreen> {
+       initialData: PlaylistRepository.instance.currentChannels,
+       builder: (BuildContext context, AsyncSnapshot<List<Channel>> snap) {
+         final List<Channel> channels = snap.data ?? const <Channel>[];
+-        if (kEmotionBrand) return _emotionShell(channels);
++        if (kEmotionBrand) {
++          final repo = PlaylistRepository.instance;
++          return ValueListenableBuilder<List<Channel>>(
++            valueListenable: repo.startupPage,
++            builder: (context, page, _) {
++              // Lors du passage à la liste complète, le cache synchrone est
++              // déjà prêt même si le broadcast arrive à l'image suivante.
++              final partial = channels.isEmpty && page.isNotEmpty;
++              return _emotionShell(
++                partial ? page : channels.isEmpty ? repo.currentChannels : channels,
++                partial: partial,
++              );
++            },
++          );
++        }
+         return Scaffold(
+           backgroundColor: colors.canvas,
+           // Le catalogue passe réellement sous le dock : le flou prélève
+diff --git a/lib/main.dart b/lib/main.dart
+index 37a388d..23c8d4d 100644
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -32,6 +32,8 @@ import 'core/realtime/realtime_sync_service.dart';
+ import 'core/crash/crash_reporting.dart';
+ import 'core/branding/brand_config.dart';
+ import 'core/branding/emotion_brand.dart';
++import 'features/emotion/presentation/emotion_channels_screen.dart'
++    show emotionFirstChannelPaint;
+ import 'features/emotion/presentation/emotion_opening.dart';
+ import 'features/emotion/presentation/emotion_startup_gate.dart';
+ import 'features/emotion/presentation/emotion_lock_challenge.dart';
+@@ -195,7 +197,11 @@ Future<void> bootApp() async {
+     // durée minimale) ; Chaînes ne propose pas d'ajouter une liste tant que
+     // cette lecture n'est pas finie. Une erreur de lecture ouvre Chaînes.
+     emotionLocalListLoaded.value = false;
+-    emotionStartupLoad = playlistsLoaded
++    // Seule une ligne effectivement rendue après filtrage peut abréger le
++    // logo. Les services de synchronisation attendent toujours le catalogue.
++    final painted = Completer<void>();
++    emotionFirstChannelPaint = painted;
++    final fullLoad = playlistsLoaded
+         .then<void>((_) {}, onError: (Object _) {})
+         .whenComplete(() {
+           emotionLocalListLoaded.value = true;
+@@ -204,6 +210,7 @@ Future<void> bootApp() async {
+             '${PlaylistRepository.instance.currentChannels.length}',
+           );
+         });
++    emotionStartupLoad = Future.any<void>([painted.future, fullLoad]);
+   }
+   unawaited(playlistsLoaded.then((_) {
+     // Modèle « tout géré par le revendeur » : on récupère la source
+diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_screen_test.dart
+index a3f8fae..943c514 100644
+--- a/test/emotion/channels_screen_test.dart
++++ b/test/emotion/channels_screen_test.dart
+@@ -46,6 +46,7 @@ Widget _host({
+   EmotionChannelPlayer? player,
+   TvPreviewResolver? resolver,
+   bool active = true,
++  bool partial = false,
+   VoidCallback? onAdd,
+   double textScale = 1,
+   EmotionImportSession? banner,
+@@ -69,6 +70,7 @@ Widget _host({
+         Expanded(
+           child: EmotionChannelsScreen(
+             channels: channels ?? _channels,
++            partial: partial,
+             onHome: () {},
+             onMovies: () {},
+             onSeries: () {},
+@@ -488,6 +490,75 @@ void main() {
+     );
+   }
+
++  for (final move in <bool>[false, true]) {
++    testWidgets('page locale TV puis liste complète, navigation : $move', (
++      tester,
++    ) async {
++      await _size(tester, DeviceClass.tv);
++      final semantics = tester.ensureSemantics();
++      final first = Completer<void>();
++      emotionFirstChannelPaint = first;
++      emotionOpeningDone.value = true;
++      emotionLocalListLoaded.value = false;
++      try {
++        final prefs = await SharedPreferences.getInstance();
++        await prefs.setString('emotion.channels.choice.v1',
++            jsonEncode({'group': 'group:Sport', 'channel': '3'}));
++        await tester.pumpWidget(_host(channels: const <Channel>[]));
++        await _frames(tester);
++        expect(first.isCompleted, isFalse);
++        await tester.pumpWidget(
++          _host(channels: _channels.take(2).toList(), partial: true),
++        );
++        await _frames(tester);
++        expect(first.isCompleted, isTrue);
++        await _expectFocus(tester, '1');
++        if (move) {
++          await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
++          await _expectFocus(tester, '2');
++        }
++        emotionLocalListLoaded.value = true;
++        await tester.pumpWidget(_host());
++        await _frames(tester);
++        await _expectFocus(tester, move ? '2' : '3');
++        expect(tester.widget<TvLivePreview>(find.byType(TvLivePreview)).channel.id,
++            move ? '2' : '3');
++        expect(tester.takeException(), isNull);
++      } finally {
++        await tester.pumpWidget(const SizedBox());
++        emotionFirstChannelPaint = null;
++        debugResetEmotionOpening();
++        semantics.dispose();
++      }
++    });
++  }
++
++  testWidgets('page initiale filtrée : aucun signal pour un groupe masqué', (
++    tester,
++  ) async {
++    await _size(tester, DeviceClass.tv);
++    final prefs = await SharedPreferences.getInstance();
++    await prefs.setStringList('category_hidden_v1', ['Information']);
++    final first = Completer<void>();
++    emotionFirstChannelPaint = first;
++    try {
++      await tester.pumpWidget(
++        _host(channels: _channels.take(2).toList(), partial: true),
++      );
++      await _frames(tester);
++      expect(first.isCompleted, isFalse);
++      expect(find.byType(TvLivePreview), findsNothing);
++      await tester.pumpWidget(_host());
++      await _frames(tester);
++      expect(first.isCompleted, isTrue);
++      expect(_row('1'), findsNothing);
++      expect(_row('3'), findsOneWidget);
++    } finally {
++      await tester.pumpWidget(const SizedBox());
++      emotionFirstChannelPaint = null;
++    }
++  });
++
+   testWidgets('dernier groupe et dernière chaîne restaurés au remontage', (
+     tester,
+   ) async {
+diff --git a/test/emotion/early_channels_test.dart b/test/emotion/early_channels_test.dart
+new file mode 100644
+index 0000000..99ada24
+--- /dev/null
++++ b/test/emotion/early_channels_test.dart
+@@ -0,0 +1,107 @@
++import 'dart:async';
++
++import 'package:flutter_test/flutter_test.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:sqflite_common_ffi/sqflite_ffi.dart';
++import 'package:tv_king/core/app/repair_flags.dart';
++import 'package:tv_king/core/branding/emotion_brand.dart';
++import 'package:tv_king/core/flavor/flavor.dart';
++import 'package:tv_king/features/channels/domain/channel.dart';
++import 'package:tv_king/features/playlists/data/playlist_database.dart';
++import 'package:tv_king/features/playlists/data/playlist_repository.dart';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  sqfliteFfiInit();
++  final repo = PlaylistRepository.instance;
++  late Database db;
++
++  setUp(() async {
++    SharedPreferences.setMockInitialValues(<String, Object>{});
++    await RepairFlags.load();
++    FlavorConfig.setCurrent(FlavorConfig.sevenMotion);
++    db = await databaseFactoryFfiNoIsolate.openDatabase(inMemoryDatabasePath);
++    await PlaylistDatabase.instance.debugCreate(db);
++    PlaylistDatabase.instance.debugUseDatabase(db);
++  });
++
++  tearDown(() async {
++    repo.debugMetadataPreparationStarted = null;
++    repo.debugSeedChannels(const []);
++    repo.debugSeedPlaylists(const []);
++    PlaylistDatabase.instance.debugUseDatabase(null);
++    await db.close();
++    Channel.clearComputedCaches();
++    FlavorConfig.resetForTesting();
++  });
++
++  Future<int> seed(int n, {bool active = true, int movies = 0}) async {
++    final id = await db.insert('playlists', <String, Object?>{
++      'name': 'Locale',
++      'type': 'm3u',
++      'created_at': 1,
++      'is_active': active ? 1 : 0,
++    });
++    final batch = db.batch();
++    for (var i = 0; i < n; i++) {
++      batch.insert('channels', <String, Object?>{
++        'playlist_id': id,
++        'external_id': '$id-$i',
++        'name': 'Canal $i',
++        'category': 'Sport',
++        'stream_url': 'https://test.invalid/$id/$i.${i < movies ? 'mp4' : 'ts'}',
++      });
++    }
++    await batch.commit(noResult: true);
++    return id;
++  }
++
++  test('3 000 entrées : page avant classement, ordre et émission unique', () async {
++    await seed(80, active: false);
++    final main = await seed(3000, movies: 64);
++    await seed(3);
++    final reference = await repo.getAllChannels();
++    final emitted = <int>[];
++    final events = <String>[];
++    final pages = <List<Channel>>[];
++    final sub = repo.channelsStream.listen((list) => emitted.add(list.length));
++    addTearDown(sub.cancel);
++    void observe() {
++      if (repo.startupPage.value.isEmpty) return;
++      events.add('page');
++      pages.add(repo.startupPage.value);
++      events.add('cache ${repo.currentChannels.length}');
++      events.add('sources ${repo.currentPlaylists.length}');
++    }
++    repo.startupPage.addListener(observe);
++    addTearDown(() => repo.startupPage.removeListener(observe));
++    repo.debugMetadataPreparationStarted = () => events.add('metadata');
++    await repo.initialize();
++    await Future<void>.delayed(Duration.zero);
++    expect(events, ['page', 'cache 0', 'sources 3', 'metadata']);
++    expect(pages.single, hasLength(64));
++    expect(pages.single.first.id, '$main-64');
++    expect(pages.single.every((c) => c.playlistId == main), isTrue);
++    expect(repo.startupPage.value, isEmpty);
++    expect(emitted, [3003]);
++    expect(repo.currentChannels.map((c) => c.id), reference.map((c) => c.id));
++    expect(repo.currentChannels.every(Channel.debugHasComputedValues), isTrue);
++  }, skip: !kEmotionBrand);
++
++  test('désactivation pendant la lecture : aucune page résiduelle', () async {
++    final id = await seed(1025);
++    final first = Completer<void>();
++    void observe() {
++      if (!first.isCompleted && repo.startupPage.value.isNotEmpty) first.complete();
++    }
++    repo.startupPage.addListener(observe);
++    addTearDown(() => repo.startupPage.removeListener(observe));
++    final boot = repo.initialize();
++    await first.future.timeout(const Duration(seconds: 5));
++    await repo.setPlaylistEnabled(id, false);
++    await boot;
++    expect(repo.startupPage.value, isEmpty);
++    expect(repo.currentChannels, isEmpty);
++    expect(await repo.countChannelsOf(id), 1025);
++  }, skip: !kEmotionBrand);
++}

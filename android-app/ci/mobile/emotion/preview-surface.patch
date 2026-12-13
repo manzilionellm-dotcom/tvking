@@ -1,0 +1,69 @@
+diff --git a/lib/features/tv/presentation/tv_live_preview.dart b/lib/features/tv/presentation/tv_live_preview.dart
+--- a/lib/features/tv/presentation/tv_live_preview.dart
++++ b/lib/features/tv/presentation/tv_live_preview.dart
+@@ -67,6 +67,7 @@
+     required this.channel,
+     this.enabled = true,
+     this.startImmediately = false,
++    this.freshSurfaceOnZap = false,
+     this.debounce = const Duration(milliseconds: 600),
+     this.resolver,
+     this.showFailureActions = false,
+@@ -110,6 +111,11 @@
+   /// l'anti-rebond et on démarre tout de suite — un choix explicite mérite
+   /// une réponse immédiate. Le simple focus (défilement) reste anti-rebondi.
+   final bool startImmediately;
++
++  /// Sur la TV de test, la surface réutilisée peut conserver des pixels
++  /// du 1080p quand la nouvelle vidéo est en 720p. Seul l'écran Chaînes
++  /// d'Emotion TV active cette option. Le délai de focus reste inchangé.
++  final bool freshSurfaceOnZap;
+
+   /// Répit sans changement de focus avant d'ouvrir le flux.
+   final Duration debounce;
+@@ -318,8 +324,11 @@
+       // le plein écran suivant se voyait refuser par un abonnement 1-connexion.
+       // `stop` libère la source et FERME la socket ; le prochain `setUrl`
+       // rouvre proprement, sans détruire la vue native (donc sans saccade).
+-      _ctrl?.stop();
+-      _reset(disposePlayer: false);
++      // Ne pas arrêter deux fois. Avec une surface neuve, _reset confie
++      // l'arrêt au StreamSlot et le prochain claim attend sa fermeture.
++      // Aucun nouveau lecteur tant que le focus ne s'est pas stabilisé.
++      if (!widget.freshSurfaceOnZap) _ctrl?.stop();
++      _reset(disposePlayer: widget.freshSurfaceOnZap);
+       if (widget.enabled) _schedule();
+     } else if (widget.enabled &&
+         widget.startImmediately &&
+diff --git a/lib/features/emotion/presentation/emotion_channels_screen.dart b/lib/features/emotion/presentation/emotion_channels_screen.dart
+--- a/lib/features/emotion/presentation/emotion_channels_screen.dart
++++ b/lib/features/emotion/presentation/emotion_channels_screen.dart
+@@ -1549,6 +1549,7 @@
+           children: <Widget>[
+             TvLivePreview(
+               key: const ValueKey<String>('emotion-channels-preview-video'),
++              freshSurfaceOnZap: _tv,
+               channel: channel,
+               enabled:
+                   widget.active &&
+diff --git a/test/emotion/channels_screen_test.dart b/test/emotion/channels_screen_test.dart
+--- a/test/emotion/channels_screen_test.dart
++++ b/test/emotion/channels_screen_test.dart
+@@ -316,6 +316,8 @@
+         await tester.pumpWidget(_host(resolver: resolve));
+         await _frames(tester);
+         await _expectFocus(tester, '1');
++        expect(tester.widget<TvLivePreview>(find.byType(TvLivePreview))
++            .freshSurfaceOnZap, isTrue);
+         await tester.pump(const Duration(milliseconds: 350));
+         await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+         await _expectFocus(tester, '2');
+@@ -468,6 +470,8 @@
+         await tester.tap(_row('2'));
+         await _frames(tester);
+         expect(find.byType(TvLivePreview), findsOneWidget);
++        expect(tester.widget<TvLivePreview>(find.byType(TvLivePreview))
++            .freshSurfaceOnZap, isFalse);
+         expect(find.text('Rattraper').hitTestable(), findsOneWidget);
+         expect(played, isEmpty);
+         await tester.tap(_row('2'));

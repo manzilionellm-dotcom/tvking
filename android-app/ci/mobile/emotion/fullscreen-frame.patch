@@ -1,0 +1,174 @@
+diff --git a/packages/novatube_video/lib/novatube_video.dart b/packages/novatube_video/lib/novatube_video.dart
+--- a/packages/novatube_video/lib/novatube_video.dart
++++ b/packages/novatube_video/lib/novatube_video.dart
+@@ -20,6 +20,9 @@
+   bool _closed = false;
+   bool _paused = false;
+   bool firstFrame = false;
++  // Signal de la vue native acquittée. La géométrie peut arriver avant ou
++  // après la première trame. Elle ne sert pas de substitut à son affichage.
++  VoidCallback? onVideoRendered;
+   bool recovering = false;
+   bool audioWithoutVideo = false;
+   String? _nextMime;
+@@ -125,8 +128,10 @@
+         state = state.copyWith(buffering: buffering);
+         bufferingController.add(buffering);
+       case 'firstFrame':
++        final notify = !firstFrame;
+         firstFrame = true;
+         recovering = false;
++        if (notify) onVideoRendered?.call();
+         _publishSize();
+       case 'reconnecting':
+         recovering = value == true;
+@@ -317,6 +322,7 @@
+   Future<void> dispose() async {
+     if (_closed) return;
+     _closed = true;
++    onVideoRendered = null;
+     _pending = null;
+     final channel = _channel;
+     _channel = null;
+diff --git a/lib/features/player/presentation/video_player_screen.dart b/lib/features/player/presentation/video_player_screen.dart
+--- a/lib/features/player/presentation/video_player_screen.dart
++++ b/lib/features/player/presentation/video_player_screen.dart
+@@ -153,6 +153,12 @@
+   /// clé au widget `Video` pour forcer son remontage sur le NOUVEAU
+   /// VideoController.
+   int _playerEpoch = 0;
++  // Identifiants éphémères pour la QA locale. Ni chaîne, ni URL, ni compte.
++  static int _nextReview = 0;
++  final int _review = ++_nextReview;
++  void _traceReview(String event) {
++    debugPrint('EV2 $_review $_openGeneration $_playerEpoch $event');
++  }
+ 
+   /// `true` dès qu'un `open()` a été lancé sur l'instance courante — la
+   /// prochaine ouverture doit alors passer par le recyclage (une
+@@ -596,6 +602,7 @@
+     // S3 : après la 1re frame, chaque passage en buffering est un stall
+     // compté dans les agrégats de session (avant, c'est le chargement).
+     _sessionStats?.onBuffering(b);
++    _traceReview(b ? 'buffer_on' : 'buffer_off');
+     setState(() => _isBuffering = b);
+     if (b) {
+       // Chargement en cours : on arme la notice si ça dure trop longtemps.
+@@ -1594,6 +1601,22 @@
+     _playbackTerminated = false;
+     _fallback.beginPlaybackAttempt();
+     _playbackEvidence.bind(_player);
++    final nativeView = _phoneVideo;
++    final boundPlayer = _player;
++    final expectedChannel = _currentChannel.sourceScopedId;
++    _traceReview('bind');
++    if (nativeView != null) {
++      // La vue est neuve pour chaque ouverture effective. Un zap révoque
++      // immédiatement le lecteur précédent, même pendant le délai de focus.
++      nativeView.onVideoRendered = () {
++        if (_openCancelled(gen) || !_ownsPlayback ||
++            !identical(nativeView, _phoneVideo) ||
++            !_playbackEvidence.accepts(boundPlayer) ||
++            expectedChannel != _currentChannel.sourceScopedId) return;
++        _traceReview('rendered');
++        _markPlaybackStarted(boundPlayer);
++      };
++    }
+     if (_lastOpenedUrl != null && _lastOpenedUrl != realUrl) {
+       _reconnectGate.reset();
+       _triedEngines.clear();
+@@ -2435,6 +2458,7 @@
+     final bool controlsOwner =
+         PipService.instance.onPipControl == _handlePipControl;
+     final List<Object> holds = _downloadHolds.toList(growable: false);
++    _traceReview('dispose');
+     _disposing = true;
+     ++_openGeneration;
+     _playbackTerminated = true;
+@@ -2803,7 +2827,18 @@
+     }
+     _sawFrame = true;
+     if (_playedChannelId != _currentChannel.id) {
+-      _playedChannelId = _currentChannel.id;
++      // Déclencher le rendu au changement de chaîne réellement jouée.
++      // Aucun timer, événement de son ou geste ultérieur n'est nécessaire.
++      setState(() => _playedChannelId = _currentChannel.id);
++      final appliedGeneration = _openGeneration;
++      _traceReview('accepted');
++      WidgetsBinding.instance.addPostFrameCallback((_) {
++        if (!_openCancelled(appliedGeneration) &&
++            _playbackEvidence.accepts(source) && _ownsPlayback &&
++            _playedChannelId == _currentChannel.id) {
++          _traceReview('uncovered');
++        }
++      });
+ 
+       // Lecture saine → on réarme les gardes anti-boucle du fallback : un
+       // aller-retour de zap vers cette chaîne re-sondera au lieu de la
+diff --git a/test/emotion/rendered_frame_test.dart b/test/emotion/rendered_frame_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/emotion/rendered_frame_test.dart
+@@ -0,0 +1,62 @@
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:media_kit/media_kit.dart';
++import 'package:novatube_video/novatube_video.dart';
++import 'package:tv_king/features/player/domain/playback_evidence_gate.dart';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  final messenger =
++      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
++  const channel = MethodChannel('novatube_video/14');
++  Future<void> event(String method, dynamic data) async {
++    await messenger.handlePlatformMessage(
++      channel.name,
++      const StandardMethodCodec().encodeMethodCall(MethodCall(method, data)),
++      (_) {},
++    );
++  }
++
++  for (final sizeFirst in [false, true]) {
++    test('Trame acquittée une fois, dimensions avant = $sizeFirst', () async {
++      messenger.setMockMethodCallHandler(channel, (_) async => null);
++      final p = PhoneVideoPlayer(vod: false, userAgent: () => 'QA');
++      addTearDown(() async {
++        await p.dispose();
++        messenger.setMockMethodCallHandler(channel, null);
++      });
++      var signals = 0;
++      p.onVideoRendered = () => signals++;
++      await p.attach(14);
++      await p.open(Media('https://example.invalid/sports'));
++      await p.open(Media('https://example.invalid/direct'));
++      await event('ack', 1);
++      await event('firstFrame', null);
++      await event('ack', 2);
++      await event('playing', true);
++      const size = {'width': 1280, 'height': 720};
++      if (sizeFirst) await event('videoSize', size);
++      expect(signals, 0);
++      await event('firstFrame', null);
++      expect(signals, 1);
++      if (!sizeFirst) await event('videoSize', size);
++      await event('firstFrame', null);
++      expect(p.state.height, 720);
++      expect(signals, 1);
++      await p.stop();
++      await event('firstFrame', null);
++      expect(signals, 1);
++    });
++  }
++
++  test('Le lecteur révoqué ne peut rouvrir le voile de son successeur', () {
++    final gate = PlaybackEvidenceGate<Object>();
++    final a = Object(), b = Object();
++    gate.bind(a);
++    gate.revoke();
++    expect(gate.accepts(a), isFalse);
++    gate.bind(b);
++    expect(gate.accepts(a), isFalse);
++    expect(gate.accepts(b), isTrue);
++  });
++}
