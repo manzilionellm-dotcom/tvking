@@ -125,7 +125,10 @@ jobs:
             atlas) endpoint=https://api.zuno8k.com ;;
             *) exit 2 ;;
           esac
-          flutter build apk --release --no-pub --no-tree-shake-icons \
+          # En cas de limitation de Maven Central, donner la priorité au miroir
+          # public de Google. Ne pas réessayer les échecs de compilation Dart.
+          assemble() {
+            flutter build apk --release --no-pub --no-tree-shake-icons \
             --android-skip-build-dependency-validation --target-platform android-arm,android-arm64,android-x64 \
             --build-name="$NOVATUBE_VERSION_NAME" --build-number="$NOVATUBE_VERSION_CODE" \
             --obfuscate --split-debug-info=build/symbols \
@@ -133,6 +136,27 @@ jobs:
             --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
             --dart-define=APP_BUILD_TS="$NOVATUBE_VERSION_CODE" --dart-define=GIT_SHA="$APP_SHA" \
             --dart-define=BACKEND_URL="$endpoint" --target=lib/main_tv.dart
+          }
+          if ! assemble 2>&1 | tee "$RUNNER_TEMP/compile.log"; then
+            grep -qE '429|Too Many Requests|downloading artifacts from the network' "$RUNNER_TEMP/compile.log" || exit 1
+            mkdir -p "$HOME/.gradle/init.d"
+            cat > "$HOME/.gradle/init.d/central-mirror.gradle" <<'GROOVY'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          beforeSettings { settings -> settings.pluginManagement.repositories {
+              google()
+              maven { url = uri(mirror) }
+              gradlePluginPortal()
+          } }
+          beforeProject { project ->
+              project.buildscript.repositories.maven { url = uri(mirror) }
+              project.repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+                  if (repo.url.host == 'repo.maven.apache.org') repo.url = uri(mirror)
+              }
+          }
+          GROOVY
+            sleep 15
+            assemble
+          fi
           out=build/bench
           mkdir -p "$out"
           apk="NOVATUBE-MAX-${NOVATUBE_VERSION_NAME}-${MODE}.apk"
@@ -144,7 +168,7 @@ jobs:
           openssl rand -hex 32 > "$pass"
           keytool -genkeypair -alias nova -keystore "$key" -keyalg RSA -keysize 3072 -validity 3650 \
             -storetype PKCS12 -storepass:file "$pass" -keypass:file "$pass" -dname "CN=NovaTube MAX TV Test"
-          "$bt/apksigner" sign --ks "$key" --ks-key-alias nova --ks-pass "file:$pass" --key-pass "file:$pass" \
+          "$bt/apksigner" sign --ks "$key" --ks-key-alias nova --ks-pass "file:$pass" \
             --v4-signing-enabled false --out "$out/$apk" build/app/outputs/flutter-apk/app-release.apk
           printf '%s\n' "$endpoint" > "$out/backend.txt"
           cd "$out"
