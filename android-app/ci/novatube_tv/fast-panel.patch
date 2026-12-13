@@ -112,18 +112,6 @@ index 5400c9e..d3a6990 100644
      _session?.stop();
      _session = null;
      _signalHttp?.close();
-@@ -170,9 +206,10 @@ class RemoteActivationWatch {
- 
-   void _arm(Duration delay) {
-     _timer?.cancel();
-+    final generation = _generation;
-     _timer = Timer(delay, () async {
-       await _tick();
--      if (!_run) return;
-+      if (!_run || generation != _generation) return;
-       if (_nudge) {
-         _nudge = false;
-         _arm(Duration.zero);
 @@ -208,14 +245,20 @@ class RemoteActivationWatch {
    Future<void> _tick({bool sourceOrdered = false}) async {
      if (_tickBusy) return;
