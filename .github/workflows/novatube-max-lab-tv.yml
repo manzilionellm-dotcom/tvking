@@ -1,0 +1,139 @@
+name: NovaTube MAX TV · Atlas local et mires sur Android TV 36
+on:
+  push:
+    branches: [qa/novatube-max-panel-zap-20261213]
+    paths:
+      - '.github/workflows/novatube-max-lab-tv.yml'
+      - 'android-app/ci/novatube_tv/lab_*'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '1.0.9'
+            source: a3131cc368bbe3df7a6127486e624fc82d7e7da7
+            run: 48593920913
+            archive: novatube-max-phone-gallery-atlas-a3131cc368bbe3df7a6127486e624fc82d7e7da7
+    env:
+      OMP_THREAD_LIMIT: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      LAB_STABILITY_SECONDS: '1800'
+      VERSION: ${{ matrix.version }}
+      SOURCE_SHA: ${{ matrix.source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          run-id: ${{ matrix.run }}
+          github-token: ${{ github.token }}
+          name: ${{ matrix.archive }}
+          path: candidate
+      - name: Lire la version éprouvée du serveur de licence pour le banc isolé
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 77ce78f49b65f674e8493e8573a6dcc7b62eae6d
+          path: atlas
+          persist-credentials: false
+          sparse-checkout: android-app/cloudflare
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - name: Préparer KVM et le décodage optique
+        run: |
+          set -euo pipefail
+          sudo chmod 666 /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg tesseract-ocr python3-pil libpulse0
+          cd candidate
+          sha256sum -c SHA256SUMS.txt
+          test "$(cat source-commit.txt)" = "$SOURCE_SHA"
+          if [[ "$VERSION" == '1.0.9' ]]; then
+            echo "8367d785d3324b59dcd03e38a4b92d2526be889fb9bdff718046b1ee4800fdb7  lecteur-emulateur.apk" | sha256sum -c -
+          else
+            test "$(cat backend.txt)" = http://127.0.0.1:8788
+          fi
+          mkdir -p "$RUNNER_TEMP/mesures"
+          cp SHA256SUMS.txt source-commit.txt "$RUNNER_TEMP/mesures/"
+      - name: Démarrer Atlas éphémère et la TV isolée
+        run: |
+          set -euo pipefail
+          (cd atlas/android-app/cloudflare && npm ci --no-audit --no-fund)
+          ATLAS_PORT=8788 node android-app/ci/novatube_tv/atlas_local_server.mjs \
+            atlas/android-app/cloudflare "$RUNNER_TEMP/atlas.json" > "$RUNNER_TEMP/atlas.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/atlas.pid"
+          for attempt in $(seq 1 90); do
+            grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log" && break
+            sleep 1
+          done
+          grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log"
+          out="$RUNNER_TEMP/mesures"
+          (
+            set +e
+            bash android-app/ci/novatube_tv/lab_tv36.sh candidate/*.apk "$out"
+            echo "$?" > "$RUNNER_TEMP/result"
+          ) > "$RUNNER_TEMP/television.log" 2>&1 &
+          for attempt in $(seq 1 220); do
+            if [[ -s "$out/lab.json" || -f "$RUNNER_TEMP/result" ]]; then break; fi
+            sleep 5
+          done
+          if [[ ! -s "$out/lab.json" ]]; then tail -40 "$RUNNER_TEMP/television.log"; exit 1; fi
+          jq '{version,code,state,error,panel:(.panel|del(.samples)),video}' "$out/lab.json"
+      - name: Conserver le parcours dès sa capture
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: parcours-${{ matrix.version }}
+          path: ${{ runner.temp }}/mesures/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Contrôler les vingt essais et les reprises
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 360); do
+            if [[ -s "$RUNNER_TEMP/mesures/stability.jsonl" || -f "$RUNNER_TEMP/result" ]]; then break; fi
+            sleep 5
+          done
+          jq '{cold_summary,zap_summary,wake:.wake.motion_s,network:.reconnect.motion_s,error}' "$RUNNER_TEMP/mesures/lab.json"
+      - name: Sauvegarder les mesures avant endurance
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mesures-${{ matrix.version }}
+          path: ${{ runner.temp }}/mesures/lab.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Terminer les trente minutes de lecture
+        run: |
+          set -euo pipefail
+          while [[ ! -f "$RUNNER_TEMP/result" ]]; do sleep 8; done
+          tail -10 "$RUNNER_TEMP/television.log"
+          jq '{state,stability,error}' "$RUNNER_TEMP/mesures/lab.json"
+          test "$(cat "$RUNNER_TEMP/result")" = 0
+      - name: Arrêter le serveur local
+        if: always()
+        run: |
+          if [[ -s "$RUNNER_TEMP/atlas.pid" ]]; then kill "$(cat "$RUNNER_TEMP/atlas.pid")" || true; fi
+      - name: Conserver le bilan complet
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bilan-${{ matrix.version }}
+          path: ${{ runner.temp }}/mesures/
+          if-no-files-found: warn
+          retention-days: 14
