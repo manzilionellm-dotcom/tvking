@@ -1,0 +1,27 @@
+name: NovaTube MAX Atlas 1.0.12-test.1 · publication APK vérifié
+on:
+  push:
+    branches: [distribution/novatube-atlas-112-test]
+    paths: [.github/workflows/novatube-atlas-112-test.yml]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    if: github.repository == 'manzilionellm-dotcom/tvking'
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: NOVATUBE-MAX-Atlas-Test
+          run-id: 49153170512
+          github-token: ${{ github.token }}
+      - name: Publier uniquement le binaire testé
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          echo 'd227c30d4c6857774c71fdaa2dc92fceaa302308a973dd375964318526da8e33  NOVATUBE-MAX-Atlas-Test.apk' | sha256sum -c -
+          gh release create novatube-max-atlas-1.0.12-test.1 NOVATUBE-MAX-Atlas-Test.apk --target 8ed56d1e962d71abb32113fd8c78f8cfbbe766f3 --prerelease --latest=false --title 'NovaTube MAX TV 1.0.12-test.1 · Atlas' --notes 'APK de test Android 7 ou supérieur, installation séparée de la version stable. SHA-256 d227c30d4c6857774c71fdaa2dc92fceaa302308a973dd375964318526da8e33'
