@@ -29,9 +29,9 @@ jobs:
           test "$(cat backend.txt)" = https://api.zuno8k.com
           echo "$sha  $apk" | sha256sum -c -
           if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$tag" "$apk" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            gh release create "$tag" "$apk" -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
               --title 'NovaTube MAX TV 1.0.11-test.1 · Atlas' \
-              --notes "Android TV · com.sevenmotion.novatube.tv · 1795880006. Signature de test, installation séparée. Serveur Atlas configuré. Connexion en production et performances sur TV physique non validées. Source APK $source. SHA-256 $sha"
+              --notes "Android TV · com.sevenmotion.novatube.tv · 1795880006. Signature de test, installation séparée. Serveur Atlas configuré. Connexion en production et performances sur TV physique non validées. Étiquette de distribution uniquement. Source réelle de l’APK https://github.com/$GITHUB_REPOSITORY/commit/$source . SHA-256 $sha"
           fi
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$apk"
           for i in {1..10}; do
