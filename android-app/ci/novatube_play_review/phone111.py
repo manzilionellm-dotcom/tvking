@@ -39,22 +39,56 @@ class Phone(Scenario):
         self.tap(p)
         if not self.find('url|http|exemple|source|link|lien|address|adresse|m3u8|example',timeout=8):
             assert self.accessibility_point('http|URL|address|M3U')
+        # L’écran tactile ne place pas le curseur dans le champ URL.
+        # Lire la géométrie des contrôles du formulaire de cette installation vide.
+        from xml.etree import ElementTree as ET
+        def edit():
+            self.accessibility_point('M3U URL|http://|URL M3U')
+            xml=self.out/'current-ui.xml'
+            if xml.exists():
+                for n in ET.fromstring(xml.read_text()).iter('node'):
+                    if n.get('class')!='android.widget.EditText' or n.get('package')!=self.package: continue
+                    coords=[int(x) for x in re.findall('[0-9]+',n.get('bounds',''))]
+                    if len(coords)==4:
+                        x,y,r,b=coords
+                        if r>x and b>y: return (x+r)//2,(y+b)//2
+            return self.find('url|http',timeout=3)
+        field=edit()
+        assert field,'Champ M3U absent'
+        self.tap(field)
+        self.step('Champ URL touché',point=field)
         self.adb('shell','input','text','http://127.0.0.1:18999/review.m3u')
+        time.sleep(1)
         self.key('KEYCODE_ENTER',3)
-        if not self.lab_home(5) and not self.find('mire',timeout=2):
-            self.key('KEYCODE_DPAD_CENTER',2)
+        if not self.lab_home(4) and not self.find('mire',timeout=2):
+            cta=self.accessibility_point('connect.*load|connexion.*charg|connect and load')
+            if cta: self.tap(cta)
+            elif self.find('source|url',timeout=2):
+                self.adb('shell','input','swipe','600','550','600','100','500')
+                time.sleep(1)
+                cta=self.find('connect|load',timeout=3)
+                if cta:self.tap(cta)
+        self.step('Formulaire soumis',fixture_requests=sum(e['event']=='http' and 'review.m3u' in e.get('request','') for e in self.history()))
         point=None
-        for i in range(10):
+        for i in range(5):
             point=self.find('mire',bounds=(0.13,0,0.65,1),timeout=2)
             if point: break
             tile=self.find('live|direct|channels|chaines',timeout=3)
-            if tile: self.tap(tile)
+            if tile:
+                self.tap(tile)
+                if i==1 and self.find('tonight|soir',timeout=1):
+                    self.key('KEYCODE_DPAD_CENTER',1)
+                if self.find('mire',bounds=(0.13,0,0.65,1),timeout=2): continue
+            if i>=1:
+                point=self.accessibility_point('mire locale',region=(.13,0,.68,1))
+                if point: break
             time.sleep(1)
         if not point:
             point=self.accessibility_point('mire locale',region=(.13,0,.65,1))
         self.tap(point)
         if not self.cast_point(3):
             self.key('KEYCODE_DPAD_CENTER',3)
+        self.step('Sélection visible de la chaîne de contrôle')
         self.local_pattern_motion()
         self.report['before']=self.report.pop('local_playback_motion')
         (self.out/'before.png').write_bytes((self.out/'04-local-playback.png').read_bytes())
@@ -64,6 +98,7 @@ class Phone(Scenario):
         assert p,'Le récepteur n’est pas proposé'
         start=time.monotonic_ns()
         self.tap(p)
+        self.step('Récepteur choisi')
         self.require_state('PLAYING',65)
         self.allow_notifications()
         time.sleep(2)
@@ -126,6 +161,7 @@ if __name__=='__main__':
         try:
             visible=[(w,x,y) for w,x,y in s.words() if w in 'add m3u url playlist provider cast receiver home live channels movies favorites mire locale direct novatube max pause stop casting paused play resume options ok confirm next settings source code select search category error failed loading connect retry continue activate ready import'.split()]
             (s.out/'last-screen.txt').write_text(json.dumps(visible))
+            s.step("Diagnostic de la mire locale", connections=s.native(), requests=len(s.history()), receiver=s.receiver()['state'])
         except Exception:
             pass
         raise
