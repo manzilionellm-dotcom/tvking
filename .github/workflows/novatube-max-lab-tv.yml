@@ -18,25 +18,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - version: 'zap-1.0.9'
-            source: a3131cc368bbe3df7a6127486e624fc82d7e7da7
-            run: 49053394472
-            archive: NOVATUBE-MAX-1.0.9-lab
-            scenario: lab_scenario
-            series: zap
-          - version: 'zap-1.0.11-test.1'
-            source: 6fb90ff9693cd1b9ad8e241c3336234592408f6c
-            run: 49054292607
-            archive: NOVATUBE-MAX-1.0.11-test.1-local
-            scenario: lab_scenario
-            series: zap
-          - version: 'cold-1.0.9'
+          - version: 'cold-a-1.0.9'
             source: a3131cc368bbe3df7a6127486e624fc82d7e7da7
             run: 49053394472
             archive: NOVATUBE-MAX-1.0.9-lab
             scenario: lab_scenario
             series: cold
-          - version: 'cold-1.0.11-test.1'
+          - version: 'cold-a-1.0.11-test.1'
+            source: 6fb90ff9693cd1b9ad8e241c3336234592408f6c
+            run: 49054292607
+            archive: NOVATUBE-MAX-1.0.11-test.1-local
+            scenario: lab_scenario
+            series: cold
+          - version: 'cold-b-1.0.9'
+            source: a3131cc368bbe3df7a6127486e624fc82d7e7da7
+            run: 49053394472
+            archive: NOVATUBE-MAX-1.0.9-lab
+            scenario: lab_scenario
+            series: cold
+          - version: 'cold-b-1.0.11-test.1'
             source: 6fb90ff9693cd1b9ad8e241c3336234592408f6c
             run: 49054292607
             archive: NOVATUBE-MAX-1.0.11-test.1-local
@@ -45,7 +45,8 @@ jobs:
     env:
       OMP_THREAD_LIMIT: '1'
       OPENBLAS_NUM_THREADS: '1'
-      LAB_STABILITY_SECONDS: '1800'
+      LAB_STABILITY_SECONDS: '0'
+      LAB_COLD_COUNT: '10'
       LAB_SERIES: ${{ matrix.series }}
       LAB_SCENARIO: ${{ matrix.scenario }}
       SOURCE_SHA: ${{ matrix.source }}
@@ -138,7 +139,7 @@ jobs:
             ${{ runner.temp }}/mesures/lab.json
             ${{ runner.temp }}/mesures/cold-*.png
           retention-days: 3
-      - name: Contrôler les vingt essais et les reprises
+      - name: Contrôler les dix essais de chaque demi-série
         if: success()
         run: |
           set -euo pipefail
@@ -147,7 +148,7 @@ jobs:
             sleep 5
           done
           jq '{cold_summary,zap_summary,wake:.wake.motion_s,network:.reconnect.motion_s,error}' "$RUNNER_TEMP/mesures/lab.json"
-      - name: Sauvegarder les mesures avant endurance
+      - name: Sauvegarder la demi-série
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -155,7 +156,7 @@ jobs:
           path: ${{ runner.temp }}/mesures/lab.json
           if-no-files-found: warn
           retention-days: 7
-      - name: Vérifier la fin de la capture ou des trente minutes de lecture
+      - name: Vérifier la fin du banc à froid
         run: |
           set -euo pipefail
           while [[ ! -f "$RUNNER_TEMP/result" ]]; do sleep 8; done

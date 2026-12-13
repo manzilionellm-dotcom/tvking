@@ -360,6 +360,8 @@ def navigate(start, result, limit, movie=None):
         snap = None
         if not movie and not (Path(sys.argv[1])/'first-cold-finished').exists() and step in (1,3,6,9,13,16):
             snap = Path(sys.argv[1])/f'cold-{step}.png'
+        if step and not movie:
+            time.sleep(.5)
         rows = labels(step%12 != 11,snap)
         state = 'grid' if rows == 'grid' else screen(rows)
         step += 1
@@ -417,15 +419,16 @@ def change(target):
 
 
 def cold(component, evidence):
-    shell('am','force-stop', PKG)
+    shell('am','force-stop', PKG,timeout=35)
     if shell('pidof',PKG,check=False):
         return {'error':'process_present'}
     # L'ancienne surface peut rester en mémoire après la fin du processus.
     time.sleep(1.5)
     start = start_activity(component)
     result = {}
-    if navigate(start,result,70):
-        time.sleep(.8)
+    time.sleep(4)
+    if navigate(start,result,85):
+        time.sleep(1.7)
         open_first(result,start,evidence)
     else:
         result['error'] = 'grid_unconfirmed'
@@ -551,8 +554,16 @@ def execute(output, report, evidence, snapshot):
         snapshot('panel')
     # Les essais suivants sont indépendants du parcours filmé et de son coût.
     trials = report['cold'] = []
-    for _ in range(0 if series=='zap' else 20):
-        trial = cold(component,evidence)
+    count = int(os.environ.get('LAB_COLD_COUNT','20'))
+    for _ in range(0 if series=='zap' else count):
+        try:
+            trial = cold(component,evidence)
+        except subprocess.TimeoutExpired:
+            trial = {'error':'adb_timeout'}
+            time.sleep(3)
+        except subprocess.CalledProcessError:
+            trial = {'error':'adb_command_failed'}
+            time.sleep(3)
         trials.append(trial)
         (output/'first-cold-finished').touch()
         report['cold_summary'] = summarize(trials)
