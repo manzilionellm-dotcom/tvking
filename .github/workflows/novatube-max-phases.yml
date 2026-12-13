@@ -8,163 +8,31 @@ on:
 
 permissions:
   contents: read
-
-env:
-  CI: 'true'
-  FLUTTER_SUPPRESS_ANALYTICS: 'true'
-  ZUNO_APP_ID: com.sevenmotion.novatube.tv
-  ZUNO_APP_LABEL: NOVATUBE MAX
-  APP_SHA: 6fb90ff9693cd1b9ad8e241c3336234592408f6c
-  NOVATUBE_VERSION_CODE: '1795880006'
-  NOVATUBE_VERSION_NAME: '1.0.11-test.1'
-  MODE: local
-  OMP_THREAD_LIMIT: '1'
-  OPENBLAS_NUM_THREADS: '1'
+  actions: read
 
 jobs:
   diagnose:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
-    defaults:
-      run:
-        working-directory: android-app
+    timeout-minutes: 18
+    env:
+      OMP_THREAD_LIMIT: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      SOURCE_SHA: 6fb90ff9693cd1b9ad8e241c3336234592408f6c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ env.APP_SHA }}
-          fetch-depth: 1
           persist-credentials: false
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
         with:
           distribution: temurin
           java-version: '17'
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
-        with:
-          flutter-version: '3.47.7'
-          channel: stable
-          cache: true
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
-
-      - name: Préparer uniquement le lecteur NovaTube MAX TV
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$APP_SHA"
-          test ! -f android/key.properties
-          # Ces fichiers s'appliquent uniquement à cette recette NovaTube.
-          git -C "$GITHUB_WORKSPACE" apply --check android-app/ci/novatube_tv/fast-{panel,zap}.patch
-          git -C "$GITHUB_WORKSPACE" apply android-app/ci/novatube_tv/fast-{panel,zap}.patch
-          cp ci/novatube_tv/fast_tests/*.dart test/novatube_tv/
-          python3 ci/tv/patch_manifest.py android/app/src/main/AndroidManifest.xml
-          python3 ci/tv/patch_gradle.py android/app/build.gradle.kts
-          cp ci/proguard-rules.pro android/app/proguard-rules.pro
-          python3 ci/novatube_tv/prepare_local_recording.py
-          python3 ci/novatube_tv/prepare_build.py
-          python3 - <<'PYEOF'
-          from pathlib import Path
-          path = Path('pubspec.yaml')
-          source = path.read_text(encoding='utf-8')
-          anchor = '  shared_preferences: ^2.3.4\n'
-          if source.count(anchor) != 1 or '  shared_preferences_android:' in source:
-              raise SystemExit('Contrainte SharedPreferences inattendue : vérifier le pin TV.')
-          source = source.replace(anchor, anchor + '  shared_preferences_android: 2.5.0\n', 1)
-          path.write_text(source, encoding='utf-8')
-          PYEOF
-          flutter pub get
-          flutter gen-l10n
-          dart run flutter_launcher_icons -f flutter_launcher_icons_novatube_tv.yaml
-          python3 ci/tv/apply_splash.py
-          python3 ci/novatube_tv/prepare_build.py --splash-color
-          python3 ci/novatube_play_review/prepare_play.py
-      - name: Compatibilité du plugin de luminosité avec Gradle
-        run: |
-          python3 - <<'PY'
-          import re
-          from pathlib import Path
-          for path in Path.home().glob('.pub-cache/hosted/pub.dev/screen_brightness_android-*/android/build.gradle'):
-              kept, depth, inside = [], 0, False
-              for line in path.read_text().splitlines(keepends=True):
-                  if not inside and re.match(r'^\s*kotlin\s*\{', line):
-                      inside = True
-                      depth = line.count('{') - line.count('}')
-                      inside = depth > 0
-                      continue
-                  if inside:
-                      depth += line.count('{') - line.count('}')
-                      inside = depth > 0
-                  else:
-                      kept.append(line)
-              path.write_text(''.join(kept))
-          PY
-
-
-      - name: Compiler et vérifier le lecteur avec une clé de test éphémère
-        run: |
-          set -euo pipefail
-          test ! -f android/key.properties
-          # Seule la variante locale est installée et lancée en CI.
-          endpoint=http://127.0.0.1:8788
-          # En cas de limitation de Maven Central, donner la priorité au miroir
-          # public de Google. Ne pas réessayer les échecs de compilation Dart.
-          assemble() {
-            flutter build apk --release --no-pub --no-tree-shake-icons \
-            --android-skip-build-dependency-validation --target-platform android-x64 \
-            --build-name="$NOVATUBE_VERSION_NAME" --build-number="$NOVATUBE_VERSION_CODE" \
-            --obfuscate --split-debug-info=build/symbols \
-            --dart-define=NOVATUBE_QA_METRICS=true --dart-define=NOVATUBE_TV=true --dart-define=PLAY_BUILD=true \
-            --dart-define=NOVATUBE_LOCAL_RECORDINGS=true --dart-define=NOVATUBE_SEVEN_MOTION_CAST=true \
-            --dart-define=APP_BUILD_TS="$NOVATUBE_VERSION_CODE" --dart-define=GIT_SHA="$APP_SHA" \
-            --dart-define=BACKEND_URL="$endpoint" --target=lib/main_tv.dart
-          }
-          if ! assemble 2>&1 | tee "$RUNNER_TEMP/compile.log"; then
-            grep -qE '429|Too Many Requests|downloading artifacts from the network' "$RUNNER_TEMP/compile.log" || exit 1
-            mkdir -p "$HOME/.gradle/init.d"
-            cat > "$HOME/.gradle/init.d/central-mirror.gradle" <<'GROOVY'
-          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
-          beforeSettings { settings -> settings.pluginManagement.repositories {
-              google()
-              maven { url = uri(mirror) }
-              gradlePluginPortal()
-          } }
-          beforeProject { project ->
-              project.buildscript.repositories.maven { url = uri(mirror) }
-              project.repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
-                  if (repo.url.host == 'repo.maven.apache.org') repo.url = uri(mirror)
-              }
-          }
-          GROOVY
-            sleep 15
-            assemble
-          fi
-          out=build/bench
-          mkdir -p "$out"
-          apk="NOVATUBE-MAX-${NOVATUBE_VERSION_NAME}-${MODE}.apk"
-          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-          umask 077
-          key="$RUNNER_TEMP/nova-lab.p12"
-          pass="$RUNNER_TEMP/nova-lab.pass"
-          trap 'rm -f "$key" "$pass"' EXIT
-          openssl rand -hex 32 > "$pass"
-          keytool -genkeypair -alias nova -keystore "$key" -keyalg RSA -keysize 3072 -validity 3650 \
-            -storetype PKCS12 -storepass:file "$pass" -keypass:file "$pass" -dname "CN=NovaTube MAX TV Test"
-          "$bt/apksigner" sign --ks "$key" --ks-key-alias nova --ks-pass "file:$pass" \
-            --v4-signing-enabled false --out "$out/$apk" build/app/outputs/flutter-apk/app-release.apk
-          printf '%s\n' "$endpoint" > "$out/backend.txt"
-          cd "$out"
-          "$bt/aapt2" dump badging "$apk" > identite.txt
-          grep -F "package: name='$ZUNO_APP_ID' versionCode='$NOVATUBE_VERSION_CODE' versionName='$NOVATUBE_VERSION_NAME'" identite.txt
-          "$bt/aapt2" dump xmltree "$apk" --file AndroidManifest.xml > manifest.txt
-          grep -F "android.intent.category.LEANBACK_LAUNCHER" manifest.txt
-          for abi in x86_64; do unzip -l "$apk" "lib/$abi/libapp.so"; done
-          "$bt/apksigner" verify --verbose --print-certs "$apk" | tee signature.txt
-          printf '%s\n' "$APP_SHA" > source-commit.txt
-          sha256sum "$apk" | tee SHA256SUMS.txt
-
-      - name: Charger le banc et ses mires sans changer le code de l’application
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          path: diagnostics
-          persist-credentials: false
-          sparse-checkout: android-app/ci
+          run-id: 49054292607
+          github-token: ${{ github.token }}
+          name: NOVATUBE-MAX-1.0.11-test.1-local
+          path: candidate
       - name: Lire la version éprouvée du serveur de licence pour le banc isolé
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -181,17 +49,21 @@ jobs:
           sudo chmod 666 /dev/kvm
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ffmpeg tesseract-ocr python3-pil libpulse0
-          cd build/bench
+          cd candidate
           sha256sum -c SHA256SUMS.txt
-          test "$(cat source-commit.txt)" = "$APP_SHA"
-          test "$(cat backend.txt)" = http://127.0.0.1:8788
+          test "$(cat source-commit.txt)" = "$SOURCE_SHA"
+          if [[ -f NOVATUBE-MAX-1.0.9-lab.apk ]]; then
+            echo "e3621cc1538ffd439fc7eb90857547cf38a8d990e8853ada5fb50dcc554a071e  NOVATUBE-MAX-1.0.9-lab.apk" | sha256sum -c -
+          else
+            test "$(cat backend.txt)" = http://127.0.0.1:8788
+          fi
           mkdir -p "$RUNNER_TEMP/mesures"
           cp SHA256SUMS.txt source-commit.txt "$RUNNER_TEMP/mesures/"
       - name: Relier les gestes aux requêtes et au décodeur
         working-directory: .
         run: |
           set -euo pipefail
-          bench=diagnostics/android-app/ci/novatube_tv
+          bench=android-app/ci/novatube_tv
           (cd atlas/android-app/cloudflare && npm ci --no-audit --no-fund)
           ATLAS_PORT=8788 node "$bench/atlas_local_server.mjs" atlas/android-app/cloudflare "$RUNNER_TEMP/atlas.json" > "$RUNNER_TEMP/atlas.log" 2>&1 &
           server=$!
@@ -203,7 +75,7 @@ jobs:
           grep -q 'PRÊT' "$RUNNER_TEMP/atlas.log"
           sed -i 's|python3 "$here/lab_scenario.py"|python3 "$here/trace_novatube_tv.py"|' "$bench/lab_tv36.sh"
           grep -q 'trace_novatube_tv.py' "$bench/lab_tv36.sh"
-          bash "$bench/lab_tv36.sh" android-app/build/bench/*.apk "$RUNNER_TEMP/mesures"
+          bash "$bench/lab_tv36.sh" candidate/*.apk "$RUNNER_TEMP/mesures"
           jq -e '.state == "complete" and (.trials | length) == 20' "$RUNNER_TEMP/mesures/trace.json"
       - name: Conserver uniquement les intervalles et empreintes
         if: always()
