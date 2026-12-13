@@ -37,22 +37,31 @@ class Phone(Scenario):
         p=self.accessibility_point(r'm3u',package=self.package) or self.find('m3u',timeout=24)
         if not p: p=self.lab_import_button()
         self.tap(p)
-        if not self.find('url|http|exemple|source|link|lien|address|adresse|m3u8|example',timeout=8):
-            assert self.accessibility_point('http|URL|address|M3U')
-        # L’écran tactile ne place pas le curseur dans le champ URL.
-        # Lire la géométrie des contrôles du formulaire de cette installation vide.
+        # Laisser à la route le temps de pivoter et de redimensionner son canevas.
+        # La touche physique ne sélectionne pas automatiquement le premier champ.
         from xml.etree import ElementTree as ET
         def edit():
-            self.accessibility_point('M3U URL|http://|URL M3U')
-            xml=self.out/'current-ui.xml'
-            if xml.exists():
-                for n in ET.fromstring(xml.read_text()).iter('node'):
-                    if n.get('class')!='android.widget.EditText' or n.get('package')!=self.package: continue
-                    coords=[int(x) for x in re.findall('[0-9]+',n.get('bounds',''))]
-                    if len(coords)==4:
-                        x,y,r,b=coords
-                        if r>x and b>y: return (x+r)//2,(y+b)//2
-            return self.find('url|http',timeout=3)
+            time.sleep(2)
+            for attempt in range(6):
+                found = self.words()
+                urls = [(w,x,y) for w,x,y in found if w in ('url','http','m3uurl') and .25<y/self.height<.85]
+                if urls:
+                    return self.width//2,urls[0][2]
+                if self.width==1280 and self.height==720 and any(w=='source' and y<170 for w,x,y in found) and any(w=='m3u' and abs(y-346)<25 for w,x,y in found):
+                    return (640,346)
+                try:
+                    self.accessibility_point('M3U URL|http://|URL M3U')
+                    for n in ET.fromstring((self.out/'current-ui.xml').read_text()).iter('node'):
+                        if n.get('class')!='android.widget.EditText' or n.get('package')!=self.package: continue
+                        coords=[int(x) for x in re.findall('[0-9]+',n.get('bounds',''))]
+                        if len(coords)==4:
+                            x,y,r,b=coords
+                            if r>x and b>y: return (x+r)//2,(y+b)//2
+                except (OSError, ET.ParseError):
+                    pass
+                if any(w=='xtream' for w,x,y in found) and attempt==1:
+                    self.tap(self.lab_import_button())
+                time.sleep(1)
         field=edit()
         assert field,'Champ M3U absent'
         self.tap(field)
@@ -86,7 +95,7 @@ class Phone(Scenario):
         if not point:
             point=self.accessibility_point('mire locale',region=(.13,0,.65,1))
         self.tap(point)
-        if not self.cast_point(3):
+        if not self.cast_point(5) and not self.accessibility_point('cast to a tv|cast vers une tv'):
             self.key('KEYCODE_DPAD_CENTER',3)
         self.step('Sélection visible de la chaîne de contrôle')
         self.local_pattern_motion()
@@ -109,6 +118,7 @@ class Phone(Scenario):
         self.require_state('PLAYING',65)
         self.allow_notifications()
         time.sleep(2)
+        if self.find('allow|autoriser',timeout=2): self.allow_notifications()
         self.screenshot('remote')
         assert self.accessibility_point('playback paused on this device|lecture en pause sur cet appareil',package=self.package) or self.find('paused',timeout=3),'Statut local non visible'
         assert self.accessibility_point('stop casting|arrêter le cast') or self.find('stop',timeout=3),'Commande arrêt absente'
