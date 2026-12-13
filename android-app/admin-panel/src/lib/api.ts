@@ -431,6 +431,15 @@ export const devicesApi = {
     request<{ deleted: number }>(`/api/v1/devices/${id}`, { method: 'DELETE' }),
 };
 
+// Association initiale uniquement. Ni le code ni le lien M3U ne passent
+// dans l'adresse du navigateur. Le Worker vérifie le rôle et la licence.
+export const novatubePairingApi = {
+  activate: (body: { code: string; m3u_url: string; label?: string }, signal: AbortSignal) =>
+    request<{ ok: boolean; activated: boolean; source_rev: number }>(
+      '/api/v1/novatube4k/pairing/activate', { method: 'POST', body, signal },
+    ),
+};
+
 // Réassociation d'une installation NovaTube : accès super_admin strict côté
 // Worker. Le code d'assistance reste en mémoire, jamais dans l'URL ni le stockage.
 export interface NovatubeReassociationCapability {
