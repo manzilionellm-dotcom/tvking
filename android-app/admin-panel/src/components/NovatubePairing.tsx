@@ -57,7 +57,7 @@ function validUrl(value: string) {
 const field = 'w-full min-w-0 rounded-lg border border-white/15 bg-slate px-3 py-3 text-base focus:border-sky-300 focus:ring-2 focus:ring-sky-400/30';
 const smallButton = 'min-h-11 rounded-lg border border-white/15 px-3 text-sm font-medium hover:bg-white/10 disabled:opacity-50';
 
-function PairingForm({ onClose, onLogout }: { onClose: () => void; onLogout: () => void }) {
+export function PairingForm({ onClose, onLogout }: { onClose?: () => void; onLogout: () => void }) {
   const [code, setCode] = useState('');
   const [url, setUrl] = useState('');
   const [label, setLabel] = useState('');
@@ -121,10 +121,10 @@ function PairingForm({ onClose, onLogout }: { onClose: () => void; onLogout: () 
 
   return (
     <section aria-labelledby="pair-title" className="space-y-5">
-      <button type="button" onClick={onClose} disabled={busy}
+      {onClose && <button type="button" onClick={onClose} disabled={busy}
         className="min-h-11 text-sm font-medium text-sky-200 hover:underline disabled:opacity-50">
         ← Retour à l’activation par MAC
-      </button>
+      </button>}
       <div>
         <h2 id="pair-title" className="text-xl font-semibold">NovaTube MAX TV</h2>
         {!done && <p className="mt-1 text-sm leading-relaxed text-ink-secondary">

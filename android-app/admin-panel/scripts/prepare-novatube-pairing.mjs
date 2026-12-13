@@ -37,23 +37,33 @@ source = replaceOnce(source, '<button type="button" disabled={disabled}', '<div 
 source = replaceOnce(source, '</button>\n      {children}', '</button></div>\n      {children}');
 const api = (await read('src/lib/api.ts')).match(/export const novatubePairingApi = [\s\S]*?\n};/)[0];
 const guard = (await read('src/lib/robust.ts')).match(/export function createSingleFlight\(\) [\s\S]*?\n}/)[0];
-const body = [api, guard, source].join('\n').replace(/^import .+;$/gm, '').replace(/^export /gm, '');
+const pairingPage = await read('src/pages/NovatubePairingPage.tsx');
+const body = [api, guard, source, pairingPage].join('\n').replace(/^import .+;$/gm, '').replace(/^export /gm, '');
 const output = ts.transpileModule(body, { compilerOptions: {
   jsx: ts.JsxEmit.React, jsxFactory: 'd.createElement', jsxFragmentFactory: 'd.Fragment',
   target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.None,
 } }).outputText;
 // Réutiliser la session, les en-têtes, le client HTTP et les composants de cet export exact.
-const component = 'const NovaPairingView = (()=>{ const {useEffect,useRef,useState}=d; const request=O,ApiError=D,getCurrentUser=re,Alert=Pe;\n'
-  + output + '\nreturn NovatubePairing;})();\n';
+const component = 'const NovaPairingViews = (()=>{ const Navigate=ds,AppLayout=ae,useT=Re; const {useEffect,useRef,useState}=d; const request=O,ApiError=D,getCurrentUser=re,Alert=Pe;\n'
+  + output + '\nreturn { quick: NovatubePairing, page: NovatubePairingPage };})();\n';
 const start = 'function Nw({onLogout:e})';
 const open = 'children:[s.jsx(Ce,{onSubmit:H,children:s.jsxs("fieldset",{disabled:m,';
 const end = 'url:ob,code:cb})]})]})})}function hp(';
 let next = replaceOnce(js, start, component + start);
-next = replaceOnce(next, open, 'children:s.jsx(NovaPairingView,{disabled:m,onLogout:e,' + open);
+next = replaceOnce(next, open, 'children:s.jsx(NovaPairingViews.quick,{disabled:m,onLogout:e,' + open);
 next = replaceOnce(next, end, 'url:ob,code:cb})]})]})})})}function hp(');
+// L’export et le build React exposent la même rubrique et la même restriction de rôle.
+const menuItem = '{key:"nav.activate",to:"/activate"}';
+const route = 's.jsx(J,{path:"/activate",element:s.jsx(Nw,{onLogout:l})})';
+next = replaceOnce(next, menuItem, menuItem + ',{key:"nav.novatubeCode",to:"/novatube/activation"}');
+next = replaceOnce(next, 'case"nav.activate":', 'case"nav.novatubeCode":case"nav.activate":');
+next = replaceOnce(next, '"nav.activate":{fr:', '"nav.novatubeCode":{fr:"NovaTube · Code à 6 chiffres",en:"NovaTube · 6-digit code",ar:"NovaTube · رمز من 6 أرقام"},"nav.activate":{fr:');
+next = replaceOnce(next, 'new Set(["/alerts","/online","/observatoire"])', 'new Set(["/alerts","/online","/observatoire","/novatube/activation"])');
+next = replaceOnce(next, route, route + ',s.jsx(J,{path:"/novatube/activation",element:s.jsx(NovaPairingViews.page,{onLogout:l})})');
+next = replaceOnce(next, 'function ip(e,t){if(e==="/"', 'function ip(e,t){if(e==="/novatube/activation"||e==="/"');
 const check = ts.createSourceFile('panel.js', next, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
 if (check.parseDiagnostics.length) throw Error('Erreur de syntaxe du module Atlas');
-const { css } = await postcss([tailwind({ ...tokens, content: [{raw:source,extension:'tsx'}],
+const { css } = await postcss([tailwind({ ...tokens, content: [{raw:source + pairingPage,extension:'tsx'}],
   important:'#nova-quick-pair', corePlugins:{preflight:false} })]).process('@tailwind utilities;', {from:undefined});
 const asset = 'assets/index-pair-' + hash(next).slice(0,12) + '.js';
 const style = 'assets/pair-' + hash(css).slice(0,12) + '.css';

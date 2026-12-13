@@ -13,6 +13,7 @@ import { AppsPage } from '@/pages/AppsPage';
 import { ServersPage } from '@/pages/ServersPage';
 import { ActivationsPage } from '@/pages/ActivationsPage';
 import { ResellersPage } from '@/pages/ResellersPage';
+import { NovatubePairingPage } from '@/pages/NovatubePairingPage';
 import { ActivatePage } from '@/pages/ActivatePage';
 import { ChainesPage } from '@/pages/ChainesPage';
 import { NotificationsPage } from '@/pages/NotificationsPage';
@@ -135,6 +136,7 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<Navigate to="/" replace />} />
       <Route path="/"            element={<DashboardPage   onLogout={handleLogout} />} />
+      <Route path="/novatube/activation" element={<NovatubePairingPage onLogout={handleLogout} />} />
       <Route path="/activate"    element={<ActivatePage    onLogout={handleLogout} />} />
       {/* Ancienne adresse d'un 2e écran d'activation (fusionné le 06/10/2026
           dans /activate) : on y mène, MAC comprise (?mac=…). */}
