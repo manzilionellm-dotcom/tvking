@@ -50,7 +50,7 @@ try:
         time.sleep(13)
         snap('demarrage-portrait',.42)
         shell('settings','put','system','user_rotation','1')
-        time.sleep(4)
+        time.sleep(8)
         snap('demarrage-paysage',.42)
         panel=r['panel']={}
         origin,done=provision(panel,SimpleNamespace())
@@ -65,7 +65,7 @@ try:
                 if any(t in names for t in ['films','movies','series','tonight']):
                     direct=next(((x,y) for t,x,y in data if t in ['live','direct'] and y<.7),None)
                     if direct and CLOCK()-last>8:
-                        snap('accueil',.76)
+                        snap('accueil',.43)
                         tap(*direct)
                         last=CLOCK()
                 time.sleep(1)
@@ -73,8 +73,15 @@ try:
                 snap('inconnu',.42)
                 r.update(error='grille_non_confirmee')
             else:
-                time.sleep(3)
+                time.sleep(6)
                 snap('chaines-paysage')
+                tap(.96,.155)
+                time.sleep(3)
+                snap('cast-recherche')
+                time.sleep(10)
+                snap('cast-vide')
+                key('KEYCODE_BACK')
+                time.sleep(3)
                 shell('settings','put','system','user_rotation','0')
                 time.sleep(4)
                 snap('chaines-portrait')
