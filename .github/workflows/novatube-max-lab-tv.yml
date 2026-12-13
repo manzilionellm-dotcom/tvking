@@ -1,4 +1,4 @@
-name: NovaTube MAX TV · MAX • TV 36 avant
+name: NovaTube MAX TV · MAX • TV 36 apres
 on:
   push:
     branches: [qa/novatube-max-cast-ui-20261213]
@@ -33,7 +33,7 @@ jobs:
       LAB_COLD_COUNT: '20'
       LAB_SERIES: ${{ matrix.series }}
       LAB_SCENARIO: ${{ matrix.scenario }}
-      SOURCE_SHA: 6fb90ff9693cd1b9ad8e241c3336234592408f6c
+      SOURCE_SHA: 570b336c6d9d855e2a9dc560fc7a70a23f8b1af7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -43,11 +43,21 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Attendre uniquement le paquet local de la révision contrôlée
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for i in {1..50}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/49102817132/artifacts" --jq '.artifacts[].name' | grep -Fxq 'NOVATUBE-MAX-1.0.11-test.2-local'; then exit 0; fi
+            sleep 15
+          done
+          exit 1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          run-id: 49054292607
+          run-id: 49102817132
           github-token: ${{ github.token }}
-          name: NOVATUBE-MAX-1.0.11-test.1-local
+          name: NOVATUBE-MAX-1.0.11-test.2-local
           path: candidate
       - name: Lire la version éprouvée du serveur de licence pour le banc isolé
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -94,7 +104,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: max-bilan-avant-${{ matrix.series }}
+          name: max-bilan-apres-${{ matrix.series }}
           path: ${{ runner.temp }}/mesures/
           if-no-files-found: warn
           retention-days: 14
