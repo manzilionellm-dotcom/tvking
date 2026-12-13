@@ -40,14 +40,14 @@ jobs:
           grep -F "leanback-launchable-activity:" public-info.txt
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq 'length')" = 0
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 1; fi
-          gh release create "$tag" "$apk" -R "$GITHUB_REPOSITORY" --prerelease --latest=false --target "$source" \
+          gh release create "$tag" "$apk" -R "$GITHUB_REPOSITORY" --prerelease --latest=false \
             --title 'NovaTube MAX TV 1.0.11-test.3 · Atlas' \
-            --notes "Test Android · com.sevenmotion.novatube.tv · 1795880008. Signature de test éphémère différente de test.1. Mise à jour directe impossible. Privilégier un appareil séparé pour éviter la perte de données. Google Cast et DLNA expérimentaux sur téléphone et tablette. Aucune lecture distante physique validée. Atlas configuré, activation de production non testée. [Code compilé](https://github.com/$GITHUB_REPOSITORY/commit/$source). SHA-256 $sha"
+            --notes "Test Android · com.sevenmotion.novatube.tv · 1795880008. Signature de test éphémère différente de test.1. Mise à jour directe impossible. Privilégier un appareil séparé pour éviter la perte de données. Google Cast et DLNA expérimentaux sur téléphone et tablette. Aucune lecture distante physique validée. Atlas configuré, activation de production non testée. Le tag identifie uniquement la distribution. [Code compilé](https://github.com/$GITHUB_REPOSITORY/commit/$source). SHA-256 $sha"
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$apk"
           for i in {1..12}; do
             if curl -fsSL "$url" -o public.apk && echo "$sha  public.apk" | sha256sum -c -; then
               cmp "$apk" public.apk
-              test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$source"
+              gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha
               echo "$url"
               exit 0
             fi
