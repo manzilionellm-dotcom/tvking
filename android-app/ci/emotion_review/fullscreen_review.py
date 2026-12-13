@@ -257,6 +257,9 @@ def main():
     if mode=='stress':
         from fullscreen_stress import run
         return run(sys.modules[__name__])
+    if mode=='vod':
+        from fullscreen_vod import run
+        return run(sys.modules[__name__])
     if mode=='unrecorded':
         from fullscreen_unrecorded import run
         return run(sys.modules[__name__])
