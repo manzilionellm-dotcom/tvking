@@ -1,0 +1,85 @@
+name: NOVATUBE MAX · contrôle local du formulaire après mise à jour
+on:
+  push:
+    branches: [distribution/novatube-max-tv-111-public]
+    paths: [".github/workflows/novatube-max-offline-form.yml",".github/novatube-max-direct/offline_check.py"]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: novatube-max-check-offline-form
+  cancel-in-progress: false
+env:
+  BUILD_HEAD: '980bde16df5c1e52e86e93800f2d0ecaf877d345'
+  SOURCE_SHA: '980bde16df5c1e52e86e93800f2d0ecaf877d345'
+  BUILD_RUN: '49130249497'
+  FINAL_SHA: 'ef709c5ef686b38d3d9f4dc4934e4205116e9f434b745333c4645778dfcd83e2'
+  PREVIOUS_SHA: '846698f00ca56dc4238403e52abdf32847aa22a0ca29ff13eb3a8d008a74cf8a'
+  PATCH_SHA: 'bad5bef21cb32df2b7d281d011e82161e5db2cdde6520a13b10839e64bbe7a9d'
+  BASE_SHA: 'c2a162c7f2d5d8227c255eb7d050f6f73e4d09eff31299fdeb8e3c645e6f6dcd'
+  FINAL_CERT: '569c8fd1f14c29e8b8b4f931abaaada994a0613a258c315c3ea486d10fff526f'
+  DIR: .github/novatube-max-direct
+
+jobs:
+  upgrade:
+    if: github.repository == 'manzilionellm-dotcom/tvking'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      verified: ${{ steps.smoke.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: .github/novatube-max-direct
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Vérifier la révision, le workflow et la branche de compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > "$RUNNER_TEMP/build-run.json"
+          jq -e --arg head "$BUILD_HEAD" --arg run "$BUILD_RUN" '
+            (.id|tostring) == $run and .head_sha == $head and .conclusion == "success" and
+            .head_branch == "release/novatube-max-tv-1.0.11-1795880015" and
+            .path == ".github/workflows/novatube-max-tv-release-111.yml" and .event == "push"' \
+            "$RUNNER_TEMP/build-run.json" >/dev/null
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.BUILD_RUN }}
+          name: novatube-max-111-universal-signing-base-1795880015
+          path: base
+      - name: Vérifier le test du Cast Android sur la base de cette livraison
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49134824752" \
+            | jq -e --arg sha '05b0b0aba98dfe51c0bee7b065ccbfc92a1bc2d0' '.head_sha==$sha and .conclusion=="success" and .path==".github/workflows/novatube-max-111-cast-phone.yml"'
+      - name: Vérifier les deux APK signés
+        run: bash "$DIR/prepare-111.sh" upgrade
+      - name: Installer la version 1.0.9 puis effectuer la mise à jour vers 1.0.11
+        id: smoke
+        run: |
+          set -euo pipefail
+          sudo chmod a+rw /dev/kvm
+          sed 's/release_upgrade_smoke_111.py/offline_check.py/' "$DIR/run_release_upgrade_smoke_111.sh" > "$RUNNER_TEMP/offline.sh"
+          bash "$RUNNER_TEMP/offline.sh"
+          jq -e --arg sha "$FINAL_SHA" '
+            .passed == true and .same_installation == true and .final_sha256 == $sha and
+            .before.versionCode == "1795880004" and .after.versionCode == "1795880015"' \
+            "$RUNNER_TEMP/upgrade-smoke/upgrade-smoke.json" >/dev/null
+          printf 'sha=%s\n' "$FINAL_SHA" >> "$GITHUB_OUTPUT"
+      - name: Conserver uniquement les résultats non personnels
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: novatube-max-111-form-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/upgrade-smoke/upgrade-smoke.json
+          if-no-files-found: warn
+          retention-days: 7
