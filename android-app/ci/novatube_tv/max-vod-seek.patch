@@ -105,7 +105,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_vod_player_screen.dart 
        setState(() {
          _overlay = false;
          _zone = _Zone.timeline;
-@@ -589,37 +599,97 @@
+@@ -589,37 +599,102 @@
    //  Avance / retour
    // ---------------------------------------------------------
  
@@ -205,11 +205,16 @@ diff --git a/android-app/lib/features/tv/presentation/tv_vod_player_screen.dart 
 +      _armHide();
 +      return;
 +    }
++    // Le compteur peut changer légèrement la largeur de la barre. Au lever
++    // du doigt, valider la position affichée sans recalculer la fraction.
++    if (event is PointerUpEvent) {
++      _commitSeek();
++      return;
++    }
 +    // localPosition tient déjà compte de la mise à l'échelle TvScaledViewport.
 +    final part = (event.localPosition.dx / width).clamp(0.0, 1.0);
 +    final ms = (_c.duration.inMilliseconds * part).round();
 +    setState(() => _seekTarget = _boundedTime(Duration(milliseconds: ms)));
-+    if (event is PointerUpEvent) _commitSeek();
    }
  
    void _togglePlay() {
@@ -222,7 +227,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_vod_player_screen.dart 
      if (_desktopCastKey.currentState?.ownsSession == true) {
        unawaited(_desktopCastKey.currentState!.togglePause());
        return;
-@@ -649,6 +719,9 @@
+@@ -649,6 +724,9 @@
        icon: Icons.replay_rounded,
        label: context.l10n.tvCinemaRestart,
        run: () {
@@ -232,7 +237,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_vod_player_screen.dart 
          _c.seekTo(Duration.zero);
          _c.play();
          _showOverlay();
-@@ -793,7 +866,10 @@
+@@ -793,7 +871,10 @@
      final DateTime now = DateTime.now();
      if (now.difference(_lastBack) < const Duration(milliseconds: 300)) return;
      _lastBack = now;
@@ -244,7 +249,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_vod_player_screen.dart 
        setState(() => _tracksOpen = false);
        _armHide();
      } else if (_nextCard && !_c.isEnded) {
-@@ -987,7 +1063,7 @@
+@@ -987,7 +1068,7 @@
            onKeyEvent: _onKey,
            child: GestureDetector(
              behavior: HitTestBehavior.opaque,
@@ -253,7 +258,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_vod_player_screen.dart 
              child: ColoredBox(
                color: Colors.black,
                child: Stack(
-@@ -1040,10 +1116,9 @@
+@@ -1040,10 +1121,9 @@
                            imageUrl: null,
                            onHandoffChanged: (bool active) {
                              if (!mounted) return;
@@ -265,7 +270,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_vod_player_screen.dart 
                                _tracksOpen = false;
                              });
                              _updatePip();
-@@ -1089,12 +1164,120 @@
+@@ -1089,12 +1169,120 @@
      ),
    );
  
@@ -389,7 +394,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_vod_player_screen.dart 
      final List<({IconData icon, String label, VoidCallback run})> btns =
          _buttons(context);
      return Stack(
-@@ -1151,7 +1334,7 @@
+@@ -1151,7 +1339,7 @@
            right: 0,
            bottom: 0,
            child: Container(
@@ -398,7 +403,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_vod_player_screen.dart 
              decoration: BoxDecoration(
                gradient: LinearGradient(
                  begin: Alignment.bottomCenter,
-@@ -1178,29 +1361,11 @@
+@@ -1178,29 +1366,11 @@
                        size: 34,
                      ),
                      const SizedBox(width: 12),
@@ -430,7 +435,7 @@ diff --git a/android-app/lib/features/tv/presentation/tv_vod_player_screen.dart 
                            : formatClock(p),
                        style: TvAppTokens.playbackOf(context).figure(
                          18,
-@@ -1211,7 +1376,7 @@
+@@ -1211,7 +1381,7 @@
                      ),
                    ],
                  ),

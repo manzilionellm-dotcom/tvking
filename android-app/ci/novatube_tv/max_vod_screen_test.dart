@@ -114,11 +114,18 @@ void main() {
         await tester.pump(const Duration(seconds: 6));
         expect(bar, findsOneWidget);
         expect(seeks(), hasLength(1));
+        // Une précision de durée reçue pendant le geste ne doit pas modifier
+        // après coup le temps annoncé dans la bulle.
+        video.applyBackendEvent('duration', 2118000);
+        await tester.pump();
+        expect(find.text('08:49'), findsOneWidget);
         await gesture.up();
         await tester.pump(const Duration(milliseconds: 100));
         expect(seeks(), hasLength(2));
         final back = seeks().last;
         expect(back, closeTo(529000, 2));
+        video.applyBackendEvent('duration', 2116000);
+        await tester.pump();
 
         // La télécommande contrôle toujours la barre après l'interaction tactile.
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
