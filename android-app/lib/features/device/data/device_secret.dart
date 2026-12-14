@@ -36,7 +36,13 @@ class DeviceSecret {
 
   /// Secret local, créé au besoin. Jamais vide une fois cette
   /// méthode résolue.
-  Future<String> getOrCreate() async {
+  Future<String> getOrCreate() => _pending ??= _readOrCreate().whenComplete(() => _pending = null);
+
+  // L’inscription historique et Atlas démarrent en parallèle. Ils doivent
+  // utiliser la même identité, y compris au tout premier lancement.
+  Future<String>? _pending;
+
+  Future<String> _readOrCreate() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     final String? existing = prefs.getString(_kSecret);
     if (existing != null && existing.length >= 32) return existing;

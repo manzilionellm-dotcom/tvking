@@ -1,0 +1,8 @@
+<resources>
+    <string name="zuno_share_target">ZUNO · Enregistrer la vidéo</string>
+    <string name="zuno_share_saving">Enregistrement dans la galerie…</string>
+    <string name="zuno_share_saved">Vidéo enregistrée dans Movies/ZUNO</string>
+    <string name="zuno_share_present">Cette vidéo est déjà dans la galerie</string>
+    <string name="zuno_share_failed">Impossible d’enregistrer cette vidéo. Vérifiez le fichier et l’espace disponible.</string>
+    <string name="zuno_share_denied">Cet appareil exige une autorisation de stockage pour enregistrer la vidéo.</string>
+</resources>

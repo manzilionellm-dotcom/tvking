@@ -24,9 +24,12 @@ package com.manzilionellm.tvking
 
 import android.app.Activity
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.fragment.app.FragmentActivity
 import androidx.mediarouter.app.MediaRouteChooserDialog
+import androidx.mediarouter.media.MediaRouter
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
 import com.google.android.gms.cast.MediaMetadata
@@ -76,6 +79,22 @@ class GoogleCastApi(
 
     private val sessionManager: SessionManager? = castContext?.sessionManager
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * Bascule de receiver EN COURS (CAST_HANDOFF §6.2) : on a nous-mêmes
+     * demandé la fin de la session (changement d'App ID custom ⇄ Default) et
+     * on va re-sélectionner la même TV. Tant que ce flag est vrai,
+     * onSessionEnded émet "receiver_switching" au lieu de "ended" pour que le
+     * CastManager Dart ne détruise pas son état de cast en plein
+     * établissement. Remis à false quand la nouvelle session démarre (ou par
+     * le filet de sécurité 15 s si la reconnexion n'aboutit jamais).
+     */
+    @Volatile private var switchingReceiver = false
+
+    /** Route (TV) à re-sélectionner dès que l'ancienne session est fermée. */
+    private var pendingSwitchRoute: MediaRouter.RouteInfo? = null
+
     /**
      * Phase 1+/G2 — Synchronisation bidirectionnelle.
      *
@@ -101,6 +120,7 @@ class GoogleCastApi(
 
     private val sessionListener = object : SessionManagerListener<CastSession> {
         override fun onSessionStarted(session: CastSession, sessionId: String) {
+            switchingReceiver = false
             attachMediaCallback()
             emitSessionEvent("started")
         }
@@ -110,7 +130,26 @@ class GoogleCastApi(
         }
         override fun onSessionEnded(session: CastSession, error: Int) {
             detachMediaCallback()
-            emitSessionEvent("ended")
+            if (switchingReceiver) {
+                // Fin PILOTÉE par setReceiverApplicationId : la route vient
+                // d'être libérée → on re-sélectionne la même TV pour rouvrir
+                // une session sur le NOUVEAU receiver, sans repasser par le
+                // picker. Dart traite "receiver_switching" comme un no-op.
+                emitSessionEvent("receiver_switching")
+                val route = pendingSwitchRoute
+                pendingSwitchRoute = null
+                if (route != null) {
+                    mainHandler.postDelayed({
+                        try {
+                            MediaRouter.getInstance(activity).selectRoute(route)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "re-select route après switch receiver: $e")
+                        }
+                    }, 400)
+                }
+            } else {
+                emitSessionEvent("ended")
+            }
         }
         override fun onSessionSuspended(session: CastSession, reason: Int) {
             detachMediaCallback()
@@ -120,6 +159,7 @@ class GoogleCastApi(
         override fun onSessionResuming(session: CastSession, sessionId: String) {}
         override fun onSessionEnding(session: CastSession) {}
         override fun onSessionStartFailed(session: CastSession, error: Int) {
+            switchingReceiver = false
             emitSessionEvent("start_failed", error)
         }
         override fun onSessionResumeFailed(session: CastSession, error: Int) {
@@ -144,6 +184,21 @@ class GoogleCastApi(
             // qu'on est connecte.
             emitSessionEvent("resumed_at_boot")
         }
+    }
+
+    /**
+     * Adaptateur du plugin Zuno : l'activité peut être détachée sans arrêter
+     * le récepteur. Les commandes Cast ci-dessous restent celles de 7 MOTION.
+     * Retirer les listeners et les rappels différés évite qu'une ancienne
+     * activité resélectionne une route après sa destruction.
+     */
+    fun dispose() {
+        mainHandler.removeCallbacksAndMessages(null)
+        switchingReceiver = false
+        pendingSwitchRoute = null
+        detachMediaCallback()
+        sessionManager?.removeSessionManagerListener(sessionListener, CastSession::class.java)
+        channel.setMethodCallHandler(null)
     }
 
     private fun attachMediaCallback() {
@@ -213,6 +268,9 @@ class GoogleCastApi(
                 "onMediaStateChanged",
                 mapOf(
                     "playerState" to playerState,
+                    // Identifiant éphémère renvoyé par le récepteur, sans
+                    // adresse du flux ni identité du téléphone.
+                    "loadId" to client.mediaInfo?.customData?.optString("zunoLoadId")?.takeIf { it.isNotEmpty() },
                     "isPlaying" to client.isPlaying,
                     "isPaused" to client.isPaused,
                     "isBuffering" to client.isBuffering,
@@ -232,6 +290,16 @@ class GoogleCastApi(
                     sessionManager?.currentCastSession?.isConnected == true,
                 )
                 "showRoutePicker" -> showRoutePicker(result)
+                "setReceiverApplicationId" -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val args = call.arguments as? Map<String, Any?> ?: emptyMap()
+                    setReceiverApplicationId(args["appId"] as? String, result)
+                }
+                "currentReceiverApplicationId" -> result.success(
+                    sessionManager?.currentCastSession
+                        ?.takeIf { it.isConnected }
+                        ?.applicationMetadata?.applicationId,
+                )
                 "loadMedia" -> {
                     @Suppress("UNCHECKED_CAST")
                     val args = call.arguments as? Map<String, Any?> ?: emptyMap()
@@ -263,6 +331,62 @@ class GoogleCastApi(
 
     private fun remoteMediaClient(): RemoteMediaClient? =
         sessionManager?.currentCastSession?.remoteMediaClient
+
+    /**
+     * Bascule dynamique du receiver (CAST_HANDOFF §6.2) : custom `5BDFD969`
+     * pour le chemin cast_proxy (mpegts.js décode le TS sur la TV), Default
+     * `CC1AD845` pour le relais HLS du téléphone (la page custom HTTPS ne
+     * peut pas fetch un relais HTTP — mixed content).
+     *
+     * Le SDK termine la session courante quand l'App ID change
+     * (CastContext.setReceiverApplicationId). Dans ce cas on mémorise la
+     * route sélectionnée AVANT le changement et onSessionEnded la
+     * re-sélectionne → nouvelle session sur la même TV avec le nouveau
+     * receiver, sans repasser par le picker.
+     *
+     * Répond : "ok" (déjà bon / rien à fermer), "switching" (session fermée,
+     * reconnexion auto en cours), "unavailable" (SDK absent ou échec).
+     */
+    private fun setReceiverApplicationId(appId: String?, result: MethodChannel.Result) {
+        if (appId.isNullOrBlank()) {
+            result.error("INVALID_ARGS", "appId manquant ou vide", null)
+            return
+        }
+        val ctx = castContext
+        if (ctx == null) {
+            result.success("unavailable")
+            return
+        }
+        try {
+            val session = sessionManager?.currentCastSession
+            val connected = session?.isConnected == true
+            val currentId = session?.applicationMetadata?.applicationId
+            if (connected && currentId == appId) {
+                result.success("ok")
+                return
+            }
+            val router = MediaRouter.getInstance(activity)
+            val route = router.selectedRoute
+            val willSwitch = connected && !route.isDefault
+            if (willSwitch) {
+                switchingReceiver = true
+                pendingSwitchRoute = route
+                // Filet de sécurité : si la reconnexion n'aboutit jamais, on
+                // rétablit la sémantique normale de "ended" après 15 s.
+                mainHandler.postDelayed({ switchingReceiver = false }, 15_000)
+            }
+            ctx.setReceiverApplicationId(appId)
+            Log.i(TAG, "receiver app id → $appId (willSwitch=$willSwitch)")
+            result.success(if (willSwitch) "switching" else "ok")
+        } catch (e: Throwable) {
+            // Throwable (et pas Exception) : couvre aussi un NoSuchMethodError
+            // si un vieux play-services-cast-framework traîne sur l'appareil.
+            switchingReceiver = false
+            pendingSwitchRoute = null
+            Log.e(TAG, "setReceiverApplicationId: $e")
+            result.success("unavailable")
+        }
+    }
 
     private fun isGmsAvailable(context: Context): Boolean {
         val availability = GoogleApiAvailability.getInstance()
@@ -334,6 +458,7 @@ class GoogleCastApi(
         val mime = args["mime"] as? String ?: "video/mp2t"
         val imageUrl = args["imageUrl"] as? String
         val subtitle = args["subtitle"] as? String
+        val debugOverlay = (args["debug"] as? Boolean) ?: false
 
         if (streamUrl.isNullOrBlank()) {
             result.error("INVALID_ARGS", "streamUrl manquant ou vide", null)
@@ -364,10 +489,23 @@ class GoogleCastApi(
                 MediaInfo.STREAM_TYPE_BUFFERED
             }
 
+            // Overlay debug du receiver custom : on passe {debug:true} en
+            // customData. Le receiver l'active alors (sans effet sur le
+            // Default Media Receiver, qui ignore customData inconnu).
+            val loadId = args["loadId"] as? String
+            val customData = if (debugOverlay || loadId != null) {
+                org.json.JSONObject().apply {
+                    if (debugOverlay) put("debug", true)
+                    if (loadId != null) put("zunoLoadId", loadId)
+                }
+            } else {
+                null
+            }
             val mediaInfo = MediaInfo.Builder(streamUrl)
                 .setStreamType(streamType)
                 .setContentType(mime)
                 .setMetadata(metadata)
+                .apply { if (customData != null) setCustomData(customData) }
                 .build()
 
             val loadRequest = MediaLoadRequestData.Builder()
@@ -375,14 +513,11 @@ class GoogleCastApi(
                 .setAutoplay(true)
                 .build()
 
-            // DIAGNOSTIC (brief cast §4.3) — trace EXACTEMENT ce qu'on
-            // pousse au recepteur. C'est le point de verite : si l'URL
-            // est un .ts brut en video/mp2t, le Default Media Receiver
-            // (CC1AD845) ne la decode pas → ecran noir. On loggue aussi
-            // le STREAM_TYPE pour verifier l'alignement LIVE/BUFFERED.
+            // L'URL du flux peut contenir des identifiants. Ne jamais la
+            // déposer dans logcat, même pendant une reprise automatique.
             val streamTypeName =
                 if (streamType == MediaInfo.STREAM_TYPE_LIVE) "LIVE" else "BUFFERED"
-            Log.i(TAG, "loadMedia → url=$streamUrl mime=$mime streamType=$streamTypeName")
+            Log.i(TAG, "loadMedia → mime=$mime streamType=$streamTypeName")
 
             // Le resultat du load est ASYNCHRONE : client.load() renvoie
             // tout de suite, mais le recepteur peut rejeter le media
@@ -398,16 +533,15 @@ class GoogleCastApi(
                 } else {
                     Log.e(
                         TAG,
-                        "receiver REJECTED load: code=${status.statusCode} " +
-                            "msg=${status.statusMessage}",
+                        "receiver REJECTED load: code=${status.statusCode}",
                     )
                     emitSessionEvent("load_failed", status.statusCode)
                 }
             }
             result.success(true)
         } catch (e: Exception) {
-            Log.e(TAG, "loadMedia: $e")
-            result.error("LOAD_FAILED", e.message, null)
+            Log.e(TAG, "loadMedia: ${e.javaClass.simpleName}")
+            result.error("LOAD_FAILED", "Cast load failed", null)
         }
     }
 }

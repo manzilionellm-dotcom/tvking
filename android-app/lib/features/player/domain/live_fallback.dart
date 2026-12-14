@@ -105,8 +105,13 @@ abstract final class LiveFallback {
       if (!c.isLive || c.id == current.id) continue;
       final String u = c.streamUrl.trim();
       if (u.isEmpty || u == url) continue;
+      // Quatre adresses locales suffisent même si le catalogue contient des
+      // milliers de copies. Continuer à chercher les autres serveurs, qui
+      // gardent leur priorité même s'ils arrivent en fin de catalogue.
+      final localFull = sameHost.length == maxBackups;
+      if (localFull && _host(u) == host) continue;
       if (matchKey(c.name) != key) continue;
-      final List<String> bucket = _host(u) == host ? sameHost : otherHost;
+      final bucket = !localFull && _host(u) == host ? sameHost : otherHost;
       if (!bucket.contains(u)) bucket.add(u);
       if (otherHost.length >= maxBackups) break;
     }
@@ -171,6 +176,37 @@ abstract final class LiveFallback {
       case _Variant.legacy:
         return '$base/$user/$pass/$id';
     }
+  }
+}
+
+/// Order and retry budget stay the same. A same-server format can be opened
+/// before comparing tens of thousands of channel names from the other lists.
+class LiveFallbackUrls {
+  LiveFallbackUrls(this.channel, this.catalog, {required bool deferBackups})
+      : _urls = LiveFallback.candidates(channel, const []),
+        _complete = false {
+    if (!deferBackups) _loadBackups();
+  }
+
+  final Channel channel;
+  final Iterable<Channel> Function() catalog;
+  final List<String> _urls;
+  bool _complete;
+  int index = 0;
+  int get length => _urls.length;
+
+  void _loadBackups() {
+    for (final url in LiveFallback.backups(channel, catalog())) {
+      if (!_urls.contains(url)) _urls.add(url);
+    }
+    _complete = true;
+  }
+
+  String next(String currentUrl) {
+    if (index + 1 >= length && !_complete) _loadBackups();
+    if (length <= 1) return currentUrl;
+    index = (index + 1) % length;
+    return _urls[index];
   }
 }
 
