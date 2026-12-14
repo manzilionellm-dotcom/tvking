@@ -601,6 +601,8 @@ class NativeVideoView(
     private var previousPreferredDisplayModeId: Int = 0
     private var bytesLoaded: Long = 0L
     private var bitrateEstimate: Long = 0L
+    private var bandwidthAt = 0L
+    private val liveReserve = LiveBitrateReserve()
     private var videoChosenForSession: Boolean = false
     private val videoCadenceWindow = VideoCadenceWindow()
     private var lastVideoCadencePollMs = 0L
@@ -628,6 +630,49 @@ class NativeVideoView(
     private var lastReportedOutputSize: MeasuredVideoSize? = null
     private var lastReportedOutputOrigin: String? = null
 
+    private fun resetLiveReserve() {
+        bandwidthAt = 0L
+        val params = player.trackSelectionParameters
+        val restored = liveReserve.reset(params.maxVideoBitrate)
+        if (restored != params.maxVideoBitrate) {
+            player.trackSelectionParameters = params.buildUpon().setMaxVideoBitrate(restored).build()
+        }
+    }
+
+    // La sélection adaptative Media3 reste active. En direct seulement, limiter
+    // temporairement le débit à un palier inférieur que le décodeur accepte.
+    private fun sampleLiveReserve() {
+        if (vodMode || suspended || castSuspended || disposeStarted || !readyThisSession) return
+        val buffering = player.playbackState == Player.STATE_BUFFERING
+        if (!player.playWhenReady || pausedByFocus || (!buffering && !player.isPlaying)) {
+            liveReserve.pause()
+            return
+        }
+        val params = player.trackSelectionParameters
+        val group = player.currentTracks.groups.firstOrNull {
+            it.type == C.TRACK_TYPE_VIDEO && it.isSelected && it.isAdaptiveSupported
+        }
+        if (group == null || params.maxVideoBitrate != liveReserve.limit() ||
+            params.forceHighestSupportedBitrate || params.forceLowestBitrate ||
+            params.overrides.values.any { it.type == C.TRACK_TYPE_VIDEO }) {
+            resetLiveReserve()
+            return
+        }
+        val current = player.videoFormat?.bitrate ?: return
+        if (current <= 0) return
+        var lower = -1
+        for (i in 0 until group.length) {
+            val rate = group.getTrackFormat(i).bitrate
+            if (rate > lower && rate in 1 until current && rate >= params.minVideoBitrate &&
+                group.isTrackSupported(i)) lower = rate
+        }
+        val age = if (bandwidthAt > 0) SystemClock.elapsedRealtime() - bandwidthAt else -1L
+        val next = liveReserve.sample(player.totalBufferedDuration, bitrateEstimate, age, current, lower, buffering)
+        if (next != params.maxVideoBitrate) {
+            player.trackSelectionParameters = params.buildUpon().setMaxVideoBitrate(next).build()
+        }
+    }
+
     private val positionPump = object : Runnable {
         override fun run() {
             if (released) return
@@ -637,6 +682,7 @@ class NativeVideoView(
                 emit("position", pos)
                 maybeCopyFrame()
             }
+            sampleLiveReserve()
             sampleVideoCadence()
             // Filet : la copie de la dernière image est retirée dès qu'une
             // trame a été rendue APRÈS son affichage, sans attendre le
@@ -1826,6 +1872,10 @@ class NativeVideoView(
                     result.error("bad_track", "piste inconnue", null)
                     return
                 }
+                if (g.type == C.TRACK_TYPE_VIDEO) {
+                    videoChosenForSession = true
+                    resetLiveReserve()
+                }
                 player.trackSelectionParameters = player.trackSelectionParameters
                     .buildUpon()
                     .setTrackTypeDisabled(g.type, false)
@@ -2165,6 +2215,7 @@ class NativeVideoView(
     ) {
         if (!fresh(eventTime)) return
         bytesLoaded = totalBytesLoaded
+        bandwidthAt = SystemClock.elapsedRealtime()
         this.bitrateEstimate = bitrateEstimate
     }
 
@@ -2288,6 +2339,7 @@ class NativeVideoView(
     private fun silenceForHandoff() {
         if (released) return
         pausedByFocus = false
+        resetLiveReserve()
         sessions.open()
         aiSessionId = sessions.generation
         contrastFallbackPosted = false
@@ -3924,6 +3976,10 @@ class NativeVideoView(
             if (released || token != sessions.generation) return@post
             val groups = player.currentTracks.groups
             if (groups.any { it.type == C.TRACK_TYPE_VIDEO && it.isAdaptiveSupported && it.isSelected }) {
+                return@post
+            }
+            // Le choix manuel a pu arriver entre la décision et ce callback.
+            if (player.trackSelectionParameters.overrides.values.any { it.type == C.TRACK_TYPE_VIDEO }) {
                 return@post
             }
             if (pick.group < 0 || pick.group >= groups.size) return@post

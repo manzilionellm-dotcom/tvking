@@ -9,8 +9,8 @@
 //  Flux :
 //    1. On lit la MAC virtuelle de l'appareil (DeviceIdentity).
 //    2. GET {backend}/api/device-source/<mac> → { source: {...} | null }.
-//    3. Si une source est assignée et qu'elle n'est pas DÉJÀ en base
-//       locale (dédup), on la charge via PlaylistRepository.
+//    3. Ajouter une source inconnue ou actualiser la liste existante sur
+//       une nouvelle révision du panel, même si le lien est inchangé.
 //
 //  Robustesse : ne throw jamais. Si le réseau est down ou qu'aucune
 //  source n'est assignée, on ne fait rien (l'app garde ce qu'elle a).
@@ -315,7 +315,13 @@ abstract final class RemoteSourceRepository {
     }
   }
 
-  static Future<RemoteSyncResult> sync({bool force = false}) {
+  static Future<RemoteSyncResult> sync({bool force = false}) async =>
+      (await syncWithReport(force: force)).result;
+
+  /// La veille reçoit le rapport de SA lecture. Une passe déclenchée par
+  /// un autre écran peut déjà avoir remplacé lastReport avant l'accusé.
+  static Future<({RemoteSyncResult result, SourceSyncReport report})>
+      syncWithReport({bool force = false}) {
     return _serial(() async {
       ImportProgressBus.clear();
       syncing.value = true;
@@ -326,7 +332,7 @@ abstract final class RemoteSourceRepository {
         _incompleteRevision = false;
         final RemoteSyncResult r = await _syncBody(force: force);
         // Rapport de CETTE lecture, lu par l'accusé de l'ordre (order_ack.dart).
-        lastReport = SourceSyncReport(
+        final report = SourceSyncReport(
           // Une liste valide reste utilisable même si une autre a échoué.
           // L'accusé porte sur la révision entière, pas sur sa meilleure liste.
           result: r == RemoteSyncResult.loaded && _incompleteRevision
@@ -334,11 +340,13 @@ abstract final class RemoteSourceRepository {
               : r.name,
           atMs: DateTime.now().millisecondsSinceEpoch,
           configRev: _lastConfigRev,
-          error: _lastError,
+          // Un éventuel repli Xtream → fichier M3U a pu réussir.
+          error: r == RemoteSyncResult.loaded && !_incompleteRevision ? null : _lastError,
           keptPrevious: _lastKeptPrevious,
         );
+        lastReport = report;
         lastResult.value = r;
-        return r;
+        return (result: r, report: report);
       } finally {
         syncing.value = false;
       }
@@ -428,7 +436,15 @@ abstract final class RemoteSourceRepository {
           jsonDecode(resp.body) as Map<String, dynamic>;
       // HTTP 200 ne suffit pas : une réponse incomplète n'est pas un ordre
       // de vider la box. Un tableau vide, lui, est une suppression explicite.
-      if (body['sources'] is! List && !body.containsKey('source')) {
+      // Sur certains Workers une licence suspendue renvoie une liste
+      // vide avec « blocked ». Ce n'est pas une suppression du catalogue.
+      final sources = body['sources'];
+      if (body['ok'] == false ||
+          (body['blocked'] != null && body['blocked'] != false) ||
+          (sources != null && sources is! List) ||
+          (sources is List && sources.any((item) => item is! Map<String, dynamic>)) ||
+          (sources == null && (!body.containsKey('source') ||
+              (body['source'] != null && body['source'] is! Map<String, dynamic>)))) {
         return RemoteSyncResult.networkError;
       }
       // source_rev est le champ du Worker ZUNO. Les autres noms restent
@@ -444,6 +460,7 @@ abstract final class RemoteSourceRepository {
       // refusées, l'ancienne reste jusqu'au tour suivant. Repli
       // `zuno.source.drop_first_legacy` : ancien ordre.
       final _ReconcilePlan reconcile = await _planReconcile(body);
+      final revision = _PanelRevision(reconcile.prefs, _lastConfigRev);
       // Une révocation explicite prime sur la conservation de l'ancienne
       // liste quand sa remplaçante échoue. Elle part avant tout téléchargement.
       await _wipeFingerprints(reconcile.revoked);
@@ -493,7 +510,7 @@ abstract final class RemoteSourceRepository {
         RemoteSyncResult agg = RemoteSyncResult.noSource;
         for (final int index in plan.tryNow) {
           final Map<String, dynamic> item = items[index];
-          final RemoteSyncResult r = await _applySource(item);
+          final RemoteSyncResult r = await _applySource(item, revision);
           if (r != RemoteSyncResult.loaded) _incompleteRevision = true;
           final String? fp = SourceFingerprint.fromMap(item);
           if (fp != null && r != RemoteSyncResult.networkError) {
@@ -524,7 +541,8 @@ abstract final class RemoteSourceRepository {
         final Object? src = body['source'];
         if (src is Map<String, dynamic> && (await _withoutRefused(<Map<String, dynamic>>[src])).isNotEmpty) {
           servedCount = 1;
-          outcome = await _applySource(src);
+          outcome = await _applySource(src, revision);
+          if (outcome != RemoteSyncResult.loaded) _incompleteRevision = true;
           anyLoaded = outcome == RemoteSyncResult.loaded;
         }
         // Sinon : rien d'assigné (noSource) ; les anciennes listes partent.
@@ -541,6 +559,7 @@ abstract final class RemoteSourceRepository {
           ),
         );
       }
+      await revision.save();
       return outcome;
     } catch (e) {
       if (kDebugMode) debugPrint('[RemoteSource] sync error: $e');
@@ -597,8 +616,30 @@ abstract final class RemoteSourceRepository {
     }
   }
 
-  /// Charge la source en base locale si elle n'y est pas déjà.
-  static Future<RemoteSyncResult> _applySource(Map<String, dynamic> src) async {
+  /// Une activation ZUNO n’est jamais une commande de suppression. On passe
+  /// par la file de la box et ses refus locaux, mais avec un compteur séparé
+  /// de celui du panel historique. Un accusé perdu ne relance pas le parsing.
+  static Future<bool> applyZunoActivation({
+    required String url, required String label, required int revision,
+  }) => _serial(() async {
+    final src = <String, dynamic>{
+      'type': 'm3u', 'm3u_url': url, 'label': label,
+    };
+    if (revision <= 0 || (await _withoutRefused([src])).isEmpty) return false;
+    final prefs = await SharedPreferences.getInstance();
+    final receipt = _PanelRevision(prefs, revision, key: 'zuno.atlas.saved.v1');
+    final result = await _applySource(src, receipt);
+    if (result != RemoteSyncResult.loaded) return false;
+    await receipt.save();
+    return true;
+  });
+
+  /// Charger ou remplacer en place. L'URL seule n'est pas une preuve de
+  /// fraîcheur : le fournisseur peut modifier les chaînes derrière ce lien.
+  static Future<RemoteSyncResult> _applySource(
+    Map<String, dynamic> src,
+    _PanelRevision revision,
+  ) async {
     final String type = (src['type'] as String?)?.trim().toLowerCase() ?? '';
     final String label =
         (src['label'] as String?)?.trim().isNotEmpty == true
@@ -610,6 +651,28 @@ abstract final class RemoteSourceRepository {
     final List<Playlist> existing =
         await PlaylistRepository.instance.getAllPlaylists();
 
+    Future<RemoteSyncResult> reuse(Playlist playlist) async {
+      if (playlist.channelCount <= 0 || playlist.lastSyncedAt == null) {
+        // L'import manuel peut être encore en cours. Ne pas l'accuser.
+        return RemoteSyncResult.sourceFailed;
+      }
+      if (revision.applied(playlist)) return RemoteSyncResult.loaded;
+      final result = await _timedImport(playlist.type.name, () async {
+        final repo = PlaylistRepository.instance;
+        if (!await repo.refreshPlaylist(playlist, panelRevision: true)) {
+          throw StateError('Actualisation impossible.');
+        }
+        final saved = (await repo.getAllPlaylists()).firstWhere(
+          (p) => p.id == playlist.id && p.channelCount > 0,
+          orElse: () => throw const PlaylistDeletedException(),
+        );
+        revision.record(saved);
+        return saved.channelCount;
+      });
+      if (result != RemoteSyncResult.loaded) _lastKeptPrevious = true;
+      return result;
+    }
+
     if (type == 'xtream') {
       final String server = (src['server_url'] as String?)?.trim() ?? '';
       final String user = (src['username'] as String?)?.trim() ?? '';
@@ -618,11 +681,11 @@ abstract final class RemoteSourceRepository {
         return RemoteSyncResult.sourceFailed;
       }
 
-      final bool already = existing.any((Playlist p) =>
+      final already = existing.where((Playlist p) =>
           p.type == PlaylistType.xtream &&
           p.xtreamServer == server &&
-          p.xtreamUsername == user);
-      if (already) return RemoteSyncResult.loaded;
+          p.xtreamUsername == user).firstOrNull;
+      if (already != null) return reuse(already);
 
       return _timedImport('Xtream', () async {
         final Playlist saved = await PlaylistRepository.instance.addXtreamPlaylist(
@@ -633,6 +696,7 @@ abstract final class RemoteSourceRepository {
           password: pass,
         );
         if (kDebugMode) debugPrint('[RemoteSource] Xtream chargé');
+        revision.record(saved);
         return saved.channelCount;
       });
     } else if (type == 'm3u') {
@@ -640,8 +704,8 @@ abstract final class RemoteSourceRepository {
       if (m3u.isEmpty) return RemoteSyncResult.sourceFailed;
 
       // Déjà là, sous forme M3U ou sous forme Xtream issue de ce lien.
-      final bool already = existing.any((Playlist p) => p.m3uUrl == m3u);
-      if (already) return RemoteSyncResult.loaded;
+      final already = existing.where((Playlist p) => p.m3uUrl == m3u).firstOrNull;
+      if (already != null) return reuse(already);
 
       // « Comme les grandes applications » (05/10/2026) : un lien get.php
       // porte un compte Xtream. On lit les chaînes TV par l'API (JSON
@@ -652,11 +716,11 @@ abstract final class RemoteSourceRepository {
       final XtreamAccount? account =
           RepairFlags.m3uLinkAsM3u ? null : xtreamFromM3uLink(m3u);
       if (account != null) {
-        final bool sameAccount = existing.any((Playlist p) =>
+        final sameAccount = existing.where((Playlist p) =>
             p.type == PlaylistType.xtream &&
             p.xtreamServer == account.serverUrl &&
-            p.xtreamUsername == account.username);
-        if (sameAccount) return RemoteSyncResult.loaded;
+            p.xtreamUsername == account.username).firstOrNull;
+        if (sameAccount != null) return reuse(sameAccount);
         Object? apiError;
         final RemoteSyncResult viaApi = await _timedImport('Xtream (lien)', () async {
           try {
@@ -668,6 +732,7 @@ abstract final class RemoteSourceRepository {
               password: account.password,
               originM3uUrl: m3u,
             );
+            revision.record(saved);
             return saved.channelCount;
           } catch (e) {
             apiError = e;
@@ -700,10 +765,11 @@ abstract final class RemoteSourceRepository {
           epgUrl: (epg != null && epg.isNotEmpty) ? epg : null,
         );
         if (kDebugMode) debugPrint('[RemoteSource] M3U chargé');
+        revision.record(saved);
         return saved.channelCount;
       });
     }
-    return RemoteSyncResult.noSource;
+    return RemoteSyncResult.sourceFailed;
   }
 
   /// Règle pure (testée) : garde-t-on les anciennes listes ce tour-ci ?
@@ -913,6 +979,42 @@ abstract final class RemoteSourceRepository {
         where: 'channel_id IN ($marks)',
         whereArgs: part,
       );
+    }
+  }
+}
+
+/// Une preuve par liste, sans URL ni mot de passe. Le numéro local et la
+/// date de création distinguent une réinstallation d'une simple reprise.
+/// Après un échec partiel seules les listes déjà enregistrées sont ignorées
+/// au prochain tour. Les anciens Workers sans révision gardent la dédup.
+class _PanelRevision {
+  _PanelRevision(this.prefs, this.rev, {this.key = 'zuno.panel_saved_revisions.v1'})
+      : previous = prefs.getStringList(key) ?? const <String>[];
+
+  final String key;
+  final SharedPreferences prefs;
+  final int? rev;
+  final List<String> previous;
+  final Set<String> saved = {};
+
+  String _stamp(Playlist p) => '${p.id}:${p.createdAt}:$rev';
+
+  bool applied(Playlist p) {
+    if (rev == null || rev! <= 0) return true;
+    final stamp = _stamp(p);
+    if (previous.contains(stamp)) saved.add(stamp);
+    return saved.contains(stamp);
+  }
+
+  void record(Playlist p) {
+    if (rev != null && rev! > 0) saved.add(_stamp(p));
+  }
+
+  Future<void> save() async {
+    if (rev == null) return;
+    final stamps = saved.toList();
+    if (!listEquals(previous, stamps)) {
+      await prefs.setStringList(key, stamps);
     }
   }
 }

@@ -98,19 +98,19 @@ def edition_manifest(source, edition):
     # Dans le paquet adaptatif, le PiP est déclaré pour les téléphones ;
     # le code natif refuse son activation sur TV et box.
     activity.set(A + 'supportsPictureInPicture', str(edition != 'tv').lower())
+    if edition in ('auto', 'handset'):
+        # Le verrou TV du manifeste empêcherait la rotation sur téléphone.
+        # En auto, Flutter fixe le paysage sur les box après détection native.
+        activity.attrib.pop(A + 'screenOrientation', None)
+        for prop in application.findall('property'):
+            if prop.get(A + 'name') == RESTRICTED_RESIZABILITY:
+                application.remove(prop)
     if capability == 'mobile':
         application.attrib.pop(A + 'banner', None)
         for intent in activity.findall('intent-filter'):
             for category in list(intent.findall('category')):
                 if category.get(A + 'name') == 'android.intent.category.LEANBACK_LAUNCHER':
                     intent.remove(category)
-        if edition == 'handset':
-            # La préparation TV commune verrouille le paysage et demande de
-            # conserver cette restriction sur les grands écrans Android 16.
-            activity.attrib.pop(A + 'screenOrientation', None)
-            for prop in application.findall('property'):
-                if prop.get(A + 'name') == RESTRICTED_RESIZABILITY:
-                    application.remove(prop)
     elif edition == 'tv':
         # Élimine également la configuration et le service de l'émetteur du
         # manifeste fusionné ; le plugin refuse le Cast avant toute initialisation.
@@ -143,9 +143,10 @@ def prepare(edition):
     if 'val kBoxMinSdk = 24' not in code:
         raise ValueError('minSdk Play absent')
     gradle.write_text(code)
-    if edition == 'handset' and PACKAGES[edition] == 'com.sevenmotion.tv.seven_tv':
-        # Le plugin officiel Flutter ouvre la feuille de paiement Google Play.
-        # Les constructions TV, les autres marques et les LAB ne l'embarquent pas.
+    if edition in ('auto', 'handset') and PACKAGES[edition] == 'com.sevenmotion.tv.seven_tv':
+        # Le paquet commun met aussi à jour les téléphones 124. Le module
+        # d’achat et ses traductions restent identiques. TvApp n’instancie
+        # cette porte que pour le parcours téléphone, jamais sur une box.
         pubspec = APP / 'pubspec.yaml'
         source = pubspec.read_text()
         anchor = '\ndependencies:\n'

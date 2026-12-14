@@ -26,6 +26,7 @@ import 'features/player/data/audio_diag_prefs.dart';
 import 'features/player/data/image_prefs.dart';
 import 'features/player/data/audio_report_store.dart';
 import 'features/player/domain/audio_report_book.dart';
+import 'core/update/update_prompt.dart' show ZunoUpdatePrompt;
 import 'core/update/update_service.dart';
 import 'core/app/boot_guard.dart';
 import 'core/app/startup_trace.dart';
@@ -245,7 +246,8 @@ Future<void> bootstrapZunoTv({Widget Function(Widget app)? wrap}) async {
     // Langue : bloquant, mais en parallèle du reste. Le 1er rendu
     // est déjà dans la bonne langue (pas de flash en français).
     StartupTrace.boot('locale', LocaleRepository.instance.initialize),
-    // La TV est TOUJOURS en paysage (sur PC la fenêtre est libre).
+    // La détection native est terminée. Seuls les téléphones ZUNO acceptent
+    // le portrait à l’accueil, y compris après une mise à jour de la 124.
     if (Platform.isAndroid)
       SystemChrome.setPreferredOrientations(
         usesZunoHandsetLayout ? zunoHandsetOrientations : zunoLegacyOrientations,
@@ -353,17 +355,11 @@ Future<void> bootstrapZunoTv({Widget Function(Widget app)? wrap}) async {
     Timer.periodic(const Duration(hours: 6), (_) {
       TvContentRefresh.run(waitIdle: true);
     });
-    // MISE À JOUR DE L'APP SANS BOUTON (demande du propriétaire, 05/10/2026) :
-    //   • 1 minute après l'ouverture, puis toutes les 30 minutes, et dès
-    //     qu'un ordre « force_update » arrive du panel : la box vérifie,
-    //     télécharge et contrôle l'APK en silence, puis ouvre elle-même
-    //     l'installateur Android quand elle est à l'accueil (une fois par
-    //     version). Il reste la confirmation « Installer » d'Android, que
-    //     toute app hors Play Store doit obtenir. Repli :
-    //     zuno.update.auto_install_off (l'APK attend Réglages → Mise à jour).
+    // La vérification périodique passe par la même invitation que le panneau.
+    // Le service décide si elle peut s’afficher sans interrompre la lecture.
     unawaited(
       Future<void>.delayed(const Duration(minutes: 1), () {
-        UpdateService.instance.autoUpdate(busy: () => TvActivity.isBusy);
+        ZunoUpdatePrompt.poll(busy: () => TvActivity.isBusy);
       }),
     );
     // Box de TEST (release zuno-tv-test dans extraManifestUrls) : vérification
@@ -376,7 +372,7 @@ Future<void> bootstrapZunoTv({Widget Function(Widget app)? wrap}) async {
     Timer.periodic(
       testBox ? const Duration(minutes: 1) : const Duration(minutes: 30),
       (_) {
-        UpdateService.instance.autoUpdate(busy: () => TvActivity.isBusy);
+        ZunoUpdatePrompt.poll(busy: () => TvActivity.isBusy);
       },
     );
   } else {

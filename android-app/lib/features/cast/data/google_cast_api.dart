@@ -62,6 +62,7 @@ class CastNativeMediaState {
     required this.isPaused,
     required this.isBuffering,
     this.idleReason = 'none',
+    this.loadId,
   });
 
   final CastNativePlayerState playerState;
@@ -74,6 +75,7 @@ class CastNativeMediaState {
   /// `error` = la TV a REFUSE le media (codec/conteneur non supporte,
   /// URL injoignable…) — distinct d'une fin normale (`finished`).
   final String idleReason;
+  final String? loadId;
 }
 
 class GoogleCastApi {
@@ -115,6 +117,11 @@ class GoogleCastApi {
   Stream<CastNativeSessionEvent> get sessionEventStream =>
       _sessionEventCtrl.stream;
 
+  // Une session restaurée ou une ancienne chaîne ne peut pas déclencher
+  // une reprise automatique de la lecture courante.
+  String? _currentLoadId;
+  String? get currentLoadId => _currentLoadId;
+
   Future<dynamic> _onMethodCall(MethodCall call) async {
     try {
       switch (call.method) {
@@ -122,7 +129,10 @@ class GoogleCastApi {
           final Map<Object?, Object?> args =
               (call.arguments as Map<Object?, Object?>?) ?? const {};
           final String stateStr = (args['playerState'] as String?) ?? 'unknown';
+          final loadId = args['loadId'] as String?;
+          if (loadId != null && loadId != _currentLoadId) break;
           _mediaStateCtrl.add(CastNativeMediaState(
+            loadId: loadId,
             playerState: _parsePlayerState(stateStr),
             isPlaying: (args['isPlaying'] as bool?) ?? false,
             isPaused: (args['isPaused'] as bool?) ?? false,
@@ -265,10 +275,12 @@ class GoogleCastApi {
     bool debug = false,
   }) async {
     try {
+      _currentLoadId = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
       final bool? result = await _channel.invokeMethod<bool>(
         'loadMedia',
         <String, dynamic>{
           'streamUrl': streamUrl,
+          'loadId': _currentLoadId,
           'title': title,
           'mime': mime,
           if (subtitle != null) 'subtitle': subtitle,

@@ -22,7 +22,6 @@
 // =========================================================
 
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -35,7 +34,6 @@ import '../../../core/app/repair_flags.dart';
 import '../../../core/flavor/flavor.dart';
 import '../../../core/blackbox/black_box.dart';
 import '../../channels/domain/channel.dart';
-import '../../channels/domain/channel_genre.dart';
 import '../../epg/data/epg_repository.dart';
 import '../../epg/data/epg_targets.dart';
 import '../../profiles/data/active_profile.dart';
@@ -112,8 +110,7 @@ class PlaylistRepository {
   static bool get progressiveXtream =>
       const bool.fromEnvironment('ZUNO_LAB_PROGRESSIVE_XTREAM') &&
       (AppPlatform.isZunoAndroidTv ||
-       (const String.fromEnvironment('ZUNO_EDITION') == 'handset' &&
-        AppPlatform.isZuno && !kIsWeb && defaultTargetPlatform == TargetPlatform.android));
+       (AppPlatform.isZuno && AppPlatform.usesZunoHandsetLayout));
 
   // FILTRE FLAVOR (POINT UNIQUE) : sur un flavor `adultOnly` (ex. « Privé »),
   // on ne laisse passer QUE les chaînes du genre Adulte. Comme tout l'UI
@@ -1136,11 +1133,37 @@ class PlaylistRepository {
     return ok;
   }
 
-  /// charge les nouvelles. Le `playlistId` reste le même.
+  /// Un réveil du panel, une reprise réseau et le minuteur de mise à jour
+  /// peuvent arriver ensemble. Deux remplacements concurrents risqueraient
+  /// de publier la réponse la plus ancienne en dernier.
+  final Map<int, Future<bool>> _refreshes = <int, Future<bool>>{};
+
+  /// La liste garde son identifiant, les favoris et les réglages des profils.
   ///
   /// Retourne `true` si la sync a réussi, lance une Exception sinon.
-  Future<bool> refreshPlaylist(Playlist playlist) async {
-    if (playlist.id == null) return false;
+  Future<bool> refreshPlaylist(Playlist playlist, {bool panelRevision = false}) async {
+    final id = playlist.id;
+    if (id == null) return false;
+    final pending = _refreshes[id];
+    if (pending != null) {
+      if (!panelRevision) return pending;
+      // Une demande partie avant la publication ne peut pas la confirmer.
+      // Attendre sa fin puis relire, même si cette demande a échoué.
+      try {
+        await pending;
+      } catch (_) {}
+      return refreshPlaylist(playlist, panelRevision: true);
+    }
+    final refresh = _refreshPlaylist(playlist);
+    _refreshes[id] = refresh;
+    try {
+      return await refresh;
+    } finally {
+      _refreshes.remove(id);
+    }
+  }
+
+  Future<bool> _refreshPlaylist(Playlist playlist) async {
     final Database db = await PlaylistDatabase.instance.database;
 
     if (playlist.type == PlaylistType.m3u && playlist.m3uUrl != null) {
@@ -1162,12 +1185,6 @@ class PlaylistRepository {
           playlist,
           client: client,
           wantEpg: wantEpg,
-        );
-        await _updatePlaylistMetrics(
-          playlist.copyWith(
-            channelCount: imported.count,
-            lastSyncedAt: DateTime.now().millisecondsSinceEpoch,
-          ),
         );
         await _emitCurrentState();
         // Le guide suit la liste : avant, il n'était téléchargé qu'à
@@ -1206,12 +1223,6 @@ class PlaylistRepository {
           xtream,
           playlistId: playlist.id!,
           wantEpg: wantEpg,
-        );
-        await _updatePlaylistMetrics(
-          playlist.copyWith(
-            channelCount: imported.count,
-            lastSyncedAt: DateTime.now().millisecondsSinceEpoch,
-          ),
         );
         await _emitCurrentState();
         // Le guide Xtream suit la liste, apparié par epg_channel_id.
@@ -1596,6 +1607,19 @@ class PlaylistRepository {
         'Remplacement en base de ${channels.length} chaînes (liste $playlistId)');
     final Stopwatch sw = Stopwatch()..start();
     await db.transaction((Transaction txn) async {
+      // Le compteur et les chaînes sont publiés ensemble. Si la liste a
+      // été retirée pendant le réseau, ne pas recréer une seule chaîne.
+      final changed = await txn.update(
+        'playlists',
+        <String, Object?>{
+          'channel_count': channels.length,
+          'last_synced_at': DateTime.now().millisecondsSinceEpoch,
+          'clipboard_import_session': null,
+        },
+        where: 'id = ?',
+        whereArgs: <Object>[playlistId],
+      );
+      if (changed != 1) throw const PlaylistDeletedException();
       await txn.delete(
         'channels',
         where: 'playlist_id = ?',
@@ -1684,7 +1708,7 @@ class PlaylistRepository {
   Future<void> _updatePlaylistMetrics(Playlist playlist) async {
     if (playlist.id == null) return;
     final Database db = await PlaylistDatabase.instance.database;
-    await db.update(
+    final changed = await db.update(
       'playlists',
       <String, Object?>{
         'last_synced_at': playlist.lastSyncedAt,
@@ -1694,6 +1718,7 @@ class PlaylistRepository {
       where: 'id = ?',
       whereArgs: <Object>[playlist.id!],
     );
+    if (changed != 1) throw const PlaylistDeletedException();
   }
 
   int _stateRevision = 0;

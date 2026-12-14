@@ -27,7 +27,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/app/repair_flags.dart';
 import '../../../core/blackbox/black_box.dart';
-import '../../../core/update/update_service.dart';
+import '../../../core/update/update_prompt.dart' show ZunoUpdatePrompt;
 import '../../about/data/force_update_checker.dart';
 import '../../ads/data/startup_ad_repository.dart';
 import '../../country_home/data/featured_repository.dart';
@@ -105,9 +105,8 @@ class RemoteActivationWatch {
     _run = true;
     // Le démarrage vient de faire un heartbeat. On ne le double pas.
     _lastHeartbeat = DateTime.now();
+    final int generation = ++_generation;
     _arm(ActivationPace.fast);
-    _generation++;
-    final int generation = _generation;
     unawaited(_signalLoop(generation));
     // WebSocket d'abord. S'il ne tient pas, l'attente longue
     // (déjà dans _signalLoop) prend le relais. L'interrupteur
@@ -118,7 +117,9 @@ class RemoteActivationWatch {
   /// « J'ai payé — Vérifier », ou juste après un changement de
   /// licence : on regarde tout de suite, sans attendre le délai.
   void nudge() {
-    _nudge = true;
+    // Une lecture en cours doit être suivie d'un seul réveil, sinon
+    // la lecture immédiate suffit.
+    _nudge = _tickBusy;
     if (_tickBusy) return;
     _timer?.cancel();
     _arm(Duration.zero);
@@ -157,9 +158,10 @@ class RemoteActivationWatch {
 
   void _arm(Duration delay) {
     _timer?.cancel();
+    final generation = _generation;
     _timer = Timer(delay, () async {
       await _tick();
-      if (!_run) return;
+      if (!_run || generation != _generation) return;
       if (_nudge) {
         _nudge = false;
         _arm(Duration.zero);
@@ -188,8 +190,9 @@ class RemoteActivationWatch {
   /// [sourceOrdered] : un ordre « source » / « source_clear » vient
   /// d'arriver du panel. Les listes sont relues tout de suite, même
   /// si une chaîne joue (sauf repli `zuno.source.order_waits_idle`).
-  Future<void> _tick({bool sourceOrdered = false}) async {
-    if (_tickBusy) return;
+  Future<SourceSyncReport?> _tick({bool sourceOrdered = false}) async {
+    if (_tickBusy) return null;
+    final generation = _generation;
     _tickBusy = true;
     try {
       final bool waiting = _isWaiting;
@@ -199,13 +202,13 @@ class RemoteActivationWatch {
       final RemoteSyncOutcome outcome = heartbeatDue
           ? await SubscriptionState.instance.syncWithBackend()
           : await SubscriptionState.instance.refreshRemote();
-      if (outcome == RemoteSyncOutcome.busy) return;
+      if (generation != _generation || outcome == RemoteSyncOutcome.busy) return null;
       if (heartbeatDue && outcome == RemoteSyncOutcome.applied) {
         _lastHeartbeat = DateTime.now();
       }
       if (outcome != RemoteSyncOutcome.applied) {
         _failures++;
-        return;
+        return null;
       }
       _failures = 0;
       // Remise à neuf demandée depuis le panel (« Réinitialiser la box ») :
@@ -219,9 +222,10 @@ class RemoteActivationWatch {
       if (snapOf().revoked.isNotEmpty) {
         await RemoteSourceRepository.applyRevocations(snapOf().revoked);
       }
-      await _maybeImportSource(ordered: sourceOrdered);
+      if (generation != _generation || snapOf().shouldBlock) return null;
+      return await _maybeImportSource(ordered: sourceOrdered);
     } finally {
-      _tickBusy = false;
+      if (generation == _generation) _tickBusy = false;
     }
   }
 
@@ -230,8 +234,9 @@ class RemoteActivationWatch {
   /// Télécharge la source si la décision pure dit oui. Un échec
   /// réseau ne mémorise pas le numéro : on réessaiera au prochain
   /// tour, sans couper ce qui joue déjà.
-  Future<void> _maybeImportSource({bool ordered = false}) async {
-    if (!_allowSourceImport) return;
+  Future<SourceSyncReport?> _maybeImportSource({bool ordered = false}) async {
+    if (!_allowSourceImport) return null;
+    final generation = _generation;
     final RemoteSubscriptionStatus snap = SubscriptionState.instance.remote;
     final bool has = PlaylistRepository.instance.currentChannels.isNotEmpty;
     final bool busy = TvActivity.isBusy;
@@ -254,7 +259,7 @@ class RemoteActivationWatch {
           'ordre liste reçu, import différé : lecture en cours, repli allumé',
         );
       }
-      return;
+      return null;
     }
     if (ordered && busy && has) {
       BlackBox.instance.info(
@@ -265,21 +270,27 @@ class RemoteActivationWatch {
     // Ordre du panel : les listes mises de côté après un refus sont
     // retentées tout de suite (le revendeur vient peut-être de corriger
     // le mot de passe).
-    // Ordre « liste » du panel = renvoi explicite : une liste du panel
-    // supprimée sur la télé AVANT cet ordre peut revenir (le panel reste
-    // le maître). Voir tv_delete.dart.
-    if (ordered) RemoteSourceRepository.notePanelResend();
-    final RemoteSyncResult result = await RemoteSourceRepository.sync(
+    // Un renvoi ne permet jamais de rétablir une suppression locale.
+    final sync = await RemoteSourceRepository.syncWithReport(
       force: ordered,
     );
-    if (result == RemoteSyncResult.networkError) return;
-    if (snap.sourceRev != null) _lastSourceRev = snap.sourceRev;
+    if (generation != _generation) return null;
+    final report = sync.report;
+    // Un succès partiel rend les chaînes accessibles, mais ne confirme
+    // pas la révision. La veille retentera les listes encore manquantes.
+    if (report.result != RemoteSyncResult.loaded.name &&
+        report.result != RemoteSyncResult.noSource.name) {
+      return report;
+    }
+    if (snap.sourceRev != null && report.configRev == snap.sourceRev) {
+      _lastSourceRev = snap.sourceRev;
+    }
     // Ordre du panel appliqué : on remonte l'inventaire tout de suite
     // (heartbeat), au lieu d'attendre le prochain heartbeat régulier. Le
     // panel (bouton « Envoi instantané ») voit alors « Liste sur la TV
     // après N s » à la seconde. Repli : zuno.heartbeat.after_import_off.
     if (ordered &&
-        result == RemoteSyncResult.loaded &&
+        sync.result == RemoteSyncResult.loaded &&
         !RepairFlags.heartbeatAfterImportOff) {
       final RemoteSyncOutcome hb = await SubscriptionState.instance
           .syncWithBackend();
@@ -289,6 +300,7 @@ class RemoteActivationWatch {
         'inventaire envoyé au panel après la liste (${hb.name})',
       );
     }
+    return report;
   }
 
   /// Prise WebSocket. Tant qu'elle est ouverte, [_signalLoop]
@@ -528,6 +540,7 @@ class RemoteActivationWatch {
     }
     final bool needStatus = kinds.any(kindNeedsStatus);
     final bool sourceOrdered = kinds.any(channelRefreshesSources);
+    SourceSyncReport? report;
     if (needStatus) {
       // Une lecture déjà en vol a pu partir AVANT l'ordre. On la
       // laisse finir, puis on relit : l'accusé ne part qu'avec
@@ -538,7 +551,7 @@ class RemoteActivationWatch {
       _timer?.cancel();
       final int generation = _generation;
       try {
-        await _tick(sourceOrdered: sourceOrdered);
+        report = await _tick(sourceOrdered: sourceOrdered);
       } finally {
         // L'ordre utilise le même synchroniseur que le filet HTTP. Son
         // traitement ne doit pas supprimer ce filet après le premier clic.
@@ -559,7 +572,7 @@ class RemoteActivationWatch {
       receivedAtMs: receivedAt,
       statusRead: SubscriptionState.instance.syncHint != 'offline',
       sideEffectOk: true,
-      report: RemoteSourceRepository.lastReport,
+      report: report,
     ).applied;
     final Map<String, bool> sideOk = <String, bool>{};
     for (final String kind in kinds) {
@@ -580,7 +593,7 @@ class RemoteActivationWatch {
           receivedAtMs: receivedAt,
           statusRead: statusRead,
           sideEffectOk: sideOk[o.kind] ?? true,
-          report: RemoteSourceRepository.lastReport,
+          report: report,
         );
         BlackBox.instance.info(
           'PANEL',
@@ -626,15 +639,14 @@ class RemoteActivationWatch {
         await HomeLayoutRepository.instance.refresh(strict: true);
       }
       if (plan.contains(SignalRefresh.forceUpdate)) {
-        final bool must = await ForceUpdateChecker.instance.mustUpdate(
-          strict: true,
-        );
-        SignalInbox.instance.setForceBlocked(must);
-        // Le panel vient de publier une version : la box la télécharge
-        // et ouvre l'installateur sans attendre le prochain tour (30 min).
-        unawaited(
-          UpdateService.instance.autoUpdate(busy: () => TvActivity.isBusy),
-        );
+        // Une annonce APK ne doit jamais pouvoir verrouiller un client Play.
+        if (!ZunoUpdatePrompt.enabled) {
+          final bool must = await ForceUpdateChecker.instance.mustUpdate(
+            strict: true,
+          );
+          SignalInbox.instance.setForceBlocked(must);
+        }
+        unawaited(ZunoUpdatePrompt.poll(busy: () => TvActivity.isBusy));
       }
       if (plan.contains(SignalRefresh.featured)) {
         await FeaturedRepository.instance.refresh(strict: true);

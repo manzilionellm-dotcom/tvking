@@ -64,6 +64,33 @@ class EditionTests(unittest.TestCase):
         signed_test_code = 1794577504
         self.assertGreater(version_for('auto')[0], signed_test_code)
 
+    def test_auto_updates_handset_124_without_losing_the_tv_launcher(self):
+        root = self.merged('auto')
+        app = root.find('application')
+        self.assertGreater(version_for('auto')[0], 1794999783)
+        self.assertEqual(root.get('package'), PACKAGES['handset'])
+        self.assertIsNone(app.find('activity').get(A + 'screenOrientation'))
+        self.assertTrue(app.get(A + 'banner'))
+        self.assertEqual({c.get(A + 'name') for c in app.findall('activity/intent-filter/category')
+                          if c.get(A + 'name', '').endswith('LAUNCHER')},
+                         {'android.intent.category.LAUNCHER', 'android.intent.category.LEANBACK_LAUNCHER'})
+
+    def test_auto_rejects_an_orientation_lock_or_a_missing_tv_banner(self):
+        root = self.merged('auto')
+        app = root.find('application')
+        activity = app.find('activity')
+        activity.set(A + 'screenOrientation', 'landscape')
+        with self.assertRaisesRegex(AssertionError, 'Orientation'):
+            verify_manifest(ET.tostring(root), 'auto')
+        del activity.attrib[A + 'screenOrientation']
+        prop = ET.SubElement(app, 'property', {A + 'name': RESTRICTED_RESIZABILITY, A + 'value': 'true'})
+        with self.assertRaisesRegex(AssertionError, 'redimensionnement'):
+            verify_manifest(ET.tostring(root), 'auto')
+        app.remove(prop)
+        del app.attrib[A + 'banner']
+        with self.assertRaisesRegex(AssertionError, 'Bannière'):
+            verify_manifest(ET.tostring(root), 'auto')
+
     def test_official_phone_and_auto_editions_upgrade_the_signed_116_build(self):
         # Run 44290318883, artefact 14421901870. Le manifeste de l'APK 116
         # signé le 18 novembre a un compteur supérieur aux premiers APK 120.

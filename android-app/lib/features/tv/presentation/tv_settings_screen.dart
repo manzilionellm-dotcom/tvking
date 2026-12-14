@@ -21,6 +21,7 @@ import '../../../core/i18n/l10n_extension.dart';
 import '../../../core/i18n/locale_repository.dart';
 import '../../../core/update/build_flags.dart';
 import '../../../core/update/play_store_update.dart';
+import '../../../core/update/update_prompt.dart' show ZunoUpdatePrompt;
 import '../../../core/update/update_service.dart';
 import '../core/tv_app_tokens.dart';
 import '../core/tv_comfort_schedule.dart';
@@ -48,6 +49,7 @@ import 'tv_recordings_screen.dart';
 import 'tv_shell.dart';
 import 'tv_sources_screen.dart';
 import 'tv_whatsapp_support_button.dart';
+import 'zuno_atlas.dart';
 
 class TvSettingsScreen extends StatefulWidget {
   const TvSettingsScreen({super.key});
@@ -92,7 +94,8 @@ class _TvSettingsScreenState extends State<TvSettingsScreen> {
         if (mounted) setState(() => _remoteAi = on);
       }),
     );
-    _checkUpdate();
+    // Atlas vérifie déjà sa propre édition au démarrage et à la demande.
+    if (!ZunoUpdatePrompt.enabled) _checkUpdate();
   }
 
   @override
@@ -231,7 +234,7 @@ class _TvSettingsScreenState extends State<TvSettingsScreen> {
   }
 
   Future<void> _nextLanguage() async {
-    final List<Locale> all = LocaleRepository.supportedLocales;
+    const List<Locale> all = LocaleRepository.supportedLocales;
     final Locale? cur = LocaleRepository.instance.locale;
     Locale? next;
     if (cur == null) {
@@ -376,6 +379,21 @@ class _TvSettingsScreenState extends State<TvSettingsScreen> {
             '${context.l10n.tvDeviceAddressHelp}  ·  OK = ${context.l10n.tvRefreshStatus}',
         onSelect: _busy ? () {} : _refresh,
       ),
+      if (ZunoUpdatePrompt.enabled)
+        _SettingEntry(
+          icon: Icons.system_update_alt_rounded,
+          title: context.l10n.tvUpdateTitle,
+          description: context.l10n.aboutCheckUpdates,
+          onSelect: () => ZunoUpdatePrompt.check(context),
+        ),
+      if (zunoAtlasEnabled && !ProfileRepository.instance.activeIsKids)
+        _SettingEntry(
+          icon: Icons.pin_outlined,
+          title: context.l10n.tvActivationCodeLabel,
+          value: 'ZUNO · MAC',
+          description: context.l10n.tvDeviceAddressHelp,
+          onSelect: () => showZunoActivation(context),
+        ),
       if (!kIsPlayBuild)
         _SettingEntry(
           icon: Icons.local_offer_outlined,
@@ -432,20 +450,21 @@ class _TvSettingsScreenState extends State<TvSettingsScreen> {
         description: context.l10n.tvSettingsParental,
         onSelect: () => open(const TvParentalScreen()),
       ),
-      _SettingEntry(
-        icon: _upd == _UpdState.available
-            ? Icons.system_update_rounded
-            : Icons.update_rounded,
-        title: kIsPlayBuild
-            ? context.l10n.updateOpenPlayStore
-            : context.l10n.tvUpdateTitle,
-        value: _updateShort(),
-        value2Color: _upd == _UpdState.available
-            ? TvAppTokens.of(context).accentBright
-            : null,
-        description: _updateLabel(context),
-        onSelect: _onUpdatePressed,
-      ),
+      if (!ZunoUpdatePrompt.enabled)
+        _SettingEntry(
+          icon: _upd == _UpdState.available
+              ? Icons.system_update_rounded
+              : Icons.update_rounded,
+          title: kIsPlayBuild
+              ? context.l10n.updateOpenPlayStore
+              : context.l10n.tvUpdateTitle,
+          value: _updateShort(),
+          value2Color: _upd == _UpdState.available
+              ? TvAppTokens.of(context).accentBright
+              : null,
+          description: _updateLabel(context),
+          onSelect: _onUpdatePressed,
+        ),
       _SettingEntry(
         icon: Icons.auto_awesome_outlined,
         title: context.l10n.tvLookTitle,
@@ -760,7 +779,7 @@ class _SettingCard extends StatelessWidget {
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     color: TvAppTokens.of(context).accent,
-                    borderRadius: BorderRadius.all(Radius.circular(1)),
+                    borderRadius: const BorderRadius.all(Radius.circular(1)),
                   ),
                 ),
               ),

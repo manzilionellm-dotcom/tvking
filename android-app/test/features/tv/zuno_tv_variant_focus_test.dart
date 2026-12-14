@@ -369,6 +369,7 @@ void main() {
   // L’essai emprunte le Navigator installé par TvApp et le véritable écran
   // du lecteur. Les deux chaînes sont des mires locales sans contenu protégé.
   testWidgets('téléphone en portrait : toucher Direct conserve le catalogue local', (tester) async {
+    AppPlatform.configureZuno(isAndroidHandset: true);
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(360, 800);
     addTearDown(tester.view.reset);
@@ -396,7 +397,7 @@ void main() {
       await tester.pump(const Duration(seconds: 10));
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.android),
-      skip: const String.fromEnvironment('ZUNO_EDITION') != 'handset');
+      skip: !const {'auto', 'handset'}.contains(const String.fromEnvironment('ZUNO_EDITION')));
 
   for (final cause in ['frozen', 'banned', 'kids']) {
     testWidgets('le lecteur actif retire sa surface après ${cause}', (tester) async {

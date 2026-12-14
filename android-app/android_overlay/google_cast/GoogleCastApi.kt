@@ -268,6 +268,9 @@ class GoogleCastApi(
                 "onMediaStateChanged",
                 mapOf(
                     "playerState" to playerState,
+                    // Identifiant éphémère renvoyé par le récepteur, sans
+                    // adresse du flux ni identité du téléphone.
+                    "loadId" to client.mediaInfo?.customData?.optString("zunoLoadId")?.takeIf { it.isNotEmpty() },
                     "isPlaying" to client.isPlaying,
                     "isPaused" to client.isPaused,
                     "isBuffering" to client.isBuffering,
@@ -489,8 +492,12 @@ class GoogleCastApi(
             // Overlay debug du receiver custom : on passe {debug:true} en
             // customData. Le receiver l'active alors (sans effet sur le
             // Default Media Receiver, qui ignore customData inconnu).
-            val customData = if (debugOverlay) {
-                org.json.JSONObject().apply { put("debug", true) }
+            val loadId = args["loadId"] as? String
+            val customData = if (debugOverlay || loadId != null) {
+                org.json.JSONObject().apply {
+                    if (debugOverlay) put("debug", true)
+                    if (loadId != null) put("zunoLoadId", loadId)
+                }
             } else {
                 null
             }
@@ -506,14 +513,11 @@ class GoogleCastApi(
                 .setAutoplay(true)
                 .build()
 
-            // DIAGNOSTIC (brief cast §4.3) — trace EXACTEMENT ce qu'on
-            // pousse au recepteur. C'est le point de verite : si l'URL
-            // est un .ts brut en video/mp2t, le Default Media Receiver
-            // (CC1AD845) ne la decode pas → ecran noir. On loggue aussi
-            // le STREAM_TYPE pour verifier l'alignement LIVE/BUFFERED.
+            // L'URL du flux peut contenir des identifiants. Ne jamais la
+            // déposer dans logcat, même pendant une reprise automatique.
             val streamTypeName =
                 if (streamType == MediaInfo.STREAM_TYPE_LIVE) "LIVE" else "BUFFERED"
-            Log.i(TAG, "loadMedia → url=$streamUrl mime=$mime streamType=$streamTypeName")
+            Log.i(TAG, "loadMedia → mime=$mime streamType=$streamTypeName")
 
             // Le resultat du load est ASYNCHRONE : client.load() renvoie
             // tout de suite, mais le recepteur peut rejeter le media
@@ -529,16 +533,15 @@ class GoogleCastApi(
                 } else {
                     Log.e(
                         TAG,
-                        "receiver REJECTED load: code=${status.statusCode} " +
-                            "msg=${status.statusMessage}",
+                        "receiver REJECTED load: code=${status.statusCode}",
                     )
                     emitSessionEvent("load_failed", status.statusCode)
                 }
             }
             result.success(true)
         } catch (e: Exception) {
-            Log.e(TAG, "loadMedia: $e")
-            result.error("LOAD_FAILED", e.message, null)
+            Log.e(TAG, "loadMedia: ${e.javaClass.simpleName}")
+            result.error("LOAD_FAILED", "Cast load failed", null)
         }
     }
 }

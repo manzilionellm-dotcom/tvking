@@ -6,6 +6,8 @@ import 'tv_channel_loading_status.dart';
 import '../../../core/i18n/l10n_extension.dart';
 import 'tv_source_entry_form.dart';
 import 'tv_whatsapp_support_button.dart';
+import 'zuno_atlas.dart';
+import '../../profiles/data/profile_repository.dart';
 
 export 'tv_whatsapp_support_button.dart';
 
@@ -89,6 +91,12 @@ class TvSourceSetup extends StatelessWidget {
                                 ),
                               ],
                               const SizedBox(height: 18),
+                              if (zunoAtlasEnabled && !ProfileRepository.instance.activeIsKids)
+                                OutlinedButton.icon(
+                                  icon: const Icon(Icons.pin_outlined),
+                                  onPressed: () => showZunoActivation(context),
+                                  label: Text('${context.l10n.tvActivationCodeLabel} · MAC'),
+                                ),
                               const TvWhatsAppSupportButton(),
                             ],
                           ),

@@ -981,6 +981,7 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
 
   @override
   Widget build(BuildContext context) {
+    final remote = _desktopCasting && CastPlatform.isAndroidHandset;
     // Material transparent : route séparée hors TvShell (sinon texte en
     // style d'erreur jaune souligné — cf. lecteur du Direct).
     return Material(
@@ -1037,12 +1038,16 @@ class _TvVodPlayerScreenState extends State<TvVodPlayerScreen>
                     _buildError(context),
                   if (CastPlatform.canSendFromZuno)
                     Positioned(
-                      top: TvDimens.safeV,
-                      right: TvDimens.safeH,
+                      top: remote ? 0 : TvDimens.safeV,
+                      right: remote ? 0 : TvDimens.safeH,
+                      left: remote ? 0 : null,
+                      bottom: remote ? 0 : null,
                       child: Offstage(
                         offstage: _pip.isInPipMode,
                         child: DesktopCastControls(
                           key: _desktopCastKey,
+                          showRemote: remote,
+                          live: false,
                           controller: _c,
                           streamUrl: _playingUrl ?? _item.url,
                           title: _item.title,

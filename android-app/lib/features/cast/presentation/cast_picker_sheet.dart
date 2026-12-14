@@ -36,6 +36,7 @@ Future<void> showCastPicker(
   BuildContext context, {
   required String streamUrl,
   required String title,
+  bool? live,
   String? imageUrl,
 }) {
   final ScaffoldState? noticeHost = Scaffold.maybeOf(context);
@@ -47,6 +48,7 @@ Future<void> showCastPicker(
     useSafeArea: true,
     builder: (_) => CastPickerSheet(
       streamUrl: streamUrl,
+      live: live,
       title: title,
       imageUrl: imageUrl,
       noticeHost: noticeHost,
@@ -77,6 +79,7 @@ Future<void> showCastPickerGlobal(BuildContext context) {
 class CastPickerSheet extends StatefulWidget {
   const CastPickerSheet({
     this.streamUrl,
+    this.live,
     this.title,
     this.imageUrl,
     this.noticeHost,
@@ -87,6 +90,7 @@ class CastPickerSheet extends StatefulWidget {
   /// Si `null`, le picker est en mode "global" — il mémorise juste le
   /// device sélectionné sans déclencher de lecture.
   final String? streamUrl;
+  final bool? live;
   final String? title;
 
   /// Logo de la chaine — sera affiche sur le recepteur (idle +
@@ -154,6 +158,7 @@ class _CastPickerSheetState extends State<CastPickerSheet> {
       await mgr.castTo(
         device,
         streamUrl: widget.streamUrl!,
+        live: widget.live,
         title: widget.title ?? context.l10n.castPlayDefault,
         imageUrl: widget.imageUrl,
       );

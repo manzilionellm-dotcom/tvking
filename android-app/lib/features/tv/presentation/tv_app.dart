@@ -67,6 +67,10 @@ import 'tv_search_screen.dart';
 import 'tv_settings_screen.dart';
 import 'tv_sports_screen.dart';
 import 'tv_shell.dart';
+import '../../../core/update/update_prompt.dart' show ZunoUpdatePrompt;
+import '../data/zuno_pairing.dart';
+import '../data/zuno_studio.dart';
+import 'zuno_atlas.dart' show ZunoAtlas;
 
 /// Largeur LOGIQUE de référence du design TV. Toute l'app est rendue comme
 /// si l'écran faisait cette largeur, puis mise à l'échelle vers l'écran réel
@@ -99,6 +103,7 @@ class _TvAppState extends State<TvApp> {
       listenable: Listenable.merge(<Listenable>[
         LocaleRepository.instance,
         RemoteThemeRepository.current,
+        ZunoStudio.current,
         // Le moment (soir fixe, ou l'heure si la personne l'a demandé)
         // recolore les surfaces. Pas la vidéo.
         TvComfortSchedule.instance,
@@ -108,7 +113,7 @@ class _TvAppState extends State<TvApp> {
         final settings = RemoteThemeRepository.current.value;
         final palette = TvAppTokens(
           light: settings.mode == ThemeMode.light,
-          remoteAccent: settings.accent,
+          remoteAccent: ZunoStudio.current.value.accent ?? settings.accent,
           period: TvComfortSchedule.instance.period,
           ghost: TvLook.instance.ghost,
         );
@@ -123,7 +128,7 @@ class _TvAppState extends State<TvApp> {
         final base = ThemeData(
           brightness: palette.light ? Brightness.light : Brightness.dark,
           scaffoldBackgroundColor: palette.bg,
-          colorScheme: settings.accent == null
+          colorScheme: palette.remoteAccent == null
               ? scheme
               : scheme.copyWith(onPrimary: palette.onAccent),
           extensions: <ThemeExtension<dynamic>>[palette],
@@ -166,8 +171,12 @@ class _TvAppState extends State<TvApp> {
           // système (certaines box le poussent à 1,3-1,5).
           builder: (BuildContext context, Widget? child) {
             if (child == null) return const SizedBox.shrink();
-            final navigator = kFreeZunoPlayer
+            final baseNavigator = kFreeZunoPlayer
                 ? _TvSubscriptionBoundary(child: child) : child;
+            final app = zunoAtlasEnabled && kZunoPlayerProbeUrl.isEmpty
+                ? ZunoAtlas(child: baseNavigator) : baseNavigator;
+            final navigator = kZunoPlayerProbeUrl.isEmpty
+                ? ZunoUpdatePrompt(child: app) : app;
             final viewport = usesZunoHandsetLayout
                 ? ValueListenableBuilder<bool>(
                     valueListenable: _handsetRoutes.legacyPage,
@@ -538,13 +547,14 @@ class _TvSubscriptionBoundary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: SubscriptionState.instance,
+    listenable: Listenable.merge([SubscriptionState.instance, ZunoPairing.instance.access]),
     child: child,
     builder: (context, navigator) {
       final status = SubscriptionState.instance.status;
       if (status != SubscriptionStatus.frozen &&
           status != SubscriptionStatus.banned) {
-        if (usesZunoHandsetLayout && status != SubscriptionStatus.paid) {
+        if (usesZunoHandsetLayout && status != SubscriptionStatus.paid &&
+            !ZunoPairing.instance.granted) {
           return HandsetCommerceGate(child: navigator!);
         }
         return navigator!;
@@ -579,6 +589,7 @@ class _TvGateState extends State<TvGate> {
   void initState() {
     super.initState();
     SubscriptionState.instance.addListener(_onChange);
+    ZunoPairing.instance.access.addListener(_onChange);
     _sub = PlaylistRepository.instance.channelsStream.listen(
       (_) => _onChange(),
     );
@@ -587,6 +598,7 @@ class _TvGateState extends State<TvGate> {
   @override
   void dispose() {
     SubscriptionState.instance.removeListener(_onChange);
+    ZunoPairing.instance.access.removeListener(_onChange);
     _sub?.cancel();
     super.dispose();
   }
@@ -625,7 +637,8 @@ class _TvGateState extends State<TvGate> {
     // après son ancien essai. Les sanctions explicites du panel restent appliquées.
     final bool suspended =
         s == SubscriptionStatus.banned || s == SubscriptionStatus.frozen;
-    final bool showHome = (kFreeZunoPlayer && !suspended) ||
+    final atlasOpen = zunoAtlasEnabled && ZunoPairing.instance.granted;
+    final bool showHome = ((kFreeZunoPlayer || atlasOpen) && !suspended) ||
         active || (hasOwnList && !mustBlock);
     final Widget home = showHome
         ? const TvStartupAdGate(child: TvHubScreen())
@@ -649,7 +662,7 @@ class _TvGateState extends State<TvGate> {
             await SystemNavigator.pop();
           }
         },
-        child: Platform.isAndroid && !suspended && (kFreeZunoPlayer || !mustBlock)
+        child: Platform.isAndroid && !suspended && (kFreeZunoPlayer || atlasOpen || !mustBlock)
             ? ValueListenableBuilder<String>(
                 valueListenable: ActiveProfile.instance.listenable,
                 child: home,

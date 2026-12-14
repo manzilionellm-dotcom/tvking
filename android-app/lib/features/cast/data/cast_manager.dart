@@ -23,6 +23,7 @@ import '../../../core/i18n/l10n_now.dart';
 import '../../../core/notifications/notification_service.dart';
 import '../../../core/observability/structured_logger.dart';
 import '../../../core/update/build_flags.dart';
+import '../../tv/data/zuno_pairing.dart';
 import '../../channels/domain/channel.dart';
 import '../../security/data/parental_controls.dart';
 import '../../subscription/data/subscription_state.dart';
@@ -162,17 +163,30 @@ class CastManager extends ChangeNotifier {
   /// Un arrêt imposé ne doit pas rendre le son à l’ancienne chaîne locale.
   bool get mayResumeLocalAfterCast => !_stoppedForRights;
 
-  bool get _zunoSuspended {
-    if (!kFreeZunoPlayer || !CastPlatform.isAndroidHandset) return false;
-    final status = SubscriptionState.instance.status;
-    return status == SubscriptionStatus.frozen || status == SubscriptionStatus.banned;
+  // Le Cast peut survivre au retrait de la route. Garder la même décision
+  // que l'accueil, y compris si l'abonnement historique est toujours payé.
+  static bool get zunoSuspended {
+    if (!CastPlatform.isAndroidHandset) return false;
+    final subscription = SubscriptionState.instance;
+    final status = subscription.status;
+    final pairing = ZunoPairing.instance;
+    if (pairing.access.value == ZunoAccess.paused ||
+        (pairing.access.value == ZunoAccess.expired &&
+            status != SubscriptionStatus.paid)) {
+      return true;
+    }
+    // Une ancienne période d'essai ne remplace ni une offre gratuite
+    // du produit ni un accès Atlas actif. Un gel ou bannissement prime.
+    if (status == SubscriptionStatus.trialExpired &&
+        (kFreeZunoPlayer || pairing.granted)) return false;
+    return subscription.shouldBlockUser;
   }
 
   void _watchZunoRights() {
-    if (!kFreeZunoPlayer) return;
     _wasKids = ParentalControls.instance.kidsMode.value;
     ParentalControls.instance.kidsMode.addListener(_onZunoRights);
     SubscriptionState.instance.addListener(_onZunoRights);
+    ZunoPairing.instance.access.addListener(_onZunoRights);
   }
 
   void _onZunoRights() {
@@ -180,7 +194,7 @@ class CastManager extends ChangeNotifier {
     final enteringKids = kids && !_wasKids;
     _wasKids = kids;
     if (!CastPlatform.isAndroidHandset || !hasActiveSession) return;
-    if (!enteringKids && !_zunoSuspended) return;
+    if (!enteringKids && !zunoSuspended) return;
     _stoppedForRights = true;
     // Le transport appartient au gestionnaire. La commande STOP doit encore
     // partir même si la personne a quitté le lecteur alors que la TV jouait.
@@ -242,8 +256,8 @@ class CastManager extends ChangeNotifier {
     if (_device != null && _device!.kind != CastDeviceKind.chromecast && _device!.kind != CastDeviceKind.googleCast) return;
     if (evt.kind == 'ended' && _state == CastState.connecting) return;
     if ((evt.kind == 'resumed' || evt.kind == 'resumed_at_boot') &&
-        (_zunoSuspended || _stoppedForRights ||
-            (kFreeZunoPlayer && CastPlatform.isAndroidHandset &&
+        (zunoSuspended || _stoppedForRights ||
+            (CastPlatform.isAndroidHandset &&
                 _transport == null && ParentalControls.instance.kidsMode.value))) {
       // Un callback retardé de l’ancien récepteur ne rétablit pas la session.
       // Si aucun transport Dart ne l’a adoptée, fermer la session du SDK.
@@ -276,6 +290,7 @@ class CastManager extends ChangeNotifier {
         // un disconnect() manuel.
         _transport = null;
         _device = null;
+        _confirmedLive = null;
         _currentTitle = null;
         if (_selectedDevice?.kind == CastDeviceKind.chromecast || _selectedDevice?.kind == CastDeviceKind.googleCast) {
           _selectedDevice = null;
@@ -333,6 +348,7 @@ class CastManager extends ChangeNotifier {
           ++_sessionSeq;
           _transport = null;
           _device = null;
+          _confirmedLive = null;
           _currentTitle = null;
           if (_selectedDevice?.kind == CastDeviceKind.chromecast ||
               _selectedDevice?.kind == CastDeviceKind.googleCast) {
@@ -398,6 +414,7 @@ class CastManager extends ChangeNotifier {
         if (_state == CastState.casting || _state == CastState.paused) {
           _state = CastState.idle;
           _setProgress(CastProgress.idle);
+          _confirmedLive = null;
           // AUDIT 19/08 : contrairement au chemin 'ended', ce chemin
           // (stop depuis la telecommande TV) ne liberait RIEN — la
           // session relais continuait de tirer le panel (1/1 occupe)
@@ -429,10 +446,9 @@ class CastManager extends ChangeNotifier {
 
   @override
   void dispose() {
-    if (kFreeZunoPlayer) {
-      ParentalControls.instance.kidsMode.removeListener(_onZunoRights);
-      SubscriptionState.instance.removeListener(_onZunoRights);
-    }
+    ParentalControls.instance.kidsMode.removeListener(_onZunoRights);
+    SubscriptionState.instance.removeListener(_onZunoRights);
+    ZunoPairing.instance.access.removeListener(_onZunoRights);
     _nativeSessionSub?.cancel();
     _nativeMediaSub?.cancel();
     super.dispose();
@@ -445,6 +461,18 @@ class CastManager extends ChangeNotifier {
   // Le SDK conserve sa session et peut la reprendre sans nouvel appairage.
   bool _nativeSessionSuspended = false;
   String? _currentTitle;
+
+  // Un titre (ou un identifiant EPG seul) ne désigne pas un flux unique.
+  // Une session restaurée n'a pas de chaîne confirmée par ce lecteur.
+  String? _confirmedLive;
+  static bool sameCastSource(Channel a, Channel b) =>
+      a.id == b.id && a.playlistId == b.playlistId &&
+      a.streamUrl == b.streamUrl;
+
+  bool matchesLive(Channel channel) => channel.isLive &&
+      _confirmedLive == channel.streamUrl && !_nativeSessionSuspended &&
+      (_device?.kind == CastDeviceKind.chromecast ||
+       _device?.kind == CastDeviceKind.googleCast);
 
   /// Phase 1+/B5 (2026-06-01) — Annulation cooperative du `_castToInner`.
   ///
@@ -716,11 +744,13 @@ class CastManager extends ChangeNotifier {
     String? channelName,
     String? channelGenre,
     String? imageUrl,
+    bool? live,
   }) async {
-    if (_zunoSuspended) {
+    if (zunoSuspended) {
       throw StateError('Lecture distante suspendue pour cet appareil.');
     }
     _stoppedForRights = false;
+    _confirmedLive = null;
     final int mySeq = ++_sessionSeq;
     _nativeSessionSuspended = false;
     final Duration timeout = _testTimeout ?? (device.kind == CastDeviceKind.dlna ? kCastTotalTimeoutDlna : kCastTotalTimeout);
@@ -728,6 +758,9 @@ class CastManager extends ChangeNotifier {
       await _castToInner(device, mySeq: mySeq, streamUrl: streamUrl,
           title: title, channelName: channelName, channelGenre: channelGenre,
           imageUrl: imageUrl).timeout(timeout);
+      if (live == true && _sessionSeq == mySeq && isCasting) {
+        _confirmedLive = streamUrl;
+      }
     } on TimeoutException {
       // Le timeout appartient à CET appel. Un ancien délai ne doit jamais
       // interrompre une nouvelle session qui fonctionne déjà.
@@ -780,7 +813,7 @@ class CastManager extends ChangeNotifier {
   /// la TV. Idempotent et sans effet réseau — ne fait que mémoriser.
   void setCastPlaylist(List<Channel> playlist, Channel current) {
     _castPlaylist = playlist;
-    _castIndex = playlist.indexWhere((Channel c) => c.id == current.id);
+    _castIndex = playlist.indexWhere((Channel c) => sameCastSource(c, current));
     notifyListeners();
   }
 
@@ -866,11 +899,12 @@ class CastManager extends ChangeNotifier {
     // mémorisée, on synchronise l'index pour la mini-barre.
     final List<Channel>? list = _castPlaylist;
     if (channel != null && list != null) {
-      final int i = list.indexWhere((Channel c) => c.id == channel.id);
+      final int i = list.indexWhere((Channel c) => sameCastSource(c, channel));
       if (i >= 0) _castIndex = i;
     }
     await castTo(
       target,
+      live: channel?.isLive,
       streamUrl: streamUrl,
       title: title,
       channelName: channelName,
@@ -2275,6 +2309,7 @@ class CastManager extends ChangeNotifier {
     _currentRelayUrl = null;
     _device = null;
     _selectedDevice = null;
+    _confirmedLive = null;
     _currentTitle = null;
     _castPlaylist = null;
     _castIndex = -1;

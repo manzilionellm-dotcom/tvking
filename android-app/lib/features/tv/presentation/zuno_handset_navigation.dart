@@ -1,17 +1,15 @@
 import 'dart:async';
 import 'dart:ui' show FlutterView;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../../core/app/app_platform.dart';
 import 'tv_scaled_viewport.dart';
 
-/// Le constructeur officiel active cette disposition pour l'APK téléphone.
-/// Les éditions adaptative, TV et Windows conservent leur canevas.
-bool get usesZunoHandsetLayout =>
-    const String.fromEnvironment('ZUNO_EDITION') == 'handset' &&
-    !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+/// L’édition commune sélectionne la même interface que l’APK téléphone 124
+/// sur un appareil tactile reconnu. Les box gardent le canevas TV.
+bool get usesZunoHandsetLayout => AppPlatform.usesZunoHandsetLayout;
 
 const List<DeviceOrientation> zunoHandsetOrientations = <DeviceOrientation>[
   DeviceOrientation.portraitUp,

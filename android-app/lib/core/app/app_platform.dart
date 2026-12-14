@@ -32,6 +32,15 @@ class AppPlatform {
   static bool get isZunoAndroidTv =>
       isZuno && isTv && !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
+  /// La mise à jour commune reprend le parcours de l'édition téléphone 124
+  /// uniquement après identification du matériel. Sans réponse du pont natif,
+  /// l’édition auto reste en mode TV et ne propose aucun achat mobile.
+  static bool get usesZunoHandsetLayout {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+    const edition = String.fromEnvironment('ZUNO_EDITION');
+    return edition == 'handset' || (edition == 'auto' && isZuno && !isTv);
+  }
+
   static String get zunoEditionName => isTv ? 'ZUNO TV' : 'ZUNO Mobile';
 
   /// Type matériel pour les diagnostics, sans modifier le namespace du produit.

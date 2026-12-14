@@ -19,6 +19,7 @@
 // =========================================================
 
 import '../../../core/app/box_memory_budget.dart';
+import '../../../core/app/app_platform.dart';
 
 /// Taille max d'un téléchargement M3U accepté (octets). ~60 Mo couvre des
 /// playlists légitimes énormes (100k+ lignes), tout en coupant les sources
@@ -70,8 +71,13 @@ const Duration kXtreamSingleShotMaxDuration = Duration(minutes: 3);
 /// utilisable, juste tronquée à une taille tenable sur box faible).
 const int kMaxChannelsPerImport = 50000;
 
-/// Live Xtream and the UI cache share the same upper bound. Only the handset
-/// edition opts into larger catalogues on devices with a measured RAM budget.
+/// Le catalogue Xtream et le cache d'affichage partagent le même plafond.
+/// Le paquet commun suit la détection native du téléphone. Une TV et un
+/// appareil non identifié gardent le plafond prudent de 50 000 chaînes.
+bool get handsetPlaylistImport =>
+    const String.fromEnvironment('ZUNO_EDITION') == 'handset' ||
+    AppPlatform.usesZunoHandsetLayout;
+
 int handsetLiveChannelLimit(BoxRamTier tier) => switch (tier) {
   BoxRamTier.tight => kMaxChannelsPerImport,
   BoxRamTier.balanced => kMaxChannelsPerImport + kMaxChannelsPerImport ~/ 2,
@@ -79,7 +85,7 @@ int handsetLiveChannelLimit(BoxRamTier tier) => switch (tier) {
 };
 
 int get liveChannelLimit =>
-    const String.fromEnvironment('ZUNO_EDITION') == 'handset'
+    handsetPlaylistImport
         ? handsetLiveChannelLimit(BoxMemoryBudget.current)
         : kMaxChannelsPerImport;
 

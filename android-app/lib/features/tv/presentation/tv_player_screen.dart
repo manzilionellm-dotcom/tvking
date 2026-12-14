@@ -1,4 +1,6 @@
 import '../../cast/data/cast_platform.dart';
+import '../../cast/data/cast_manager.dart';
+import '../../profiles/data/active_profile.dart';
 
 // =========================================================
 //  tv_player_screen.dart — Lecteur plein écran TV (SurfaceView natif)
@@ -234,6 +236,25 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
   final GlobalKey<_PinnedVideoState> _videoKey = GlobalKey<_PinnedVideoState>();
   late final Widget _stableVideo;
   bool _casting = false;
+  final _castProfile = ActiveProfile.instance.id;
+  final _castKids = ParentalControls.instance.kidsMode.value;
+
+  // Ne pas se fier à la liste du lecteur après une suppression de chaîne,
+  // une suspension ou un changement de profil. Même contrôle sur la reprise.
+  bool _mayCast(Channel channel) {
+    final url = Uri.tryParse(channel.streamUrl);
+    return _casting && !_catchup && channel.isLive &&
+        url != null && url.host.isNotEmpty &&
+        (url.isScheme('http') || url.isScheme('https')) &&
+        !CastManager.zunoSuspended &&
+        ActiveProfile.instance.id == _castProfile &&
+        ParentalControls.instance.kidsMode.value == _castKids &&
+        (!(_castKids || ProfileRepository.instance.activeIsKids) ||
+            _PlayerAccessState._knownSafe(channel)) &&
+        PlaylistRepository.instance.currentChannels.any((entry) =>
+            entry.isLive && CastManager.sameCastSource(entry, channel));
+  }
+
   final GlobalKey<DesktopCastControlsState> _desktopCastKey =
       GlobalKey<DesktopCastControlsState>();
   final FocusNode _focus = FocusNode();
@@ -1804,6 +1825,27 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
     final LogicalKeyboardKey k = event.logicalKey;
     final TvRemoteEvent? remote = readTvRemoteKey(k);
 
+    if (_casting && CastPlatform.isAndroidHandset &&
+        remote?.action != TvRemoteAction.back) {
+      // Ne pas ouvrir un flux sur le téléphone avec le clavier ni les
+      // commandes multimédia Bluetooth pendant le pilotage du téléviseur.
+      final cast = _desktopCastKey.currentState;
+      if (event is KeyDownEvent) {
+        if (remote?.action == TvRemoteAction.playPause) {
+          unawaited(cast?.togglePause());
+        } else if (remote?.action == TvRemoteAction.play) {
+          unawaited(cast?.resume());
+        } else if (remote?.action == TvRemoteAction.pause) {
+          unawaited(cast?.pause());
+        } else if (remote?.action == TvRemoteAction.stop) {
+          unawaited(cast?.stop());
+        } else {
+          return KeyEventResult.ignored;
+        }
+      }
+      return KeyEventResult.handled;
+    }
+
     // ÉCRAN D'ERREUR : OK = Réessayer. Le Retour quitte le lecteur.
     if (_fatal && !_zapHolding && remote?.action == TvRemoteAction.select) {
       _manualRetry();
@@ -1902,6 +1944,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
 
   @override
   Widget build(BuildContext context) {
+    final remote = _casting && CastPlatform.isAndroidHandset;
     final previous = _zapPicture == _ZapPicture.previous &&
         (_zapHolding || _controller.holdFrame);
     final awaitingZapImage = _zapPicture != _ZapPicture.normal &&
@@ -1931,8 +1974,10 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
           // propre tap (ils gagnent l'arène des gestes) avant ce fond.
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: _toggleOverlay,
-            onVerticalDragEnd: (DragEndDetails d) {
+            onTap: remote ? null : _toggleOverlay,
+            onVerticalDragEnd: remote ? null : (DragEndDetails d) {
+              // Même un geste commencé juste avant le transfert ne zappe pas.
+              if (_casting && CastPlatform.isAndroidHandset) return;
               final double v = d.primaryVelocity ?? 0;
               if (v < -250) {
                 _zap(1, completedSwipe: true); // glissé vers le HAUT → chaîne suivante
@@ -2049,12 +2094,19 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
                   ),
                   if (CastPlatform.canSendFromZuno)
                     Positioned(
-                      top: TvDimens.safeV,
-                      right: TvDimens.safeH,
+                      top: remote ? 0 : TvDimens.safeV,
+                      right: remote ? 0 : TvDimens.safeH,
+                      left: remote ? 0 : null,
+                      bottom: remote ? 0 : null,
                       child: Offstage(
                         offstage: _pip.isInPipMode,
                         child: DesktopCastControls(
                           key: _desktopCastKey,
+                          showRemote: remote,
+                          live: _current.isLive && !_catchup,
+                          channels: widget.channels,
+                          initialChannel: _current,
+                          mayCast: _mayCast,
                           controller: _controller,
                           streamUrl: _playingUrl,
                           title: _current.name,
@@ -2063,7 +2115,15 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
                             if (!mounted) return;
                             _cancelRecover();
                             _lastProgress = DateTime.now();
-                            if (active) _coverPrevious();
+                            if (active) {
+                              _coverPrevious();
+                              if (CastPlatform.isAndroidHandset) {
+                                _numTimer?.cancel();
+                                _numBuffer = '';
+                                _zapSettle.cancel();
+                                _zapHolding = false;
+                              }
+                            }
                             setState(() => _casting = active);
                             _updatePip();
                           },

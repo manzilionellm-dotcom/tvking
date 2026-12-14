@@ -78,6 +78,12 @@ class MainActivity : FlutterFragmentActivity() {
         ).also { channel ->
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "castHome" -> {
+                        // La lecture est déjà déléguée à la TV. Ne pas entrer en
+                        // PiP ni fermer le relais lorsque l'on masque la tâche.
+                        playbackActive = false
+                        result.success(moveTaskToBack(true))
+                    }
                     "isPipSupported" -> result.success(supportsPhonePip())
                     "setPlaybackActive" -> {
                         // Flutter n'arme Home que pour la vidéo locale en

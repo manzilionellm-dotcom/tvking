@@ -55,7 +55,13 @@ class DeviceIdentity {
   ///      qui évite que le client perde son activation en réinstallant.
   ///   3. Si l'ANDROID_ID est indisponible (erreur, plateforme non
   ///      Android), repli sur une MAC aléatoire (ancien comportement).
-  Future<String> get mac async {
+  Future<String> get mac => _pending ??= _readOrCreate().whenComplete(() => _pending = null);
+
+  // L’inscription historique et Atlas démarrent en parallèle. Ils doivent
+  // utiliser la même identité, y compris au tout premier lancement.
+  Future<String>? _pending;
+
+  Future<String> _readOrCreate() async {
     if (_cached != null) return _cached!;
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     final String? stored = prefs.getString(_kKey);

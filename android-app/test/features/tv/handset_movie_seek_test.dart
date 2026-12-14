@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:native_video_player/native_video_player.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tv_king/core/app/app_platform.dart';
 import 'package:tv_king/features/tv/data/zuno_pip_service.dart';
 import 'package:tv_king/features/tv/presentation/tv_cinema_common.dart';
 import 'package:tv_king/features/tv/presentation/tv_vod_player_screen.dart';
@@ -17,12 +18,20 @@ void main() {
   final forward = find.byIcon(Icons.forward_10_rounded);
   final back = find.byIcon(Icons.replay_10_rounded);
   final retry = find.byKey(const ValueKey<String>('movie-retry-button'));
-  const handset = String.fromEnvironment('ZUNO_EDITION') == 'handset';
+  const edition = String.fromEnvironment('ZUNO_EDITION');
+  const handset = edition == 'handset' || edition == 'auto';
 
   for (final episode in [false, true]) {
     testWidgets('cinema touch seeking on Android, episode=$episode', (
       tester,
     ) async {
+      final oldTv = AppPlatform.isTv;
+      final oldZuno = AppPlatform.isZuno;
+      AppPlatform.configureZuno(isAndroidHandset: true);
+      addTearDown(() {
+        AppPlatform.isTv = oldTv;
+        AppPlatform.isZuno = oldZuno;
+      });
       SharedPreferences.setMockInitialValues(<String, Object>{});
       NativeVideoController.backendFactory = null;
       NativeVideoController.audiblePlayers.debugReset();
