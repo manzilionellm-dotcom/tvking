@@ -1,5 +1,7 @@
 import type { MetadataRoute } from "next";
 
+import { CANONICAL_BASE } from "./lib/seo";
+
 export const dynamic = "force-static";
 
 /** AI / answer-engine crawlers allowed to read and cite the public pages. */
@@ -25,7 +27,7 @@ export default function robots(): MetadataRoute.Robots {
       { userAgent: "*", allow: "/", disallow: ["/api/", "/ops"] },
       ...AI_BOTS.map((userAgent) => ({ userAgent, allow: "/", disallow: ["/api/", "/ops"] })),
     ],
-    sitemap: "https://tvking.vercel.app/sitemap.xml",
-    host: "https://tvking.vercel.app",
+    sitemap: CANONICAL_BASE + "/sitemap.xml",
+    host: CANONICAL_BASE,
   };
 }
