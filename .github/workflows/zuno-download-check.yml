@@ -36,10 +36,84 @@ jobs:
       - name: Ouvrir le lien client et vérifier l’APK complet
         run: |
           set -euo pipefail
-          url='https://apk.zuno8k.com/zuno.apk'
+          url='https://zuno8k.com/zuno.apk'
+          for path in zuno.apk apk mobile.apk; do
+            curl -fsSI --max-time 15 "https://zuno8k.com/$path" > redirect.txt
+            grep -iE '^(HTTP|location:|cache-control:)' redirect.txt
+            grep -iq '^location: https://apk.zuno8k.com/zuno.apk' redirect.txt
+          done
           curl -fLSs --proto '=https' --max-redirs 2 --connect-timeout 10 --max-time 140 -D - -w '%{http_code} %{content_type} %{size_download} %{url_effective}\n' "$url" -o client.apk
           echo "$(jq -r .sha256 published.json)  client.apk" | sha256sum -c -
           tool=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$tool/apksigner" verify --verbose --print-certs client.apk | grep -E '^Verified|^Verifies|certificate SHA-256 digest:'
           "$tool/aapt" dump badging client.apk > badging.txt
           grep -E '^package:|^native-code:|^sdkVersion:|^leanback-launchable-activity:' badging.txt
+      - name: Vérifier les liens visibles sur le site
+        run: |
+          set -euo pipefail
+          curl -fsS https://zuno8k.com/telecharger -o page.html
+          grep -q 'href="/zuno.apk"' page.html
+          grep -q 'https://zuno8k.com/zuno.apk' page.html
+          ! grep -Eq 'zuno-mobile-cast-20261110-test|Android TV · v116|2924864' page.html
+          for guide in installer-zuno-android-tv installer-zuno-fire-tv; do
+            curl -fsS "https://zuno8k.com/guides/$guide" -o article.html
+            grep -q 'https://zuno8k.com/zuno.apk' article.html
+          done
+  install:
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [android-tv, google_apis]
+    steps:
+      - name: Télécharger depuis le lien client et vérifier l’intégrité
+        run: |
+          set -euo pipefail
+          curl -fLsS --max-redirs 2 --max-time 160 --proto '=https' https://zuno8k.com/zuno.apk -o client.apk
+          echo "846c85a63d406edc7af3fbb298487a98301726fae2dcc8b70f534984a2ccbdf1  client.apk" | sha256sum -c -
+      - name: Préparer Android x86_64
+        env:
+          KIND: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
+          test -c /dev/kvm
+          sudo chown "$USER" /dev/kvm
+          "$sdk/sdkmanager" --list > list.txt
+          image="$(awk '{print $1}' list.txt | grep -E "^system-images;android-(30|31|32|33|34|35);$KIND;x86_64$" | sort -Vu | tail -1)"
+          echo "Image Android $image"
+          "$sdk/sdkmanager" 'emulator' "$image" 'platform-tools' > sdk.log
+          echo no | "$sdk/avdmanager" create avd --name public --package "$image" --force
+          if [[ "$KIND" == android-tv ]]; then
+            printf '\nhw.lcd.width=1280\nhw.lcd.height=720\nhw.lcd.density=213\nhw.dPad=yes\nhw.touchScreen=no\n' >> "$HOME/.android/avd/public.avd/config.ini"
+          fi
+      - name: Installer et lancer sans saisir de données client
+        env:
+          KIND: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          "$ANDROID_HOME/emulator/emulator" -avd public -no-window -no-boot-anim -no-snapshot -noaudio -gpu swiftshader_indirect -memory 3072 -cores 2 -camera-back none -camera-front none > emulator.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" >/dev/null 2>&1 || true' EXIT
+          adb start-server
+          timeout 90 adb wait-for-device || { tail -25 emulator.log; exit 1; }
+          timeout 180 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
+          adb shell input keyevent 82
+          adb shell getprop ro.build.version.release
+          adb shell pm list features > features.txt
+          if [[ "$KIND" == android-tv ]]; then grep -F 'android.software.leanback' features.txt; fi
+          pkg=com.sevenmotion.tv.seven_tv
+          adb install -r client.apk
+          adb shell dumpsys package "$pkg" | grep -E 'versionCode=|versionName='
+          adb logcat -c
+          adb shell am start -W -n "$pkg/com.example.tv_king.MainActivity"
+          sleep 16
+          adb shell pidof "$pkg"
+          adb shell dumpsys activity activities | grep -Ei 'ResumedActivity|topResumedActivity' > resume.txt
+          grep -F "$pkg" resume.txt
+          adb logcat -d -b crash > crash.txt
+          if grep -Fq "$pkg" crash.txt; then echo "Crash au démarrage"; exit 1; fi
+          echo "ZUNO 125 installé et au premier plan sur $KIND"
