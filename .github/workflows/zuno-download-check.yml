@@ -14,22 +14,22 @@ jobs:
       - name: Tester HTTPS et vérifier le manifeste de distribution
         run: |
           set -euo pipefail
-          curl -fsS --proto '=https' --retry-all-errors --retry 4 -D - https://apk.zuno8k.com/latest.json -o published.json
+          curl -sS --proto '=https' --connect-timeout 8 --max-time 18 -D - https://apk.zuno8k.com/latest.json -o published.json
           cat published.json
           jq -e '.versionCode==1794999784 and .sha256=="846c85a63d406edc7af3fbb298487a98301726fae2dcc8b70f534984a2ccbdf1" and .size==128272449' published.json
       - name: Simuler un téléchargement puis la reprise avec le même ETag
         run: |
           set -euo pipefail
           url='https://apk.zuno8k.com/zuno.apk'
-          curl -fsSI "$url" | tee head.txt
+          curl -fsSI --max-time 15 "$url" | tee head.txt
           grep -iq 'content-length: 128272449' head.txt
           grep -iq 'content-type: application/vnd.android.package-archive' head.txt
           tag=$(jq -r .sha256 published.json)
-          curl -fsS --retry 2 -r 0-8191 "$url" -D part.txt -o first.part
+          curl -fsS --connect-timeout 10 --max-time 140 -r 0-8191 "$url" -D part.txt -o first.part
           cat part.txt
           grep -iq 'content-range: bytes 0-8191/128272449' part.txt
           test "$(stat -c %s first.part)" = 8192
-          curl -fsS --retry 2 -H "If-Range: \"$tag\"" -r 8192- "$url" -D - -o last.part
+          curl -fsS --connect-timeout 10 --max-time 140 -H "If-Range: \"$tag\"" -r 8192- "$url" -D - -o last.part
           cat first.part last.part > direct.apk
           echo "$tag  direct.apk" | sha256sum -c -
           test "$(curl -sS -r 128272449- -o /dev/null -w '%{http_code}' "$url")" = 416
@@ -37,7 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           url='https://apk.zuno8k.com/zuno.apk'
-          curl -fLSs --proto '=https' --max-redirs 2 --retry 2 -D - -w '%{http_code} %{content_type} %{size_download} %{url_effective}\n' "$url" -o client.apk
+          curl -fLSs --proto '=https' --max-redirs 2 --connect-timeout 10 --max-time 140 -D - -w '%{http_code} %{content_type} %{size_download} %{url_effective}\n' "$url" -o client.apk
           echo "$(jq -r .sha256 published.json)  client.apk" | sha256sum -c -
           tool=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$tool/apksigner" verify --verbose --print-certs client.apk | grep -E '^Verified|^Verifies|certificate SHA-256 digest:'
