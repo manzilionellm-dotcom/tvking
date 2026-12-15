@@ -31,16 +31,17 @@ async function current(ctx) {
     }
   } catch {}
   try {
-    const res = await fetch(SOURCE, {redirect:"error", signal:AbortSignal.timeout(6000),
+    const res = await fetch(SOURCE, {redirect:"manual", signal:AbortSignal.timeout(6000),
       headers:{"User-Agent":"ZUNO-Android-Distribution","Accept":"application/json"}});
-    if (res.status !== 200 || Number(res.headers.get("content-length")) > 4096) throw Error("manifest");
+    if (res.status !== 200 || Number(res.headers.get("content-length")) > 4096) throw Error("manifest-" + res.status);
     const item = await res.json();
     if (!valid(item) || (prior && (item.versionCode < prior.versionCode ||
         (item.versionCode === prior.versionCode && item.sha256 !== prior.sha256)))) throw Error("identity");
     ctx.waitUntil(cache.put(key, Response.json({item,savedAt:Date.now()},
       {headers:{"Cache-Control":"public, max-age=86400"}})).catch(()=>{}));
     return item;
-  } catch {
+  } catch (e) {
+    console.error(JSON.stringify({event:"zuno-manifest",stage:/^(identity|manifest-\d+)$/.test(e.message)?e.message:e.name}));
     if (prior) return prior;
     throw Error("version");
   }
@@ -84,7 +85,7 @@ async function download(req, item) {
     if (next.protocol !== "https:" || !["release-assets.githubusercontent.com",
         "objects.githubusercontent.com","github-releases.githubusercontent.com"].includes(next.host))
       throw Error("origin");
-    upstream = await fetch(next.href,{headers:send,redirect:"error",cache:"no-store"});
+    upstream = await fetch(next.href,{headers:send,redirect:"manual",cache:"no-store"});
   }
   if (upstream.status !== (part ? 206 : 200) ||
       (upstream.headers.has("content-length") && upstream.headers.get("content-length") !== headers["Content-Length"]) ||
