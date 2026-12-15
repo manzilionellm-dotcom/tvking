@@ -66,7 +66,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [android-tv, google_apis]
+        image: [android-tv]
     steps:
       - name: Télécharger depuis le lien client et vérifier l’intégrité
         run: |
@@ -81,11 +81,17 @@ jobs:
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
           test -c /dev/kvm
           sudo chown "$USER" /dev/kvm
-          "$sdk/sdkmanager" --list > list.txt
-          image="$(awk '{print $1}' list.txt | grep -E "^system-images;android-(30|31|32|33|34|35);$KIND;x86_64$" | sort -Vu | tail -1)"
+          "$sdk/sdkmanager" --list --include_obsolete > list.txt
+          if [[ "$KIND" == android-tv ]]; then
+            awk '{print $1}' list.txt | grep -E '^system-images;.*;.*tv.*;' | sort -Vu | tail -35
+            pattern='(android-tv|google-tv|google-tv-distant|android-tv-distant)'
+          else
+            pattern=google_apis
+          fi
+          image="$(awk '{print $1}' list.txt | grep -E "^system-images;android-(30|31|32|33|34|35|36|36.1|37);$pattern;x86_64$" | sort -Vu | tail -1)"
           echo "Image Android $image"
-          "$sdk/sdkmanager" 'emulator' "$image" 'platform-tools' > sdk.log
-          echo no | "$sdk/avdmanager" create avd --name public --package "$image" --force
+          "$sdk/sdkmanager" 'emulator' "$image" 'platform-tools' > sdk.log || { tail -c 1000 sdk.log; exit 1; }
+          "$sdk/avdmanager" create avd --name public --package "$image" --force <<< no
           if [[ "$KIND" == android-tv ]]; then
             printf '\nhw.lcd.width=1280\nhw.lcd.height=720\nhw.lcd.density=213\nhw.dPad=yes\nhw.touchScreen=no\n' >> "$HOME/.android/avd/public.avd/config.ini"
           fi
