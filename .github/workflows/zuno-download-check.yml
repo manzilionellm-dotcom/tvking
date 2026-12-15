@@ -66,7 +66,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [android-tv]
+        image: [android-tv, google_apis]
     steps:
       - name: Télécharger depuis le lien client et vérifier l’intégrité
         run: |
@@ -81,19 +81,23 @@ jobs:
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
           test -c /dev/kvm
           sudo chown "$USER" /dev/kvm
-          "$sdk/sdkmanager" --list --include_obsolete > list.txt
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/zuno-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           if [[ "$KIND" == android-tv ]]; then
-            awk '{print $1}' list.txt | grep -E '^system-images;.*;.*tv.*;' | sort -Vu | tail -35
-            pattern='(android-tv|google-tv|google-tv-distant|android-tv-distant)'
+            api=36
           else
-            pattern=google_apis
+            api=35
           fi
-          image="$(awk '{print $1}' list.txt | grep -E "^system-images;android-(30|31|32|33|34|35|36|36.1|37);$pattern;x86_64$" | sort -Vu | tail -1)"
+          image="system-images;android-$api;$KIND;x86_64"
           echo "Image Android $image"
           "$sdk/sdkmanager" 'emulator' "$image" 'platform-tools' > sdk.log || { tail -c 1000 sdk.log; exit 1; }
-          "$sdk/avdmanager" create avd --name public --package "$image" --force <<< no
+          "$sdk/avdmanager" create avd --name public --package "$image" --force --path "$ANDROID_AVD_HOME/public.avd" --device pixel_2 <<< no
+          test -s "$ANDROID_AVD_HOME/public.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s/public.avd\ntarget=android-%s\n' "$ANDROID_AVD_HOME" "$api" > "$ANDROID_AVD_HOME/public.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx public
           if [[ "$KIND" == android-tv ]]; then
-            printf '\nhw.lcd.width=1280\nhw.lcd.height=720\nhw.lcd.density=213\nhw.dPad=yes\nhw.touchScreen=no\n' >> "$HOME/.android/avd/public.avd/config.ini"
+            printf '\nhw.lcd.width=1280\nhw.lcd.height=720\nhw.lcd.density=213\nhw.dPad=yes\nhw.touchScreen=no\n' >> "$ANDROID_AVD_HOME/public.avd/config.ini"
           fi
       - name: Installer et lancer sans saisir de données client
         env:
@@ -101,10 +105,12 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          "$ANDROID_HOME/emulator/emulator" -avd public -no-window -no-boot-anim -no-snapshot -noaudio -gpu swiftshader_indirect -memory 3072 -cores 2 -camera-back none -camera-front none > emulator.log 2>&1 &
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd public -port 5554 -accel on -no-window -no-boot-anim -no-snapshot -noaudio -gpu swiftshader -memory 3072 -cores 2 -camera-back none -camera-front none > emulator.log 2>&1 &
           pid=$!
           trap 'kill "$pid" >/dev/null 2>&1 || true' EXIT
-          adb start-server
+          sleep 4
+          kill -0 "$pid" || { tail -30 emulator.log; exit 1; }
           timeout 90 adb wait-for-device || { tail -25 emulator.log; exit 1; }
           timeout 180 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
           adb shell input keyevent 82
