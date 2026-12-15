@@ -1,0 +1,49 @@
+name: ZUNO Android · canal Downloader
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/zuno-downloader.yml, .github/scripts/zuno_downloader.py]
+  workflow_run:
+    workflows: ['ZUNO — mise à jour Play téléphone et TV']
+    types: [completed]
+    branches: [ccr-b93e1afd-gwirw0]
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Numéro du build officiel signé à vérifier
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: zuno-android-downloader
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: >-
+      github.repository == 'manzilionellm-dotcom/tvking' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.workflow_id == 403768966 &&
+         github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      # Le code de publication vient uniquement de main, jamais du ZIP téléchargé.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: true
+      - name: Contrôler le fichier signé, le publier et avancer le lien stable
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: manzilionellm-dotcom/tvking
+          BUILD_RUN: ${{ github.event.workflow_run.id || inputs.build_run || '49239993026' }}
+        run: python3 -I "$GITHUB_WORKSPACE/.github/scripts/zuno_downloader.py"
