@@ -33,6 +33,7 @@ import 'tv_search_screen.dart';
 import 'tv_settings_screen.dart';
 import 'tv_sports_screen.dart';
 import 'tv_shell.dart';
+import 'home_cinema.dart';
 
 /// Largeur LOGIQUE de référence du design TV. Toute l'app est rendue comme
 /// si l'écran faisait cette largeur, puis mise à l'échelle vers l'écran réel
@@ -481,51 +482,54 @@ class _TvHomeScreenState extends State<TvHomeScreen> {
         skipTraversal: true,
         onKeyEvent: _onHomeKey,
         child: TvShell(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            const _HomeHeader(),
-            const SizedBox(height: 14),
-            Expanded(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  // ----- Rail de navigation (gauche) -----
-                  // Le Focus englobant (non focusable lui-même) sert juste à
-                  // SAVOIR si le focus est sur le menu, sans piéger la
-                  // navigation directionnelle (ce n'est pas un FocusScope).
-                  // RAIL REPLIABLE (réf. design) : icônes seules au repos
-                  // (96 px) → se DÉPLOIE à 300 px quand le focus y entre (labels
-                  // apparaissent). On réutilise `_railHasFocus` déjà suivi par le
-                  // Focus englobant. Largeur animée (décélérée) ; le contenu à
-                  // droite (grille virtualisée) se ré-agence à coût négligeable.
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 220),
-                    curve: const Cubic(0.2, 0.0, 0.0, 1.0),
-                    width: _railHasFocus ? 300 : 96,
-                    child: Focus(
-                      canRequestFocus: false,
-                      skipTraversal: true,
-                      onFocusChange: (bool f) {
-                        if (f != _railHasFocus) {
-                          setState(() => _railHasFocus = f);
-                        }
-                      },
-                      child: _NavRail(
-                        selected: _selected,
-                        expanded: _railHasFocus,
-                        selectedFocusNode: _railFocus,
-                        onSelect: (TvDest d) => setState(() => _selected = d),
+        child: HomeCinema(
+          builder: (context, cinema) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              const _HomeHeader(),
+              if (cinema != null) ...[const SizedBox(height: 12), cinema],
+              const SizedBox(height: 14),
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    // ----- Rail de navigation (gauche) -----
+                    // Le Focus englobant (non focusable lui-même) sert juste à
+                    // SAVOIR si le focus est sur le menu, sans piéger la
+                    // navigation directionnelle (ce n'est pas un FocusScope).
+                    // RAIL REPLIABLE (réf. design) : icônes seules au repos
+                    // (96 px) → se DÉPLOIE à 300 px quand le focus y entre (labels
+                    // apparaissent). On réutilise `_railHasFocus` déjà suivi par le
+                    // Focus englobant. Largeur animée (décélérée) ; le contenu à
+                    // droite (grille virtualisée) se ré-agence à coût négligeable.
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 220),
+                      curve: const Cubic(0.2, 0.0, 0.0, 1.0),
+                      width: _railHasFocus ? 300 : 96,
+                      child: Focus(
+                        canRequestFocus: false,
+                        skipTraversal: true,
+                        onFocusChange: (bool f) {
+                          if (f != _railHasFocus) {
+                            setState(() => _railHasFocus = f);
+                          }
+                        },
+                        child: _NavRail(
+                          selected: _selected,
+                          expanded: _railHasFocus,
+                          selectedFocusNode: _railFocus,
+                          onSelect: (TvDest d) => setState(() => _selected = d),
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: TvDimens.gutter),
-                  // ----- Panneau de contenu -----
-                  Expanded(child: _ContentPanel(dest: _selected)),
-                ],
+                    const SizedBox(width: TvDimens.gutter),
+                    // ----- Panneau de contenu -----
+                    Expanded(child: _ContentPanel(dest: _selected)),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
       ),

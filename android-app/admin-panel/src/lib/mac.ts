@@ -111,3 +111,11 @@ export function applyMacEdit(
   const n = Math.min(before, normalizeMac(useful).length);
   return { value, caret: Math.min(caretForUsefulCount(n), value.length) };
 }
+
+
+/** Presentation only: do not use this value for lookups or activation. */
+export function displayMac(input: string, visible: 4 | 6 | 8 | 12): string {
+  const useful = normalizeMac(input);
+  if (visible === 12 || useful.length <= visible) return input;
+  return '••:' + (useful.slice(-visible).match(/.{1,2}/g) ?? []).join(':');
+}

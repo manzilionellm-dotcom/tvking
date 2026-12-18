@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AppLayout } from '@/components/AppLayout';
-import { licensesApi, type License, ApiError } from '@/lib/api';
+import { licensesApi, getCurrentUser, type License, ApiError } from '@/lib/api';
 import { formatDateTime } from '@/lib/utils';
 
 export function ActivationsPage({ onLogout }: { onLogout: () => void }) {
@@ -9,6 +9,32 @@ export function ActivationsPage({ onLogout }: { onLogout: () => void }) {
   const [items, setItems] = useState<License[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
+  const [edit, setEdit] = useState<License | null>(null);
+  const [date, setDate] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const superAdmin = getCurrentUser()?.role === 'super_admin';
+
+  async function saveExpiration(event: FormEvent) {
+    event.preventDefault();
+    if (!edit || edit.expires_at === null || busy) return;
+    const value = new Date(date).getTime();
+    if (!Number.isFinite(value) || value <= Date.now()) {
+      setErr('Choisis une date et une heure futures.');
+      return;
+    }
+    if (!window.confirm(`Modifier la date d’expiration de cet appareil vers le ${formatDateTime(value)} ?`)) return;
+    setBusy(true); setErr(null); setFeedback('');
+    try {
+      const updated = await licensesApi.setExpiration(edit.id, value, edit.expires_at);
+      setItems(prev => prev.map(item => item.id === edit.id ? { ...item, expires_at: updated.expires_at } : item));
+      setEdit(null);
+      setFeedback('Date d’expiration enregistrée.');
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) onLogout();
+      else setErr(e instanceof ApiError ? e.message : 'Date non enregistrée.');
+    } finally { setBusy(false); }
+  }
 
   useEffect(() => {
     let active = true;
@@ -41,7 +67,21 @@ export function ActivationsPage({ onLogout }: { onLogout: () => void }) {
         <div className="mb-4 rounded-lg border border-accent/30 bg-accent/10 px-4 py-3 text-sm">{err}</div>
       )}
 
-      <div className="overflow-hidden rounded-xl border border-white/5">
+      {feedback && <p role="status" className="mb-3 text-sm text-success">{feedback}</p>}
+      {edit && (
+        <form onSubmit={saveExpiration} className="mb-4 space-y-3 rounded-xl border border-white/10 bg-midnight p-4">
+          <h2 className="font-semibold">Modifier l’échéance</h2>
+          <p className="text-sm text-ink-secondary">{edit.app_name || 'Application'} · {edit.device_mac || 'Appareil'} · Date actuelle : {formatDateTime(edit.expires_at)}</p>
+          <label htmlFor="exact-expiry" className="block text-sm">Nouvelle date et heure (heure locale)</label>
+          <input id="exact-expiry" className="rounded-md border border-white/10 bg-slate p-2 text-sm" required type="datetime-local" value={date} disabled={busy} onChange={(e) => setDate(e.target.value)} />
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" className="rounded bg-accent px-3 py-2 text-sm text-black" disabled={busy}>Enregistrer l’échéance</button>
+            <button type="button" className="rounded border border-white/10 px-3 py-2 text-sm" disabled={busy} onClick={() => setEdit(null)}>Annuler</button>
+          </div>
+        </form>
+      )}
+
+      <div className="overflow-x-auto rounded-xl border border-white/5">
         <table className="w-full text-sm">
           <thead className="bg-midnight">
             <tr className="text-left text-[10px] uppercase tracking-widest text-ink-tertiary">
@@ -85,7 +125,14 @@ export function ActivationsPage({ onLogout }: { onLogout: () => void }) {
                     {l.status}
                   </span>
                 </td>
-                <td className="px-4 py-3 text-ink-tertiary">{formatDateTime(l.expires_at)}</td>
+                <td className="px-4 py-3 text-ink-tertiary">{formatDateTime(l.expires_at)}
+                  {superAdmin && l.status === 'active' && l.expires_at !== null && l.expires_at > Date.now() && (
+                    <button type="button" disabled={busy} className="ml-2 whitespace-nowrap text-accent-bright underline"
+                      onClick={() => { setEdit(l); setDate(''); setErr(null); setFeedback(''); }}>
+                      Modifier la date
+                    </button>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>

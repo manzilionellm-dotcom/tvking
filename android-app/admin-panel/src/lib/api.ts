@@ -373,6 +373,10 @@ export interface License {
   app_name?: string;
 }
 export const licensesApi = {
+  setExpiration: (id: string, expires_at: number, expected_expires_at: number) =>
+    request<{ expires_at: number }>(`/api/v1/licenses/${encodeURIComponent(id)}/expiration`, {
+      method: 'PATCH', body: { expires_at, expected_expires_at },
+    }),
   list: () => request<{ items: License[] }>('/api/v1/licenses'),
   create: (payload: {
     customer_id: string;
@@ -967,4 +971,37 @@ export const planCostsApi = {
       method: 'PUT',
       body: { costs },
     }),
+};
+
+export type CinemaApp = '' | 'com.manzilionellm.tvking.emotionreview3';
+export type CinemaTmdb = {
+  id: number; kind: 'movie' | 'tv'; backdropPath: string;
+  phoneImage: string; tvImage: string;
+};
+export type CinemaSlide = {
+  title: string; details: string; image: string; rating: number | null;
+  tmdb?: CinemaTmdb;
+};
+export type CinemaSettings = { enabled: boolean; seconds: number; slides: CinemaSlide[] };
+const cinemaPath = (suffix: string, app: CinemaApp) => '/api/v1/home-cinema' + suffix +
+  (app ? '?' + new URLSearchParams({ app }) : '');
+export const homeCinemaApi = {
+  tmdbStatus: (app: CinemaApp = '') => request<{ configured: boolean }>(cinemaPath('/tmdb-status', app)),
+  get: (app: CinemaApp = '') => request<CinemaSettings>(cinemaPath('', app)),
+  save: (body: CinemaSettings, app: CinemaApp = '') =>
+    request<CinemaSettings>(cinemaPath('', app), { method: 'PUT', body }),
+  tmdb: (id: string, kind: 'movie' | 'tv', app: CinemaApp = '') => request<CinemaSlide>(
+    '/api/v1/home-cinema/tmdb?' + new URLSearchParams({ id, kind, ...(app ? { app } : {}) }),
+  ),
+};
+
+
+export interface AtlasSettings {
+  macVisible: 4 | 6 | 8 | 12;
+  login: { enabled: boolean; title: string; subtitle: string; look: 'classic' | 'amber' };
+}
+
+export const atlasSettingsApi = {
+  get: () => request<AtlasSettings>('/api/v1/atlas-settings'),
+  save: (body: AtlasSettings) => request<AtlasSettings>('/api/v1/atlas-settings', { method: 'PUT', body }),
 };

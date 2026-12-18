@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import {
-  authApi, getToken, setToken, setCurrentUser,
+  authApi, getToken, getCurrentUser, setToken, setCurrentUser,
   ApiError,
 } from '@/lib/api';
 import { LoginPage } from '@/pages/LoginPage';
@@ -15,10 +15,12 @@ import { ResellersPage } from '@/pages/ResellersPage';
 import { ActivatePage } from '@/pages/ActivatePage';
 import { NotificationsPage } from '@/pages/NotificationsPage';
 import { HomeManagerPage } from '@/pages/HomeManagerPage';
+import { TmdbSettingsPage } from '@/pages/TmdbSettingsPage';
 import { ControlCenterPage } from '@/pages/ControlCenterPage';
 import { ForceUpdatePage } from '@/pages/ForceUpdatePage';
 import { OnlinePage } from '@/pages/OnlinePage';
 import { FeaturedPage } from '@/pages/FeaturedPage';
+import { AtlasSettingsPage } from '@/pages/AtlasSettingsPage';
 import { ThemePage } from '@/pages/ThemePage';
 import { AdPage } from '@/pages/AdPage';
 import { TarifsPage } from '@/pages/TarifsPage';
@@ -101,9 +103,15 @@ export default function App() {
       <Route path="/notifications" element={<NotificationsPage onLogout={handleLogout} />} />
       <Route path="/control-center" element={<ControlCenterPage onLogout={handleLogout} />} />
       <Route path="/home-manager" element={<HomeManagerPage onLogout={handleLogout} />} />
+      <Route path="/tmdb" element={getCurrentUser()?.role === 'super_admin'
+        ? <TmdbSettingsPage onLogout={handleLogout} />
+        : <Navigate to="/" replace />} />
       <Route path="/force-update" element={<ForceUpdatePage onLogout={handleLogout} />} />
       <Route path="/online" element={<OnlinePage onLogout={handleLogout} />} />
       <Route path="/featured" element={<FeaturedPage onLogout={handleLogout} />} />
+      <Route path="/atlas-settings" element={getCurrentUser()?.role === 'super_admin'
+        ? <AtlasSettingsPage onLogout={handleLogout} />
+        : <Navigate to="/" replace />} />
       <Route path="/theme" element={<ThemePage onLogout={handleLogout} />} />
       <Route path="/ad" element={<AdPage onLogout={handleLogout} />} />
       <Route path="/tarifs" element={<TarifsPage onLogout={handleLogout} />} />

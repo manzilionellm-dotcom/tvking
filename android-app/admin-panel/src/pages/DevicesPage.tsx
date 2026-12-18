@@ -1,5 +1,6 @@
 import { ReactNode, useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { atlasSettingsApi, getCurrentUser } from '@/lib/api';
 import { AppLayout } from '@/components/AppLayout';
 import {
   devicesApi, activateApi, flagEmoji,
@@ -7,7 +8,7 @@ import {
   type DeviceLicense, type DevicePresence, ApiError,
 } from '@/lib/api';
 import { formatDateTime } from '@/lib/utils';
-import { formatMacAddress, looksLikeMac } from '@/lib/mac';
+import { displayMac, formatMacAddress, looksLikeMac } from '@/lib/mac';
 
 /// Libellés FR lisibles des plans (clé technique → texte).
 const PLAN_LABELS: Record<string, string> = {
@@ -18,6 +19,14 @@ const PLAN_LABELS: Record<string, string> = {
 export function DevicesPage({ onLogout }: { onLogout: () => void }) {
   const [items, setItems] = useState<Device[]>([]);
   const [q, setQ] = useState('');
+  const [visibleMac, setVisibleMac] = useState<4 | 6 | 8 | 12>(12);
+
+  useEffect(() => {
+    if (getCurrentUser()?.role !== 'super_admin') return;
+    let alive = true;
+    atlasSettingsApi.get().then(s => { if (alive) setVisibleMac(s.macVisible); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -129,7 +138,7 @@ export function DevicesPage({ onLogout }: { onLogout: () => void }) {
                       title="Voir la fiche complète (M-Trio + infos appareil)"
                       className="font-mono text-xs text-accent underline-offset-2 hover:underline"
                     >
-                      {d.mac}
+                      {displayMac(d.mac, visibleMac)}
                     </button>
                   </td>
                   <td className="px-4 py-3">{d.customer_name || d.customer_email || '—'}</td>
