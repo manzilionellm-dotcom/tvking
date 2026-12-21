@@ -26,7 +26,7 @@ REPORT = {"package": PKG, "completed": False, "gallery": "non testée"}
 OK, DOWN, LEFT, RIGHT, HOME = 23, 20, 21, 22, 3
 
 
-def command(*args, check=True, data=None, timeout=30):
+def command(*args, check=True, data=None, timeout=100):
     return subprocess.run(args, check=check, input=data, capture_output=True, timeout=timeout).stdout
 
 
@@ -117,13 +117,17 @@ def launch():
     wait_screen("01-accueil", "m3u|m3v|xtream|welcome|bienvenue", 75)
     time.sleep(1)
     key(OK, 5)
-    shot("02-formulaire")
-    shell("input", "text", "http://127.0.0.1:8080/n.m3u")
-    time.sleep(.8)
+    wait_screen("02-formulaire", "source|optional|paste|file|password|http", 80)
+    time.sleep(3)
+    for part in ["http://", "127.0.0.1", ":8080", "/n.m3u"]:
+        shell("input", "text", part)
+        time.sleep(1.3)
+    time.sleep(5)
     shot("03-url")
-    key(66, 3)
+    key(66, 6)
     if not gets("/n.m3u"):
-        key(OK, 3)
+        shot("03-entree")
+        key(OK, 5)
     for _ in range(20):
         if gets("/n.m3u"):
             break
@@ -308,11 +312,17 @@ def gallery(target):
 
 if __name__ == "__main__":
     try:
-        launch()
-        t = schedule()
-        verify_start(t)
-        if os.environ.get("WAIT_FOR_END") == "1":
-            gallery(t)
+        if "--gallery" in sys.argv:
+            REPORT.update(json.loads((OUT / "result.json").read_text()))
+            REPORT["completed"] = False
+            require(REPORT.get("recording"), "Démarrage à vérifier d’abord")
+            gallery(REPORT["target_unix"])
+        else:
+            launch()
+            t = schedule()
+            verify_start(t)
+            if os.environ.get("WAIT_FOR_END") == "1":
+                gallery(t)
         REPORT["completed"] = True
     except Exception as exc:
         REPORT["error"] = str(exc)

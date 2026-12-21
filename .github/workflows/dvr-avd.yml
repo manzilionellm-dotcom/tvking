@@ -45,7 +45,20 @@ jobs:
           sudo apt-get install -y --no-install-recommends tesseract-ocr python3-pil ffmpeg libpulse0 iptables
           python3 -c 'from PIL import Image' || python3 -m pip install Pillow
       - name: Programmer depuis le lecteur de l’APK installé et observer le réveil
-        run: bash distribution/nova115/qa/run.sh "$RUNNER_TEMP/client.apk" "$RUNNER_TEMP/mesures"
+        run: CI_SPLIT=1 bash distribution/nova115/qa/run.sh "$RUNNER_TEMP/client.apk" "$RUNNER_TEMP/mesures"
+      - name: Conserver la première minute avant la fin de l’enregistrement
+        if: success() && env.WAIT_FOR_END == '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: novatube-max-115-android-tv36-dvr-debut-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mesures/
+          retention-days: 7
+      - name: Contrôler le fichier vidéo dans la galerie de cette TV
+        if: success() && env.WAIT_FOR_END == '1'
+        run: ANDROID_SERIAL=emulator-5580 python3 -u distribution/nova115/qa/dvr.py "$RUNNER_TEMP/mesures" --gallery
+      - name: Fermer l’émulateur et le serveur de test
+        if: always()
+        run: if [ -f "$RUNNER_TEMP/fin-dvr.sh" ]; then bash "$RUNNER_TEMP/fin-dvr.sh"; fi
       - name: Conserver les preuves du test
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

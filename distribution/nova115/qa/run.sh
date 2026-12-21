@@ -124,4 +124,13 @@ adb reverse tcp:8080 tcp:8080
 sleep 10
 kill -0 "$server_pid"
 grep -q /n.m3u "$out/mire.log"
-python3 -u "$here/dvr.py" "$out"
+if [[ ${CI_SPLIT:-0} == 1 ]]; then
+  WAIT_FOR_END=0 python3 -u "$here/dvr.py" "$out"
+  # Conserver cet AVD isolé pour le contrôle MediaStore du même enregistrement.
+  if [[ ${WAIT_FOR_END:-0} == 1 ]]; then
+    { declare -f cleanup; declare -p server_pid launcher_pid emu_uid emu_user work out runner_uid runner_gid serial; echo cleanup; } > "$RUNNER_TEMP/fin-dvr.sh"
+    trap - EXIT
+  fi
+else
+  python3 -u "$here/dvr.py" "$out"
+fi
