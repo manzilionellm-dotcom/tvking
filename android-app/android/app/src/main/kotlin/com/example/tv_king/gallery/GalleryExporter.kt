@@ -58,6 +58,9 @@ class GalleryExporter(
     messenger: BinaryMessenger,
     private val context: Context,
     private val activity: Activity? = null,
+    // Avec le DVR le moteur et l'export survivent à la fermeture du lecteur.
+    // Le rappel borne la durée de protection et n'emprunte aucune Activity.
+    private val beginPublication: (() -> Runnable)? = null,
 ) : MethodChannel.MethodCallHandler {
 
     companion object {
@@ -85,6 +88,7 @@ class GalleryExporter(
     private val store = GalleryStore(context)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var attached = true
+    internal var legacyDenied = false
     private var pendingPermission: Pair<Map<String, Any?>, MethodChannel.Result>? = null
 
     private class ExportFailure(val code: String, message: String) : IOException(message)
@@ -124,7 +128,14 @@ class GalleryExporter(
                     return
                 }
                 if (GalleryExportPolicy.legacyPermissionRequired(Build.VERSION.SDK_INT) &&
-                    activity?.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                    (context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED ||
+                        (beginPublication != null && context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED))) {
+                    // L'autorisation a été proposée avant REC. Une alarme ou une
+                    // conversion en veille ne doit jamais ouvrir de dialogue.
+                    if (beginPublication != null) {
+                        result.error(if (legacyDenied) "PERMISSION_DENIED" else "PERMISSION_REQUIRED", null, null)
+                        return
+                    }
                     pendingPermission = args to result
                     try {
                         if (activity == null) throw SecurityException("Activity requise pour l'autorisation Android")
@@ -161,6 +172,7 @@ class GalleryExporter(
     }
 
     private fun startExport(args: Map<String, Any?>, result: MethodChannel.Result) {
+        val release = beginPublication?.invoke()
         ioExecutor.execute {
             val outcome = try {
                 exportVideoBlocking(args)
@@ -170,7 +182,9 @@ class GalleryExporter(
                 Log.e(TAG, "exportVideo failed: ${e.javaClass.simpleName}")
                 ExportOutcome.error("EXPORT_FAILED", e.message)
             }
-            mainHandler.post { finish(result, outcome) }
+            mainHandler.post {
+                try { finish(result, outcome) } finally { release?.run() }
+            }
         }
     }
 
@@ -202,12 +216,17 @@ class GalleryExporter(
         if (key != null && store.isPublished(publicName)) return ExportOutcome.success()
 
         val srcFile = File(srcPath)
+        // Une conversion peut être longue. Ne jamais présenter comme
+        // terminée une capture qui a été tronquée pendant la conversion.
+        val expected = (args["expectedBytes"] as? Number)?.toLong()
+        fun changed() = expected != null && (expected <= 0L || srcFile.length() != expected)
+        if (changed()) return ExportOutcome.error("SRC_CHANGED", null)
         if (!srcFile.isFile) {
-            Log.w(TAG, "Source introuvable: $srcPath")
+            Log.w(TAG, "Source introuvable")
             return ExportOutcome.error("SRC_MISSING", "Fichier introuvable: $srcPath")
         }
         if (srcFile.length() == 0L) {
-            Log.w(TAG, "Source vide (0 octets): $srcPath")
+            Log.w(TAG, "Source vide (0 octets)")
             return ExportOutcome.error(
                 "SRC_EMPTY",
                 "Fichier .ts vide — libmpv n'a peut-être pas eu le temps de flush",
@@ -219,18 +238,21 @@ class GalleryExporter(
             ?: return ExportOutcome.error("CONVERSION_FAILED", "Aucun MP4 H.264/AAC complet n'a été produit")
         return try {
             validatePortableMp4(dataFile, source)
-            store.publish(dataFile, publicName, "video/mp4")
+            if (changed()) return ExportOutcome.error("SRC_CHANGED", null)
+            val takenAt = (args["recordedAtMillis"] as? Number)?.toLong()?.takeIf { it > 0L }
+                ?: srcFile.lastModified()
+            store.publish(dataFile, publicName, takenAt = takenAt, remember = key != null)
             ExportOutcome.success()
         } catch (e: ExportFailure) {
             ExportOutcome.error(e.code, e.message)
         } catch (e: SecurityException) {
-            Log.e(TAG, "SecurityException: $e")
+            Log.e(TAG, "Écriture MediaStore refusée")
             ExportOutcome.error(
                 "PERMISSION_DENIED",
                 "Permission MediaStore refusée — vérifie les autorisations de l'app",
             )
         } catch (e: Exception) {
-            Log.e(TAG, "insertIntoGallery failed: $e")
+            Log.e(TAG, "insertIntoGallery failed: ${e.javaClass.simpleName}")
             ExportOutcome.error("EXPORT_FAILED", e.message ?: e.javaClass.simpleName)
         } finally {
             dataFile.delete()
@@ -326,11 +348,20 @@ class GalleryExporter(
             muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             setOrientation(muxer, source.videoFormat)
             val indexMap = HashMap<Int, Int>()
+            val markedAdts = source.audioFormat?.let {
+                it.containsKey(MediaFormat.KEY_IS_ADTS) && it.getInteger(MediaFormat.KEY_IS_ADTS) != 0
+            } == true
+            val probe = ByteArray(minOf(srcFile.length(), 4L * 188).toInt())
+            DataInputStream(FileInputStream(srcFile)).use { it.readFully(probe) }
+            val isTransportStream = GalleryExportPolicy.transportStreamOffset(probe) != null
             var maxInputSize = MIN_BUFFER_BYTES
             // Une piste vidéo + la première piste audio : compatible dès API24.
             // Ne jamais accepter une piste refusée en la supprimant silencieusement.
             for (i in listOf(source.videoTrack, source.audioTrack).filter { it >= 0 }) {
                 val format = extractor.getTrackFormat(i)
+                // La configuration AAC (csd-0) est conservée. Le conteneur de
+                // sortie transporte les unités élémentaires sans en-tête ADTS.
+                if (i == source.audioTrack && markedAdts) format.setInteger(MediaFormat.KEY_IS_ADTS, 0)
                 indexMap[i] = muxer.addTrack(format)
                 if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                     maxInputSize = maxOf(maxInputSize, format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
@@ -366,13 +397,22 @@ class GalleryExporter(
                     // Modifier leurs timestamps détruirait la cadence : sur API24,
                     // demander une conversion au lieu d'inventer des PTS.
                     if (Build.VERSION.SDK_INT < 25 && prev != null && pts < prev) return null
-                    lastPts[dstTrack] = pts
-                    bufferInfo.offset = 0
-                    bufferInfo.size = sampleSize
-                    bufferInfo.presentationTimeUs = pts
                     bufferInfo.flags = sampleFlagsToBufferFlags(extractor.sampleFlags)
-                    muxer.writeSampleData(dstTrack, buffer, bufferInfo)
-                    sampleCounts[dstTrack] = (sampleCounts[dstTrack] ?: 0) + 1
+                    if (extractor.sampleTrackIndex == source.audioTrack &&
+                        (markedAdts || isTransportStream && GalleryExportPolicy.adtsSync(buffer, 0, sampleSize))) {
+                        val frames = GalleryExportPolicy.adtsFrames(buffer, sampleSize) ?: return null
+                        for (frame in frames) {
+                            bufferInfo.set(frame.offset, frame.size, pts + frame.timeOffsetUs, bufferInfo.flags)
+                            muxer.writeSampleData(dstTrack, buffer, bufferInfo)
+                        }
+                        lastPts[dstTrack] = pts + frames.last().timeOffsetUs
+                        sampleCounts[dstTrack] = (sampleCounts[dstTrack] ?: 0) + frames.size
+                    } else {
+                        bufferInfo.set(0, sampleSize, pts, bufferInfo.flags)
+                        muxer.writeSampleData(dstTrack, buffer, bufferInfo)
+                        lastPts[dstTrack] = pts
+                        sampleCounts[dstTrack] = (sampleCounts[dstTrack] ?: 0) + 1
+                    }
                 }
                 extractor.advance()
             }

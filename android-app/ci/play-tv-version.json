@@ -1,9 +1,10 @@
 {
-  "lastPublishedVersionCode": 1794559153,
-  "lastUploadedVersionCode": 1794559153,
-  "lastSignedApkVersionCode": 1794999783,
-  "versionCode": 1794999784,
-  "reservedHandsetVersionCode": 1794999785,
-  "versionName": "125",
-  "handsetVersionName": "125"
+  "lastPublishedVersionCode": 1794999784,
+  "lastUploadedVersionCode": 1794999784,
+  "lastSignedApkVersionCode": 1794999784,
+  "versionCode": 1794999786,
+  "reservedHandsetVersionCode": 1794999787,
+  "versionName": "126",
+  "handsetVersionName": "126",
+  "previousReservedHandsetVersionCode": 1794999785
 }

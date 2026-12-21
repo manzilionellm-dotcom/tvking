@@ -61,6 +61,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -221,6 +222,7 @@ class NativeVideoView(
     context: Context,
     messenger: BinaryMessenger,
     id: Int,
+    recordingEnabled: Boolean = false,
 ) : PlatformView, MethodChannel.MethodCallHandler, AnalyticsListener {
 
     private val appContext: Context = context
@@ -258,6 +260,16 @@ class NativeVideoView(
     private val channel = MethodChannel(messenger, "native_video_player/$id")
     private lateinit var player: ExoPlayer
     private val handler = Handler(Looper.getMainLooper())
+    // Un gestionnaire séparé permet de terminer les écritures et leurs
+    // réponses même si le lecteur retire ses propres délais à la fermeture.
+    private val recordingTap = if (recordingEnabled) {
+        PlaybackRecordingTap(appContext.applicationContext, Handler(Looper.getMainLooper())) {
+            emit("recordingEnded", it)
+        }
+    } else null
+
+    private fun forRecording(source: MediaSource): MediaSource =
+        recordingTap?.let { tap -> RecordingMediaSource(source, tap, tap.newSource()) } ?: source
 
     // Le bail reste pris du premier prepare jusqu'à release : stop() est
     // asynchrone et ne prouve pas que le GPU du décodeur est déjà libre.
@@ -1105,6 +1117,7 @@ class NativeVideoView(
      */
     private fun suspendForBackground() {
         if (released || suspended) return
+        recordingTap?.end("source-changed")
         suspended = true
         if (vodMode && player.currentPosition > 0) lastKnownPos = player.currentPosition
         silenceForHandoff()
@@ -1394,7 +1407,12 @@ class NativeVideoView(
         return ExoPlayer.Builder(appContext, renderersFactory)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(mediaSourceFactory)
+            .setMediaSourceFactory(if (recordingTap == null) mediaSourceFactory else
+                object : MediaSource.Factory by mediaSourceFactory {
+                    override fun createMediaSource(mediaItem: MediaItem): MediaSource =
+                        forRecording(mediaSourceFactory.createMediaSource(mediaItem))
+                }
+            )
             .setLivePlaybackSpeedControl(liveSpeed)
             // Focus audio : Zuno le gère lui-même (false), sauf réglage de repli.
             // Relu à chaque ouverture dans openCurrent.
@@ -1469,6 +1487,14 @@ class NativeVideoView(
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "startRecording" -> {
+                val path = call.arguments as? String
+                val tap = recordingTap
+                if (tap == null || path == null || released || disposeStarted ||
+                    suspended || castSuspended || vodMode) result.success("failed")
+                else tap.start(player, path) { result.success(it) }
+            }
+            "stopRecording" -> recordingTap?.stop { result.success(it) } ?: result.success(0L)
             "setUrl" -> {
                 // L'accusé part APRÈS le silence (volume 0 + stop), dans
                 // [openCurrent]. Les événements déjà dans le canal (ancienne
@@ -1496,6 +1522,7 @@ class NativeVideoView(
                     PlaybackProxyRoute.fromWire(call.argument<Any?>("httpProxy")), url,
                 )
                 if (url != currentUrl) {
+                    recordingTap?.end("source-changed")
                     // Tant que le nouveau format n'est pas identifié, aucun
                     // réseau neuronal ne touche les pixels de cette source.
                     aiSourceKnown = false
@@ -1968,7 +1995,10 @@ class NativeVideoView(
                     emit("buffering", false)
                 }
             }
-            Player.STATE_ENDED -> emit("ended", null)
+            Player.STATE_ENDED -> {
+                recordingTap?.end("source-changed")
+                emit("ended", null)
+            }
             Player.STATE_IDLE -> { /* après erreur : géré par onPlayerError */ }
         }
     }
@@ -1985,6 +2015,10 @@ class NativeVideoView(
             reconnect.onRecovered()
             unmuteIfThisSession()
         }
+    }
+
+    override fun onTimelineChanged(eventTime: AnalyticsListener.EventTime, reason: Int) {
+        if (!released && !disposeStarted) recordingTap?.checkManifest(player)
     }
 
     /** Pistes disponibles → Dart, puis choix de la voix (une fois). */
@@ -2230,6 +2264,7 @@ class NativeVideoView(
 
     override fun onPlayerError(eventTime: AnalyticsListener.EventTime, error: PlaybackException) {
         if (!fresh(eventTime)) return
+        recordingTap?.end("error")
         // Surface déjà partie : une erreur ne doit pas repréparer le flux.
         if (refuseReopen()) return
         val token = sessions.generation
@@ -2498,7 +2533,7 @@ class NativeVideoView(
             is PlaybackProxyRoute.HttpProxy -> {
                 // Le MediaSource capture CE client ; tous les segments HLS,
                 // CDN et redirections de ce média conservent le même relais.
-                val source = proxyMedia.source(route, item)
+                val source = forRecording(proxyMedia.source(route, item))
                 if (startPositionMs != null && startPositionMs > 0L) {
                     player.setMediaSource(source, startPositionMs)
                 } else {
@@ -3231,6 +3266,7 @@ class NativeVideoView(
             return
         }
         // All calls are serialized above. Set the guard before any callbacks/stop.
+        recordingTap?.end("disposed")
         disposeStarted = true
         disposeResult = result
         try { player.removeAnalyticsListener(this) } catch (_: RuntimeException) {}

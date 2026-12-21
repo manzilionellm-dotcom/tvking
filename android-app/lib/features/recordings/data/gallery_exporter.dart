@@ -34,6 +34,8 @@ class GalleryExporter {
     required String srcPath,
     required String displayName,
     String? recordingKey,
+    int? recordedAtMillis,
+    int? expectedBytes,
   }) async {
     try {
       final bool? result = await _channel.invokeMethod<bool>(
@@ -42,6 +44,8 @@ class GalleryExporter {
         recordingKey == null ? 'exportVideo' : 'publishRecording',
         <String, dynamic>{
           if (recordingKey != null) 'recordingKey': recordingKey,
+          if (recordedAtMillis != null) 'recordedAtMillis': recordedAtMillis,
+          if (expectedBytes != null) 'expectedBytes': expectedBytes,
           'srcPath': srcPath,
           'displayName': displayName,
         },

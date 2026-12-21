@@ -97,6 +97,15 @@ import '../core/handset_live_recovery.dart';
 import 'zuno_handset_navigation.dart';
 import '../core/tv_provider_channel_name.dart';
 import 'tv_channel_guide_screen.dart';
+import 'tv_dvr_timer.dart';
+import 'tv_dvr_mobile.dart';
+import 'tv_recordings_screen.dart'
+    show TvRecordingsScreen, showDvrChoice, confirmDvrCancellation;
+import 'tv_shell.dart';
+import '../../recordings/data/nova_dvr_runtime.dart';
+import '../../recordings/data/nova_dvr_storage.dart';
+import '../../recordings/data/nova_dvr.dart';
+import 'tv_dvr_schedule.dart';
 import 'tv_cinema_common.dart';
 
 const _fastZapBuild = kFreeZunoPlayer && bool.fromEnvironment('ZUNO_LAB_FAST_ZAP');
@@ -235,6 +244,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
   /// widget »).
   final GlobalKey<_PinnedVideoState> _videoKey = GlobalKey<_PinnedVideoState>();
   late final Widget _stableVideo;
+  bool _routePopped = false;
   bool _casting = false;
   final _castProfile = ActiveProfile.instance.id;
   final _castKids = ParentalControls.instance.kidsMode.value;
@@ -357,7 +367,21 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
   // fichier capture EXACTEMENT ce qui est à l'écran. Hors enregistrement, la
   // lecture reste DIRECTE (le relais n'est pas dans le chemin).
   Recording? _activeRecording;
+  Object? _manualDvr;
+  Timer? _dvrTimer;
+  Timer? _dvrDisk;
+  bool _sharedDvr = false;
+  bool _heldForDvr = false;
+  DvrPlan? get _backgroundDvr => kNovaDvrLab ? NovaDvr.instance.activeFor(_current) : null;
+  DateTime? _dvrDeadline;
+  bool _choosingDvr = false;
+  bool _abortingDvr = false;
+  bool _openingNativeRecording = false;
+  Future<int>? _nativeStop;
+  StreamSubscription<String>? _nativeRecordingEvents;
   bool _startingRecording = false;
+  String? _recordingError;
+  String? _recordingErrorUrl;
   bool get _isRecording => _activeRecording != null;
   String?
   _relayPlayUrl; // URL locale 127.0.0.1 utilisée pendant l'enregistrement
@@ -435,6 +459,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
     // Tant que ce plein écran vit, l'aperçu ne crée pas un second lecteur.
     ForegroundPlayback.lock();
     WidgetsBinding.instance.addObserver(this);
+    if (kNovaDvrLab) NovaDvr.instance.addListener(_onDvrAccess);
     // Le décodage (MediaCodec matériel + repli logiciel), le tampon réseau et
     // le User-Agent sont gérés côté natif (NativeVideoView.kt). Ici on se
     // contente de piloter l'URL et d'écouter l'état.
@@ -446,8 +471,9 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
     } else {
       _playingUrl = LiveFallback.preferred(_current.streamUrl);
     }
+    final reserved = kNovaDvrLab && (!NovaDvr.instance.canWatch(_current) || _backgroundDvr != null);
     _controller = NativeVideoController(
-      initialUrl: _playingUrl,
+      initialUrl: reserved ? null : _playingUrl,
       previousAndroidPlaybackRelease: widget.previousPlaybackRelease,
     );
     // Identique d'un build à l'autre : Flutter ne redessine pas la
@@ -551,6 +577,10 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
   // quand l'activité est vraiment cachée ; la TV garde son ancien cycle.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (kNovaDvrLab && state == AppLifecycleState.resumed &&
+        _dvrDeadline?.isAfter(DateTime.now()) == false) {
+      _endManualDvr();
+    }
     unawaited(_pip.onLifecycle(state));
   }
 
@@ -560,11 +590,39 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
     _liveRecovery.reset();
     _cancelRecover();
     _zapSettle.cancel();
+    if (kNovaDvrLab && !_casting && !_isRecording && !_startingRecording &&
+        (_heldForDvr || NovaDvr.instance.plans.any((plan) => plan.pending))) {
+      // Le verrou natif de passation empêche onStart de rouvrir l'ancienne
+      // chaîne avant le contrôle du quota. Aucun appareil Cast n'est contacté.
+      if (!_heldForDvr) {
+        _heldForDvr = true;
+        unawaited(_holdViewer());
+      }
+      return;
+    }
     if (NativeVideoController.backgroundPauseOnly && !forceStop) {
       _controller.pause();
     } else {
       _controller.suspendForBackground();
     }
+  }
+
+  Future<void> _holdViewer() async {
+    try {
+      await _controller.suspendForCast();
+      // Ne rendre la place qu'après confirmation de l'arrêt du flux.
+      if (mounted && _heldForDvr && !_appActive) NovaDvr.instance.leave(this);
+    } catch (_) {
+      if (mounted && !_appActive) _controller.suspendForBackground();
+    }
+  }
+
+  void _releaseViewer() {
+    if (!_heldForDvr || !_appActive || _casting || _routePopped) return;
+    _heldForDvr = false;
+    unawaited(_controller.resumeAfterCast().catchError((Object _) {
+      if (mounted && _appActive && !_casting) _recover();
+    }));
   }
 
   void _resumeInside() {
@@ -573,6 +631,12 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
     if (_zapHolding) {
       _zapHolding = false;
       _open();
+      return;
+    }
+    if (_heldForDvr) {
+      // Vérifier le nombre de connexions et choisir le relais de la capture
+      // avant de libérer la vue Android. En cas de conflit, attendre la fin.
+      if (!_casting) _manualRetry();
       return;
     }
     if (NativeVideoController.backgroundPauseOnly) {
@@ -591,6 +655,11 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
 
   @override
   void dispose() {
+    if (kNovaDvrLab) {
+      NovaDvr.instance.removeListener(_onDvrAccess);
+      NovaDvr.instance.leave(this);
+      _releaseDvr();
+    }
     _pip.dispose();
     TvActivity.leave();
     TvAmbientDirector.instance.clear();
@@ -617,13 +686,21 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
     _favSub?.cancel();
     // Si on quitte le lecteur en plein enregistrement : on finalise proprement
     // (arrêt du relais + clôture en base), sans toucher au controller détruit.
-    if (_activeRecording != null) {
-      final Recording rec = _activeRecording!;
-      _activeRecording = null;
-      unawaited(LocalStreamRelay.instance.stopRecording(rec.streamUrl ?? _playingUrl)
-          .then<void>((bytes) async {
+    Future<int>? closingNative;
+    final rec = _activeRecording;
+    _activeRecording = null;
+    if (rec != null) {
+      final close = _stopCapture(rec);
+      if (rec.filePath.endsWith('.mp4')) closingNative = close;
+      unawaited(close.then<void>((bytes) async {
         await RecordingRepository.instance.finishRecording(rec, expectedBytes: bytes);
+      }).catchError((Object error) {
+        BlackBox.instance.warn('REC', 'clôture interrompue (${error.runtimeType})');
       }));
+    } else if (_openingNativeRecording) {
+      closingNative = _stopNativeCapture();
+    } else {
+      closingNative = _nativeStop;
     }
     if (_fastZap) {
       ProfileRepository.instance.removeListener(_coverPrevious);
@@ -638,7 +715,12 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
     NowPlaying.instance.clear();
     PlaybackHealth.instance.stop();
     SubscriptionState.instance.syncWithBackend(); // on ne regarde plus rien
-    _controller.dispose();
+    if (closingNative == null) {
+      _controller.dispose();
+    } else {
+      unawaited(closingNative.then<void>((_) => _controller.dispose(),
+          onError: (Object _, StackTrace __) => _controller.dispose()));
+    }
     ForegroundPlayback.unlock();
     unawaited(CinemaDownloads.resumeAfterLive());
     _focus.dispose();
@@ -816,19 +898,40 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       });
     _livePausedAt = null;
     _canTimeshift = TimeshiftPause.supports(_current);
+    if (kNovaDvrLab) {
+      final dvr = NovaDvr.instance;
+      if (!dvr.canWatch(_current) || (reuse && _catchup && _backgroundDvr != null)) {
+        // Ne pas ouvrir un flux qui ferait dépasser le plafond déclaré.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _flash(context.l10n.dvrLimit);
+        });
+        _fatal = true;
+        _buffering = false;
+        return;
+      }
+      dvr.watch(this, _current, _shareWithDvr);
+      _sharedDvr = false;
+    }
     if (!reuse) {
+      _relayPlayUrl = null;
       // Nouvelle chaîne → on charge la nouvelle URL dans le MÊME lecteur
       // (dans le format qui a déjà marché sur ce serveur, s'il y en a un).
       _playingUrl = LiveFallback.preferred(_current.streamUrl);
       // Pas de preferredText ici : le direct ne repasse pas par setUrl
       // pour les sous-titres (ça rouvrirait le flux). On choisit la
       // piste ensuite, avec selectTrack, si le flux en a déjà une.
-      _controller.setUrl(_playingUrl);
       _catchup = false;
+      if (_backgroundDvr == null) {
+        _controller.setUrl(_playingUrl);
+        _releaseViewer();
+      } else {
+        unawaited(_shareWithDvr(_current));
+      }
       _subsWant = null;
       _appliedTracks = null;
       _loadMissed();
     } else {
+      if (_backgroundDvr != null) unawaited(_shareWithDvr(_current));
       _loadMissed();
     }
     // Historique (« Reprendre », dernière chaîne, « À cette heure ») :
@@ -883,6 +986,10 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
     final int n = widget.channels.length;
     if (n <= 1) return;
     final next = tvNextZapIndex(_index, delta, n);
+    if (kNovaDvrLab && !NovaDvr.instance.canWatch(widget.channels[next])) {
+      _flash(context.l10n.dvrLimit);
+      return;
+    }
     // Tant que l’image de départ manque, une rafale de touches reste groupée.
     final handsetSwipe = usesZunoHandsetLayout && completedSwipe;
     final readyForZap = _fastZap && !_zapHolding &&
@@ -1044,35 +1151,394 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       _recoverAttempts = 0;
       _buffering = !_everShownFrame;
     });
-    _controller.setUrl(
-      _relayPlayUrl ?? _playingUrl,
-      keepPicture: _everShownFrame,
-    );
+    if (kNovaDvrLab) {
+      final dvr = NovaDvr.instance;
+      if (!dvr.canWatch(_current) || (_catchup && _backgroundDvr != null)) {
+        _fatal = true;
+        _buffering = false;
+        _flash(context.l10n.dvrLimit);
+        return;
+      }
+      dvr.watch(this, _current, _shareWithDvr);
+    }
+    if (_backgroundDvr != null && _relayPlayUrl == null) {
+      unawaited(_shareWithDvr(_current));
+    } else {
+      _controller.setUrl(
+        _relayPlayUrl ?? _playingUrl,
+        keepPicture: _everShownFrame,
+      );
+      _releaseViewer();
+    }
     _showOverlayTemporarily();
   }
 
   // ----- Enregistrement (bouton REC / touche média) -----
 
-  Future<void> _toggleRecording() async {
-    if (_isRecording) {
-      await _finalizeRecording(resumeDirect: true);
-    } else {
-      await _startRecording();
+  Future<bool> _shareWithDvr(Channel channel) async {
+    bool current() => mounted && !_routePopped && !_catchup && !_casting &&
+        _current.id == channel.id && _current.playlistId == channel.playlistId &&
+        _backgroundDvr != null;
+    if (!current()) return false;
+    final relay = await LocalStreamRelay.instance.playUrlFor(channel.streamUrl.trim());
+    if (!current()) return false;
+    if (_relayPlayUrl != relay) {
+      _relayPlayUrl = relay;
+      _sharedDvr = true;
+      _controller.setUrl(relay, keepPicture: _everShownFrame);
     }
-    _showOverlayTemporarily();
+    _releaseViewer();
+    return true;
+  }
+
+  void _monitorDisk(Recording rec) {
+    if (!kNovaDvrLab) return;
+    _dvrDisk?.cancel();
+    Future<void> stop(bool removed) async {
+      if (!mounted || !identical(rec, _activeRecording)) return;
+      await _finalizeRecording(resumeDirect: true, publish: false);
+      if (mounted) _flash(removed ? context.l10n.dvrMissingDisk : context.l10n.dvrLowSpace);
+    }
+    _dvrDisk = NovaDvrStorage.instance.monitor(rec.filePath, () => stop(false),
+        onMissing: () => stop(true));
+  }
+
+  void _releaseDvr() {
+    _dvrDisk?.cancel();
+    _dvrDisk = null;
+    _dvrTimer?.cancel();
+    _dvrTimer = null;
+    _dvrDeadline = null;
+    final owner = _manualDvr;
+    _manualDvr = null;
+    if (owner != null) NovaDvr.instance.releaseManual(owner);
+  }
+
+  void _onDvrAccess() {
+    if (mounted && kNovaDvrLab) {
+      if (_heldForDvr && _appActive && !_casting && !_routePopped &&
+          !_zapHolding && _fatal && NovaDvr.instance.canWatch(_current) &&
+          !(_catchup && _backgroundDvr != null)) {
+        _manualRetry();
+      }
+      if (_sharedDvr && _backgroundDvr == null) {
+        _sharedDvr = false;
+        _relayPlayUrl = null;
+        if (_appActive && !_zapHolding && !_catchup && !_casting && !_routePopped) {
+          _controller.setUrl(_playingUrl, keepPicture: _everShownFrame);
+        }
+      }
+      setState(() {});
+    }
+    if (mounted && _manualDvr != null && !NovaDvr.instance.enabled) {
+      _endManualDvr();
+    }
+  }
+
+  void _endManualDvr() {
+    if (_isRecording) {
+      unawaited(_finalizeRecording(resumeDirect: true));
+    } else if (_startingRecording) {
+      _abortingDvr = true;
+      if (_openingNativeRecording) unawaited(_stopNativeCapture());
+    }
+  }
+
+  void _setDvrDeadline(Object owner, DateTime? deadline) {
+    _dvrTimer?.cancel();
+    _manualDvr = owner;
+    _dvrDeadline = deadline;
+    if (deadline == null) return;
+    _dvrTimer = Timer(deadline.difference(DateTime.now()), () {
+      if (mounted && identical(owner, _manualDvr)) _endManualDvr();
+    });
+  }
+
+  Future<void> _toggleRecording({
+    bool immediate = false,
+    bool planner = false,
+  }) async {
+    // Le bouton DVR du téléphone ne doit jamais basculer en REC ni
+    // arrêter la capture en cours, même pendant un changement de chaîne.
+    if (planner && (!mobileDvr || _catchup || _casting || !_current.isLive)) return;
+    if (_startingRecording || _choosingDvr || _zapHolding || _routePopped) return;
+    if (!kNovaDvrLab) {
+      if (_isRecording) {
+        await _finalizeRecording(resumeDirect: true);
+      } else {
+        await _startRecording();
+      }
+      if (mounted) _showOverlayTemporarily();
+      return;
+    }
+    final dvr = NovaDvr.instance;
+    final channel = _current;
+    final url = _playingUrl;
+    final before = _activeRecording;
+    final program = _guideProgram;
+    bool unchanged() => mounted && !_routePopped && !_zapHolding && identical(_activeRecording, before) &&
+        _current.id == channel.id && _playingUrl == url;
+    _choosingDvr = true;
+    _hideTimer?.cancel();
+    try {
+      if (!planner && !dvr.enabled && before == null) {
+        _flash(context.l10n.dvrDisabled);
+        return;
+      }
+      final running = _backgroundDvr;
+      if (!planner && running != null) {
+        await confirmDvrCancellation(context,dvr,running);
+        return;
+      }
+      final autonomous = kNovaDvrLab && !_catchup && !_casting && channel.isLive;
+      final programEnd = !_catchup && program != null &&
+          program.channelId == channel.id && program.isLiveAt(DateTime.now())
+          ? program.stopDateTime : null;
+      final DvrTimerChoice? choice;
+      if (mobileDvr && autonomous && (planner || before == null)) {
+        // Au toucher, toutes les durées vont au service autonome. Seule
+        // l'option explicitement manuelle reste liée à la vie du lecteur.
+        final selected = await showMobileDvr(
+          context,
+          channelName: channel.cleanName,
+          programEnd: programEnd,
+          recordingsBuilder: planner
+              ? (_) => const TvShell(child: TvRecordingsScreen())
+              : null,
+          canSchedule: dvr.enabled,
+        );
+        if (!mounted || selected == null || !unchanged() || _casting || _catchup) return;
+        // Seule une programmation datée et confirmée peut sortir de ce menu.
+        if (planner && (selected.manual || selected.start == null)) return;
+        if (!selected.manual) {
+          await RecordingRepository.instance.getRecordingsDir();
+          if (!mounted || !unchanged() || _casting || _catchup) return;
+          final result = await selected.submit(dvr, channel, program);
+          if (!mounted || !unchanged()) return;
+          final t = context.l10n;
+          if (result == DvrResult.saved && selected.start != null) {
+            await showMobileScheduleSaved(context, dvr, selected.start!, selected.until!);
+          } else {
+            _flash(switch(result) {
+              DvrResult.saved => '${t.dvrStarting} · ${t.dvrUntil} ${tvTime(context, selected.until!)}',
+              DvrResult.past => t.dvrMobileFuture,
+              DvrResult.conflict => selected.start == null ? t.dvrLimit : t.dvrConflict,
+              DvrResult.disabled => t.dvrDisabled,
+              DvrResult.unavailable => t.dvrUnavailable,
+            });
+          }
+          return;
+        }
+        choice = const DvrTimerChoice();
+      } else {
+        if (!mobileDvr && autonomous && before == null && !immediate) {
+          final t = context.l10n;
+          final action = await showDvrChoice(
+            context, title: 'DVR · ${channel.cleanName}', choices: {
+              0: t.dvrSchedule,
+              1: t.tvGuideBtn,
+              2: t.tvMyRecordings,
+              3: t.dvrBackground,
+              4: '${t.tvRec} · ${t.dvrTimer}',
+            });
+          if (action == null || !mounted || !unchanged()) return;
+          if (action == 0) {
+            await scheduleWithRemote(context, dvr, channel);
+            return;
+          }
+          if (action == 1) {
+            _openGuide();
+            return;
+          }
+          if (action == 2) {
+            await Navigator.of(context).push<void>(
+              MaterialPageRoute<void>(
+                builder: (_) => const TvShell(child: TvRecordingsScreen()),
+              ),
+            );
+            return;
+          }
+          choice = action == 3
+              ? const DvrTimerChoice(background: true)
+              : await showDvrTimer(context, recording: false, programEnd: programEnd);
+        } else {
+          choice = immediate
+            ? DvrTimerChoice(stop: before != null)
+            : await showDvrTimer(context, recording: before != null,
+                allowBackground: autonomous, deadline: _dvrDeadline, programEnd: programEnd);
+        }
+      }
+      if (choice == null || !unchanged()) return;
+      if (choice.stop) {
+        await _finalizeRecording(resumeDirect: true);
+        return;
+      }
+      if (choice.background && mounted) {
+        final t = context.l10n;
+        final end = program != null && program.channelId == channel.id &&
+            program.isLiveAt(DateTime.now()) ? program.stopDateTime : null;
+        final minutes = await showDvrChoice(context, title:t.dvrBackground,
+          description:t.dvrBackgroundHint, choices:{
+            if (end != null) 0:t.dvrEndProgram,
+            for (final m in [15,30,60,90,120]) m:tvDuration(context,Duration(minutes:m)),
+          });
+        if (minutes == null || !unchanged()) return;
+        final until = minutes == 0 ? end! : DateTime.now().add(Duration(minutes:minutes));
+        await RecordingRepository.instance.getRecordingsDir();
+        if (!unchanged()) return;
+        final result = await dvr.startNow(channel, end != null ? program!.title : channel.cleanName, until);
+        if (!mounted) return;
+        _flash(switch(result) {
+          DvrResult.saved => t.dvrStarting,
+          DvrResult.disabled => t.dvrDisabled,
+          DvrResult.conflict => t.dvrLimit,
+          _ => t.dvrUnavailable,
+        });
+        return;
+      }
+      final owner = _manualDvr ?? Object();
+      final result = await dvr.reserveManual(owner, channel, choice.until, onStop: _endManualDvr);
+      if (!mounted || !unchanged() || !dvr.enabled) {
+        if (result == DvrResult.saved) dvr.releaseManual(owner);
+        return;
+      }
+      if (result != DvrResult.saved) {
+        _flash(switch (result) {
+          DvrResult.disabled => context.l10n.dvrDisabled,
+          DvrResult.conflict => context.l10n.dvrConflict,
+          _ => context.l10n.dvrUnavailable,
+        });
+        return;
+      }
+      _abortingDvr = false;
+      _setDvrDeadline(owner, choice.until);
+      if (before == null) {
+        try {
+          await _startRecording();
+        } finally {
+          if (!_isRecording && identical(_manualDvr, owner)) _releaseDvr();
+        }
+      } else {
+        setState(() {});
+      }
+    } catch (error) {
+      if (mounted) _flash(_diskMessage(error,context.l10n.dvrUnavailable));
+    } finally {
+      _choosingDvr = false;
+      if (mounted) _showOverlayTemporarily();
+    }
+  }
+
+  String _diskMessage(Object error, String fallback) => switch (NovaDvrStorage.issue(error)) {
+    DvrDiskIssue.lowSpace => context.l10n.dvrLowSpace,
+    DvrDiskIssue.missing => context.l10n.dvrMissingDisk,
+    null => fallback,
+  };
+
+  Future<int> _stopNativeCapture() {
+    final events = _nativeRecordingEvents;
+    _nativeRecordingEvents = null;
+    unawaited(events?.cancel());
+    return _nativeStop ??= _controller.stopRecording().catchError((Object _) => 0);
+  }
+
+  Future<int> _stopCapture(Recording rec) => rec.filePath.endsWith('.mp4')
+      ? _stopNativeCapture()
+      : LocalStreamRelay.instance.stopRecording(rec.streamUrl ?? _playingUrl);
+
+  /// Utilise les échantillons de la chaîne déjà ouverte. Une source protégée
+  /// ou un échec d'écriture ne doit jamais rouvrir le flux avec un autre moteur.
+  Future<String> _startNativeCapture(Channel channel, String realUrl,
+      bool Function() current) async {
+    final repo = RecordingRepository.instance;
+    await _nativeStop;
+    if (!current()) return 'failed';
+    _nativeStop = null;
+    final path = await repo.createFilePath(channelName: channel.cleanName, mp4: true);
+    if (!current()) return 'failed';
+    final ended = Completer<String>();
+    final events = _controller.recordingEnded.listen((reason) {
+      if (!ended.isCompleted) ended.complete(reason);
+    });
+    _nativeRecordingEvents = events;
+    _openingNativeRecording = true;
+    bool retained = false;
+    bool started = false;
+    try {
+      final result = await _controller.startRecording(path);
+      if (result != 'started') return result;
+      started = true;
+      final rec = await repo.startRecording(channelId: channel.id,
+          channelName: channel.cleanName, filePath: path,
+          channelLogoUrl: channel.logoUrl, streamUrl: realUrl);
+      if (!current()) {
+        final bytes = await _stopNativeCapture();
+        await repo.finishRecording(rec, expectedBytes: bytes);
+        return 'started';
+      }
+      retained = true;
+      setState(() => _activeRecording = rec);
+      _monitorDisk(rec);
+      _flash(context.l10n.tvRecordingStarted);
+      unawaited(ended.future.then((reason) async {
+        if (mounted && identical(_activeRecording, rec)) {
+          await _finalizeRecording(resumeDirect: false,
+              publish: reason != 'protected' && reason != 'error');
+        }
+      }));
+      return result;
+    } catch (_) {
+      if (started) await _stopNativeCapture();
+      rethrow;
+    } finally {
+      _openingNativeRecording = false;
+      if (!retained && identical(_nativeRecordingEvents, events)) {
+        _nativeRecordingEvents = null;
+        await events.cancel();
+      }
+    }
+  }
+
+  void _reportRecordingError(String message) {
+    if (!mounted) return;
+    setState(() {
+      _recordingError = message;
+      _recordingErrorUrl = _playingUrl;
+      _overlay = true;
+    });
   }
 
   Future<void> _startRecording() async {
     if (_isRecording || _startingRecording) return;
-    _startingRecording = true;
+    _hideTimer?.cancel();
+    setState(() {
+      _startingRecording = true;
+      _recordingError = null;
+      _recordingErrorUrl = null;
+      _overlay = true;
+    });
     final channel = _current;
     final realUrl = _playingUrl;
     final relay = LocalStreamRelay.instance;
     final repo = RecordingRepository.instance;
     String? localUrl;
     bool attached = false;
-    bool current() => mounted && channel.id == _current.id && _playingUrl == realUrl;
+    bool sameSource() => mounted && !_routePopped && channel.id == _current.id && _playingUrl == realUrl;
+    bool current() => sameSource() && (!kNovaDvrLab ||
+        (!_abortingDvr && NovaDvr.instance.enabled));
     try {
+      if (RecordingRepository.publishesToGallery) {
+        final result = await _startNativeCapture(channel, realUrl, current);
+        if (result == 'started' || !current()) return;
+        if (result != 'unsupported') {
+          _reportRecordingError(switch (result) {
+            'protected' => context.l10n.recordingSourceProtected,
+            'no_data' => context.l10n.recordingNoMedia,
+            _ => context.l10n.recordingStartUnavailable,
+          });
+          return;
+        }
+      }
       final path = await repo.createFilePath(channelName: channel.cleanName);
       localUrl = await relay.playUrlFor(realUrl);
       if (!current()) return;
@@ -1080,14 +1546,29 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       _controller.setUrl(localUrl);
       attached = await relay.startRecording(realUrl: realUrl, filePath: path);
       if (!attached) {
-        if (mounted && current() && _relayPlayUrl == localUrl) {
+        if (mounted && sameSource() && _relayPlayUrl == localUrl) {
           _relayPlayUrl = null;
           _controller.setUrl(realUrl);
-          _flash(context.l10n.tvRecordingError);
+          _reportRecordingError(context.l10n.recordingStartUnavailable);
         }
         return;
       }
       final closed = relay.recordingResult(realUrl);
+      if (RecordingRepository.publishesToGallery) {
+        final ready = await relay.firstRecordedData(realUrl).timeout(
+            const Duration(seconds: 20), onTimeout: () => relay.recordedBytes(realUrl) > 0);
+        if (!ready || !current()) {
+          await relay.stopRecording(realUrl);
+          if (sameSource() && _relayPlayUrl == localUrl) {
+            _relayPlayUrl = null;
+            _controller.setUrl(realUrl);
+            _reportRecordingError(context.l10n.recordingNoMedia);
+          }
+          final discarded = File(path);
+          if (await discarded.exists() && await discarded.length() == 0) await discarded.delete();
+          return;
+        }
+      }
       final rec = await repo.startRecording(
         channelId: channel.id,
         channelName: channel.cleanName,
@@ -1098,14 +1579,21 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       if (!mounted || !current() || _relayPlayUrl != localUrl) {
         await relay.stopRecording(realUrl);
         await repo.finishRecording(rec, publish: false);
+        if (sameSource() && _relayPlayUrl == localUrl) {
+          _relayPlayUrl = null;
+          _controller.setUrl(realUrl);
+        }
         return;
       }
       setState(() => _activeRecording = rec);
+      _monitorDisk(rec);
       _flash(context.l10n.tvRecordingStarted);
       // Un arrêt automatique de la source ou du disque clôt aussi la fiche.
       // Un stop manuel a déjà détaché la fiche avant de fermer le fichier.
       unawaited(closed.then((result) async {
+        final completed = result == RelayRecordingResult.completed;
         if (!mounted || !identical(_activeRecording, rec)) return;
+        _releaseDvr();
         setState(() => _activeRecording = null);
         if (_relayPlayUrl == localUrl) {
           _relayPlayUrl = null;
@@ -1114,16 +1602,19 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
             _controller.setUrl(realUrl);
           }
         }
-        final completed = result == RelayRecordingResult.completed;
-        await repo.finishRecording(rec, publish: completed);
-        if (mounted && current()) {
+        if (completed && current() && RecordingRepository.publishesToGallery) {
+          _flash(context.l10n.recordingGallerySaving);
+        }
+        final saved = await repo.finishRecording(rec,
+            publish: completed, waitForGallery: completed);
+        if (current() && !_isRecording) {
           if (completed) {
             final size = await File(rec.filePath).length();
-            if (mounted && current()) _flash(context.l10n.tvRecordingSaved(_humanSize(size)));
-          } else if (result == RelayRecordingResult.proxyStreamUnavailable) {
-            _flash(context.l10n.recordingProxyStreamError);
+            if (current() && !_isRecording) _showRecordingResult(rec, size, saved);
           } else {
-            _flash(context.l10n.tvRecordingError);
+            _reportRecordingError(result == RelayRecordingResult.proxyStreamUnavailable
+              ? context.l10n.recordingProxyStreamError
+              : context.l10n.recordingNoMedia);
           }
         }
       }).catchError((Object error) {
@@ -1131,22 +1622,23 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       }));
     } catch (error) {
       if (attached) await relay.stopRecording(realUrl);
-      if (current() && localUrl != null && _relayPlayUrl == localUrl) {
+      if (sameSource() && localUrl != null && _relayPlayUrl == localUrl) {
         _relayPlayUrl = null;
         _controller.setUrl(realUrl);
       }
-      if (mounted) _flash(context.l10n.tvRecordingError);
+      if (current() && mounted) _reportRecordingError(_diskMessage(error,context.l10n.recordingStartUnavailable));
     } finally {
-      _startingRecording = false;
+      if (mounted) setState(() => _startingRecording = false);
     }
   }
 
   /// Clôt l'enregistrement en cours. [resumeDirect] = on rebascule la lecture
   /// en direct (bouton stop) ; à false quand l'appelant va lui-même rouvrir
   /// une autre source (zap).
-  Future<void> _finalizeRecording({required bool resumeDirect}) async {
+  Future<void> _finalizeRecording({required bool resumeDirect, bool publish = true}) async {
     final Recording? rec = _activeRecording;
     if (rec == null) return;
+    _releaseDvr();
     // UI immédiate : on n'est plus « en train d'enregistrer ».
     if (mounted) {
       setState(() => _activeRecording = null);
@@ -1156,26 +1648,45 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
     _relayPlayUrl = null;
     final String realUrl = rec.streamUrl ?? _playingUrl;
     int bytes = 0;
-    bool failed = false;
+    bool saved = false;
+    bool sameChannel() => mounted && _current.id == rec.channelId && _playingUrl == realUrl && !_isRecording;
     try {
-      bytes = await LocalStreamRelay.instance.stopRecording(realUrl);
-      failed = !await RecordingRepository.instance.finishRecording(rec, expectedBytes: bytes);
-    } catch (_) {
-      failed = true;
-    }
-    if (resumeDirect && mounted) {
-      _controller.setUrl(_playingUrl);
-    }
-    if (mounted) {
-      if (failed) {
-        _flash(context.l10n.tvRecordingCloseFailed);
-      } else {
-        _flash(
-          bytes > 0
-              ? context.l10n.tvRecordingSaved(_humanSize(bytes))
-              : context.l10n.tvRecordingEmpty,
-        );
+      try {
+        bytes = await _stopCapture(rec);
+      } finally {
+        if (resumeDirect && !rec.filePath.endsWith('.mp4') && sameChannel()) _controller.setUrl(realUrl);
       }
+      if (publish && bytes > 0 && sameChannel() && RecordingRepository.publishesToGallery) {
+        _flash(context.l10n.recordingGallerySaving);
+      }
+      saved = await RecordingRepository.instance.finishRecording(rec,
+          expectedBytes: bytes, publish: publish, waitForGallery: publish);
+      if (!publish) saved = false;
+    } catch (_) {
+      saved = false;
+    }
+    if (sameChannel()) _showRecordingResult(rec, bytes, saved);
+  }
+
+  void _showRecordingResult(Recording rec, int bytes, bool saved) {
+    if (!saved) {
+      final status = RecordingRepository.instance.current
+          .where((r) => r.id == rec.id).firstOrNull;
+      _flash(status?.deviceCopyFailed == true
+          ? (kNovaDvrLab ? context.l10n.dvrMobileGalleryFailed
+              : context.l10n.recordingExportFailed(status!.deviceCopyStatus!))
+          : context.l10n.tvRecordingCloseFailed);
+    } else if (bytes == 0) {
+      _flash(context.l10n.tvRecordingEmpty);
+    } else {
+      final row = RecordingRepository.instance.current.where((r) => r.id == rec.id).firstOrNull;
+      if (mobileDvr && row?.deviceCopyPending == true) {
+        _flash(context.l10n.recordingGallerySaving);
+        return;
+      }
+      _flash(RecordingRepository.publishesToGallery && (!kNovaDvrLab || row?.deviceCopySaved == true)
+          ? context.l10n.recordingGallerySaved
+          : context.l10n.tvRecordingSaved(_humanSize(bytes)));
     }
   }
 
@@ -1193,7 +1704,9 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
   void _showOverlayTemporarily() {
     setState(() => _overlay = true);
     _hideTimer?.cancel();
-    _hideTimer = Timer(const Duration(seconds: 6), () {
+    if (_startingRecording) return;
+    final seconds = _recordingErrorUrl == _playingUrl ? 12 : 6;
+    _hideTimer = Timer(Duration(seconds: seconds), () {
       if (mounted)
         setState(() {
           _overlay = false;
@@ -1564,6 +2077,10 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
   }
 
   void _rewindMissed() {
+    if (kNovaDvrLab && (_backgroundDvr != null || !NovaDvr.instance.canWatch(_current))) {
+      _flash(context.l10n.dvrLimit);
+      return;
+    }
     final String? url = _missed?.rewindUrl;
     if (url == null || url.isEmpty) return;
     // Une seule connexion par compte : comme au zap, l'enregistrement en
@@ -1587,6 +2104,10 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
   /// guide). Même chemin que « depuis le début » : `_catchup` affiche le
   /// bouton de retour au direct.
   void _replayProgram(EpgProgram program) {
+    if (kNovaDvrLab && (_backgroundDvr != null || !NovaDvr.instance.canWatch(_current))) {
+      _flash(context.l10n.dvrLimit);
+      return;
+    }
     final String? url =
         ReplayChoice.urlFor(_current, program, DateTime.now());
     if (url == null) return;
@@ -1694,7 +2215,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       // ouvrirait une deuxième connexion (refusée par les comptes à une
       // seule) ou couperait l'enregistrement. Lecture reprend le flux en
       // cours ; l'enregistrement continue.
-      final String? shift = pausedAt == null || _isRecording
+      final String? shift = pausedAt == null || _isRecording || _backgroundDvr != null
           ? null
           : TimeshiftPause.resumeUrl(
               channel: _current,
@@ -1797,7 +2318,14 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       setState(() {});
       return;
     }
-    setState(() => _index = (n - 1).clamp(0, widget.channels.length - 1));
+    if (!mounted || _routePopped || !_appActive) return;
+    final next = (n - 1).clamp(0, widget.channels.length - 1);
+    if (kNovaDvrLab && !NovaDvr.instance.canWatch(widget.channels[next])) {
+      _flash(context.l10n.dvrLimit);
+      return;
+    }
+    if (_isRecording) unawaited(_finalizeRecording(resumeDirect: false));
+    setState(() => _index = next);
     _open();
   }
 
@@ -1923,7 +2451,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       return KeyEventResult.handled;
     }
     if (k == LogicalKeyboardKey.mediaRecord || k == LogicalKeyboardKey.keyR) {
-      _toggleRecording();
+      if (event is KeyDownEvent) _toggleRecording(immediate: true);
       return KeyEventResult.handled;
     }
     if (k == LogicalKeyboardKey.keyF) {
@@ -1959,6 +2487,13 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       type: MaterialType.transparency,
       child: PopScope(
         canPop: true,
+        onPopInvokedWithResult: (bool didPop, Object? result) {
+          if (!didPop) return;
+          _routePopped = true;
+          _numTimer?.cancel();
+          _zapSettle.cancel();
+          _cancelRecover();
+        },
         child: Focus(
           focusNode: _focus,
           autofocus: true,
@@ -2047,11 +2582,16 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
                               qualityController: _casting ? null : _controller,
                               index: _index,
                               total: widget.channels.length,
-                              isRecording: _isRecording,
+                              isRecording: _isRecording || _backgroundDvr != null,
+                              startingRecording: _startingRecording,
+                              recordingError: _recordingErrorUrl == _playingUrl ? _recordingError : null,
                               isFavorite: _isFavorite,
                               focusedIndex: _btnFocus,
                               onGuide: _openGuide,
                               onRecord: _toggleRecording,
+                              onDvr: mobileDvr && _current.isLive && !_catchup && !_casting
+                                  ? () => _toggleRecording(planner: true)
+                                  : null,
                               onFavorite: _toggleFavorite,
                               onPause: _showPause ? _togglePlayPause : null,
                               pauseIndex: _pauseBtn,
@@ -2158,7 +2698,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
                     ),
                   // Pastille « ● REC » visible en permanence pendant l'enregistrement
                   // (même quand la barre est masquée).
-                  if (!_pip.isInPipMode && _isRecording)
+                  if (!_pip.isInPipMode && (_isRecording || _backgroundDvr != null))
                     Positioned(
                       top: TvDimens.safeV + 8,
                       left: TvDimens.safeH,
@@ -2184,7 +2724,11 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
                             ),
                             const SizedBox(width: 8),
                             Text(
-                              context.l10n.tvRec,
+                              _backgroundDvr != null
+                                  ? (_backgroundDvr!.status == DvrStatus.starting ? context.l10n.dvrStarting :
+                                    '${context.l10n.tvRec} · ${tvTime(context, DateTime.fromMillisecondsSinceEpoch(_backgroundDvr!.endMs))}')
+                                  : _dvrDeadline == null ? context.l10n.tvRec
+                                  : '${context.l10n.tvRec} · ${tvTime(context, _dvrDeadline!)}',
                               style: TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.w800,
@@ -2461,10 +3005,13 @@ class _ControlsBar extends StatelessWidget {
     required this.index,
     required this.total,
     required this.isRecording,
+    required this.startingRecording,
+    required this.recordingError,
     required this.isFavorite,
     required this.focusedIndex,
     required this.onGuide,
     required this.onRecord,
+    this.onDvr,
     required this.onFavorite,
     this.onPause,
     this.pauseIndex,
@@ -2493,12 +3040,15 @@ class _ControlsBar extends StatelessWidget {
   final int index;
   final int total;
   final bool isRecording;
+  final bool startingRecording;
+  final String? recordingError;
   final bool isFavorite;
 
   /// Index du bouton surligné au D-pad (-1 = aucun). 0=Guide 1=REC 2=Favori.
   final int focusedIndex;
   final VoidCallback onGuide;
   final VoidCallback onRecord;
+  final VoidCallback? onDvr;
   final VoidCallback onFavorite;
 
   /// Pause du direct, seulement si le fournisseur a un timeshift.
@@ -2593,7 +3143,7 @@ class _ControlsBar extends StatelessWidget {
           // Pause n'est là que si le fournisseur a un timeshift : sinon
           // une pause ne fait que figer le tampon, puis le direct reprend
           // au bord. Pas d'avance/retour image (tampon arrière à 0).
-          Row(
+          _touchControls(Row(
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
@@ -2606,23 +3156,31 @@ class _ControlsBar extends StatelessWidget {
                 ),
                 const SizedBox(width: 34),
               ],
-              _CtrlButton(
-                icon: Icons.calendar_month_rounded,
-                label: context.l10n.tvGuideBtn,
-                onTap: onGuide,
-                focused: focusedIndex == 0,
+              // Sur téléphone, les trois actions tiennent dès 320 dp,
+              // avant les commandes que l'on peut faire défiler au doigt.
+              SizedBox(
+                width: onDvr == null ? null : 62,
+                child: _CtrlButton(
+                  icon: Icons.calendar_month_rounded,
+                  label: context.l10n.tvGuideBtn,
+                  singleLineLabel: onDvr != null,
+                  onTap: onGuide,
+                  focused: focusedIndex == 0,
+                ),
               ),
-              const SizedBox(width: 34),
-              _CtrlButton(
-                icon: isRecording
-                    ? Icons.stop_rounded
-                    : Icons.fiber_manual_record_rounded,
-                label: isRecording ? context.l10n.tvStop : context.l10n.tvRec,
-                onTap: onRecord,
-                accent: TvAppTokens.playbackOf(context).live,
+              SizedBox(width: onDvr == null ? 34 : TvDimens.cardRadius),
+              TvRecordingButton(
                 active: isRecording,
+                starting: startingRecording,
+                failed: recordingError != null,
                 focused: focusedIndex == 1,
+                onPressed: onRecord,
+                planner: kNovaDvrLab && !mobileDvr && channel.isLive,
               ),
+              if (onDvr != null) ...[
+                const SizedBox(width: TvDimens.cardRadius),
+                _plannerButton(context, onDvr!),
+              ],
               const SizedBox(width: 34),
               _CtrlButton(
                 icon: isFavorite
@@ -2704,10 +3262,63 @@ class _ControlsBar extends StatelessWidget {
                 ),
               ],
             ],
-          ),
+          )),
+          if (recordingError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(recordingError!,
+                    textAlign: TextAlign.center,
+                    style: TvAppTokens.playbackOf(context).ui(TvDimens.label)),
+              ),
+            ),
         ],
       ),
     );
+  }
+
+  Widget _plannerButton(BuildContext context, VoidCallback open) {
+    // Le canevas TV de 1280 unités peut être réduit de moitié sur mobile.
+    // Conserver au moins la cible tactile Material de 48 dp après réduction.
+    final view = View.of(context);
+    final width = view.physicalSize.width / view.devicePixelRatio;
+    final scale = width > 0 ? MediaQuery.sizeOf(context).width / width : 1.0;
+    final target = (kMinInteractiveDimension * scale).clamp(62.0, double.infinity);
+    return Semantics(
+      key: const ValueKey('dvr-phone-planner'),
+      label: 'DVR · ${context.l10n.dvrSchedule}',
+      button: true,
+      excludeSemantics: true,
+      onTap: open,
+      child: SizedBox(
+        width: target.toDouble(),
+        child: FittedBox(
+          fit: BoxFit.fitWidth,
+          child: SizedBox(
+            width: 62,
+            child: _CtrlButton(
+              icon: Icons.event_available_rounded,
+              label: 'DVR',
+              singleLineLabel: true,
+              onTap: open,
+              active: true,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // Sur téléphone, même une barre riche en commandes reste atteignable
+  // au doigt sans comprimer le bouton REC ni déborder de l'écran.
+  Widget _touchControls(Widget controls) {
+    if (!CastPlatform.isAndroidHandset) return controls;
+    return LayoutBuilder(builder: (context, constraints) =>
+        SingleChildScrollView(scrollDirection: Axis.horizontal,
+            child: ConstrainedBox(
+                constraints: BoxConstraints(minWidth: constraints.maxWidth),
+                child: controls)));
   }
 
   Widget _logo(BuildContext context) => SizedBox(
@@ -2835,11 +3446,48 @@ class _ControlsBar extends StatelessWidget {
 
 /// Bouton de commande « verre » avec animation d'appui (scale), façon lecteur
 /// moderne. Non focusable : répond au doigt ; le D-pad zappe directement.
+/// La commande garde sa cible tactile pendant toute l'acquisition des premières pistes.
+class TvRecordingButton extends StatelessWidget {
+  const TvRecordingButton({super.key, required this.active, required this.starting,
+      required this.failed, required this.focused, required this.onPressed, this.planner = false});
+
+  final bool planner;
+
+  final bool active;
+  final bool starting;
+  final bool failed;
+  final bool focused;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final busy = starting && !active;
+    final label = active ? context.l10n.tvStop : busy ? context.l10n.tvRemoteStarting
+        : failed ? context.l10n.buttonRetry : planner ? 'DVR' : context.l10n.tvRec;
+    final icon = active ? Icons.stop_rounded : busy ? Icons.hourglass_top_rounded
+        : failed ? Icons.refresh_rounded : planner ? Icons.fiber_dvr_rounded : Icons.fiber_manual_record_rounded;
+    return Semantics(
+      button: true, enabled: !busy, liveRegion: busy, label: label, excludeSemantics: true,
+      onTap: busy ? null : onPressed,
+      child: SizedBox(
+        width: 62,
+        child: _CtrlButton(
+          icon: icon, label: label, singleLineLabel: true,
+          // Absorber les doubles appuis évite aussi de masquer les commandes via le fond.
+          onTap: busy ? () {} : onPressed,
+          accent: TvAppTokens.playbackOf(context).live, active: active || busy, focused: focused,
+        ),
+      ),
+    );
+  }
+}
+
 class _CtrlButton extends StatefulWidget {
   const _CtrlButton({
     required this.icon,
     required this.onTap,
     this.label,
+    this.singleLineLabel = false,
     this.primary = false,
     this.accent,
     this.active = false,
@@ -2848,6 +3496,7 @@ class _CtrlButton extends StatefulWidget {
   final IconData icon;
   final VoidCallback onTap;
   final String? label; // libellé sous le bouton (Guide / REC / Favori)
+  final bool singleLineLabel;
   final bool primary;
   final Color? accent; // teinte quand actif (rouge REC / or favori)
   final bool active;
@@ -2926,6 +3575,14 @@ class _CtrlButtonState extends State<_CtrlButton> {
             ),
             if (widget.label != null) ...<Widget>[
               const SizedBox(height: 7),
+              if (widget.singleLineLabel)
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(widget.label!, maxLines: 1,
+                      style: TvAppTokens.playbackOf(context).ui(TvDimens.caption,
+                          weight: FontWeight.w500, color: labelColor)),
+                )
+              else
               Text(
                 widget.label!,
                 style: TvAppTokens.playbackOf(context).ui(

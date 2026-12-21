@@ -7,8 +7,8 @@
 //  mobile (image noire sur beaucoup de box).
 //
 //  Ici : gros caractères, ligne dorée sous le focus, programme en
-//  cours amené au milieu. OK ou Retour ferment le guide et laissent
-//  la chaîne qui joue déjà. On ne lance pas un second lecteur.
+//  cours amené au milieu. Sur ZUNO, OK sur une émission à venir
+//  permet de programmer son enregistrement sans ouvrir un second lecteur.
 //
 //  REPLAY (12/11/2026) : sur une chaîne qui déclare un catch-up, chaque
 //  émission TERMINÉE porte une pastille « REPLAY ». OK dessus ferme le
@@ -19,11 +19,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/i18n/l10n_extension.dart';
+import 'tv_recordings_screen.dart';
+import 'tv_dvr_mobile.dart';
 import 'tv_localized_format.dart';
 import '../../channels/domain/channel.dart';
 import '../../epg/data/epg_repository.dart';
 import '../../epg/domain/epg_program.dart';
 import '../../epg/domain/replay_choice.dart';
+import '../../recordings/data/nova_dvr.dart';
+import '../../recordings/data/nova_dvr_runtime.dart';
 import '../../missed_show/domain/missed_summary.dart';
 import '../../missed_show/presentation/missed_guide_details.dart';
 import '../core/tv_back_guard.dart';
@@ -39,6 +43,7 @@ class TvChannelGuideScreen extends StatefulWidget {
     required this.channel,
     this.currentSummary,
     this.loadPrograms,
+    this.dvr,
   });
 
   final Channel channel;
@@ -46,6 +51,7 @@ class TvChannelGuideScreen extends StatefulWidget {
 
   /// Source des programmes (tests). Par défaut : le guide du jour en base.
   final Future<List<EpgProgram>> Function(String channelId)? loadPrograms;
+  final NovaDvr? dvr;
 
   @override
   State<TvChannelGuideScreen> createState() => _TvChannelGuideScreenState();
@@ -62,6 +68,100 @@ class _TvChannelGuideScreenState extends State<TvChannelGuideScreen> {
   final Map<int, FocusNode> _nodes = <int, FocusNode>{};
   bool _didFocusLive = false;
   bool _didFocusRetry = false;
+  bool _choosing = false;
+  NovaDvr? get _dvr => kNovaDvrLab && widget.channel.isLive
+      ? widget.dvr ?? NovaDvr.instance
+      : null;
+
+  @override
+  void initState() {
+    super.initState();
+    _dvr?.addListener(_refreshDvr);
+  }
+
+  @override
+  void didUpdateWidget(TvChannelGuideScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (kNovaDvrLab && oldWidget.channel.isLive) {
+      (oldWidget.dvr ?? NovaDvr.instance).removeListener(_refreshDvr);
+    }
+    _dvr?.addListener(_refreshDvr);
+  }
+
+  void _refreshDvr() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _chooseDvr(EpgProgram program) async {
+    final dvr = _dvr;
+    if (dvr == null || _choosing) return;
+    _choosing = true;
+    try {
+      final existing = dvr.find(widget.channel, program);
+      if (existing != null) {
+        await confirmDvrCancellation(context, dvr, existing);
+        return;
+      }
+      final t = context.l10n;
+      if (!dvr.enabled) {
+        await showDvrChoice(context, title: t.dvrDisabled);
+        return;
+      }
+      // L'heure de début ne bouge pas. La marge de fin est prise en
+      // compte par le programmateur lors de sa vérification des conflits.
+      final lab = kNovaDvrLab && widget.dvr == null;
+      final hint = lab
+          ? (dvr.exact
+              ? t.dvrBackgroundHint
+              : mobileDvr
+                  ? t.dvrMobileAlarm
+                  : t.dvrAlarmHint)
+          : t.dvrOpenHint;
+      final extra = await showDvrChoice(
+        context,
+        title: t.dvrSchedule,
+        description:
+            '${program.title} · ${tvTime(context, program.startDateTime)}'
+            ' – ${tvTime(context, program.stopDateTime)}\n$hint',
+        choices: <int, String>{
+          0: t.dvrOnTime,
+          for (final m in [5, 10])
+            m: '${t.dvrExtra}  +${tvDuration(context, Duration(minutes: m))}',
+        },
+      );
+      if (extra == null || !mounted) return;
+      final result = await dvr.schedule(
+        widget.channel,
+        program,
+        extraMinutes: extra,
+      );
+      if (!mounted) return;
+      if (result == DvrResult.saved) {
+        if (lab && mobileDvr) {
+          await showMobileScheduleSaved(context, dvr, program.startDateTime,
+              program.stopDateTime.add(Duration(minutes: extra)));
+        } else if (lab && !dvr.exact) {
+          final allow = await showDvrChoice(context,
+              title: t.dvrReady,
+              description: t.dvrAlarmHint,
+              choices: {1: t.dvrAlarm},
+              backFirst: true);
+          if (allow == 1 && !await NovaDvrRuntime.settings() && mounted) {
+            await showDvrChoice(context, title: t.dvrOpenHint);
+          }
+        }
+        return;
+      }
+      final message = switch (result) {
+        DvrResult.conflict => t.dvrConflict,
+        DvrResult.disabled => t.dvrDisabled,
+        _ => t.dvrUnavailable,
+      };
+      await showDvrChoice(context, title: message);
+    } finally {
+      _choosing = false;
+    }
+  }
 
   Future<List<EpgProgram>> _load() =>
       (widget.loadPrograms ?? EpgRepository.instance.todayPrograms)(
@@ -78,6 +178,7 @@ class _TvChannelGuideScreenState extends State<TvChannelGuideScreen> {
 
   @override
   void dispose() {
+    _dvr?.removeListener(_refreshDvr);
     _scroll.dispose();
     _retryNode.dispose();
     for (final FocusNode n in _nodes.values) {
@@ -130,7 +231,14 @@ class _TvChannelGuideScreenState extends State<TvChannelGuideScreen> {
   void _revealLive(List<EpgProgram> programs) {
     if (_didFocusLive) return;
     final DateTime now = DateTime.now();
-    final int live = programs.indexWhere((EpgProgram p) => p.isLiveAt(now));
+    int live = programs.indexWhere((EpgProgram p) => p.isLiveAt(now));
+    // Un trou dans le guide ne doit pas laisser la télécommande sans
+    // ligne sélectionnée lorsque le premier créneau est encore à venir.
+    if (live < 0 && _dvr != null) {
+      live = programs.indexWhere(
+        (p) => p.startTime > now.millisecondsSinceEpoch,
+      );
+    }
     if (live < 0) return;
     _didFocusLive = true;
     // 1) On scrolle d'abord (la ligne n'existe pas encore si elle est
@@ -178,7 +286,9 @@ class _TvChannelGuideScreenState extends State<TvChannelGuideScreen> {
             ),
             const SizedBox(height: 4),
             Text(
-              context.l10n.programsToday,
+              _dvr?.enabled == true
+                  ? '${context.l10n.programsToday}  ·  ${mobileDvr ? context.l10n.dvrMobileGuide : context.l10n.dvrGuideHint}'
+                  : context.l10n.programsToday,
               style: TvAppTokens.of(context)
                   .ui(TvDimens.body, color: TvAppTokens.of(context).muted),
             ),
@@ -195,63 +305,74 @@ class _TvChannelGuideScreenState extends State<TvChannelGuideScreen> {
             Expanded(
               child: FutureBuilder<List<EpgProgram>>(
                 future: _future,
-                builder:
-                    (
-                      BuildContext context,
-                      AsyncSnapshot<List<EpgProgram>> snap,
-                    ) {
-                      if (snap.connectionState == ConnectionState.waiting) {
-                        return _status(
-                          icon: null,
-                          title: context.l10n.tvGuideLoading,
-                          spinning: true,
-                        );
-                      }
-                      if (snap.hasError) {
-                        _focusRetry();
-                        return _status(
-                          icon: Icons.error_outline_rounded,
-                          title: context.l10n.programsNoneToday,
-                          body: context.l10n.programsNoneHelp,
-                          retry: true,
-                        );
-                      }
-                      final List<EpgProgram> programs =
-                          snap.data ?? const <EpgProgram>[];
-                      if (programs.isEmpty) {
-                        return _status(
-                          icon: Icons.event_note_rounded,
-                          title: context.l10n.programsNoneToday,
-                          body: context.l10n.programsNoneHelp,
-                        );
-                      }
-                      _revealLive(programs);
-                      final DateTime now = DateTime.now();
-                      return ListView.builder(
-                        controller: _scroll,
-                        padding: EdgeInsets.zero,
-                        itemExtent: _rowExtent,
-                        itemCount: programs.length,
-                        itemBuilder: (BuildContext context, int i) {
-                          final EpgProgram p = programs[i];
-                          final bool live = p.isLiveAt(now);
-                          final bool past =
-                              !live && p.stopTime <= now.millisecondsSinceEpoch;
-                          final bool replay = past &&
-                              ReplayChoice.urlFor(widget.channel, p, now) !=
-                                  null;
-                          return _ProgramRow(
-                            key: ValueKey<String>('guide-row-$i'),
-                            program: p,
-                            live: live,
-                            past: past,
-                            replay: replay,
-                            focusNode: _nodeFor(i),
-                            onSelect: replay ? () => _replay(p) : _close,
-                          );
-                        },
+                builder: (
+                  BuildContext context,
+                  AsyncSnapshot<List<EpgProgram>> snap,
+                ) {
+                  if (snap.connectionState == ConnectionState.waiting) {
+                    return _status(
+                      icon: null,
+                      title: context.l10n.tvGuideLoading,
+                      spinning: true,
+                    );
+                  }
+                  if (snap.hasError) {
+                    _focusRetry();
+                    return _status(
+                      icon: Icons.error_outline_rounded,
+                      title: context.l10n.programsNoneToday,
+                      body: context.l10n.programsNoneHelp,
+                      retry: true,
+                    );
+                  }
+                  final List<EpgProgram> programs =
+                      snap.data ?? const <EpgProgram>[];
+                  if (programs.isEmpty) {
+                    return _status(
+                      icon: Icons.event_note_rounded,
+                      title: context.l10n.programsNoneToday,
+                      body: context.l10n.programsNoneHelp,
+                    );
+                  }
+                  _revealLive(programs);
+                  final DateTime now = DateTime.now();
+                  return ListView.builder(
+                    controller: _scroll,
+                    padding: EdgeInsets.zero,
+                    itemExtent: _rowExtent,
+                    itemCount: programs.length,
+                    itemBuilder: (BuildContext context, int i) {
+                      final EpgProgram p = programs[i];
+                      final bool live = p.isLiveAt(now);
+                      final bool past =
+                          !live && p.stopTime <= now.millisecondsSinceEpoch;
+                      final bool replay = past &&
+                          ReplayChoice.urlFor(widget.channel, p, now) != null;
+                      final dvr = _dvr;
+                      final bool future =
+                          !past && !live && p.stopTime > p.startTime;
+                      final planned = dvr?.find(widget.channel, p);
+                      final allowPlan = future &&
+                          dvr != null &&
+                          (dvr.enabled || planned != null);
+                      return _ProgramRow(
+                        key: ValueKey<String>('guide-row-$i'),
+                        program: p,
+                        live: live,
+                        past: past,
+                        replay: replay,
+                        allowPlan: allowPlan,
+                        planned: planned != null,
+                        focusNode: _nodeFor(i),
+                        onSelect: replay
+                            ? () => _replay(p)
+                            : allowPlan
+                                ? () => _chooseDvr(p)
+                                : _close,
                       );
                     },
+                  );
+                },
               ),
             ),
           ],
@@ -345,6 +466,8 @@ class _ProgramRow extends StatelessWidget {
     required this.live,
     required this.past,
     required this.replay,
+    required this.allowPlan,
+    required this.planned,
     required this.focusNode,
     required this.onSelect,
   });
@@ -355,6 +478,8 @@ class _ProgramRow extends StatelessWidget {
 
   /// Émission terminée que le fournisseur permet de revoir.
   final bool replay;
+  final bool allowPlan;
+  final bool planned;
   final FocusNode focusNode;
   final VoidCallback onSelect;
 
@@ -379,8 +504,8 @@ class _ProgramRow extends StatelessWidget {
           final Color badgeBg = live
               ? TvAppTokens.of(context).live
               : (focused
-                    ? TvAppTokens.of(context).accent
-                    : TvAppTokens.of(context).sel);
+                  ? TvAppTokens.of(context).accent
+                  : TvAppTokens.of(context).sel);
           final Color badgeFg = (live || focused)
               ? TvAppTokens.of(context).onAccent
               : TvAppTokens.of(context).muted;
@@ -433,8 +558,8 @@ class _ProgramRow extends StatelessWidget {
                           color: focused
                               ? TvAppTokens.of(context).accentBright
                               : (past
-                                    ? TvAppTokens.of(context).muted
-                                    : TvAppTokens.of(context).text),
+                                  ? TvAppTokens.of(context).muted
+                                  : TvAppTokens.of(context).text),
                         ),
                       ),
                       const SizedBox(height: 4),
@@ -450,6 +575,37 @@ class _ProgramRow extends StatelessWidget {
                     ],
                   ),
                 ),
+                if (allowPlan) ...<Widget>[
+                  const SizedBox(width: 12),
+                  Icon(
+                    planned
+                        ? Icons.event_available_rounded
+                        : Icons.fiber_dvr_rounded,
+                    key: ValueKey<String>(
+                      'dvr-${planned ? 'scheduled' : 'available'}-${program.startTime}',
+                    ),
+                    semanticLabel: planned
+                        ? context.l10n.dvrScheduled
+                        : context.l10n.dvrSchedule,
+                    color: planned
+                        ? TvAppTokens.of(context).live
+                        : TvAppTokens.of(context).accentBright,
+                    size: TvDimens.headline,
+                  ),
+                  if (planned) ...<Widget>[
+                    const SizedBox(width: 8),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 170),
+                      child: Text(
+                        context.l10n.dvrScheduled,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TvAppTokens.of(context)
+                            .ui(TvDimens.label, weight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
+                ],
                 if (replay) ...<Widget>[
                   const SizedBox(width: 16),
                   // Pastille « REPLAY » : dit AVANT d'appuyer que OK relance

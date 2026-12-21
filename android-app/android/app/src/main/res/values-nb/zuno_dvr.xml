@@ -1,0 +1,6 @@
+<resources>
+    <string name="zuno_dvr_start" formatted="false">"Forbereder opptak…"</string>
+    <string name="zuno_dvr_recording" formatted="false">"Tar opp"</string>
+    <string name="zuno_dvr_export" formatted="false">"Lagrer i galleriet…"</string>
+    <string name="zuno_dvr_stop" formatted="false">"Stopp alle opptak"</string>
+</resources>

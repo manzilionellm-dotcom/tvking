@@ -2,12 +2,15 @@ package com.example.tv_king.gallery
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Publie aussi bien un MP4 issu de REC qu'un fichier vidéo reçu intact. Les appels sont hors UI. */
 class GalleryStore(private val context: Context) {
@@ -62,22 +65,30 @@ class GalleryStore(private val context: Context) {
     }
 
     /** Invisible jusqu'à la clôture. Un deuxième appel avec la même clé ne crée pas de doublon. */
-    fun publish(file: File, name: String, mime: String) = synchronized(lock) {
+    fun publish(
+        file: File,
+        name: String,
+        mime: String = "video/mp4",
+        takenAt: Long = file.lastModified(),
+        remember: Boolean = true,
+    ) = synchronized(lock) {
         require(file.isFile && file.length() > 0L && mime.startsWith("video/"))
-        if (isPublished(name)) return@synchronized
+        checkName(name)
+        if (remember && isPublished(name)) return@synchronized
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, mime)
+            put(MediaStore.Video.Media.DATE_TAKEN, takenAt)
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            publishLegacy(file, name, values)
+            publishLegacy(file, name, mime, takenAt)
             return@synchronized
         }
         values.put(MediaStore.Video.Media.RELATIVE_PATH, directory)
         values.put(MediaStore.Video.Media.IS_PENDING, 1)
         val uri = resolver.insert(collection, values) ?: throw IOException("Insertion MediaStore refusée")
         try {
-            if (!journal.edit().putString(name, uri.toString()).commit())
+            if (remember && !journal.edit().putString(name, uri.toString()).commit())
                 throw IOException("Publication impossible à mémoriser")
             val copied = resolver.openOutputStream(uri, "w")?.use { out -> file.inputStream().use { it.copyTo(out) } }
             if (copied != file.length()) throw IOException("Copie MediaStore incomplète")
@@ -85,14 +96,15 @@ class GalleryStore(private val context: Context) {
             if (resolver.update(uri, finalValues, null, null) != 1) throw IOException("Publication MediaStore refusée")
         } catch (e: Exception) {
             // Le journal conserve l'URI en cas de panne du fournisseur, pour la prochaine tentative.
-            if (runCatching { resolver.delete(uri, null, null) }.isSuccess) journal.edit().remove(name).commit()
+            val retired = runCatching { resolver.delete(uri, null, null) }.isSuccess
+            if (remember && retired) journal.edit().remove(name).commit()
             throw e
         }
         Unit
     }
 
     @Suppress("DEPRECATION")
-    private fun publishLegacy(file: File, name: String, values: ContentValues) {
+    private fun publishLegacy(file: File, name: String, mime: String, takenAt: Long) {
         val target = legacyFile(name)
         val dir = target.parentFile ?: throw IOException("Dossier Movies indisponible")
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Dossier Movies indisponible")
@@ -110,8 +122,17 @@ class GalleryStore(private val context: Context) {
         }
         // Après un arrêt entre renommage et indexation, le fichier complet est réutilisé.
         if (target.length() != file.length()) throw IOException("Un fichier différent porte déjà ce nom")
-        values.put(MediaStore.Video.Media.DATA, target.absolutePath)
-        values.put(MediaStore.Video.Media.SIZE, target.length())
-        if (!isPublished(name)) resolver.insert(collection, values) ?: throw IOException("Indexation vidéo refusée")
+        // Android 7–9 ne peut pas publier avec IS_PENDING. L’indexation du fichier
+        // finalisé permet à la galerie de trouver aussi la durée et les dimensions.
+        target.setLastModified(takenAt)
+        val scan = CountDownLatch(1)
+        var indexed: Uri? = null
+        MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), arrayOf(mime)) { _, uri ->
+            indexed = uri
+            scan.countDown()
+        }
+        if (!scan.await(30, TimeUnit.SECONDS) || indexed == null || !isPublished(name)) {
+            throw IOException("En attente d’indexation dans la galerie Android")
+        }
     }
 }

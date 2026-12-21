@@ -82,13 +82,17 @@ class _TvSettingsScreenState extends State<TvSettingsScreen> {
   @override
   void initState() {
     super.initState();
-    DeviceIdentity.instance.mac.then((String m) {
-      if (mounted) setState(() => _mac = m);
-    });
+    // Atlas confirme l’identité dans sa propre carte d’activation.
+    if (!zunoAtlasEnabled) {
+      DeviceIdentity.instance.mac.then((String m) {
+        if (mounted) setState(() => _mac = m);
+      });
+    }
     StartupPreference.instance.load().then((_) {
       if (mounted) setState(() {});
     });
     ProfileRepository.instance.addListener(_onProfile);
+    SubscriptionState.instance.addListener(_onProfile);
     unawaited(
       VoiceRemoteAssist.load().then((bool on) {
         if (mounted) setState(() => _remoteAi = on);
@@ -101,6 +105,7 @@ class _TvSettingsScreenState extends State<TvSettingsScreen> {
   @override
   void dispose() {
     ProfileRepository.instance.removeListener(_onProfile);
+    SubscriptionState.instance.removeListener(_onProfile);
     super.dispose();
   }
 
@@ -302,6 +307,7 @@ class _TvSettingsScreenState extends State<TvSettingsScreen> {
 
   Future<void> _refresh() async {
     setState(() => _busy = true);
+    if (zunoAtlasEnabled) refreshZunoLicense();
     await SubscriptionState.instance.syncWithBackend();
     if (mounted) setState(() => _busy = false);
   }
@@ -310,7 +316,7 @@ class _TvSettingsScreenState extends State<TvSettingsScreen> {
     if (kFreeZunoPlayer &&
         SubscriptionState.instance.status != SubscriptionStatus.banned &&
         SubscriptionState.instance.status != SubscriptionStatus.frozen) {
-      return (label: context.l10n.zunoFreePlayer, color: TvAppTokens.of(context).success);
+      return (label: zunoPlayerLabel(context), color: TvAppTokens.of(context).success);
     }
     switch (SubscriptionState.instance.status) {
       // Mêmes teintes que la barre d'accueil (_license) : le thème
@@ -368,14 +374,22 @@ class _TvSettingsScreenState extends State<TvSettingsScreen> {
           if (mounted) setState(() {}); // compteurs à jour au retour
         });
     return <_SettingEntry>[
+      if (zunoAtlasEnabled && !ProfileRepository.instance.activeIsKids)
+        _SettingEntry(
+          icon: Icons.pin_outlined,
+          title: context.l10n.tvActivationCodeLabel,
+          value: 'ZUNO',
+          description: context.l10n.tvRefreshStatus,
+          onSelect: () => showZunoActivation(context),
+        ),
       _SettingEntry(
         icon: Icons.tv_rounded,
         title: context.l10n.tvDeviceCard,
-        value: _mac,
+        value: zunoAtlasEnabled ? null : _mac,
         mono: true,
         value2: _busy ? context.l10n.tvChecking : st.label,
         value2Color: _busy ? TvAppTokens.of(context).muted : st.color,
-        description:
+        description: zunoAtlasEnabled ? context.l10n.tvRefreshStatus :
             '${context.l10n.tvDeviceAddressHelp}  ·  OK = ${context.l10n.tvRefreshStatus}',
         onSelect: _busy ? () {} : _refresh,
       ),
@@ -385,14 +399,6 @@ class _TvSettingsScreenState extends State<TvSettingsScreen> {
           title: context.l10n.tvUpdateTitle,
           description: context.l10n.aboutCheckUpdates,
           onSelect: () => ZunoUpdatePrompt.check(context),
-        ),
-      if (zunoAtlasEnabled && !ProfileRepository.instance.activeIsKids)
-        _SettingEntry(
-          icon: Icons.pin_outlined,
-          title: context.l10n.tvActivationCodeLabel,
-          value: 'ZUNO · MAC',
-          description: context.l10n.tvDeviceAddressHelp,
-          onSelect: () => showZunoActivation(context),
         ),
       if (!kIsPlayBuild)
         _SettingEntry(
@@ -653,7 +659,8 @@ class _TvSettingsScreenState extends State<TvSettingsScreen> {
         // Le contact reste accessible après activation, sans ouvrir un
         // diagnostic ni recopier les identifiants de la liste du client.
         const TvWhatsAppSupportButton(),
-        if (kFreeZunoPlayer && CastPlatform.isAndroidHandset)
+        if (kFreeZunoPlayer && CastPlatform.isAndroidHandset &&
+            SubscriptionState.instance.allowPlayerAds)
           const SevenMotionAdsBanner(),
         // ----- Avertissement « lecteur » toujours visible (bas de page) -----
         Text(

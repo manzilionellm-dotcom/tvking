@@ -51,6 +51,7 @@ import 'tv_channel_loading_status.dart';
 import 'tv_live_preview.dart';
 import 'zuno_handset_navigation.dart';
 import 'tv_source_setup.dart';
+import 'zuno_atlas.dart' show zunoAtlasEnabled;
 import 'tv_player_screen.dart';
 import 'tv_search_screen.dart';
 import 'tv_shell.dart';
@@ -294,9 +295,12 @@ class _TvLiveScreenState extends State<TvLiveScreen> {
     });
     // MAC affichée sur l'état vide : sans elle, impossible de savoir à quel
     // appareil pousser une source dans le panel.
-    DeviceIdentity.instance.mac.then((String m) {
-      if (mounted) setState(() => _mac = m);
-    });
+    // Atlas confirme l’identité dans sa propre carte d’activation.
+    if (!zunoAtlasEnabled) {
+      DeviceIdentity.instance.mac.then((String m) {
+        if (mounted) setState(() => _mac = m);
+      });
+    }
     // MODE SANS ÉCHEC (boucle de redémarrage détectée) : on NE relance PAS
     // le ré-import automatique de la source — c'est précisément l'étape
     // gourmande qu'on veut éviter pour casser la boucle. Le bouton manuel
@@ -915,36 +919,38 @@ class _TvLiveScreenState extends State<TvLiveScreen> {
                   ),
                   const SizedBox(height: 18),
                 ],
-                Container(
-                  padding: const EdgeInsets.all(18),
-                  decoration: BoxDecoration(
-                    color: TvAppTokens.of(context).card,
-                    borderRadius: BorderRadius.circular(TvTokens.rCard),
-                    border: Border.all(color: TvAppTokens.of(context).lineSoft),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        context.l10n.tvDeviceAddress,
-                        style: TvAppTokens.of(context).ui(
-                          TvDimens.caption,
-                          color: TvAppTokens.of(context).muted,
+                if (!zunoAtlasEnabled) ...<Widget>[
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: TvAppTokens.of(context).card,
+                      borderRadius: BorderRadius.circular(TvTokens.rCard),
+                      border: Border.all(color: TvAppTokens.of(context).lineSoft),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          context.l10n.tvDeviceAddress,
+                          style: TvAppTokens.of(context).ui(
+                            TvDimens.caption,
+                            color: TvAppTokens.of(context).muted,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 8),
-                      SelectableText(
-                        displayMac(_mac, showPrefix: RepairFlags.macShowPrefix),
-                        textDirection: TextDirection.ltr,
-                        style: TvAppTokens.of(
-                          context,
-                        ).mono(22, color: TvAppTokens.of(context).accentBright),
-                      ),
-                    ],
+                        const SizedBox(height: 8),
+                        SelectableText(
+                          displayMac(_mac, showPrefix: RepairFlags.macShowPrefix),
+                          textDirection: TextDirection.ltr,
+                          style: TvAppTokens.of(
+                            context,
+                          ).mono(22, color: TvAppTokens.of(context).accentBright),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 18),
+                  const SizedBox(height: 18),
+                ],
                 _ActionPill(
                   icon: Icons.refresh_rounded,
                   label: busy

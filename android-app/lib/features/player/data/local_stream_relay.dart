@@ -52,10 +52,11 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../../../core/observability/structured_logger.dart';
-import 'player_settings.dart';
-import 'hls_segment_reader.dart';
+import '../../recordings/data/nova_dvr_runtime.dart';
 import 'playback_network_settings.dart';
 import 'playback_proxy_client.dart';
+import 'player_settings.dart';
+import 'hls_segment_reader.dart';
 
 /// Nombre d'échecs de reconnexion CONSÉCUTIFS tolérés avant d'abandonner
 /// l'upstream. Tant qu'une reconnexion réussit, le compteur repart à 0,
@@ -64,7 +65,9 @@ import 'playback_proxy_client.dart';
 const int _kMaxReconnectFailures = 12;
 const int _kMaxEmptyStarts = 3;
 
-enum RelayRecordingResult { completed, stopped, proxyStreamUnavailable }
+// Comme dans le lecteur ZUNO Mobile 124, une clôture automatique reste
+// distincte du bouton Stop et d'une défaillance de la source.
+enum RelayRecordingResult { completed, stopped, sourceUnavailable, unsupported, proxyStreamUnavailable }
 
 /// Relais singleton. Une instance pour toute l'app : un seul serveur HTTP
 /// local, qui multiplexe N chaînes (sessions) si besoin.
@@ -81,24 +84,35 @@ class LocalStreamRelay {
   final Map<String, _RelaySession> _sessions = <String, _RelaySession>{};
 
   /// `true` si une chaîne donnée est en cours d'enregistrement via le relais.
+  bool isRecordingFile(String path) =>
+      _sessions.values.any((session) => session.recordPath == path);
+
   bool isRecording(String realUrl) =>
       _sessions[realUrl]?.recordSink != null;
 
-  /// Se termine après fermeture du fichier, y compris lors d'un arrêt amont.
-  Future<bool> recordingFinished(String realUrl) async =>
-      await recordingResult(realUrl) == RelayRecordingResult.completed;
-
+  /// Résultat lié au fichier actif au moment de l'appel, même si REC
+  /// redémarre ensuite sur la même chaîne.
   Future<RelayRecordingResult> recordingResult(String realUrl) async {
     final session = _sessions[realUrl];
     final sink = session?.recordSink;
     if (session == null || sink == null) return RelayRecordingResult.stopped;
     try {
       await sink.done;
-    } on IOException {
+    } catch (_) {
       return RelayRecordingResult.stopped;
     }
-    if (identical(session.failedProxyRecording, sink)) return RelayRecordingResult.proxyStreamUnavailable;
-    return session.finishedHls ? RelayRecordingResult.completed : RelayRecordingResult.stopped;
+    return identical(session.automaticallyClosedSink, sink)
+        ? session.closeResult : RelayRecordingResult.stopped;
+  }
+
+  Future<bool> recordingFinished(String realUrl) async =>
+      await recordingResult(realUrl) == RelayRecordingResult.completed;
+
+  /// Un descripteur de fichier ouvert ne suffit pas pour annoncer REC.
+  /// Le premier paquet de média doit être arrivé dans le fichier de cette capture.
+  Future<bool> firstRecordedData(String realUrl) {
+    final session = _sessions[realUrl];
+    return session?.firstRecordedData?.future ?? Future.value(false);
   }
 
   /// Démarre le serveur local si besoin et renvoie l'URL LOCALE que le
@@ -125,12 +139,21 @@ class LocalStreamRelay {
   Future<bool> startRecording({
     required String realUrl,
     required String filePath,
+    bool dvr = false,
   }) {
     final session = _ensureSession(realUrl);
+    // Un lecteur peut suivre la même URL, mais un second écrivain ne
+    // doit jamais récupérer le fichier ou le résultat du premier.
+    if ((dvr || session.dvr != null) &&
+        (session.recordSink != null || session.openingRecording != null)) {
+      return Future.value(false);
+    }
+    if (dvr) session.dvr = _DvrStream();
     if (session.recordSink != null) return Future.value(true);
     return session.openingRecording ??= _openRecording(session, filePath)
         .whenComplete(() {
       session.openingRecording = null;
+      if (session.recordSink == null) session.dvr = null;
       _maybeCloseSession(session);
     });
   }
@@ -147,6 +170,9 @@ class LocalStreamRelay {
       unawaited(sink.done.then<void>((_) {}, onError: (Object _, StackTrace __) {
         if (identical(session.recordSink, sink)) {
           session.recordSink = null;
+          session.dvr = null;
+          session.recordPath = null;
+          session.signalRecordingData(false);
           _maybeCloseSession(session);
         }
       }));
@@ -156,8 +182,15 @@ class LocalStreamRelay {
         return false;
       }
       session.recordSink = sink;
+      // Si le lecteur est déjà branché, attendre la prochaine frontière
+      // de paquet TS. Le premier octet d'un chunk HTTP n'est pas forcément
+      // le premier octet d'un paquet.
+      session.dvr?.skip = (188 - session.tsOffset) % 188;
       session.recordPath = filePath;
       session.recordBytes = 0;
+      session.firstRecordedData = Completer<bool>();
+      session.closeResult = RelayRecordingResult.stopped;
+      session.automaticallyClosedSink = null;
       _ensureUpstream(session);
     } catch (e) {
       try { await opening?.close(); } catch (_) {}
@@ -181,8 +214,10 @@ class LocalStreamRelay {
     await session.openingRecording;
     if (session.recordSink == null) return 0;
     final IOSink sink = session.recordSink!;
+    session.signalRecordingData(false);
     final int bytes = session.recordBytes;
     session.recordSink = null;
+    session.dvr = null;
     final String? path = session.recordPath;
     session.recordPath = null;
     try {
@@ -307,7 +342,62 @@ class LocalStreamRelay {
       _scheduleReconnect(session);
       return;
     }
-    _attachUpstreamListener(session, resp);
+    final redirectedTo = HlsSegmentReader.effectiveUri(Uri.parse(session.realUrl), resp);
+    final type = resp.headers[HttpHeaders.contentTypeHeader]?.firstOrNull
+        ?.split(';').first.trim().toLowerCase() ?? '';
+    final knownHls = isHlsPlaylist(session.realUrl) || isHlsPlaylist(redirectedTo.toString()) ||
+        type.endsWith('mpegurl');
+    if (knownHls || (!kNovaDvrLab && session.dvr == null)) {
+      _attachUpstreamListener(session, resp, body: resp, hls: knownHls);
+      return;
+    }
+    // Une URL Xtream opaque peut servir un manifeste en text/plain ou
+    // application/octet-stream. Son contenu décide, sans seconde requête.
+    final input = StreamIterator<List<int>>(
+      resp.timeout(Duration(seconds: session.dvr == null ? 15 : 8)),
+    );
+    final chunks = <List<int>>[];
+    const marker = [35, 69, 88, 84, 77, 51, 85]; // #EXTM3U
+    const bomMarker = [239, 187, 191, ...marker];
+    List<int>? expected;
+    bool? isManifest;
+    int offset = 0;
+    try {
+      while (isManifest == null && await input.moveNext()) {
+        final bytes = input.current;
+        chunks.add(bytes);
+        for (final byte in bytes) {
+          expected ??= byte == 239 ? bomMarker : marker;
+          if (byte != expected[offset]) {
+            isManifest = false;
+            break;
+          }
+          if (++offset == expected.length) {
+            isManifest = true;
+            break;
+          }
+        }
+      }
+    } catch (_) {
+      await input.cancel();
+      if (!session.closed) _scheduleReconnect(session);
+      return;
+    }
+    if (session.closed) {
+      await input.cancel();
+      return;
+    }
+    Stream<List<int>> replay() async* {
+      try {
+        for (final chunk in chunks) { yield chunk; }
+        while (await input.moveNext()) { yield input.current; }
+      } catch (_) {
+        if (!session.closed) rethrow;
+      } finally {
+        await input.cancel();
+      }
+    }
+    _attachUpstreamListener(session, resp, body: replay(), hls: isManifest == true);
   }
 
   /// Ouvre (ou rouvre) la connexion HTTP vers le flux réel. Mêmes
@@ -322,8 +412,9 @@ class LocalStreamRelay {
       try {
         session.client?.close(force: true);
       } catch (_) {}
+      final timeout = Duration(seconds: session.dvr == null ? 30 : 6);
       session.client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 30)
+        ..connectionTimeout = timeout
         ..idleTimeout = const Duration(minutes: 10)
         ..autoUncompress = false
         // User-Agent configurable : certains serveurs IPTV n'autorisent le
@@ -343,8 +434,12 @@ class LocalStreamRelay {
       // connectionTimeout couvre la connexion TCP, pas un serveur qui accepte
       // la socket et ne renvoie jamais ses en-têtes.
       final HttpClientResponse cResp =
-          await cReq.close().timeout(const Duration(seconds: 30));
+          await cReq.close().timeout(timeout);
       if (cResp.statusCode != 200 && cResp.statusCode != 206) {
+        if (session.dvr != null && isDvrAccessDenied(cResp.statusCode)) {
+          _closeSession(session, result: RelayRecordingResult.unsupported);
+          return null;
+        }
         if (kDebugMode) {
           debugPrint('[Relay] HTTP ${cResp.statusCode} sur ${_short(url)}');
         }
@@ -363,32 +458,31 @@ class LocalStreamRelay {
 
   void _attachUpstreamListener(
     _RelaySession session,
-    HttpClientResponse resp,
-  ) {
-    // Certains fournisseurs redirigent une URL opaque vers un manifeste
-    // .m3u8 servi en texte ordinaire. L’indice peut être sur l’une ou
-    // l’autre adresse. La même réponse alimente ensuite le lecteur HLS.
-    final redirectedTo = resp.redirects.isEmpty
-        ? null
-        : HlsSegmentReader.effectiveUri(Uri.parse(session.realUrl), resp);
-    final hls = isHlsPlaylist(session.realUrl) ||
-        (redirectedTo != null && isHlsPlaylist(redirectedTo.toString())) ||
-        resp.headers[HttpHeaders.contentTypeHeader]?.any(
-          (v) => v.split(';').first.trim().toLowerCase().endsWith('mpegurl'),
-        ) == true;
+    HttpClientResponse resp, {
+    required Stream<List<int>> body,
+    required bool hls,
+  }) {
     if (hls) {
-      final reader = session.hls ??= HlsSegmentReader();
-      session.sub = reader.read(session.client!, Uri.parse(session.realUrl), resp)
+      // Conserver ce lecteur à chaque tentative : son compteur de séquence
+      // saute les segments déjà enregistrés de la fenêtre glissante.
+      final reader = session.hls ??= HlsSegmentReader(
+        dvrActive: () => session.dvr != null,
+      );
+      session.sub = reader.read(session.client!, Uri.parse(session.realUrl), resp, initialBody: body)
           .asyncMap<List<int>>((segment) async {
           // Une ouverture native tardive peut encore lire le segment courant.
           session.lastHlsSegment = segment;
-          _fanout(session, segment);
+          _fanout(session, segment, hls: true);
           final sink = session.recordSink;
           if (sink != null) {
             try {
               await sink.flush();
             } on IOException {
-              if (identical(session.recordSink, sink)) session.recordSink = null;
+              if (identical(session.recordSink, sink)) {
+                session.recordSink = null;
+                session.recordPath = null;
+                session.dvr = null;
+              }
               _maybeCloseSession(session);
             }
           }
@@ -398,14 +492,14 @@ class LocalStreamRelay {
         onError: (Object error, StackTrace stack) {
           session.sub = null;
           if (error is FormatException) {
-            _closeSession(session);
+            _closeSession(session, result: RelayRecordingResult.unsupported);
           } else {
-            unawaited(_scheduleReconnect(session,
-                upstreamFailure: error is IOException || error is TimeoutException));
+            unawaited(_scheduleReconnect(session));
           }
         },
         onDone: () {
-          session.finishedHls = session.receivedData;
+          session.closeResult = session.receivedData
+              ? RelayRecordingResult.completed : RelayRecordingResult.sourceUnavailable;
           _closeSession(session);
         },
         cancelOnError: true,
@@ -414,7 +508,9 @@ class LocalStreamRelay {
     }
     // idleTimeout de HttpClient concerne les connexions inactives du pool.
     // Borner aussi le silence du corps d'une réponse déjà ouverte.
-    session.sub = resp.timeout(const Duration(seconds: 30)).listen(
+    // Le flux DVR est déjà surveillé à 8 s par le détecteur de contenu.
+    // Deux délais identiques pourraient annuler sa lecture deux fois.
+    session.sub = body.timeout(const Duration(seconds: 30)).listen(
       (List<int> chunk) => _fanout(session, chunk),
       onError: (Object e, StackTrace s) {
         session.emptyStarts = 0;
@@ -428,7 +524,7 @@ class LocalStreamRelay {
             event: 'relay.empty_source',
             ctx: <String, Object?>{'attempts': session.emptyStarts},
           );
-          _closeSession(session, upstreamFailure: true);
+          _closeSession(session, result: RelayRecordingResult.sourceUnavailable);
           return;
         }
         if (kDebugMode) {
@@ -442,12 +538,25 @@ class LocalStreamRelay {
 
   /// Recopie un paquet vers TOUS les consommateurs : le(s) lecteur(s) et
   /// le fichier d'enregistrement s'il est actif.
-  void _fanout(_RelaySession session, List<int> chunk) {
+  void _fanout(_RelaySession session, List<int> chunk, {bool hls = false}) {
     if (chunk.isEmpty || session.closed) return;
-    // Un 200 vide ne prouve aucune reprise. Seuls les octets reçus
-    // réinitialisent le budget de cette session.
-    session.receivedData = true;
-    session.reconnectFailures = 0;
+    if (!hls) session.tsOffset = (session.tsOffset + chunk.length) % 188;
+    final dvr = session.recordSink == null ? null : session.dvr;
+    List<int> media = chunk;
+    if (dvr != null) {
+      try {
+        media = dvr.packets(chunk, hls: hls);
+      } on FormatException {
+        _closeSession(session, result: RelayRecordingResult.unsupported);
+        return;
+      }
+    }
+    // Une source qui envoie un fragment puis se déconnecte à chaque
+    // tentative doit épuiser le budget, même si HTTP répond 200.
+    if (media.isNotEmpty) {
+      session.receivedData = true;
+      if (dvr == null || dvr.stable) session.reconnectFailures = 0;
+    }
     // Lecteurs : on écrit, on retire ceux dont la socket est morte.
     final List<_PlayerConsumer> dead = <_PlayerConsumer>[];
     for (final _PlayerConsumer c in session.players) {
@@ -468,15 +577,18 @@ class LocalStreamRelay {
 
     // Enregistrement : mêmes octets, écrits dans le fichier.
     final IOSink? sink = session.recordSink;
-    if (sink != null) {
+    if (sink != null && media.isNotEmpty) {
       try {
-        sink.add(chunk);
-        session.recordBytes += chunk.length;
+        sink.add(media);
+        session.recordBytes += media.length;
+        session.signalRecordingData(true);
       } catch (e) {
         // Erreur disque (plein, carte éjectée) → on coupe l'enregistrement
         // mais on NE casse PAS la lecture.
         if (kDebugMode) debugPrint('[Relay] écriture disque KO: $e');
         session.recordSink = null;
+        session.recordPath = null;
+        session.dvr = null;
         try {
           unawaited(sink.close().then<void>((_) {}, onError: (Object _, StackTrace __) {}));
         } catch (_) {}
@@ -486,7 +598,7 @@ class LocalStreamRelay {
 
   /// Reconnexion upstream avec back-off, tant qu'il reste des
   /// consommateurs et qu'on n'a pas trop échoué d'affilée.
-  Future<void> _scheduleReconnect(_RelaySession session, {bool upstreamFailure = true}) async {
+  Future<void> _scheduleReconnect(_RelaySession session) async {
     if (session.closed || session.retryTimer != null) return;
     // Plus personne n'écoute → inutile de reconnecter.
     if (!session.hasConsumers) {
@@ -500,8 +612,11 @@ class LocalStreamRelay {
     session.sub = null;
     if (session.closed) return;
 
+    session.tsOffset = 0;
+    final dvr = session.dvr;
+    dvr?.disconnected();
     session.reconnectFailures++;
-    if (session.reconnectFailures > _kMaxReconnectFailures) {
+    if (session.reconnectFailures > (dvr == null ? _kMaxReconnectFailures : 3)) {
       if (kDebugMode) {
         debugPrint('[Relay] serveur injoignable, abandon ${_short(session.realUrl)}');
       }
@@ -510,12 +625,15 @@ class LocalStreamRelay {
         event: 'relay.upstream_dead',
         ctx: <String, Object?>{'failures': session.reconnectFailures},
       );
-      _closeSession(session, upstreamFailure: upstreamFailure);
+      _closeSession(session, result: RelayRecordingResult.sourceUnavailable);
       return;
     }
 
-    final int wait = (2 * session.reconnectFailures).clamp(2, 16);
-    session.retryTimer = Timer(Duration(seconds: wait), () {
+    // Trois reprises DVR au maximum, après 0,5 s, 1 s puis 2 s.
+    final wait = dvr == null
+        ? Duration(seconds: (2 * session.reconnectFailures).clamp(2, 16))
+        : Duration(milliseconds: 500 << (session.reconnectFailures - 1));
+    session.retryTimer = Timer(wait, () {
       session.retryTimer = null;
       if (!session.closed) unawaited(_connectUpstream(session));
     });
@@ -527,22 +645,25 @@ class LocalStreamRelay {
     _closeSession(session);
   }
 
-  void _closeSession(_RelaySession session, {bool upstreamFailure = false}) {
+  void _closeSession(_RelaySession session, {RelayRecordingResult? result}) {
     // Une ancienne réponse locale peut se terminer après le démarrage
     // d'une nouvelle session sur la même URL.
     if (session.closed) return;
     session.closed = true;
-    if (upstreamFailure && session.httpProxy != null) {
-      // L'arrêt manuel détache le fichier avant sa fermeture. Seule la
-      // capture encore branchée au moment de la panne reçoit ce diagnostic.
-      session.failedProxyRecording = session.recordSink;
+    if (result != null) session.closeResult = result;
+    // Conserver le motif ZUNO quand la route configurée est indisponible.
+    // Ne jamais réessayer hors du proxy, même au réveil.
+    if (session.httpProxy != null &&
+        session.closeResult == RelayRecordingResult.sourceUnavailable) {
+      session.closeResult = RelayRecordingResult.proxyStreamUnavailable;
     }
+    session.signalRecordingData(false);
     session.hls?.close();
     session.lastHlsSegment = null;
     session.retryTimer?.cancel();
     session.retryTimer = null;
     try {
-      session.sub?.cancel();
+      unawaited(session.sub?.cancel().catchError((Object _) {}));
     } catch (_) {}
     session.sub = null;
     try {
@@ -562,6 +683,7 @@ class LocalStreamRelay {
     // Si un enregistrement traînait encore, on le ferme proprement.
     final IOSink? sink = session.recordSink;
     session.recordSink = null;
+    session.automaticallyClosedSink = sink;
     if (sink != null) {
       try {
         unawaited(sink.close().then<void>((_) {}, onError: (Object _, StackTrace __) {}));
@@ -576,6 +698,62 @@ class LocalStreamRelay {
   }
 
   String _short(String url) => Uri.tryParse(url)?.host ?? '?';
+}
+
+/// État lié au fichier, jamais partagé entre deux enregistrements.
+class _DvrStream {
+  final _continuity = Stopwatch();
+  List<int> _tail = const [];
+  int skip = 0;
+  bool? _hls;
+
+  // Un paquet isolé ne constitue pas une reprise durable.
+  bool get stable => _continuity.elapsed >= const Duration(seconds: 8);
+
+  void disconnected() {
+    // Le début de la nouvelle réponse ne complète pas le paquet interrompu.
+    _tail = const [];
+    skip = 0;
+    _continuity
+      ..stop()
+      ..reset();
+  }
+
+  List<int> packets(List<int> chunk, {required bool hls}) {
+    if ((_hls ??= hls) != hls) {
+      throw const FormatException('Le type du flux a changé');
+    }
+    if (skip > 0) {
+      if (skip >= chunk.length) {
+        skip -= chunk.length;
+        return const [];
+      }
+      chunk = chunk.sublist(skip);
+      skip = 0;
+    }
+    if (_tail.isNotEmpty) {
+      final joined = Uint8List(_tail.length + chunk.length)
+        ..setAll(0, _tail)
+        ..setAll(_tail.length, chunk);
+      chunk = joined;
+    }
+    final length = chunk.length - chunk.length % 188;
+    for (int i = 0; i < length; i += 188) {
+      if (chunk[i] != 0x47 || (chunk[i + 3] & 0xc0) != 0) {
+        throw const FormatException('TS incompatible ou protégé');
+      }
+    }
+    if (length > 0 && !_continuity.isRunning) _continuity.start();
+    if (length == chunk.length) {
+      _tail = const [];
+      return chunk;
+    }
+    if (hls) throw const FormatException('Segment incomplet');
+    _tail = chunk.sublist(length);
+    return chunk is Uint8List
+        ? Uint8List.sublistView(chunk, 0, length)
+        : chunk.sublist(0, length);
+  }
 }
 
 /// Un lecteur branché sur une session (la réponse HTTP locale vers mpv).
@@ -609,10 +787,19 @@ class _RelaySession {
   Future<bool>? openingRecording;
   int reconnectFailures = 0;
   int emptyStarts = 0;
+  int tsOffset = 0;
+  _DvrStream? dvr;
   bool receivedData = false;
   HlsSegmentReader? hls;
   List<int>? lastHlsSegment;
-  bool finishedHls = false;
+  RelayRecordingResult closeResult = RelayRecordingResult.stopped;
+  IOSink? automaticallyClosedSink;
+  Completer<bool>? firstRecordedData;
+
+  void signalRecordingData(bool received) {
+    final signal = firstRecordedData;
+    if (signal != null && !signal.isCompleted) signal.complete(received);
+  }
 
   /// Lecteurs branchés (mpv). En pratique 0 ou 1, mais on supporte
   /// plusieurs (mpv ouvre parfois une connexion de sonde + une de
@@ -621,7 +808,6 @@ class _RelaySession {
 
   /// Destination d'enregistrement (null = pas d'enregistrement en cours).
   IOSink? recordSink;
-  IOSink? failedProxyRecording;
   String? recordPath;
   int recordBytes = 0;
 

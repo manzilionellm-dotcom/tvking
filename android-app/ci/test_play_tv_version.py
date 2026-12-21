@@ -4,6 +4,18 @@ from play_tv_version import validate_version
 
 
 class PlayTvVersionTest(unittest.TestCase):
+    def test_skip_old_handset_reservation_while_reserving_the_next(self):
+        data = {"lastPublishedVersionCode": 11, "lastSignedApkVersionCode": 12,
+                "previousReservedHandsetVersionCode": 13, "versionCode": 14,
+                "reservedHandsetVersionCode": 15, "versionName": "126"}
+        self.assertEqual(validate_version(data), (14, "126"))
+        for key, bad in [("versionCode", 13), ("versionCode", 16),
+                         ("previousReservedHandsetVersionCode", True),
+                         ("previousReservedHandsetVersionCode", 15),
+                         ("previousReservedHandsetVersionCode", 11)]:
+            with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                validate_version({**data, key: bad})
+
     def test_handset_reserved_code_is_unavailable_to_next_auto_release(self):
         data = {"lastPublishedVersionCode": 10, "versionCode": 11,
                 "versionName": "120", "reservedHandsetVersionCode": 12}

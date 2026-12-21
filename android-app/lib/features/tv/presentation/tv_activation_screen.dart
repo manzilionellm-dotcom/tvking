@@ -22,6 +22,7 @@ import '../core/tv_tokens.dart';
 import '../core/tv_app_tokens.dart';
 import 'tv_components.dart';
 import 'tv_source_setup.dart';
+import 'zuno_atlas.dart' show zunoAtlasEnabled;
 
 class TvActivationScreen extends StatefulWidget {
   const TvActivationScreen({super.key});
@@ -38,9 +39,12 @@ class _TvActivationScreenState extends State<TvActivationScreen> {
   @override
   void initState() {
     super.initState();
-    DeviceIdentity.instance.mac.then((String m) {
-      if (mounted) setState(() => _mac = m);
-    });
+    // Atlas confirme l’identité dans sa propre carte d’activation.
+    if (!zunoAtlasEnabled) {
+      DeviceIdentity.instance.mac.then((String m) {
+        if (mounted) setState(() => _mac = m);
+      });
+    }
     SubscriptionState.instance.addListener(_onSub);
     // La veille unique (RemoteActivationWatch) lit le statut.
     // Cet écran n'envoie plus de heartbeat toutes les 5 secondes.
@@ -112,47 +116,49 @@ class _TvActivationScreenState extends State<TvActivationScreen> {
         ),
         const SizedBox(height: 38),
 
-        // ----- Carte code d'activation -----
-        TvCard(
-          padding: const EdgeInsets.all(28),
-          child: Column(
-            children: <Widget>[
-              TvSectionLabel(context.l10n.tvActivationCodeLabel),
-              const SizedBox(height: 14),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: <Widget>[
-                  Flexible(
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        displayMac(_mac, showPrefix: RepairFlags.macShowPrefix),
-                        // Une MAC reste gauche → droite, même dans une UI arabe.
-                        // Sinon Unicode déplace ses premiers groupes chiffrés.
-                        textDirection: TextDirection.ltr,
-                        style: TvAppTokens.of(context).mono(
-                          38,
-                          color: TvAppTokens.of(context).accentBright,
-                          spacing: 2,
+        if (!zunoAtlasEnabled) ...<Widget>[
+          // ----- Carte code d'activation -----
+          TvCard(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              children: <Widget>[
+                TvSectionLabel(context.l10n.tvActivationCodeLabel),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: <Widget>[
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          displayMac(_mac, showPrefix: RepairFlags.macShowPrefix),
+                          // Une MAC reste gauche → droite, même dans une UI arabe.
+                          // Sinon Unicode déplace ses premiers groupes chiffrés.
+                          textDirection: TextDirection.ltr,
+                          style: TvAppTokens.of(context).mono(
+                            38,
+                            color: TvAppTokens.of(context).accentBright,
+                            spacing: 2,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 16),
-                  _CopyButton(copied: _copied, onSelect: _copy),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Text(
-                context.l10n.tvActivationCodeHelp,
-                textAlign: TextAlign.center,
-                style: TvAppTokens.of(context).ui(16, color: TvAppTokens.of(context).mutedDim),
-              ),
-            ],
+                    const SizedBox(width: 16),
+                    _CopyButton(copied: _copied, onSelect: _copy),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  context.l10n.tvActivationCodeHelp,
+                  textAlign: TextAlign.center,
+                  style: TvAppTokens.of(context).ui(16, color: TvAppTokens.of(context).mutedDim),
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 26),
-
+          const SizedBox(height: 26),
+  
+        ],
         TvCtaButton(
           label: _busy ? context.l10n.tvChecking : context.l10n.tvPaidCheck,
           onSelect: _busy ? null : _check,

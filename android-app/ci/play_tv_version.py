@@ -37,6 +37,14 @@ def validate_version(data):
     next_code = max(previous, uploaded, apk) + 1
     # Un AAB adaptatif déjà construit garde son code. Si sa prochaine
     # livraison arrive sur la réservation téléphone, sauter ce numéro.
+    # Après un changement de cycle, la réservation du téléphone précédent
+    # reste indisponible. Ne pas la présenter comme un APK déjà signé.
+    previous_reservation = data.get("previousReservedHandsetVersionCode")
+    if "previousReservedHandsetVersionCode" in data and (
+            type(previous_reservation) is not int or not 1 <= previous_reservation < current):
+        raise ValueError("Ancienne réservation téléphone invalide")
+    if next_code == previous_reservation:
+        next_code += 1
     if next_code == reserved_handset:
         next_code += 1
     if current != next_code:

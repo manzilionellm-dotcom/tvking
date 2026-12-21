@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../cast/data/cast_manager.dart';
+import '../../subscription/data/subscription_state.dart';
 import '../../tv/core/tv_activity.dart';
 import '../data/startup_ad_repository.dart';
 import 'tv_startup_ad_screen.dart';
@@ -37,6 +38,19 @@ class _TvStartupAdGateState extends State<TvStartupAdGate>
   /// d'avant ne sont pas des ordres du panel.
   bool _pushArmed = false;
   bool _queuedPush = false;
+  bool _loading = false;
+
+  bool get _eligible => SubscriptionState.instance.allowPlayerAds;
+
+  // Un ordre du panel et une pub déjà lancée sont aussi concernés par P1.
+  void _onLicense() {
+    if (!_eligible) {
+      _queuedPush = false;
+      if (_ad != null) _finish();
+    } else if (!_done && !_loading) {
+      unawaited(_resolve());
+    }
+  }
 
   @override
   void initState() {
@@ -44,6 +58,7 @@ class _TvStartupAdGateState extends State<TvStartupAdGate>
     WidgetsBinding.instance.addObserver(this);
     _cast = widget.castManager ?? CastManager.instance;
     _cast.addListener(_onCast);
+    SubscriptionState.instance.addListener(_onLicense);
     StartupAdRepository.instance.revision.addListener(_onRevision);
     TvActivity.addListener(_onActivity);
     if (_cast.hasActiveSession) {
@@ -52,16 +67,18 @@ class _TvStartupAdGateState extends State<TvStartupAdGate>
       return;
     }
     _deadline = Timer(const Duration(milliseconds: 2500), _expireStartup);
-    unawaited(_resolve());
+    if (_eligible) unawaited(_resolve());
   }
 
   Future<void> _resolve() async {
+    _loading = true;
     final StartupAdRepository repo = StartupAdRepository.instance;
     final bool cached = await repo.warmFromCache();
-    if (!mounted) return;
+    if (!mounted || !_eligible) return;
     if (!_done &&
         cached &&
         await repo.shouldShow() &&
+        mounted && _eligible && !_done &&
         !_cast.hasActiveSession &&
         !TvActivity.isBusy) {
       _deadline?.cancel();
@@ -70,8 +87,9 @@ class _TvStartupAdGateState extends State<TvStartupAdGate>
         _ad = repo.config;
       });
     }
+    if (!mounted || !_eligible) return;
     await repo.fetch();
-    if (!mounted) return;
+    if (!mounted || !_eligible) return;
     // La révision de cette lecture a déjà été émise. On arme après,
     // pour ne pas la prendre pour un ordre arrivé pendant l'ouverture.
     _pushArmed = true;
@@ -82,13 +100,13 @@ class _TvStartupAdGateState extends State<TvStartupAdGate>
       if (repo.config.url != _ad!.url &&
           await repo.shouldShow() &&
           !TvActivity.isBusy) {
-        if (!mounted) return;
+        if (!mounted || !_eligible || _done) return;
         setState(() => _ad = repo.config);
       }
       return;
     }
     final bool show = await repo.shouldShow();
-    if (!mounted || _done) return;
+    if (!mounted || _done || !_eligible) return;
     _deadline?.cancel();
     final bool cover =
         show && !_cast.hasActiveSession && !TvActivity.isBusy;
@@ -113,7 +131,7 @@ class _TvStartupAdGateState extends State<TvStartupAdGate>
   /// Ordre `ad` reçu pendant que l'app tourne. On ne couvre pas le
   /// direct : la pub attend le retour à l'accueil.
   Future<void> _presentPush() async {
-    if (!_pushArmed || !mounted) return;
+    if (!_pushArmed || !mounted || !_eligible) return;
     if (_cast.hasActiveSession) return;
     if (TvActivity.isBusy) {
       _queuedPush = true;
@@ -122,7 +140,7 @@ class _TvStartupAdGateState extends State<TvStartupAdGate>
     _queuedPush = false;
     final StartupAdRepository repo = StartupAdRepository.instance;
     final bool show = await repo.shouldShow();
-    if (!mounted || !_pushArmed || !show || _cast.hasActiveSession) return;
+    if (!mounted || !_eligible || !_pushArmed || !show || _cast.hasActiveSession) return;
     if (TvActivity.isBusy) {
       _queuedPush = true;
       return;
@@ -174,6 +192,7 @@ class _TvStartupAdGateState extends State<TvStartupAdGate>
   void dispose() {
     _deadline?.cancel();
     _cast.removeListener(_onCast);
+    SubscriptionState.instance.removeListener(_onLicense);
     StartupAdRepository.instance.revision.removeListener(_onRevision);
     TvActivity.removeListener(_onActivity);
     WidgetsBinding.instance.removeObserver(this);
@@ -184,7 +203,7 @@ class _TvStartupAdGateState extends State<TvStartupAdGate>
   Widget build(BuildContext context) {
     // Pas d'écran vide : l'accueil est là pendant la lecture réseau.
     // La pub, si elle gagne le délai, le remplace.
-    if (!_resolved) return widget.child;
+    if (!_eligible || !_resolved) return widget.child;
     final AdConfig? ad = _ad;
     if (!_done && ad != null) {
       return TvStartupAdScreen(config: ad, onDone: _finish);

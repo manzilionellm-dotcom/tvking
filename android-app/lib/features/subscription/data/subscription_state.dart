@@ -21,7 +21,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../core/update/build_flags.dart';
 import '../../device/data/device_identity.dart';
+import '../../tv/data/zuno_pairing.dart';
+import '../../tv/data/zuno_studio.dart' show zunoAtlasEnabled;
 import '../domain/activation_pace.dart';
 import '../domain/heartbeat_coalesce.dart';
 import 'subscription_backend.dart';
@@ -61,7 +64,39 @@ enum SubscriptionStatus {
 }
 
 class SubscriptionState extends ChangeNotifier {
-  SubscriptionState._();
+  SubscriptionState._() {
+    // Une mise à jour de la licence Atlas doit aussi interrompre une
+    // capture déjà en cours. Les autres produits gardent leur circuit.
+    ZunoPairing.instance.licenseRevision.addListener(_atlasChanged);
+  }
+
+  void _atlasChanged() {
+    if (zunoAtlasEnabled) notifyListeners();
+  }
+
+  /// Le lecteur gratuit ne tient pas compte de l'ancien essai générique.
+  /// Une suspension reste prioritaire, même pour une licence encore payée.
+  bool get canUsePlayer {
+    if (!_loaded) return false;
+    final old = status;
+    if (old == SubscriptionStatus.banned || old == SubscriptionStatus.frozen) {
+      return false;
+    }
+    if (!zunoAtlasEnabled) return kFreeZunoPlayer || !shouldBlockUser;
+    final atlas = ZunoPairing.instance;
+    if (atlas.access.value == ZunoAccess.paused) return false;
+    if (old == SubscriptionStatus.paid) return true;
+    if (atlas.access.value == ZunoAccess.expired) return false;
+    return kFreeZunoPlayer || atlas.granted || !shouldBlockUser;
+  }
+
+  /// Attendre le premier verdict de la box avant de montrer une publicité.
+  /// Un essai Atlas ou une licence historique payée reste sans publicité.
+  bool get allowPlayerAds =>
+      !zunoAtlasEnabled ||
+      (canUsePlayer && status != SubscriptionStatus.paid &&
+          ZunoPairing.instance.adsEnabled);
+
   static final SubscriptionState instance = SubscriptionState._();
 
   static const String _kFirstLaunchKey = 'subscription.first_launch_ms';

@@ -191,7 +191,9 @@ class EditionTests(unittest.TestCase):
     def test_mobile_without_sender_service_is_rejected(self):
         root = self.merged('mobile')
         app = root.find('application')
-        app.remove(app.find('service'))
+        # Le DVR et le Cast déclarent chacun leur service.
+        app.remove(next(service for service in app.findall('service')
+                        if service.get(A + 'name') == CAST_SERVICE))
         with self.assertRaisesRegex(AssertionError, 'Cast'):
             verify_manifest(ET.tostring(root), 'mobile')
 

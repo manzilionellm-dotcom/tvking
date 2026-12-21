@@ -1,6 +1,7 @@
 package com.example.tv_king
 
-import com.example.tv_king.gallery.GalleryExporter
+import com.example.tv_king.dvr.ZunoDvrRuntime
+import com.example.tv_king.dvr.ZunoDvrStorage
 import android.app.PictureInPictureParams
 import android.app.UiModeManager
 import android.content.Context
@@ -29,7 +30,12 @@ import kotlin.math.roundToInt
  * de garder sa session distante, sans intervenir dans la vidéo locale.
  */
 class MainActivity : FlutterFragmentActivity() {
-    private var gallery: GalleryExporter? = null
+    // Cette activité sert à plusieurs éditions. Seule ZUNO reçoit le moteur
+    // partagé qui doit continuer à écrire si l’utilisateur ferme le lecteur.
+    private val dvrEnabled by lazy {
+        val product = packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
+        product.metaData?.containsKey("com.sevenmotion.zuno.EDITION") == true
+    }
     private var pipChannel: MethodChannel? = null
     private var playbackActive = false
     private var activityVisible = false
@@ -47,14 +53,24 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    override fun provideFlutterEngine(context: Context): FlutterEngine? =
+        if (dvrEnabled) ZunoDvrRuntime.engine(context) else super.provideFlutterEngine(context)
+
+    override fun shouldDestroyEngineWithHost(): Boolean =
+        if (dvrEnabled) false else super.shouldDestroyEngineWithHost()
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        if (!dvrEnabled || !ZunoDvrStorage.onActivityResult(this, requestCode, resultCode, data)) {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         Log.i("ZunoStartup", "native.plugins.begin")
         super.configureFlutterEngine(flutterEngine)
-        // Seules les éditions préparées de ZUNO déclarent cette métadonnée.
-        // La même activité peut être compilée par les autres produits.
-        val product = packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
-        if (product.metaData?.containsKey("com.sevenmotion.zuno.EDITION") == true) {
-            gallery = GalleryExporter(flutterEngine.dartExecutor.binaryMessenger, applicationContext, this)
+        if (dvrEnabled) {
+            ZunoDvrRuntime.attach(this)
+            ZunoDvrStorage.attach(this)
         }
         flutterEngine.renderer.addIsDisplayingFlutterUiListener(startupUiListener)
         Log.i("ZunoStartup", "native.plugins.end")
@@ -120,7 +136,7 @@ class MainActivity : FlutterFragmentActivity() {
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        gallery?.onRequestPermissionsResult(requestCode, grantResults)
+        if (dvrEnabled) ZunoDvrRuntime.onPermissions(this, requestCode, grantResults)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -129,8 +145,6 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        gallery?.detach()
-        gallery = null
         flutterEngine.renderer.removeIsDisplayingFlutterUiListener(startupUiListener)
         flutterUiDisplayed = false
         // Ne jamais retirer le canal historique du service Cast.
@@ -140,6 +154,7 @@ class MainActivity : FlutterFragmentActivity() {
         pipChannel?.setMethodCallHandler(null)
         pipChannel = null
         playbackActive = false
+        if (dvrEnabled) ZunoDvrRuntime.detach(this)
         super.cleanUpFlutterEngine(flutterEngine)
     }
 

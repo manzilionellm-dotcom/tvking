@@ -31,6 +31,8 @@ import '../../cinema/data/cinema_repository.dart';
 import '../../playlists/data/import_progress.dart';
 import '../../playlists/data/playlist_repository.dart';
 import '../../playlists/data/remote_source_repository.dart';
+import '../../recordings/data/nova_dvr.dart';
+import '../../recordings/data/nova_dvr_runtime.dart';
 import 'tv_activity.dart';
 
 abstract final class TvContentRefresh {
@@ -85,11 +87,16 @@ abstract final class TvContentRefresh {
       automatic: auto,
       fullLegacy: RepairFlags.autoRefreshFull,
     );
+    // Une capture programmée peut tourner sans écran lourd. Épargner
+    // le réseau et la mémoire pendant ce travail, sans bloquer les
+    // activations Atlas ni la commande manuelle de mise à jour.
+    bool busy() =>
+        TvActivity.isBusy || (kNovaDvrLab && NovaDvr.instance.capturing);
     if (waitIdle) {
-      for (int i = 0; i < 30 && TvActivity.isBusy; i++) {
+      for (int i = 0; i < 30 && busy(); i++) {
         await Future<void>.delayed(const Duration(seconds: 60));
       }
-      if (TvActivity.isBusy) return; // toujours occupé → prochain passage
+      if (busy() || running.value) return; // toujours occupé → prochain passage
     }
     // La pastille « Mise à jour… » affiche le détail du bus de progression :
     // on efface celui d'un import précédent avant de commencer.
@@ -100,6 +107,8 @@ abstract final class TvContentRefresh {
       // 1) Nouvelle source posée dans le panel ? Le bouton Redémarrer
       //    retente aussi les listes mises de côté après un refus.
       await RemoteSourceRepository.sync(force: !auto);
+      // Une alarme a pu démarrer pendant l'attente de la réponse.
+      if (waitIdle && busy()) return;
       // 2) Nouvelles chaînes chez le fournisseur ? Une source installée à
       //    l'instant par l'étape 1 n'est pas re-téléchargée une 2e fois ;
       //    en passe automatique, une liste à jour depuis moins de 6 h non

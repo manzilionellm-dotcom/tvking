@@ -47,6 +47,9 @@ import 'features/playlists/data/playlist_repository.dart';
 import 'features/playlists/data/favorites_repository.dart';
 import 'features/playlists/data/remote_source_repository.dart';
 import 'features/recordings/data/recording_repository.dart';
+import 'features/recordings/data/nova_dvr.dart';
+import 'features/recordings/data/nova_dvr_runtime.dart';
+import 'features/tv/data/zuno_pairing.dart';
 import 'features/profiles/data/profile_repository.dart';
 import 'features/security/data/parental_controls.dart';
 import 'features/subscription/data/now_playing.dart';
@@ -152,10 +155,16 @@ Future<void> bootstrapZunoTv({Widget Function(Widget app)? wrap}) async {
   StartupTrace.mark('playlists.begin');
   Future<void> initializePlaylists() =>
       PlaylistRepository.instance.initialize(beforeCatalog: platformReady);
+  // Une alarme peut démarrer à froid. Il faut relire les listes du bon
+  // profil avant de vérifier un programme. Le délai de l'écran d'accueil
+  // ne signifie jamais que la lecture du catalogue SQLite est terminée.
+  final catalogLoaded = kNovaDvrLab
+      ? ProfileRepository.instance.load().then((_) => initializePlaylists())
+      : initializePlaylists();
   final Future<void> playlistsReady = StartupTrace.tolerant
-      ? StartupTrace.soft('playlists', initializePlaylists,
+      ? StartupTrace.soft('playlists', () => catalogLoaded,
           timeout: const Duration(seconds: 6))
-      : initializePlaylists().timeout(const Duration(seconds: 6), onTimeout: () {});
+      : catalogLoaded.timeout(const Duration(seconds: 6), onTimeout: () {});
 
   // DISJONCTEUR anti-boucle de redémarrage : si la TV s'est relancée
   // plusieurs fois de suite (crash natif type mémoire en ré-important une
@@ -232,7 +241,9 @@ Future<void> bootstrapZunoTv({Widget Function(Widget app)? wrap}) async {
   // démarrage. Future.wait les fait ensemble : le premier écran
   // attend le plus lent, pas la somme.
   // https://docs.flutter.dev/perf/best-practices
+  final hasActivity = await NovaDvrRuntime.attached();
   await Future.wait<void>(<Future<void>>[
+    StartupTrace.boot('accessCache', ZunoPairing.instance.loadCachedAccess),
     StartupTrace.boot('audioPreferences', AudioDiagPrefs.load),
     StartupTrace.boot('imagePreferences', ImagePrefs.load),
     // Lecture locale seulement : aucune connexion réseau ni service VPN.
@@ -248,7 +259,7 @@ Future<void> bootstrapZunoTv({Widget Function(Widget app)? wrap}) async {
     StartupTrace.boot('locale', LocaleRepository.instance.initialize),
     // La détection native est terminée. Seuls les téléphones ZUNO acceptent
     // le portrait à l’accueil, y compris après une mise à jour de la 124.
-    if (Platform.isAndroid)
+    if (Platform.isAndroid && hasActivity)
       SystemChrome.setPreferredOrientations(
         usesZunoHandsetLayout ? zunoHandsetOrientations : zunoLegacyOrientations,
       ),
@@ -292,11 +303,18 @@ Future<void> bootstrapZunoTv({Widget Function(Widget app)? wrap}) async {
   // 1) Identité stable (MAC) → le panel reconnaît l'appareil TV.
   unawaited(DeviceIdentity.instance.preload());
   // 2) Licence/abonnement : heartbeat + statut depuis le MÊME worker.
-  unawaited(
-    SubscriptionState.instance.initialize().then((_) {
-      SubscriptionState.instance.syncWithBackend();
-    }),
-  );
+  final subscriptionReady = SubscriptionState.instance.initialize();
+  unawaited(subscriptionReady.then((_) {
+    SubscriptionState.instance.syncWithBackend();
+  }));
+  if (kNovaDvrLab) {
+    final pairing = ZunoPairing.instance;
+    // Le droit DVR est distinct de la licence. La dernière valeur locale
+    // du serveur doit être prise en compte avant le premier réveil.
+    void syncDvr() => unawaited(NovaDvr.instance.setEnabled(pairing.dvrEnabled));
+    pairing.licenseRevision.addListener(syncDvr);
+    syncDvr();
+  }
   // 3) Thème distant piloté par le panel (couleur/nom).
   unawaited(RemoteThemeRepository.fetchAndApply());
 
@@ -384,12 +402,10 @@ Future<void> bootstrapZunoTv({Widget Function(Widget app)? wrap}) async {
   // 5) Enregistrements : on initialise la base et on finalise les
   //    enregistrements « fantômes » (l'app a pu être tuée par l'OS en plein
   //    enregistrement). recoverOrphans est idempotent (no-op s'il n'y a rien).
-  unawaited(
-    RecordingRepository.instance
-        .initialize()
-        .then((_) => RecordingRepository.instance.recoverOrphans())
-        .then((_) {}),
-  );
+  final recordingsReady = RecordingRepository.instance
+      .initialize()
+      .then((_) => RecordingRepository.instance.recoverOrphans())
+      .then<void>((_) {});
 
   // 6) Profils : déjà chargés avec les chaînes (voir plus haut).
   //    Le défaut synchrone reste le profil 1 si le disque a dépassé
@@ -405,7 +421,17 @@ Future<void> bootstrapZunoTv({Widget Function(Widget app)? wrap}) async {
 
   // 9) Contrôle parental du profil en cours : le 1er rendu du Direct
   //    masque déjà l'Adulte si ce profil l'a activé (forcé sur Enfants).
-  unawaited(ParentalControls.instance.load());
+  final parentalReady = ParentalControls.instance.load();
+  if (kNovaDvrLab && !BootGuard.instance.safeMode) {
+    // Réveil sans écran ou démarrage interactif, un seul moteur traite
+    // les échéances. Ne pas attendre la première image pour l'armer.
+    unawaited(Future.wait<void>([
+      catalogLoaded,
+      recordingsReady,
+      subscriptionReady,
+      parentalReady,
+    ]).then((_) => NovaDvr.instance.bindToTv()));
+  }
 
   // 10) Historique du profil en cours, puis restauration serveur si ce
   //     tiroir est vide (la box neuve). N'écrase jamais un historique là.
@@ -415,6 +441,29 @@ Future<void> bootstrapZunoTv({Widget Function(Widget app)? wrap}) async {
     }),
   );
 
+  if (!hasActivity && NovaDvrRuntime.supported) {
+    // Un réveil nocturne n'a pas d'activité Android. Ne créer ni aperçu
+    // vidéo ni écran tant que l'utilisateur n'est pas revenu dans ZUNO.
+    final visible = Completer<void>();
+    void show() {
+      if (!visible.isCompleted) visible.complete();
+    }
+
+    final listener = AppLifecycleListener(onShow: show, onResume: show);
+    try {
+      // Si l'activité a été attachée pendant le chargement, l'événement
+      // d'affichage a pu arriver avant la pose de cet écouteur.
+      if (!await NovaDvrRuntime.attached() &&
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        await visible.future;
+      }
+    } finally {
+      listener.dispose();
+    }
+    await SystemChrome.setPreferredOrientations(
+      usesZunoHandsetLayout ? zunoHandsetOrientations : zunoLegacyOrientations,
+    );
+  }
   StartupTrace.mark('runApp');
   WidgetsBinding.instance.addPostFrameCallback((_) {
     StartupTrace.mark('frame.submitted');

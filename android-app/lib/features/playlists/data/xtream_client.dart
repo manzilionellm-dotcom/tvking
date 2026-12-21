@@ -49,6 +49,8 @@ import '../../vod/domain/vod_movie.dart';
 import 'json_array_stream.dart';
 import 'playlist_import_limits.dart';
 import 'xtream_server_clock.dart';
+import '../../recordings/data/nova_dvr_limits.dart';
+import '../../recordings/data/nova_dvr_runtime.dart';
 
 /// Exception métier pour signaler une erreur Xtream lisible
 /// (login refusé, serveur HS, réponse non-JSON, etc.).
@@ -146,6 +148,10 @@ class XtreamClient {
     }
     // Fuseau du serveur, pour écrire l'heure du catch-up comme il l'attend.
     await XtreamServerClock.remember(serverUrl, data['server_info']);
+    if (kNovaDvrLab) {
+      // Un compte dupliqué dans deux listes garde un seul quota fournisseur.
+      await NovaDvrLimits.remember(serverUrl, username, userInfo['max_connections']);
+    }
   }
 
   /// Récupère la liste des catégories Live (map id → nom).

@@ -21,8 +21,19 @@ import org.json.JSONObject
  * panne. AtomicFile conserve l'ancienne configuration si une écriture échoue.
  * La création/lecture de clé n'arrive qu'à l'écriture ou si un fichier existe.
  */
-internal class SecurePlaybackNetworkStore(context: Context) {
-    private val file = File(context.noBackupFilesDir, FILE_NAME)
+internal class SecurePlaybackNetworkStore(
+    context: Context,
+    slot: Slot = Slot.PLAYBACK,
+) {
+    // Cloisonnement strict : ni la réinitialisation du lecteur ni une
+    // rotation Atlas ne modifient l'identité des autres services.
+    enum class Slot(val filename: String, val alias: String) {
+        PLAYBACK(FILE_NAME, KEY_ALIAS),
+        DEVICE("zuno-device-v1.enc", "zuno.device.aes.v1"),
+        ATLAS("zuno-atlas-v1.enc", "zuno.atlas.aes.v1"),
+    }
+    private val alias = slot.alias
+    private val file = File(context.noBackupFilesDir, slot.filename)
     private val atomic = AtomicFile(file)
 
     fun read(): String? = synchronized(lock) {
@@ -109,12 +120,12 @@ internal class SecurePlaybackNetworkStore(context: Context) {
             throw Failure("network_storage_unavailable")
         }
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val existing = store.getKey(KEY_ALIAS, null)
+        val existing = store.getKey(alias, null)
         if (existing is SecretKey) return existing
         if (!create) throw IOException()
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(KeyGenParameterSpec.Builder(
-            KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)

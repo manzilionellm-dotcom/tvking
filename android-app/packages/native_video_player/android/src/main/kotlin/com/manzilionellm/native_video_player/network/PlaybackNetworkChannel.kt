@@ -22,6 +22,12 @@ internal class PlaybackNetworkChannel(
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val store by lazy { SecurePlaybackNetworkStore(appContext) }
+    private val device by lazy {
+        SecurePlaybackNetworkStore(appContext, SecurePlaybackNetworkStore.Slot.DEVICE)
+    }
+    private val atlas by lazy {
+        SecurePlaybackNetworkStore(appContext, SecurePlaybackNetworkStore.Slot.ATLAS)
+    }
     private val channel = MethodChannel(messenger, "zuno/playback_network")
     private val pending = mutableMapOf<Long, MethodChannel.Result>()
     private var nextId = 0L
@@ -36,13 +42,22 @@ internal class PlaybackNetworkChannel(
         }
         val operation: () -> Any? = when (call.method) {
             "readSettings" -> ({ store.read() })
-            "writeSettings" -> {
+            "readDevice" -> ({ device.read() })
+            "readAtlas" -> ({ atlas.read() })
+            "writeSettings", "writeDevice", "writeAtlas" -> {
                 val json = (call.arguments as? Map<*, *>)?.get("json") as? String
                 if (json == null) {
                     result.error("network_settings_invalid", "Réglages réseau invalides.", null)
                     return
                 }
-                ({ store.write(json); null })
+                ({
+                    when (call.method) {
+                        "writeDevice" -> device.write(json)
+                        "writeAtlas" -> atlas.write(json)
+                        else -> store.write(json)
+                    }
+                    null
+                })
             }
             "clearSettings" -> ({ store.clear(); null })
             else -> { result.notImplemented(); return }

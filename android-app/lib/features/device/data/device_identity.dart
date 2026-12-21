@@ -27,6 +27,7 @@ import 'dart:math';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../core/app/app_platform.dart';
 import '../domain/device_identity_seed.dart';
 
 class DeviceIdentity {
@@ -36,8 +37,9 @@ class DeviceIdentity {
   static const String _kKey = 'device.virtual_mac.v1';
   static const String _kPrefix = 'MK';
 
-  /// Channel natif qui expose l'ANDROID_ID (cf. MainActivity.kt). Sert
-  /// à dériver une MAC STABLE entre réinstallations.
+  /// Les produits historiques conservent leur ancienne graine. Sur ZUNO
+  /// Android une installation neuve reçoit sa propre MAC, même si deux box
+  /// ont le même ANDROID_ID ou la même empreinte matérielle.
   static const MethodChannel _deviceChannel = MethodChannel(
     'com.manzilionellm.tvking/device',
   );
@@ -46,15 +48,6 @@ class DeviceIdentity {
 
   /// Renvoie le MAC virtuel.
   ///
-  /// Priorité :
-  ///   1. MAC déjà stockée en local (on ne la change JAMAIS — un client
-  ///      existant garde son identifiant, donc son abonnement).
-  ///   2. Sinon (1er lancement OU réinstallation = SharedPreferences
-  ///      effacé), on DÉRIVE une MAC déterministe depuis l'ANDROID_ID :
-  ///      même appareil → même MAC, MÊME APRÈS RÉINSTALLATION. C'est ce
-  ///      qui évite que le client perde son activation en réinstallant.
-  ///   3. Si l'ANDROID_ID est indisponible (erreur, plateforme non
-  ///      Android), repli sur une MAC aléatoire (ancien comportement).
   Future<String> get mac => _pending ??= _readOrCreate().whenComplete(() => _pending = null);
 
   // L’inscription historique et Atlas démarrent en parallèle. Ils doivent
@@ -68,6 +61,13 @@ class DeviceIdentity {
     if (stored != null && _isValid(stored)) {
       _cached = stored;
       return stored;
+    }
+    if (AppPlatform.isZuno && Platform.isAndroid) {
+      final fresh = _generate();
+      if (!await prefs.setString(_kKey, fresh)) {
+        throw StateError('Identité non enregistrée.');
+      }
+      return _cached = fresh;
     }
     final String? androidId = await _stableDeviceId();
     String seed = (androidId ?? '').trim();
@@ -125,7 +125,7 @@ class DeviceIdentity {
 
   String? _androidIdCache;
 
-  /// ANDROID_ID brut (la graine de la MAC). Exposé pour le heartbeat → le
+  /// ANDROID_ID brut (indépendant des nouvelles MAC ZUNO). Exposé pour le heartbeat → le
   /// panel peut afficher / rechercher par l'identifiant Android réel, en plus
   /// de la MAC virtuelle qui en dérive. `''` si indisponible.
   Future<String> androidId() async {

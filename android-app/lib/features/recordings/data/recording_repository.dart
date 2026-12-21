@@ -22,19 +22,39 @@ import 'package:sqflite/sqflite.dart';
 import '../../../core/app/app_platform.dart';
 import '../../../core/observability/structured_logger.dart';
 import '../../playlists/data/playlist_database.dart';
+import '../../player/data/local_stream_relay.dart';
 import '../domain/recording.dart';
 import 'gallery_exporter.dart';
 import 'http_recording_downloader.dart';
+import 'nova_dvr_runtime.dart';
+import 'nova_dvr_storage.dart';
 
-// Les éditions mobiles à entrée main.dart partagent ce dépôt Dart.
-bool get _publishLocalRecordings => AppPlatform.isZuno && defaultTargetPlatform == TargetPlatform.android;
+// Le binaire de test ZUNO utilise le canal DVR pour les exports sans écran.
+// Conserver aussi la publication existante sur les éditions Android sans DVR.
+bool get _publishLocalRecordings => kNovaDvrLab ||
+    (AppPlatform.isZuno && defaultTargetPlatform == TargetPlatform.android);
 
 class RecordingRepository {
-  RecordingRepository._();
+  RecordingRepository._({this.exportTimeout = const Duration(minutes: 25),
+      NovaDvrStorage? storage}) : _storage = storage;
   static final RecordingRepository instance = RecordingRepository._();
 
+  @visibleForTesting
+  factory RecordingRepository.testing({
+    Duration exportTimeout = const Duration(minutes: 25),
+    NovaDvrStorage? storage,
+  }) => RecordingRepository._(exportTimeout: exportTimeout, storage: storage);
+
+  final Duration exportTimeout;
+  final NovaDvrStorage? _storage;
+  final _exportUntil = ValueNotifier<int?>(null);
+
+  /// Un export maintient le service Android sans occuper un créneau DVR.
+  ValueListenable<int?> get exportUntil => _exportUntil;
+
   bool _initialized = false;
-  final Set<int> _publishing = <int>{};
+  static bool get publishesToGallery => _publishLocalRecordings;
+  final Map<int, Future<bool>> _publishing = {};
   final StreamController<List<Recording>> _controller =
       StreamController<List<Recording>>.broadcast();
   List<Recording> _cache = const <Recording>[];
@@ -108,9 +128,15 @@ class RecordingRepository {
     if (_publishLocalRecordings) {
       // Un arrêt OS a pu survenir après la clôture du .ts et avant la fin
       // de la copie. MediaStore reconnaît la clé si la copie existe déjà.
-      for (final rec in _cache.where((r) => r.deviceCopyPending)) {
-        unawaited(_publishToDevice(rec));
-      }
+      await resumeExports();
+    }
+  }
+
+  Future<void> resumeExports() async {
+    if (!_publishLocalRecordings || !_initialized) return;
+    // Le canal LAB appartient au moteur, y compris au réveil sans activité.
+    for (final rec in _cache.where((r) => r.deviceCopyPending)) {
+      unawaited(_publishToDevice(rec));
     }
   }
 
@@ -126,6 +152,7 @@ class RecordingRepository {
     }
     base ??= await getApplicationDocumentsDirectory();
     final Directory dir = Directory(p.join(base.path, 'Recordings'));
+    if (kNovaDvrLab) return NovaDvrStorage.instance.directory(fallback: dir);
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
@@ -137,6 +164,7 @@ class RecordingRepository {
   Future<String> createFilePath({
     required String channelName,
     String? programTitle,
+    bool mp4 = false,
   }) async {
     final Directory dir = await getRecordingsDir();
     final DateTime now = DateTime.now();
@@ -150,7 +178,8 @@ class RecordingRepository {
     // Sur LAB deux appuis REC dans la même minute doivent produire deux
     // rushes distincts, même si la première publication travaille encore.
     final suffix = _publishLocalRecordings ? '-${now.microsecondsSinceEpoch}' : '';
-    return p.join(dir.path, '$slug-$stamp$suffix.ts');
+    final extension = mp4 ? 'mp4' : 'ts';
+    return p.join(dir.path, '$slug-$stamp$suffix.$extension');
   }
 
   // ----- CRUD -----
@@ -180,11 +209,13 @@ class RecordingRepository {
     return rec.copyWith(id: id);
   }
 
-  /// Renvoie false si les octets annoncés par le relais ne sont pas sur disque.
+  /// Vérifie la clôture du fichier puis, si demandé, attend sa visibilité dans la galerie.
   Future<bool> finishRecording(
     Recording rec, {
     bool publish = true,
     int? expectedBytes,
+    bool waitForGallery = false,
+    String? stopReason,
   }) async {
     await initialize();
     if (rec.id == null) return false;
@@ -197,53 +228,139 @@ class RecordingRepository {
       }
     } catch (_) {}
     final complete = expectedBytes == null || expectedBytes == size;
-    final queueCopy = _publishLocalRecordings && publish && complete && size > 0;
+    final queueCopy = _publishLocalRecordings && publish && complete && size > 0 &&
+        (!kNovaDvrLab || _safeToPublish(stopReason));
     final changed = await db.update(
       'recordings',
       <String, Object?>{
         'ended_at': DateTime.now().millisecondsSinceEpoch,
         'file_size_bytes': size,
         if (queueCopy) 'device_copy_status': 'pending',
+        if (stopReason != null) 'auto_stop_reason': stopReason,
       },
       where: _publishLocalRecordings ? 'id = ? AND ended_at IS NULL' : 'id = ?',
       whereArgs: <Object>[rec.id!],
     );
     await _refresh();
-    if (queueCopy && changed == 1) unawaited(_publishToDevice(rec));
+    if (queueCopy && (changed == 1 || waitForGallery)) {
+      final saved = _cache.where((row) => row.id == rec.id).firstOrNull;
+      if (saved != null && saved.deviceCopyPending) {
+        final copy = _publishToDevice(saved, justChecked: changed == 1);
+        if (waitForGallery) return copy;
+        unawaited(copy);
+      } else if (waitForGallery) {
+        return saved?.deviceCopySaved == true;
+      }
+    }
     return complete;
   }
 
-  /// Un remux peut être long. Le lecteur reprend immédiatement le direct ;
-  /// les Réglages suivent la fiche et permettent de relancer une copie ratée.
-  Future<void> _publishToDevice(Recording rec) async {
+  static bool _safeToPublish(String? reason) =>
+      reason == null || reason == 'maxDurationReached';
+
+  /// Le moteur Android convertit un seul fichier à la fois. Chaque délai
+  /// commence à son tour, jamais en attendant la conversion précédente.
+  Future<bool> _publishToDevice(Recording rec, {bool justChecked = false}) {
     final id = rec.id!;
-    if (!_publishing.add(id)) return;
+    final current = _publishing[id];
+    if (current != null) return current;
+    final previous = kNovaDvrLab ? _publishing.values.lastOrNull : null;
+    final copy = _copyToDevice(rec, previous, justChecked).whenComplete(() {
+      _publishing.remove(id);
+      if (kNovaDvrLab && _publishing.isEmpty) _exportUntil.value = null;
+    });
+    _publishing[id] = copy;
+    return copy;
+  }
+
+  Future<GalleryExportResult> _sendToGallery(
+      Recording rec, bool justChecked, int? deadline) async {
+    if (kNovaDvrLab) {
+      if (rec.endedAt == null || !_safeToPublish(rec.autoStopReason) ||
+          rec.fileSizeBytes <= 0) {
+        return const GalleryExportResult(success: false, errorCode: 'SRC_CHANGED');
+      }
+      if (!justChecked) {
+        try {
+          if (await File(rec.filePath).length() != rec.fileSizeBytes) {
+            return const GalleryExportResult(success: false, errorCode: 'SRC_CHANGED');
+          }
+        } on FileSystemException {
+          return const GalleryExportResult(success: false, errorCode: 'SRC_MISSING');
+        }
+      }
+      if (_storage != null || NovaDvrRuntime.supported) {
+        final disk = await (_storage ?? NovaDvrStorage.instance).exportAvailability(rec.filePath);
+        switch (disk) {
+          case DvrExportAvailability.external:
+            return const GalleryExportResult(success: false, errorCode: 'LOCAL_ONLY');
+          case DvrExportAvailability.lowSpace:
+            return const GalleryExportResult(success: false, errorCode: 'DVR_LOW_SPACE');
+          case DvrExportAvailability.unavailable:
+            return const GalleryExportResult(success: false, errorCode: 'DVR_DISK');
+          case DvrExportAvailability.deferred:
+            return const GalleryExportResult(success: false, errorCode: 'NO_CHANNEL');
+          case DvrExportAvailability.ready:
+            break;
+        }
+      }
+      if (DateTime.now().millisecondsSinceEpoch >= deadline!) {
+        throw TimeoutException('Galerie');
+      }
+    }
+    return GalleryExporter.exportVideo(
+      srcPath: rec.filePath,
+      displayName: p.basenameWithoutExtension(rec.filePath),
+      recordingKey: '${rec.id}-${rec.startedAt}-${p.basename(rec.filePath)}',
+      recordedAtMillis: rec.startedAt,
+      expectedBytes: kNovaDvrLab ? rec.fileSizeBytes : null,
+    );
+  }
+
+  Future<bool> _copyToDevice(Recording rec, Future<bool>? previous, bool justChecked) async {
+    final id = rec.id!;
     try {
-      final result = await GalleryExporter.exportVideo(
-        srcPath: rec.filePath,
-        displayName: p.basenameWithoutExtension(rec.filePath),
-        recordingKey: '${rec.id}-${rec.startedAt}-${p.basename(rec.filePath)}',
-      );
+      if (previous != null) await previous;
+      if (kNovaDvrLab) {
+        _exportUntil.value = DateTime.now().add(exportTimeout).millisecondsSinceEpoch;
+      }
+      final request = _sendToGallery(rec, justChecked && previous == null, _exportUntil.value);
+      final result = kNovaDvrLab ? await request.timeout(exportTimeout) : await request;
+      // Une autorisation manquante sans écran sera réévaluée au retour.
+      // Si l'activité est attachée, proposer Réessayer sans ouvrir d'office
+      // une boîte de dialogue Android lors du déverrouillage.
+      if (kNovaDvrLab && (const {
+        'NO_CHANNEL', 'CHANNEL_DETACHED', 'EXPORT_IN_PROGRESS',
+      }.contains(result.errorCode) || (result.errorCode == 'PERMISSION_REQUIRED' &&
+          (!NovaDvrRuntime.supported || !await NovaDvrRuntime.attached())))) {
+        // Garder pending. Le prochain réveil réutilisera la même clé.
+        return false;
+      }
+      final localOnly = kNovaDvrLab && result.errorCode == 'LOCAL_ONLY';
+      final status = localOnly ? null : result.success ? 'saved' : result.errorCode ?? 'EXPORT_FAILED';
       final db = await PlaylistDatabase.instance.database;
       await db.update(
         'recordings',
-        {'device_copy_status': result.success ? 'saved' : result.errorCode ?? 'EXPORT_FAILED'},
+        {'device_copy_status': status},
         where: 'id = ? AND device_copy_status = ?',
         whereArgs: [id, 'pending'],
       );
       await _refresh();
+      return result.success || localOnly;
     } catch (error) {
       // Une coupure de la base ou du moteur peut laisser « pending ». La
       // clé de publication permet de reprendre sans doubler le fichier.
       StructuredLogger.instance.warn(domain: 'rec', event: 'device_copy.interrupted',
           ctx: {'id': id, 'type': error.runtimeType.toString()});
-    } finally {
-      _publishing.remove(id);
+      return false;
     }
   }
 
   Future<void> retryDeviceCopy(Recording rec) async {
     if (!_publishLocalRecordings || !rec.deviceCopyFailed || rec.id == null) return;
+    if (kNovaDvrLab && const {'PERMISSION_DENIED', 'PERMISSION_REQUIRED'}.contains(rec.deviceCopyStatus)) {
+      await NovaDvrRuntime().permissions();
+    }
     final db = await PlaylistDatabase.instance.database;
     final changed = await db.update(
       'recordings', {'device_copy_status': 'pending'},
@@ -273,24 +390,16 @@ class RecordingRepository {
   }) async {
     await initialize();
     final Database db = await PlaylistDatabase.instance.database;
-    int size = 0;
-    try {
-      final File f = File(filePath);
-      if (await f.exists()) {
-        size = await f.length();
-      }
-    } catch (_) {}
-    await db.update(
-      'recordings',
-      <String, Object?>{
-        'ended_at': DateTime.now().millisecondsSinceEpoch,
-        'file_size_bytes': size,
-        if (reason != null) 'auto_stop_reason': reason,
-      },
-      where: 'file_path = ? AND ended_at IS NULL',
-      whereArgs: <Object>[filePath],
-    );
-    await _refresh();
+    final rows = await db.query('recordings',
+        where: 'file_path = ? AND ended_at IS NULL', whereArgs: [filePath]);
+    // Le LAB protège aussi les REC manuels ou MP4 interrompus : leur fin
+    // n'est pas vérifiée. Le lecteur historique garde sa règle par nom.
+    final interruptedDvr = reason == 'interruptedByOsKill' &&
+        (kNovaDvrLab || RegExp(r'^DVR-\d+\.ts$').hasMatch(p.basename(filePath)));
+    for (final row in rows) {
+      await finishRecording(Recording.fromMap(row),
+          stopReason: reason, publish: !interruptedDvr);
+    }
   }
 
   /// Phase 1 / F-01 : detecte et finalise les recordings "fantomes"
@@ -333,7 +442,8 @@ class RecordingRepository {
       // Ceinture + bretelles : si un job tourne reellement pour ce
       // path (cas exotique), on ne touche PAS — c'est un vrai
       // recording en cours.
-      if (dl.isRecordingFile(r.filePath)) {
+      if (dl.isRecordingFile(r.filePath) ||
+          LocalStreamRelay.instance.isRecordingFile(r.filePath)) {
         continue;
       }
       await finishRecordingByPath(

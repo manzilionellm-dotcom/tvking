@@ -71,6 +71,7 @@ import '../../playlists/data/favorites_repository.dart';
 import '../../playlists/data/playlist_repository.dart';
 import '../../playlists/domain/playlist.dart';
 import 'tv_source_setup.dart';
+import 'zuno_atlas.dart' show zunoAtlasEnabled;
 import 'tv_add_source_screen.dart';
 import '../../profiles/data/profile_repository.dart';
 import '../../profiles/domain/profile_policies.dart';
@@ -93,6 +94,7 @@ import '../data/tv_home_genres.dart';
 import '../data/startup_preference.dart';
 import '../../voice/presentation/voice_navigation.dart';
 import 'tv_app.dart';
+import 'zuno_atlas.dart' show zunoPlayerLabel;
 import 'tv_cinema_common.dart';
 import 'tv_cinema_screen.dart';
 import 'tv_components.dart';
@@ -239,9 +241,12 @@ class _TvHubScreenState extends State<TvHubScreen> {
         unawaited(_reloadGuide());
       }
     });
-    DeviceIdentity.instance.mac.then((String m) {
-      if (mounted) setState(() => _mac = m);
-    });
+    // Atlas confirme l’identité dans sa propre carte d’activation.
+    if (!zunoAtlasEnabled) {
+      DeviceIdentity.instance.mac.then((String m) {
+        if (mounted) setState(() => _mac = m);
+      });
+    }
     BlackBox.instance.info('SCREEN', 'Accueil');
     unawaited(TvGlass.detect());
     _hadChannels = PlaylistRepository.instance.currentChannels.isNotEmpty;
@@ -362,7 +367,7 @@ class _TvHubScreenState extends State<TvHubScreen> {
   void _readPanelFlags() {
     _noticeOn = panelNoticeFlag.value;
     _featuredOn = featuredFlag.value;
-    _promoOn = promoBannerFlag.value;
+    _promoOn = promoBannerFlag.value && SubscriptionState.instance.allowPlayerAds;
   }
 
   void _onPanelFlags() {
@@ -462,7 +467,7 @@ class _TvHubScreenState extends State<TvHubScreen> {
   HeaderCard get _headerCard => pickHeaderCard(
         hasShow: _banner != null,
         hasNotice: _noticeVisible,
-        hasPromo: _promo != null,
+        hasPromo: _promo != null && SubscriptionState.instance.allowPlayerAds,
         hasFeatured: _featuredOn && _featuredChannel != null,
         tick: _panelTick,
       );
@@ -535,6 +540,12 @@ class _TvHubScreenState extends State<TvHubScreen> {
       RemoteActivationWatch.instance.nudge();
     }
     _wasActive = active;
+    if (_panelReady && _promoOn !=
+        (promoBannerFlag.value && SubscriptionState.instance.allowPlayerAds)) {
+      _readPanelFlags();
+      if (_promoOn) unawaited(PromoBannerRepository.instance.initialize());
+      _replanPanel();
+    }
     _onChange();
   }
 
@@ -1203,7 +1214,7 @@ class _TvHubScreenState extends State<TvHubScreen> {
     if (kFreeZunoPlayer &&
         SubscriptionState.instance.status != SubscriptionStatus.banned &&
         SubscriptionState.instance.status != SubscriptionStatus.frozen) {
-      return (label: context.l10n.zunoFreePlayer, color: TvAppTokens.of(context).success);
+      return (label: zunoPlayerLabel(context), color: TvAppTokens.of(context).success);
     }
     switch (SubscriptionState.instance.status) {
       case SubscriptionStatus.paid:
@@ -1331,19 +1342,21 @@ class _TvHubScreenState extends State<TvHubScreen> {
       children: <Widget>[
         const TvLogo(width: 150),
         const SizedBox(height: TvDimens.gutter),
-        Text(
-          kFreeZunoPlayer ? context.l10n.tvDeviceAddress : context.l10n.tvActivationCodeLabel,
-          style: TvAppTokens.of(context)
-              .ui(TvDimens.caption, color: TvAppTokens.of(context).muted),
-        ),
-        const SizedBox(height: TvDimens.rowGap),
-        Text(
-          displayMac(_mac, showPrefix: RepairFlags.macShowPrefix),
-          textDirection: TextDirection.ltr,
-          style: TvAppTokens.of(
-            context,
-          ).mono(TvDimens.title, color: TvAppTokens.of(context).accentBright),
-        ),
+        if (!zunoAtlasEnabled) ...<Widget>[
+          Text(
+            kFreeZunoPlayer ? context.l10n.tvDeviceAddress : context.l10n.tvActivationCodeLabel,
+            style: TvAppTokens.of(context)
+                .ui(TvDimens.caption, color: TvAppTokens.of(context).muted),
+          ),
+          const SizedBox(height: TvDimens.rowGap),
+          Text(
+            displayMac(_mac, showPrefix: RepairFlags.macShowPrefix),
+            textDirection: TextDirection.ltr,
+            style: TvAppTokens.of(
+              context,
+            ).mono(TvDimens.title, color: TvAppTokens.of(context).accentBright),
+          ),
+        ],
         if (license.label.isNotEmpty) ...<Widget>[
           const SizedBox(height: TvDimens.gutter),
           Text(
@@ -1681,20 +1694,22 @@ class _TvHubScreenState extends State<TvHubScreen> {
                                   ),
                                   const SizedBox(width: 10),
                                 ],
-                                Text(
-                                  displayMac(
-                                    _mac,
-                                    showPrefix: RepairFlags.macShowPrefix,
+                                if (!zunoAtlasEnabled) ...<Widget>[
+                                  Text(
+                                    displayMac(
+                                      _mac,
+                                      showPrefix: RepairFlags.macShowPrefix,
+                                    ),
+                                    // Les groupes d'une MAC ne suivent pas le sens de l'UI.
+                                    textDirection: TextDirection.ltr,
+                                    style: TvAppTokens.of(context).mono(
+                                      13,
+                                      weight: FontWeight.w400,
+                                      color: TvAppTokens.of(context).muted,
+                                      spacing: 0.6,
+                                    ),
                                   ),
-                                  // Les groupes d'une MAC ne suivent pas le sens de l'UI.
-                                  textDirection: TextDirection.ltr,
-                                  style: TvAppTokens.of(context).mono(
-                                    13,
-                                    weight: FontWeight.w400,
-                                    color: TvAppTokens.of(context).muted,
-                                    spacing: 0.6,
-                                  ),
-                                ),
+                                ],
                                 const Spacer(),
                                 if (src.isNotEmpty) ...<Widget>[
                                   const SizedBox(width: 18),

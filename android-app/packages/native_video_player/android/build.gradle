@@ -48,6 +48,9 @@ dependencies {
     // de robustesse réseau.
     implementation "androidx.media3:media3-exoplayer:1.5.1"
     implementation "androidx.media3:media3-exoplayer-hls:1.5.1"
+    // DVR direct. Multiplexe les pistes déjà lues, sans deuxième requête
+    // au fournisseur ni changement de qualité d’affichage.
+    implementation "androidx.media3:media3-muxer:1.5.1"
     // Relais HTTP FACULTATIF : client limité au média ouvert. Le chemin
     // désactivé conserve DefaultHttpDataSource, sans proxy global ni VPN.
     // Même version que le lecteur, pour préserver ses contrats réseau.

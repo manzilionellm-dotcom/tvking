@@ -5,7 +5,19 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../../recordings/data/nova_dvr_runtime.dart';
+
+enum _VariantAudio { videoOnly, unspecified, multiplexed, external, audioOnly }
+
+/// Les refus d'accès explicites ne sont pas des coupures de transport.
+/// Un segment 404 peut en revanche être encore en publication sur le CDN.
+bool isDvrAccessDenied(int status) =>
+    const {401, 403, 407, 429, 451}.contains(status);
+
 class HlsSegmentReader {
+  HlsSegmentReader({this.dvrActive});
+
+  final bool Function()? dvrActive;
   int? _nextSequence;
   Timer? _timer;
   Completer<void>? _waiting;
@@ -37,6 +49,146 @@ class HlsSegmentReader {
     return uri;
   }
 
+  // CODECS peut contenir plusieurs valeurs dans une seule chaîne entre guillemets.
+  static final _attribute = RegExp(
+    r'(?:^|,)\s*([A-Z0-9-]+)\s*=\s*(?:"([^"]*)"|([^,"]+))',
+  );
+
+  static Map<String, String> _attributes(String line) => {
+        for (final m in _attribute.allMatches(
+          line.substring(line.indexOf(':') + 1),
+        ))
+          m[1]!: (m[2] ?? m[3]!).trim(),
+      };
+
+  static const _audioCodecs = {
+    'mp4a',
+    'aac',
+    'ac-3',
+    'ec-3',
+    'ac-4',
+    'alac',
+    'flac',
+    'opus',
+    'mp3',
+    'mha1',
+    'mhm1',
+    'dtsc',
+    'dtse',
+    'dtsh',
+    'dtsl',
+    'dtsx',
+    'lpcm'
+  };
+  static const _videoCodecs = {
+    'avc1',
+    'avc2',
+    'avc3',
+    'avc4',
+    'hvc1',
+    'hev1',
+    'dvh1',
+    'dvhe',
+    'dvav',
+    'dva1',
+    'av01',
+    'vp08',
+    'vp09',
+    'vp8',
+    'vp9',
+    'mp4v',
+    'mp2v'
+  };
+  static const _textCodecs = {'wvtt', 'stpp', 'tx3g'};
+
+  static _VariantAudio _audioInVariant(
+    Map<String, String> attrs,
+    Set<String> inBandAudioGroups,
+  ) {
+    final group = attrs['AUDIO'];
+    if (!kNovaDvrLab) {
+      return group == null ? _VariantAudio.unspecified : _VariantAudio.external;
+    }
+    if (group != null && !inBandAudioGroups.contains(group)) {
+      return _VariantAudio.external;
+    }
+    final codecs = (attrs['CODECS'] ?? '')
+        .split(',')
+        .map((codec) => codec.trim().toLowerCase().split('.').first)
+        .toSet();
+    final audio = codecs.any(_audioCodecs.contains);
+    final video = codecs.any(_videoCodecs.contains);
+    final allKnown = codecs.every(
+      (c) =>
+          _videoCodecs.contains(c) ||
+          _audioCodecs.contains(c) ||
+          _textCodecs.contains(c),
+    );
+    if (audio && !video && allKnown && !attrs.containsKey('RESOLUTION')) {
+      return _VariantAudio.audioOnly;
+    }
+    if (group != null || audio && (video || attrs.containsKey('RESOLUTION'))) {
+      return _VariantAudio.multiplexed;
+    }
+    if (video && !audio && allKnown) return _VariantAudio.videoOnly;
+    return _VariantAudio.unspecified;
+  }
+
+  /// Le relais transmet un seul flux de segments TS au lecteur et au fichier.
+  /// Un groupe AUDIO sans URI a une piste intégrée au flux de la variante ;
+  /// un groupe avec uniquement des URI demanderait une deuxième connexion et un remux.
+  static Uri _captureVariant(List<String> lines, Uri master) {
+    final inBandAudioGroups = <String>{};
+    if (kNovaDvrLab) {
+      for (final line in lines.where((s) => s.startsWith('#EXT-X-MEDIA:'))) {
+        final attrs = _attributes(line);
+        final group = attrs['GROUP-ID'];
+        if (attrs['TYPE'] == 'AUDIO' &&
+            group != null &&
+            !attrs.containsKey('URI')) {
+          inBandAudioGroups.add(group);
+        }
+      }
+    }
+    var hasSeparateAudio = false;
+    final variants = <({Uri uri, int bandwidth, _VariantAudio audio})>[];
+    Map<String, String>? pending;
+    for (final line in lines) {
+      if (line.startsWith('#EXT-X-STREAM-INF:')) {
+        pending = _attributes(line);
+      } else if (pending != null && line.isNotEmpty && !line.startsWith('#')) {
+        final audio = _audioInVariant(pending, inBandAudioGroups);
+        final bandwidth = int.tryParse(pending['BANDWIDTH'] ?? '');
+        pending = null;
+        if (audio == _VariantAudio.external ||
+            audio == _VariantAudio.audioOnly) {
+          hasSeparateAudio = true;
+          continue;
+        }
+        if (bandwidth != null) {
+          variants.add((
+            uri: _resolve(master, line),
+            bandwidth: bandwidth,
+            audio: audio,
+          ));
+        }
+      }
+    }
+    if (kNovaDvrLab && hasSeparateAudio) {
+      variants.removeWhere(
+        (variant) => variant.audio == _VariantAudio.videoOnly,
+      );
+    }
+    if (variants.isEmpty) {
+      throw const FormatException('Variante multiplexée introuvable');
+    }
+    variants.sort((a, b) {
+      final priority = a.audio.index.compareTo(b.audio.index);
+      return priority != 0 ? priority : a.bandwidth.compareTo(b.bandwidth);
+    });
+    return variants.last.uri;
+  }
+
   /// Adresse finale après les redirections HTTP, y compris relatives.
   /// Elle identifie le format et sert de base aux références du manifeste.
   static Uri effectiveUri(Uri base, HttpClientResponse response) =>
@@ -44,7 +196,7 @@ class HlsSegmentReader {
           .fold(base, (uri, redirect) => uri.resolveUri(redirect.location));
 
   static Future<Uint8List> _bytes(HttpClientResponse response, int limit,
-      {bool manifest = false}) async {
+      {bool manifest = false, Stream<List<int>>? source}) async {
     if (response.contentLength > limit) {
       throw const FormatException('Ressource HLS trop grande');
     }
@@ -56,7 +208,8 @@ class HlsSegmentReader {
                 .value(HttpHeaders.contentEncodingHeader)
                 ?.toLowerCase() ==
             'gzip';
-    final body = gzipManifest ? gzip.decoder.bind(response) : response;
+    final input = source ?? response;
+    final body = gzipManifest ? gzip.decoder.bind(input) : input;
     await for (final chunk in body.timeout(const Duration(seconds: 15))) {
       if (data.length + chunk.length > limit) {
         throw const FormatException('Ressource HLS trop grande');
@@ -66,28 +219,33 @@ class HlsSegmentReader {
     return data.takeBytes();
   }
 
-  static Future<HttpClientResponse> _fetch(HttpClient client, Uri uri,
+  Future<HttpClientResponse> _fetch(HttpClient client, Uri uri,
       {String? range}) async {
     final request =
         await client.getUrl(uri).timeout(const Duration(seconds: 15));
     if (range != null) request.headers.set(HttpHeaders.rangeHeader, range);
     final response = await request.close().timeout(const Duration(seconds: 15));
     if (response.statusCode != (range == null ? 200 : 206)) {
+      if (dvrActive?.call() == true && isDvrAccessDenied(response.statusCode)) {
+        throw const FormatException('Accès HLS refusé');
+      }
       throw HttpException('HTTP ${response.statusCode} en capture HLS');
     }
     return response;
   }
 
   Stream<Uint8List> read(
-      HttpClient client, Uri uri, HttpClientResponse response) async* {
+      HttpClient client, Uri uri, HttpClientResponse response,
+      {Stream<List<int>>? initialBody}) async* {
     var depth = 0;
     _withoutProgress
       ..reset()
       ..start();
     while (!_closed) {
       uri = effectiveUri(uri, response);
-      final body =
-          utf8.decode(await _bytes(response, 1024 * 1024, manifest: true));
+      final body = utf8.decode(await _bytes(response, 1024 * 1024,
+          manifest: true, source: initialBody));
+      initialBody = null;
       final lines = const LineSplitter()
           .convert(body)
           .map((line) => line.trim())
@@ -95,32 +253,18 @@ class HlsSegmentReader {
       if (lines.isEmpty || lines.first != '#EXTM3U') {
         throw const FormatException('Manifeste HLS absent');
       }
-      final variants = <({Uri uri, int bandwidth})>[];
-      int? bandwidth;
-      for (final line in lines) {
-        if (line.startsWith('#EXT-X-STREAM-INF:')) {
-          // Le relais TS écrit une seule piste multiplexée. Ne jamais produire
-          // une capture muette lorsqu'une piste audio externe est nécessaire.
-          if (RegExp(r'(?:[:,])AUDIO=').hasMatch(line)) {
-            bandwidth = null;
-            continue;
-          }
-          bandwidth = int.tryParse(
-              RegExp(r'(?:[:,])BANDWIDTH=(\d+)').firstMatch(line)?.group(1) ??
-                  '');
-        } else if (bandwidth != null &&
-            line.isNotEmpty &&
-            !line.startsWith('#')) {
-          variants.add((uri: _resolve(uri, line), bandwidth: bandwidth));
-          bandwidth = null;
-        }
+      // Refuser aussi une clé annoncée au niveau du catalogue, avant
+      // la première requête vers une variante ou un segment.
+      if (dvrActive?.call() == true &&
+          lines.any((line) =>
+              line.startsWith('#EXT-X-SESSION-KEY:') ||
+              line.startsWith('#EXT-X-KEY:') &&
+                  _attributes(line)['METHOD'] != 'NONE')) {
+        throw const FormatException('Capture HLS protégée');
       }
-      if (lines.any((l) => l.startsWith('#EXT-X-STREAM-INF:'))) {
-        if (++depth > 3 || variants.isEmpty) {
-          throw const FormatException('Variante multiplexée introuvable');
-        }
-        variants.sort((a, b) => a.bandwidth.compareTo(b.bandwidth));
-        uri = variants.last.uri;
+      if (lines.any((line) => line.startsWith('#EXT-X-STREAM-INF:'))) {
+        if (++depth > 3) throw const FormatException('Master HLS imbriquée');
+        uri = _captureVariant(lines, uri);
         response = await _fetch(client, uri);
         continue;
       }

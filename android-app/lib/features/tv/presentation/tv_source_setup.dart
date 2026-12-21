@@ -92,11 +92,7 @@ class TvSourceSetup extends StatelessWidget {
                               ],
                               const SizedBox(height: 18),
                               if (zunoAtlasEnabled && !ProfileRepository.instance.activeIsKids)
-                                OutlinedButton.icon(
-                                  icon: const Icon(Icons.pin_outlined),
-                                  onPressed: () => showZunoActivation(context),
-                                  label: Text('${context.l10n.tvActivationCodeLabel} · MAC'),
-                                ),
+                                const ZunoActivationButton(),
                               const TvWhatsAppSupportButton(),
                             ],
                           ),

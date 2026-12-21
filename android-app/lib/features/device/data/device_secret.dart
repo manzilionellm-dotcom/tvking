@@ -1,26 +1,17 @@
-// =========================================================
-//  device_secret.dart — Preuve que la requête vient de CETTE box
-// =========================================================
-//  La MAC est affichée sur l'accueil. Elle ne doit plus suffire à
-//  lire les codes IPTV ni la sauvegarde cloud.
-//
-//  Au premier lancement de cette version, on tire un secret au
-//  hasard, on le garde dans les préférences (il survit à une mise
-//  à jour, pas à une désinstallation), et on l'envoie au Worker
-//  avec l'identifiant Android. Le Worker n'en garde que l'empreinte.
-//
-//  Après une réinstallation, l'identifiant Android est le même :
-//  le Worker accepte le nouveau secret. Quelqu'un qui n'a vu que
-//  la MAC ne peut pas le faire.
-// =========================================================
+// Les services historiques et Atlas partent de la même preuve. Sur ZUNO
+// Android, la preuve est migrée sans la modifier dans le coffre de
+// l’installation. Une rotation Atlas ne change que son propre compartiment.
 
 import 'dart:convert';
 import 'dart:math';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../core/app/app_platform.dart';
+import 'installation_store.dart';
 import '../../subscription/data/subscription_backend.dart';
 import 'device_identity.dart';
 
@@ -36,7 +27,8 @@ class DeviceSecret {
 
   /// Secret local, créé au besoin. Jamais vide une fois cette
   /// méthode résolue.
-  Future<String> getOrCreate() => _pending ??= _readOrCreate().whenComplete(() => _pending = null);
+  Future<String> getOrCreate() =>
+      _pending ??= _readOrCreate().whenComplete(() => _pending = null);
 
   // L’inscription historique et Atlas démarrent en parallèle. Ils doivent
   // utiliser la même identité, y compris au tout premier lancement.
@@ -45,12 +37,44 @@ class DeviceSecret {
   Future<String> _readOrCreate() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     final String? existing = prefs.getString(_kSecret);
+    if (Platform.isAndroid && AppPlatform.isZuno) {
+      return _cached ??= await installationProof(existing, prefs);
+    }
     if (existing != null && existing.length >= 32) return existing;
-    final Random rnd = Random.secure();
-    final List<int> bytes = List<int>.generate(32, (_) => rnd.nextInt(256));
-    final String secret = base64Url.encode(bytes);
+    final secret = _generateSecret();
     await prefs.setString(_kSecret, secret);
     return secret;
+  }
+
+  String? _cached;
+
+  @visibleForTesting
+  Future<String> installationProof(
+      String? existing, SharedPreferences prefs) async {
+    final raw = await InstallationStore.readDevice();
+    final String secret;
+    if (raw != null) {
+      final stored = raw['secret'];
+      if (stored is! String || stored.length < 32) {
+        throw const FormatException();
+      }
+      secret = stored;
+    } else {
+      secret = existing != null && existing.length >= 32
+          ? existing
+          : _generateSecret();
+      await InstallationStore.saveDevice({'secret': secret});
+    }
+    // Ne jamais effacer la preuve historique tant que le coffre ne l'a
+    // pas relue correctement, y compris si l'application a été tuée.
+    if (existing != null) await prefs.remove(_kSecret);
+    return secret;
+  }
+
+  String _generateSecret() {
+    final Random rnd = Random.secure();
+    final List<int> bytes = List<int>.generate(32, (_) => rnd.nextInt(256));
+    return base64Url.encode(bytes);
   }
 
   /// En-têtes à poser sur device-source, backup, et le diagnostic.

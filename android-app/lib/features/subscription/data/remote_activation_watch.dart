@@ -44,6 +44,8 @@ import '../../simple_home/data/announcement_repository.dart';
 import '../../simple_home/data/home_layout_repository.dart';
 import '../../theme/data/remote_theme_repository.dart';
 import '../../tv/core/tv_activity.dart';
+import '../../tv/data/zuno_pairing.dart';
+import '../../tv/data/zuno_studio.dart' show zunoAtlasEnabled;
 import '../domain/activation_pace.dart';
 import '../domain/box_channel.dart';
 import '../domain/box_signal.dart';
@@ -366,12 +368,23 @@ class RemoteActivationWatch {
   }
 
   Future<void> _signalLoop(int generation) async {
-    final http.Client client = http.Client();
+    var client = http.Client();
     _signalHttp = client;
+    void reconnect() {
+      client.close();
+      client = http.Client();
+      _signalHttp = client;
+    }
     int refusalDelaySeconds = 2;
     try {
       await _loadCursors();
       while (_run && generation == _generation) {
+        // Une MAC locale ne prouve pas l’inscription. La lecture courte
+        // reste indépendante et le premier enregistrement se fait via Atlas.
+        if (zunoAtlasEnabled && !ZunoPairing.instance.registered) {
+          await _pause(const Duration(seconds: 1), generation);
+          continue;
+        }
         // Prise ouverte : on ne double pas avec l'attente longue.
         // Elle reprend toute seule dès que la prise tombe.
         if (_session?.open == true) {
@@ -405,6 +418,7 @@ class RemoteActivationWatch {
           continue;
         }
         if (result.offline) {
+          if (zunoAtlasEnabled) reconnect();
           // Reprise courte : 1 s, puis 2, 4… plafonné à 30 s.
           // On ne martèle pas le réseau, et un retour de Wi-Fi
           // n'attend pas le plafond de 45 s de la lecture courte.
@@ -446,7 +460,10 @@ class RemoteActivationWatch {
             boxIds: [for (final o in accepted) if (!o.fleet) o.id],
             fleetIds: [for (final o in accepted) if (o.fleet) o.id],
           );
-          if (!acked) continue;
+          if (!acked) {
+            if (_run && generation == _generation && zunoAtlasEnabled) reconnect();
+            continue;
+          }
           // Le Worker filtre les identifiants déjà accusés en D1. Un échec
           // antérieur doit encore être redélivré après redémarrage.
           for (final o in accepted) {
