@@ -1,0 +1,40 @@
+name: NovaTube MAX DVR TEST.5 · vérifier et publier le canal de test
+on:
+  push:
+    branches: [distribution/novatube-max-dvr-114-test5]
+    paths: [.github/workflows/novatube-transfer.yml]
+permissions:
+  contents: write
+concurrency: novatube-max-atlas-114-test5
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    if: github.repository == 'manzilionellm-dotcom/tvking'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Vérifier les octets et le certificat de test
+        run: |
+          set -euo pipefail
+          apk=NOVATUBE-MAX-1.0.14-test.5.apk
+          cat distribution/nova114/apk.part{00..15} > "$apk"
+          echo "6fae1336f94884381423b8783e35a5ea20c6570bfebe635e0159df08dcd703c7  $apk" | sha256sum -c -
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$bt/apksigner" verify --print-certs "$apk" | grep -F 'certificate SHA-256 digest: 30ef613044cceb407a18bcc96449f5574a711b49ddbbec0bb91e6a34bbbb7123'
+          "$bt/aapt" dump badging "$apk" | grep -F "package: name='com.sevenmotion.novatube.tv.dvrlab' versionCode='1795880025' versionName='1.0.14-test.5'"
+      - name: Publier une préversion distincte sur le canal Atlas
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=novatube-max-atlas-1.0.14-test.5
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "La version existe déjà. Aucun remplacement."
+            exit 1
+          fi
+          gh release create "$tag" "NOVATUBE-MAX-1.0.14-test.5.apk" --target "$GITHUB_SHA" --prerelease --latest=false --title 'NovaTube MAX DVR · 1.0.14-test.5 · Atlas' --notes-file distribution/nova114/notes.md
+          gh api "repos/$GH_REPO/releases/tags/$tag" | jq -e '.prerelease and (.assets | length == 1) and .assets[0].name == "NOVATUBE-MAX-1.0.14-test.5.apk" and .assets[0].size == 132585272 and .assets[0].digest == "sha256:6fae1336f94884381423b8783e35a5ea20c6570bfebe635e0159df08dcd703c7"'
