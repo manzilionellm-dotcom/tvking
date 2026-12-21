@@ -1,4 +1,4 @@
-name: Emotion Tv 0.5.1 - 7 MOTION Play upload
+name: Emotion Tv 0.5.2 - 7 MOTION Play upload
 on:
   push:
     branches: ['tv-emotion-play-1797857955']
@@ -22,10 +22,10 @@ jobs:
         run: |
           set -euo pipefail
           cat tv-emotion-play-1797857955/part-* > "$RUNNER_TEMP/unsigned.aab"
-          echo "09374af9731adf9c0f97e9d73144f96b420347d23f705f77491240e70fac57da  $RUNNER_TEMP/unsigned.aab" | sha256sum --check
+          echo "553cd65d12b72567eb2fcab8ccd9dd5e5b40d8713b945381ab7fcb7b1282c278  $RUNNER_TEMP/unsigned.aab" | sha256sum --check
           echo "988d5c6b012ab8d0d1e887ecc6b802637998eb1f22e4609165c2ef27d4a66659  android-app/ci/release.jks.enc" | sha256sum --check
           unzip -tq "$RUNNER_TEMP/unsigned.aab"
-          unzip -p "$RUNNER_TEMP/unsigned.aab" base/manifest/AndroidManifest.xml | sha256sum | grep -q '^345d92a311debabec8f41714a0b6fdbdcec2060c8299ea1f6ea0a26d9ed14752 '
+          unzip -p "$RUNNER_TEMP/unsigned.aab" base/manifest/AndroidManifest.xml | sha256sum | grep -q '^f967cd81e0c51f6eb5b5d0a637339da51853fa18ce503deb8a7b24667ee26fb7 '
       - name: Check public certificate, sign this bundle only, verify
         shell: bash
         env:
@@ -49,15 +49,15 @@ jobs:
           cert='5145b8e019f6d5fb96a207f2e73673fd954f799966fd598889211556cbdf9e61'
           alias="${KS_ALIAS:-sevenmotion}"
           keytool -exportcert -alias "$alias" -keystore "$dir/upload.jks" -storepass:env KS_PW | sha256sum | grep -q "^$cert "
-          out="Emotion-Tv-0.5.1-1797880000.aab"
+          out="Emotion-Tv-0.5.2-1797880001.aab"
           jarsigner -keystore "$dir/upload.jks" -storepass:env KS_PW -keypass:env KS_KEY_PW -signedjar "$out" "$RUNNER_TEMP/unsigned.aab" "$alias"
           jarsigner -verify -strict -keystore "$dir/upload.jks" -storepass:env KS_PW "$out" "$alias"
           keytool -printcert -jarfile "$out" | tr -d ':' | grep -i "$cert"
           sha256sum "$out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Emotion-Tv-Play-1797880000
-          path: Emotion-Tv-0.5.1-1797880000.aab
+          name: Emotion-Tv-Play-1797880001
+          path: Emotion-Tv-0.5.2-1797880001.aab
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
