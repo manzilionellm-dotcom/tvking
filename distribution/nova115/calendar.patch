@@ -1,0 +1,709 @@
+diff --git a/android-app/lib/features/tv/presentation/tv_dvr_calendar.dart b/android-app/lib/features/tv/presentation/tv_dvr_calendar.dart
+new file mode 100644
+index 0000000..fa075bc
+--- /dev/null
++++ b/android-app/lib/features/tv/presentation/tv_dvr_calendar.dart
+@@ -0,0 +1,323 @@
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++
++import '../../../core/i18n/l10n_extension.dart';
++import '../../recordings/data/nova_dvr.dart';
++import '../../recordings/data/nova_dvr_runtime.dart';
++import '../core/tv_app_tokens.dart';
++import '../core/tv_back_guard.dart';
++import '../core/tv_dimens.dart';
++import '../core/tv_focusable.dart';
++import '../core/tv_remote_map.dart';
++import 'tv_dvr_mobile.dart';
++import 'tv_localized_format.dart';
++import 'tv_recordings_screen.dart' show showDvrChoice;
++
++/// Un programme horaire n'exige pas de guide. Seul le lecteur enregistre
++/// le choix, après avoir de nouveau vérifié la chaîne et les droits.
++Future<MobileDvrChoice?> showTvDvrCalendar(
++  BuildContext context, {
++  required String channelName,
++  required bool canSchedule,
++  required WidgetBuilder recordingsBuilder,
++}) async {
++  final l = context.l10n;
++  final action = await showDvrChoice(
++    context,
++    title: 'DVR · $channelName',
++    description: canSchedule ? null : l.dvrDisabled,
++    choices: {if (canSchedule) 0: l.dvrSchedule, 1: l.tvMyRecordings},
++  );
++  if (!context.mounted || action == null) return null;
++  if (action == 1) {
++    await Navigator.of(context)
++        .push<void>(MaterialPageRoute<void>(builder: recordingsBuilder));
++    return null;
++  }
++  if (!canSchedule || action != 0) return null;
++  return showDialog<MobileDvrChoice>(
++    context: context,
++    builder: (_) => _Calendar(channelName),
++  );
++}
++
++Future<void> showTvDvrSaved(
++  BuildContext context,
++  NovaDvr dvr,
++  DateTime start,
++  DateTime end,
++) async {
++  final l = context.l10n;
++  final when = '${tvDateTime(context, start)} – ${tvDateTime(context, end)}';
++  final selected = await showDvrChoice(
++    context,
++    title: l.dvrReady,
++    description: dvr.exact ? when : '$when\n${l.dvrAlarmHint}',
++    choices: {0: l.buttonOk, if (!dvr.exact) 1: l.dvrAlarm},
++  );
++  if (selected == 1 &&
++      context.mounted &&
++      !await NovaDvrRuntime.settings() &&
++      context.mounted) {
++    await showDvrChoice(context, title: l.dvrOpenHint);
++  }
++}
++
++class _Calendar extends StatefulWidget {
++  const _Calendar(this.channelName);
++  final String channelName;
++
++  @override
++  State<_Calendar> createState() => _CalendarState();
++}
++
++class _CalendarState extends State<_Calendar> {
++  static const _durations = [15, 30, 60, 90, 120];
++  final _first = DateUtils.dateOnly(DateTime.now());
++  final _last = DateTime(9999, 12, 31);
++  final _initial = DateTime.now().add(const Duration(minutes: 5));
++  late DateTime _day = DateUtils.dateOnly(_initial);
++  late int _hour = _initial.hour;
++  late int _minute = _initial.minute;
++  int _duration = 1;
++  bool _invalid = false;
++  final _steps = List.generate(5, (_) => FocusNode());
++
++  @override
++  void dispose() {
++    for (final node in _steps) {
++      node.dispose();
++    }
++    super.dispose();
++  }
++
++  DateTime get _start =>
++      DateTime(_day.year, _day.month, _day.day, _hour, _minute);
++
++  void _confirm() {
++    if (ModalRoute.isCurrentOf(context) != true) return;
++    final start = _start;
++    // Refuser une heure passée et une heure locale inexistante au changement d'heure.
++    if (!start.isAfter(DateTime.now()) ||
++        start.hour != _hour ||
++        start.minute != _minute ||
++        !DateUtils.isSameDay(start, _day)) {
++      setState(() => _invalid = true);
++      return;
++    }
++    Navigator.pop(
++      context,
++      MobileDvrChoice.scheduled(
++        start,
++        start.add(Duration(minutes: _durations[_duration])),
++      ),
++    );
++  }
++
++  void _adjust(int field, int delta) {
++    setState(() {
++      _invalid = false;
++      switch (field) {
++        case 0:
++          final next = DateTime(_day.year, _day.month, _day.day + delta);
++          if (!next.isBefore(_first) && !next.isAfter(_last)) _day = next;
++        case 1:
++          _hour = (_hour + delta) % 24;
++        case 2:
++          _minute = (_minute + delta) % 60;
++        case 3:
++          _duration = (_duration + delta) % _durations.length;
++      }
++    });
++  }
++
++  KeyEventResult _key(FocusNode _, KeyEvent event) {
++    final action = readTvRemoteKey(event.logicalKey)?.action;
++    if (action == TvRemoteAction.back) {
++      if (event is KeyDownEvent && ModalRoute.isCurrentOf(context) == true) {
++        TvBackGuard.markHandled();
++        Navigator.pop(context);
++      }
++      return KeyEventResult.handled;
++    }
++    final field = _steps.indexWhere((node) => node.hasFocus);
++    if (field < 0) return KeyEventResult.ignored;
++    if (action == TvRemoteAction.left || action == TvRemoteAction.right) {
++      final rtl = Directionality.of(context) == TextDirection.rtl;
++      if (event is! KeyUpEvent && field < 4) {
++        _adjust(field, (action == TvRemoteAction.right) != rtl ? 1 : -1);
++      }
++      return KeyEventResult.handled;
++    }
++    if (action != TvRemoteAction.up && action != TvRemoteAction.down) {
++      return KeyEventResult.ignored;
++    }
++    if (event is! KeyUpEvent) {
++      final step = action == TvRemoteAction.up ? -1 : 1;
++      if (field == 0) {
++        _adjust(0, 7 * step);
++      } else {
++        _steps[(field + step).clamp(0, 4)].requestFocus();
++      }
++    }
++    return KeyEventResult.handled;
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final t = TvAppTokens.of(context);
++    final l = context.l10n;
++    final material = MaterialLocalizations.of(context);
++    final time = TimeOfDay(hour: _hour, minute: _minute);
++    final end = _start.add(Duration(minutes: _durations[_duration]));
++    Widget field(int index, String id, String label, String value) {
++      Widget arrow(int delta) => GestureDetector(
++        key: ValueKey('dvr-tv-$id-$delta'),
++        onTap: () => _adjust(index, delta),
++        behavior: HitTestBehavior.opaque,
++        child: SizedBox.square(
++          dimension: kMinInteractiveDimension,
++          child: Icon(
++            delta < 0
++                ? Icons.chevron_left_rounded
++                : Icons.chevron_right_rounded,
++            color: t.text,
++          ),
++        ),
++      );
++      return TvFocusable(
++        key: ValueKey('dvr-tv-$id'),
++        focusNode: _steps[index],
++        scale: TvFocusScale.none,
++        onSelect: () => _steps[index + 1].requestFocus(),
++        child: Row(
++          children: [
++            Expanded(child: Text(label, style: t.ui(TvDimens.label))),
++            arrow(-1),
++            Expanded(
++              child: Text(
++                value,
++                textAlign: TextAlign.center,
++                style: t.ui(TvDimens.titleS),
++              ),
++            ),
++            arrow(1),
++          ],
++        ),
++      );
++    }
++
++    final calendar = TvFocusable(
++      focusNode: _steps.first,
++      autofocus: true,
++      scale: TvFocusScale.none,
++      key: const ValueKey('dvr-tv-date'),
++      onSelect: () => _steps[1].requestFocus(),
++      // Le focus télécommande porte sur le mois entier. OK passe à
++      // l'heure, sans jamais soumettre le formulaire au choix du jour.
++      child: ExcludeFocus(
++        child: CalendarDatePicker(
++          key: ValueKey(_day),
++          initialDate: _day,
++          firstDate: _first,
++          lastDate: _last,
++          onDateChanged: (day) {
++            setState(() {
++              _day = day;
++              _invalid = false;
++            });
++            _steps[1].requestFocus();
++          },
++        ),
++      ),
++    );
++    final clock = Column(
++      mainAxisSize: MainAxisSize.min,
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      children: [
++        Text(
++          'DVR · ${widget.channelName}',
++          style: t.ui(TvDimens.title, weight: FontWeight.w700),
++          maxLines: 1,
++          overflow: TextOverflow.ellipsis,
++        ),
++        const SizedBox(height: TvDimens.cardRadius),
++        field(
++          1,
++          'hour',
++          material.timePickerHourLabel,
++          material.formatHour(time, alwaysUse24HourFormat: true),
++        ),
++        field(
++          2,
++          'minute',
++          material.timePickerMinuteLabel,
++          material.formatMinute(time),
++        ),
++        field(
++          3,
++          'duration',
++          l.dvrTimer,
++          tvDuration(context, Duration(minutes: _durations[_duration])),
++        ),
++        Padding(
++          padding: const EdgeInsets.symmetric(vertical: TvDimens.cardRadius),
++          child: Text(
++            _invalid
++                ? l.dvrMobileFuture
++                : '${tvDateTime(context, _start)} – ${tvDateTime(context, end)}',
++            style: t.ui(TvDimens.label, color: _invalid ? t.live : t.muted),
++          ),
++        ),
++        TvFocusable(
++          key: const ValueKey('dvr-tv-confirm'),
++          focusNode: _steps.last,
++          onSelect: _confirm,
++          baseColor: t.card,
++          scale: TvFocusScale.none,
++          child: Padding(
++            padding: const EdgeInsets.all(TvDimens.cardRadius),
++            child: Text(
++              l.dvrSchedule,
++              textAlign: TextAlign.center,
++              style: t.ui(TvDimens.titleS, color: t.accentBright),
++            ),
++          ),
++        ),
++      ],
++    );
++    return Dialog(
++      insetPadding: const EdgeInsets.all(TvDimens.cardRadius),
++      backgroundColor: t.panel,
++      child: Focus(
++        canRequestFocus: false,
++        onKeyEvent: _key,
++        child: ConstrainedBox(
++          constraints: const BoxConstraints(
++            maxWidth: TvDimens.columnWidth * 16,
++          ),
++          child: SingleChildScrollView(
++            padding: const EdgeInsets.all(TvDimens.cardRadius),
++            child: LayoutBuilder(
++              builder: (_, size) {
++                if (size.maxWidth < TvDimens.columnWidth * 12) {
++                  return Column(
++                    mainAxisSize: MainAxisSize.min,
++                    children: [calendar, clock],
++                  );
++                }
++                return Row(
++                  children: [
++                    Expanded(child: calendar),
++                    const SizedBox(width: TvDimens.gutter),
++                    Expanded(child: clock),
++                  ],
++                );
++              },
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++}
+diff --git a/android-app/lib/features/tv/presentation/tv_dvr_mobile.dart b/android-app/lib/features/tv/presentation/tv_dvr_mobile.dart
+index e157a65..27af833 100644
+--- a/android-app/lib/features/tv/presentation/tv_dvr_mobile.dart
++++ b/android-app/lib/features/tv/presentation/tv_dvr_mobile.dart
+@@ -23,6 +23,8 @@ bool get mobileDvr => kNovaDvrLab && CastPlatform.isAndroidHandset;
+ @immutable
+ class MobileDvrChoice {
+   const MobileDvrChoice._(this.until, {this.start});
++  const MobileDvrChoice.scheduled(DateTime start, DateTime end)
++      : this._(end, start: start);
+ 
+   final DateTime? start;
+   final DateTime? until;
+diff --git a/android-app/lib/features/tv/presentation/tv_player_screen.dart b/android-app/lib/features/tv/presentation/tv_player_screen.dart
+index 19c6120..a84a31d 100644
+--- a/android-app/lib/features/tv/presentation/tv_player_screen.dart
++++ b/android-app/lib/features/tv/presentation/tv_player_screen.dart
+@@ -92,6 +92,7 @@ import '../core/tv_zap.dart';
+ import 'tv_channel_guide_screen.dart';
+ import 'tv_dvr_timer.dart';
+ import 'tv_dvr_mobile.dart';
++import 'tv_dvr_calendar.dart';
+ import 'tv_recordings_screen.dart'
+     show TvRecordingsScreen, showDvrChoice, confirmDvrCancellation;
+ import 'tv_shell.dart';
+@@ -100,6 +101,10 @@ import '../../recordings/data/nova_dvr_storage.dart';
+ import '../../recordings/data/nova_dvr.dart';
+ import 'tv_cinema_common.dart';
+ 
++// Le créneau DVR s'intercale entre REC et Favori sans renuméroter
++// les commandes optionnelles de LiveBarSlots. -1 reste « aucun focus ».
++const _plannerFocus = -2;
++
+ const _compactZapEnabled =
+     kNovatubeTv && bool.fromEnvironment('NOVATUBE_COMPACT_ZAP');
+ 
+@@ -154,11 +159,10 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
+   late int _index = widget.startIndex;
+   bool _overlay = true;
+ 
+-  // Index du bouton de la barre actuellement « surligné » au D-pad
+-  // (-1 = aucun). Permet à N'IMPORTE QUELLE télécommande (simple D-pad, sans
+-  // pointeur) d'atteindre TOUS les boutons : OK ouvre la barre, Gauche/Droite
+-  // déplacent le surlignage, OK active. Ordre : 0=Retour 1=Préc 2=Lecture/Pause
+-  // 3=Suiv 4=REC 5=Favori.
++  // Guide (0), REC (1), DVR si disponible, Favori (2), commandes de la chaîne.
++  bool get _showPlanner => kNovaDvrLab && !kIsWeb &&
++      defaultTargetPlatform == TargetPlatform.android &&
++      _current.isLive && !_catchup && !_casting;
+   int _btnFocus = -1;
+   int _seenReopen = 0;
+   String _shownEngine = 'hardware';
+@@ -1198,10 +1202,10 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
+   Future<void> _toggleRecording({
+     bool immediate = false,
+     bool planner = false,
++    bool remote = false,
+   }) async {
+-    // Le bouton DVR du téléphone ne doit jamais basculer en REC ni
+-    // arrêter la capture en cours, même pendant un changement de chaîne.
+-    if (planner && (!mobileDvr || _catchup || _casting || !_current.isLive)) return;
++    // Une demande de calendrier ne doit jamais basculer en REC.
++    if (planner && (!_showPlanner || _zapHolding || _routePopped)) return;
+     if (_startingRecording || _choosingDvr) return;
+     if (!kNovatubeTv) {
+       if (_isRecording) {
+@@ -1236,10 +1240,16 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
+           program.channelId == channel.id && program.isLiveAt(DateTime.now())
+           ? program.stopDateTime : null;
+       final DvrTimerChoice? choice;
+-      if (mobileDvr && autonomous && (planner || before == null)) {
+-        // Au toucher, toutes les durées vont au service autonome. Seule
+-        // l'option explicitement manuelle reste liée à la vie du lecteur.
+-        final selected = await showMobileDvr(
++      if (autonomous && (planner || (mobileDvr && before == null))) {
++        final withRemote = planner && (!mobileDvr || remote);
++        final selected = withRemote
++            ? await showTvDvrCalendar(
++                context,
++                channelName: channel.cleanName,
++                canSchedule: dvr.enabled,
++                recordingsBuilder: (_) => const TvShell(child: TvRecordingsScreen()),
++              )
++            : await showMobileDvr(
+           context,
+           channelName: channel.cleanName,
+           programEnd: programEnd,
+@@ -1258,7 +1268,11 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
+           if (!mounted || !unchanged()) return;
+           final t = context.l10n;
+           if (result == DvrResult.saved && selected.start != null) {
+-            await showMobileScheduleSaved(context, dvr, selected.start!, selected.until!);
++            if (withRemote) {
++              await showTvDvrSaved(context, dvr, selected.start!, selected.until!);
++            } else {
++              await showMobileScheduleSaved(context, dvr, selected.start!, selected.until!);
++            }
+           } else {
+             _flash(switch(result) {
+               DvrResult.saved => '${t.dvrStarting} · ${t.dvrUntil} ${tvTime(context, selected.until!)}',
+@@ -1636,10 +1650,10 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
+   // OK / centre du D-pad : ouvre la barre (et surligne Lecture/Pause), ou
+   // active le bouton surligné si la barre est déjà ouverte.
+   void _okPressed() {
+-    if (!_overlay || _btnFocus < 0) {
++    if (!_overlay || _btnFocus == -1) {
+       setState(() {
+         _overlay = true;
+-        if (_btnFocus < 0) _btnFocus = _defaultBtn;
++        if (_btnFocus == -1) _btnFocus = _defaultBtn;
+       });
+       _showOverlayTemporarily();
+       return;
+@@ -1669,16 +1683,23 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
+     if (!_overlay) {
+       setState(() {
+         _overlay = true;
+-        if (_btnFocus < 0) _btnFocus = _defaultBtn;
++        if (_btnFocus == -1) _btnFocus = _defaultBtn;
+       });
+       _showOverlayTemporarily();
+       return;
+     }
+     setState(() {
+-      _btnFocus = (_btnFocus < 0 ? _defaultBtn : _btnFocus + delta).clamp(
+-        0,
+-        _btnCount(context) - 1,
+-      );
++      if (_btnFocus == _plannerFocus) {
++        _btnFocus = delta < 0 ? 1 : 2;
++      } else if (_showPlanner &&
++          ((_btnFocus == 1 && delta > 0) || (_btnFocus == 2 && delta < 0))) {
++        _btnFocus = _plannerFocus;
++      } else {
++        _btnFocus = (_btnFocus == -1 ? _defaultBtn : _btnFocus + delta).clamp(
++          0,
++          _btnCount(context) - 1,
++        );
++      }
+     });
+     _showOverlayTemporarily();
+   }
+@@ -1711,6 +1732,9 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
+       return;
+     }
+     switch (i) {
++      case _plannerFocus:
++        _toggleRecording(planner: true, remote: true);
++        break;
+       case 0:
+         _openGuide();
+         break;
+@@ -2457,7 +2481,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
+                               focusedIndex: _btnFocus,
+                               onGuide: _openGuide,
+                               onRecord: _toggleRecording,
+-                              onDvr: mobileDvr && _current.isLive && !_catchup && !_casting
++                              onDvr: _showPlanner
+                                   ? () => _toggleRecording(planner: true)
+                                   : null,
+                               onFavorite: _toggleFavorite,
+@@ -2913,7 +2937,6 @@ class _ControlsBar extends StatelessWidget {
+   final int focusedIndex;
+   final VoidCallback onGuide;
+   final VoidCallback onRecord;
+-  // Tactile uniquement, sans décaler les indices de la télécommande.
+   final VoidCallback? onDvr;
+   final VoidCallback onFavorite;
+ 
+@@ -3151,7 +3174,8 @@ class _ControlsBar extends StatelessWidget {
+     final scale = width > 0 ? MediaQuery.sizeOf(context).width / width : 1.0;
+     final target = (kMinInteractiveDimension * scale).clamp(62.0, double.infinity);
+     return Semantics(
+-      key: const ValueKey('dvr-phone-planner'),
++      key: ValueKey(mobileDvr ? 'dvr-phone-planner' : 'dvr-tv-planner'),
++      focused: focusedIndex == _plannerFocus,
+       label: 'DVR · ${context.l10n.dvrSchedule}',
+       button: true,
+       excludeSemantics: true,
+@@ -3167,6 +3191,7 @@ class _ControlsBar extends StatelessWidget {
+               label: 'DVR',
+               singleLineLabel: true,
+               onTap: open,
++              focused: focusedIndex == _plannerFocus,
+               active: true,
+             ),
+           ),
+@@ -3178,7 +3203,12 @@ class _ControlsBar extends StatelessWidget {
+   // Sur téléphone, même une barre riche en commandes reste atteignable
+   // au doigt sans comprimer le bouton REC ni déborder de l'écran.
+   Widget _touchControls(Widget controls) {
+-    if (!CastPlatform.isAndroidHandset) return controls;
++    if (!CastPlatform.isAndroidHandset) {
++      if (onDvr == null) return controls;
++      // Toutes les actions restent visibles si pause, guide, replay et
++      // sous-titres sont proposés simultanément sur un petit écran.
++      return FittedBox(fit: BoxFit.scaleDown, child: controls);
++    }
+     return LayoutBuilder(builder: (context, constraints) =>
+         SingleChildScrollView(scrollDirection: Axis.horizontal,
+             child: ConstrainedBox(
+diff --git a/android-app/test/novatube_tv/novatube_variantes_direct_test.dart b/android-app/test/novatube_tv/novatube_variantes_direct_test.dart
+index 1f7221a..30eaf1e 100644
+--- a/android-app/test/novatube_tv/novatube_variantes_direct_test.dart
++++ b/android-app/test/novatube_tv/novatube_variantes_direct_test.dart
+@@ -26,6 +26,7 @@ import 'package:tv_king/features/playlists/data/playlist_database.dart';
+ import 'package:tv_king/features/playlists/data/favorites_repository.dart';
+ import 'package:tv_king/features/playlists/data/playlist_repository.dart';
+ import 'package:tv_king/features/tv/presentation/tv_live_screen.dart';
++import 'package:tv_king/features/tv/presentation/tv_dvr_calendar.dart';
+ import 'package:tv_king/features/tv/presentation/tv_player_screen.dart';
+ import 'package:tv_king/features/cast/data/cast_platform.dart';
+ import 'package:tv_king/features/tv/desktop/desktop_cast_controls.dart';
+@@ -348,6 +349,166 @@ void main() {
+     }
+   }, variant: TargetPlatformVariant.only(TargetPlatform.android), skip: !kNovaDvrLab);
+ 
++  testWidgets(
++    'TV, le calendrier entre REC et Favori fonctionne sans guide et respecte Atlas',
++    (tester) async {
++      final dvr = NovaDvr.instance;
++      final planner = find.byKey(const ValueKey('dvr-tv-planner'));
++      final rec = find.byType(TvRecordingButton);
++      Future<void> transition([LogicalKeyboardKey? key]) async {
++        if (key != null) await tester.sendKeyEvent(key);
++        await tester.pump();
++        await tester.pump(const Duration(milliseconds: 350));
++        await tester.pump();
++      }
++
++      try {
++        await show(
++          tester,
++          TvScaledViewport(
++            child: TvPlayerScreen(
++              channels: PlaylistRepository.instance.currentChannels,
++              startIndex: 0,
++            ),
++          ),
++          size: const Size(960, 540),
++        );
++        await transition();
++        expect(planner.hitTestable(), findsOneWidget);
++        expect(tester.getRect(planner).overlaps(tester.getRect(rec)), isFalse);
++        await transition(LogicalKeyboardKey.select);
++        expect(tester.widget<TvRecordingButton>(rec).focused, isTrue);
++        await transition(LogicalKeyboardKey.arrowRight);
++        expect(tester.widget<Semantics>(planner).properties.focused, isTrue);
++        await transition(LogicalKeyboardKey.arrowRight);
++        expect(tester.widget<Semantics>(planner).properties.focused, isFalse);
++        await transition(LogicalKeyboardKey.arrowLeft);
++        expect(tester.widget<Semantics>(planner).properties.focused, isTrue);
++        await transition(LogicalKeyboardKey.select);
++        expect(find.text('Programmer l’enregistrement'), findsOneWidget);
++        expect(find.text('Mes enregistrements'), findsOneWidget);
++        await transition(LogicalKeyboardKey.select);
++        expect(find.byType(CalendarDatePicker), findsOneWidget);
++        await transition(LogicalKeyboardKey.escape);
++        expect(find.byType(CalendarDatePicker), findsNothing);
++        expect(dvr.plans, isEmpty);
++        expect(tester.widget<TvRecordingButton>(rec).active, isFalse);
++        await dvr.setEnabled(false);
++        await tester.tap(planner);
++        await transition();
++        expect(
++          find.text('Le DVR est désactivé pour cet appareil.'),
++          findsOneWidget,
++        );
++        expect(find.text('Programmer l’enregistrement'), findsNothing);
++        expect(find.text('Mes enregistrements'), findsOneWidget);
++        await tester.binding.handlePopRoute();
++        await transition();
++        expect(dvr.plans, isEmpty);
++        expect(tester.takeException(), isNull);
++      } finally {
++        await dvr.setEnabled(true);
++        await tester.pumpWidget(const SizedBox());
++        await tester.pump(const Duration(seconds: 10));
++      }
++    },
++    variant: TargetPlatformVariant.only(TargetPlatform.android),
++    skip: !kNovaDvrLab,
++  );
++
++  for (final remote in [true, false]) {
++    testWidgets(
++      'TV, ${remote ? "télécommande" : "tactile"}, réservation datée puis relecture sans EPG',
++      (tester) async {
++        final channel = PlaylistRepository.instance.currentChannels.first;
++        final dvr = NovaDvr.instance;
++        final access = SubscriptionState.instance;
++        final wasLoaded = access.isLoaded;
++        final before = DateTime.now();
++        DvrPlan? plan;
++        Future<void> press(LogicalKeyboardKey key) async {
++          await tester.sendKeyEvent(key);
++          await tester.pumpAndSettle();
++        }
++
++        Future<void> tap(Finder findControl) async {
++          await tester.ensureVisible(findControl);
++          await tester.tap(findControl);
++          await tester.pumpAndSettle();
++        }
++
++        try {
++          await access.initialize();
++          await show(
++            tester,
++            const SizedBox(),
++            size: remote ? const Size(960, 540) : const Size(640, 360),
++          );
++          final appointment = showTvDvrCalendar(
++            tester.element(find.byType(Scaffold)),
++            channelName: channel.cleanName,
++            canSchedule: true,
++            recordingsBuilder: (_) => const Scaffold(),
++          );
++          await tester.pumpAndSettle();
++          if (remote) {
++            await press(LogicalKeyboardKey.select);
++          } else {
++            await tap(find.text('Programmer l’enregistrement'));
++          }
++          final grid = find.byType(CalendarDatePicker);
++          final initial = tester.widget<CalendarDatePicker>(grid).initialDate!;
++          if (remote) {
++            await press(LogicalKeyboardKey.arrowRight);
++            expect(
++              DateUtils.isSameDay(
++                tester.widget<CalendarDatePicker>(grid).initialDate,
++                DateUtils.addDaysToDate(initial, 1),
++              ),
++              isTrue,
++            );
++            await press(LogicalKeyboardKey.select); // heure
++            await press(LogicalKeyboardKey.arrowRight);
++            await press(LogicalKeyboardKey.arrowDown); // minute
++            await press(LogicalKeyboardKey.arrowRight);
++            await press(LogicalKeyboardKey.arrowDown); // durée
++            await press(LogicalKeyboardKey.arrowRight);
++            await press(LogicalKeyboardKey.arrowDown); // confirmer
++            expect(dvr.plans, isEmpty);
++            await press(LogicalKeyboardKey.select);
++          } else {
++            await tap(find.byKey(const ValueKey('dvr-tv-duration-1')));
++            expect(dvr.plans, isEmpty);
++            await tap(find.byKey(const ValueKey('dvr-tv-confirm')));
++          }
++          expect(grid, findsNothing);
++          final choice = (await appointment)!;
++          expect(choice.start!.isAfter(before), isTrue);
++          expect(
++            choice.until!.difference(choice.start!),
++            const Duration(minutes: 60),
++          );
++          expect(await choice.submit(dvr, channel, null), DvrResult.saved);
++          plan = dvr.plans.single;
++          expect(plan.channelId, channel.id);
++          expect(plan.status, DvrStatus.scheduled);
++          expect(plan.startMs, choice.start!.millisecondsSinceEpoch);
++          expect(plan.endMs, choice.until!.millisecondsSinceEpoch);
++          expect(await choice.submit(dvr, channel, null), DvrResult.conflict);
++          expect(dvr.plans, hasLength(1));
++          expect(tester.takeException(), isNull);
++        } finally {
++          if (plan != null) await dvr.cancel(plan.id);
++          if (!wasLoaded) await access.resetForTesting();
++          await tester.pumpWidget(const SizedBox());
++          await tester.pump(const Duration(seconds: 10));
++        }
++      },
++      variant: TargetPlatformVariant.only(TargetPlatform.android),
++      skip: !kNovaDvrLab,
++    );
++  }
++
+   testWidgets('le REC du lecteur ouvre la minuterie et la touche REC respecte Atlas',
+       (tester) async {
+     final dvr = NovaDvr.instance;
