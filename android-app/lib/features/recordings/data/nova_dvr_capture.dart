@@ -39,6 +39,7 @@ class NovaDvrCapture {
     final repo = RecordingRepository.instance;
     final url = channel.streamUrl.trim();
     File? file;
+    Future<RelayRecordingResult>? closing;
     Timer? diskWatch;
     String reason = 'diskError';
     bool interrupted = false;
@@ -86,6 +87,7 @@ class NovaDvrCapture {
       // startRecording peut aussi retourner true pour le REC d'un autre écran.
       // Attacher les deux observateurs à notre fichier avant tout nouvel await.
       final closed = relay.recordingResult(url);
+      closing = closed;
       final ready = relay.firstRecordedData(url);
       diskWatch = NovaDvrStorage.instance.monitor(
           path, () async => diskStop('lowSpace'),
@@ -154,6 +156,9 @@ class NovaDvrCapture {
         } else if (recording != null) {
           await repo.delete(recording);
         } else {
+          // Le relais peut avoir détaché le fichier avant que le système
+          // ne ferme le descripteur. Windows interdit alors sa suppression.
+          if (closing != null) await closing.timeout(const Duration(seconds: 3));
           await file?.delete();
         }
       } catch (_) {

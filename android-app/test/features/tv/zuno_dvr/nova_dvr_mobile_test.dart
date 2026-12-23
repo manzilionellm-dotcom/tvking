@@ -121,6 +121,7 @@ Future<MobileDvrChoice?> _choose(
   await tester.pumpAndSettle();
   if (!planner) {
     expect(find.textContaining('verrouilles le téléphone'), findsOneWidget);
+    expect(find.textContaining('notification ou Mes enregistrements'), findsOneWidget);
   }
   expect(
     find.textContaining('Copie automatique'),
@@ -303,6 +304,9 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.textContaining('heure à venir'), findsOneWidget);
         expect(find.byKey(const ValueKey('dvr-phone-confirm')), findsNothing);
+        // Le texte de transparence peut faire défiler l'en-tête sur 360 px.
+        await tester.ensureVisible(find.byIcon(Icons.close));
+        await tester.pumpAndSettle();
         await tester.tap(find.byIcon(Icons.close));
       });
       expect(choice, isNull);
@@ -334,6 +338,32 @@ void main() {
       await done;
     },
   );
+
+  testWidgets('annuler la copie est accessible pendant la progression', (tester) async {
+    var cancelled = 0;
+    Widget card(String state) => MobileRecordingCard(
+      recording: Recording(id: 1, channelId: 'ch', channelName: 'Mire',
+          filePath: 'test.ts', startedAt: 1700000000000,
+          endedAt: 1700000100000, fileSizeBytes: 4096, deviceCopyStatus: state),
+      onPlay: () {}, onDelete: () => fail('Aucune suppression'),
+      onExport: () {}, onRetry: () async => fail('Aucune reprise'),
+      onCancelCopy: () => cancelled++,
+    );
+    await _mount(tester, child: card('CANCELLED'));
+    await tester.pumpWidget(MaterialApp(
+        locale: const Locale('fr'), supportedLocales: AppLocalizations.supportedLocales,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: Scaffold(body: card('pending'))));
+    await tester.pump();
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
+    await tester.tap(find.text('Annuler la copie'));
+    expect(cancelled, 1);
+    await _mount(tester, child: card('CANCELLED'));
+    expect(find.textContaining('uniquement'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(cancelled, 1);
+  });
 
   testWidgets(
     'copie en échec, nouvelle tentative unique puis confirmation réelle dans la galerie',

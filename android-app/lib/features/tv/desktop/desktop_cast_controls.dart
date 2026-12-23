@@ -472,6 +472,16 @@ class DesktopCastControlsState extends State<DesktopCastControls> {
                     style: TvTokens.ui(14 * scale, color: TvTokens.muted))),
               ]),
               if (_owns) ...[
+                if (_manager.relayForegroundOnly)
+                  Semantics(liveRegion: true, child: Text(
+                    switch (Localizations.localeOf(context).languageCode) {
+                      'fr' => 'Garde ZUNO à l’écran. Sans notification, la diffusion s’arrête si tu quittes l’application.',
+                      'en' => 'Keep ZUNO on screen. Without notifications, casting stops when you leave the app.',
+                      _ => t.dvrServiceUnavailable,
+                    },
+                    textAlign: TextAlign.center,
+                    style: TvTokens.ui(14 * scale, color: TvTokens.accentBright),
+                  )),
                 SizedBox(height: (compact ? 14 : 26) * scale),
                 Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                   IconButton.filledTonal(

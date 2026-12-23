@@ -17,6 +17,7 @@ import 'dart:convert';
 import 'dart:io' show Socket;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 
 import '../../../core/crash/crash_reporting.dart';
 import '../../../core/i18n/l10n_now.dart';
@@ -381,6 +382,9 @@ class CastManager extends ChangeNotifier {
         if (_state == CastState.connecting ||
             _state == CastState.casting ||
             _state == CastState.paused || wasSuspended) {
+          // Pendant la connexion le transport essaie encore ses solutions
+          // de repli. Après confirmation, un refus termine le relais actif.
+          if (_state != CastState.connecting) _releaseRelay();
           _state = CastState.error;
           _errorMessage = l10nNow.castErrorReceiverRejected;
           _setProgress(CastProgress.failure(_errorMessage!));
@@ -446,6 +450,8 @@ class CastManager extends ChangeNotifier {
 
   @override
   void dispose() {
+    _stopDlnaWatchdog();
+    _releaseRelay();
     ParentalControls.instance.kidsMode.removeListener(_onZunoRights);
     SubscriptionState.instance.removeListener(_onZunoRights);
     ZunoPairing.instance.access.removeListener(_onZunoRights);
@@ -939,10 +945,7 @@ class CastManager extends ChangeNotifier {
     _errorMessage = null;
     // Libere le relais de la session precedente (zap) : sinon la
     // session HLS continuait de tirer le flux jusqu'au GC d'inactivite.
-    if (_currentRelayUrl != null) {
-      LocalCastServer.instance.clearRelay(_currentRelayUrl!);
-    }
-    _currentRelayUrl = null;
+    _releaseRelay();
     // Zap depuis un cast ou la TV tire ELLE-MEME le flux fournisseur
     // (direct_tv, cast_proxy) : sur les comptes 1-connexion, cette
     // connexion encore ouverte ferait refuser le probe de la NOUVELLE
@@ -1256,7 +1259,7 @@ class CastManager extends ChangeNotifier {
       _errorMessage = e.toString();
       // Le cast a echoue → plus personne a alimenter : coupe le
       // foreground service d'une eventuelle session relais precedente.
-      _stopRelayKeepAlive();
+      _releaseRelay();
       // Phase 1 / F-12 + B1 (2026-06-01) : le hint "WiFi isolation"
       // ne doit s'afficher QUE quand les deux strategies relay ont
       // timeout (= la TV ne joint pas notre serveur). Si elles ont
@@ -1679,6 +1682,7 @@ class CastManager extends ChangeNotifier {
           assumeSuccessWhenUnknown:
               !(barebonesRenderer && urlKind == 'direct'),
         );
+        _checkCancelled(mySeq);
         diag.attempts.add(AttemptResult(
           strategyIndex: s,
           strategyName: strategyName,
@@ -1997,12 +2001,17 @@ class CastManager extends ChangeNotifier {
     required String receiverHost,
   }) async {
     if (_currentRelayUrl != null) return _currentRelayUrl!;
+    final int revision = _sessionSeq;
     _setProgress(CastProgress.relayStarting);
     final String? url = await LocalCastServer.instance.registerRelay(
       upstreamUrl: upstreamUrl,
       profile: profile,
       receiverHost: receiverHost,
     );
+    if (revision != _sessionSeq) {
+      if (url != null) LocalCastServer.instance.clearRelay(url);
+      _checkCancelled(revision);
+    }
     if (url == null) {
       throw Exception(
         'Impossible de démarrer le relais local (réseau indisponible ?)',
@@ -2216,6 +2225,46 @@ class CastManager extends ChangeNotifier {
 
   /// `true` quand le foreground service « cast relais » est actif.
   bool _relayKeepAliveActive = false;
+  Timer? _relayHealthCheck;
+  AppLifecycleListener? _relayLifecycle;
+  bool _relayForegroundOnly = false;
+  bool get relayForegroundOnly => _relayForegroundOnly;
+
+  bool get _relayVisible {
+    final state = WidgetsBinding.instance.lifecycleState;
+    return state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+  }
+
+  void _restrictRelayToForeground(int session) {
+    if (session != _sessionSeq || !_relayKeepAliveActive) return;
+    _relayForegroundOnly = true;
+    unawaited(PipService.instance.stopBackgroundAudio());
+    if (_relayVisible) {
+      notifyListeners();
+    } else {
+      _onRelayStopped(session);
+    }
+  }
+
+  Future<void> _checkRelayNotification(int session) async {
+    if (!await PipService.instance.canShowRelayNotification()) {
+      _restrictRelayToForeground(session);
+    }
+  }
+
+  void _releaseRelay() {
+    _stopRelayKeepAlive();
+    final String? relay = _currentRelayUrl;
+    _currentRelayUrl = null;
+    if (relay != null) LocalCastServer.instance.clearRelay(relay);
+  }
+
+  void _onRelayStopped(int session) {
+    if (session != _sessionSeq || !_relayKeepAliveActive) return;
+    // Arrêter la lecture sur la TV et le transfert du téléphone, même si
+    // l'utilisateur a déjà quitté l'écran du lecteur.
+    unawaited(disconnect());
+  }
 
   /// Le telephone alimente-t-il la TV ? Alors il doit SURVIVRE a
   /// l'ecran eteint : foreground service + wakelock + wifilock (le
@@ -2225,49 +2274,90 @@ class CastManager extends ChangeNotifier {
   void _updateRelayKeepAlive(String title) {
     // Le PC ne possède pas le service Android de notification.
     if (CastPlatform.isWindows) return;
-    if (_currentRelayUrl != null) {
+    final String? relay = _currentRelayUrl;
+    if (relay != null && isCasting) {
+      final int session = _sessionSeq;
       _relayKeepAliveActive = true;
+      if (CastPlatform.isAndroidHandset) {
+        PipService.instance.onRelayStopped = _onRelayStopped;
+        // Pendant la demande aussi, le relais n'a pas encore le droit de
+        // survivre à la disparition de l'activité. Un dialogue ne la cache pas.
+        _relayForegroundOnly = true;
+        _relayLifecycle?.dispose();
+        _relayLifecycle = AppLifecycleListener(
+          onHide: () {
+            if (_relayForegroundOnly) _onRelayStopped(session);
+          },
+          onResume: () {
+            if (!_relayForegroundOnly) unawaited(_checkRelayNotification(session));
+          },
+        );
+        // Une TV débranchée peut ne jamais envoyer « ended ». Quand le
+        // serveur n'a plus de client, ne pas maintenir les verrous indéfiniment.
+        _relayHealthCheck?.cancel();
+        _relayHealthCheck = Timer.periodic(const Duration(seconds: 15), (t) {
+          if (session != _sessionSeq || relay != _currentRelayUrl) {
+            t.cancel();
+          } else if (!LocalCastServer.instance.relayStillNeeded(relay)) {
+            _onRelayStopped(session);
+          } else if (!_relayForegroundOnly) {
+            unawaited(_checkRelayNotification(session));
+          }
+        });
+      }
       // Le maintien éveillé (foreground service + wakelock + wifilock) est
       // VITAL pour que le relais survive à l'écran éteint. On JOURNALISE
       // son démarrage ET un éventuel échec : « le cast coupe écran éteint »
       // devient enfin visible dans la boîte noire (avant, un échec du
       // service était avalé silencieusement).
-      unawaited(_startRelayKeepAlive(title));
+      unawaited(_startRelayKeepAlive(title, session));
     } else {
       _stopRelayKeepAlive();
     }
   }
 
-  /// La demande POST_NOTIFICATIONS du chemin cast n'est posée qu'UNE
-  /// fois par session : re-surgir à chaque cast réussi était intrusif
-  /// et, pire, l'ancienne version ATTENDAIT la réponse avant de
-  /// démarrer le foreground service (revue adversariale 2026-07-16).
+  /// Un seul dialogue par lancement. Le contrôle natif, lui, est répété
+  /// pour prendre en compte un changement dans les réglages Android.
   static bool _notifPermissionAsked = false;
 
-  /// Démarre réellement le maintien éveillé du relais.
-  ///
-  /// ORDRE CRITIQUE (revue 2026-07-16) : le SERVICE d'abord, la
-  /// permission ensuite. La version précédente attendait la réponse au
-  /// dialogue POST_NOTIFICATIONS avant `startForegroundService` — le
-  /// maintien éveillé était suspendu à un dialogue système : écran
-  /// éteint sans réponse → démarrage refusé (app en fond, Android 12+)
-  /// → relais sans protection → « le cast coupe ». Désormais le service
-  /// part immédiatement (l'app est au premier plan à cet instant) ; la
-  /// permission est demandée en parallèle, une seule fois, et si elle
-  /// est accordée on re-poste la notification (idempotent) pour la
-  /// rendre visible.
-  Future<void> _startRelayKeepAlive(String title) async {
+  Future<void> _startRelayKeepAlive(String title, int session) async {
+    if (CastPlatform.isAndroidHandset) {
+      if (!_relayVisible) {
+        _onRelayStopped(session);
+        return;
+      }
+      if (!_notifPermissionAsked) {
+        _notifPermissionAsked = true;
+        final granted = await NotificationService.instance.requestPermission();
+        if (!granted) {
+          _restrictRelayToForeground(session);
+          return;
+        }
+      }
+      final visible = await PipService.instance.canShowRelayNotification();
+      if (session != _sessionSeq || !_relayKeepAliveActive) return;
+      if (!visible || !_relayVisible) {
+        _restrictRelayToForeground(session);
+        return;
+      }
+    }
     final bool started = await PipService.instance.startBackgroundAudio(
       title, body: l10nNow.castNotifRelayBody,
+      relaySession: CastPlatform.isAndroidHandset ? session : null,
     );
+    if (session != _sessionSeq || !_relayKeepAliveActive) return;
     if (started) {
+      if (_relayForegroundOnly) {
+        _relayForegroundOnly = false;
+        notifyListeners();
+      }
       StructuredLogger.instance.info(domain: 'cast', event: 'relay.keepalive_started');
     } else {
+      if (CastPlatform.isAndroidHandset) _restrictRelayToForeground(session);
       StructuredLogger.instance.warn(domain: 'cast', event: 'relay.keepalive_failed');
+      return;
     }
-    // Android 13+ : sans POST_NOTIFICATIONS, la notification du service
-    // est INVISIBLE → kill OEM probable écran éteint. On la demande en
-    // arrière-plan (jamais bloquant pour le cast), une seule fois.
+    // Ancien lecteur hors ZUNO.
     if (!_notifPermissionAsked) {
       _notifPermissionAsked = true;
       unawaited(
@@ -2277,11 +2367,11 @@ class CastManager extends ChangeNotifier {
             event: 'relay.keepalive_notif_permission',
             ctx: <String, Object?>{'granted': granted},
           );
-          // Accordée APRÈS le démarrage : on re-poste la notification
-          // (ACTION_START met à jour, ne redémarre pas le service).
-          if (granted && _relayKeepAliveActive) {
-            unawaited(PipService.instance
-                .startBackgroundAudio(title, body: l10nNow.castNotifRelayBody));
+          // Seule la session toujours active peut republier sa notification.
+          if (granted && session == _sessionSeq && _relayKeepAliveActive) {
+            unawaited(PipService.instance.startBackgroundAudio(
+              title, body: l10nNow.castNotifRelayBody,
+            ));
           }
         }).catchError((Object _) {
           // Best-effort : sur Android < 13 il n'y a rien à demander.
@@ -2293,6 +2383,14 @@ class CastManager extends ChangeNotifier {
   void _stopRelayKeepAlive() {
     if (!_relayKeepAliveActive) return;
     _relayKeepAliveActive = false;
+    _relayLifecycle?.dispose();
+    _relayLifecycle = null;
+    _relayForegroundOnly = false;
+    _relayHealthCheck?.cancel();
+    _relayHealthCheck = null;
+    if (PipService.instance.onRelayStopped == _onRelayStopped) {
+      PipService.instance.onRelayStopped = null;
+    }
     unawaited(PipService.instance.stopBackgroundAudio());
   }
 

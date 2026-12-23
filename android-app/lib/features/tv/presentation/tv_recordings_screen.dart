@@ -497,6 +497,7 @@ class _RecordingRow extends StatelessWidget {
         onDelete: () => _delete(context),
         onExport: () => exportDvrToUsb(context, rec.filePath),
         onRetry: () => RecordingRepository.instance.retryDeviceCopy(rec),
+        onCancelCopy: () => RecordingRepository.instance.cancelDeviceCopy(rec),
       );
     }
     return Row(
@@ -542,9 +543,13 @@ class _RecordingRow extends StatelessWidget {
                             color: TvAppTokens.of(context).muted,
                           ),
                         ),
+                        if (kNovaDvrLab && rec.deviceCopyPending)
+                          const LinearProgressIndicator(),
                         if (rec.deviceCopyStatus != null)
                           Text(
-                            rec.deviceCopyFailed
+                            rec.deviceCopyStatus == 'CANCELLED'
+                                ? context.l10n.dvrMobileLocalOnly
+                                : rec.deviceCopyFailed
                                 ? (kNovaDvrLab
                                     ? context.l10n.dvrMobileGalleryFailed
                                     : context.l10n.recordingExportFailed(
@@ -576,6 +581,20 @@ class _RecordingRow extends StatelessWidget {
                 child: Icon(Icons.usb_rounded,
                     semanticLabel: context.l10n.dvrExportUsb,
                     color: TvAppTokens.of(context).accentBright)),
+          ),
+          const SizedBox(width: 12),
+        ],
+        if (kNovaDvrLab && rec.deviceCopyPending) ...[
+          TvFocusable(
+            key: ValueKey('dvr-tv-cancel-copy-${rec.id}'),
+            scale: TvFocusScale.small,
+            baseColor: TvAppTokens.of(context).card,
+            onSelect: () => RecordingRepository.instance.cancelDeviceCopy(rec),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(context.l10n.dvrCancelCopy,
+                  style: TvAppTokens.of(context).ui(TvDimens.label)),
+            ),
           ),
           const SizedBox(width: 12),
         ],

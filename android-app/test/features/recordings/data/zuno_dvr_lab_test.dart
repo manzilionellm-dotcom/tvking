@@ -13,6 +13,12 @@ import 'package:tv_king/features/recordings/data/nova_dvr_runtime.dart';
 class _Bridge extends NovaDvrRuntime {
   final calls = <(int?, int?)>[];
   bool refused = false;
+  bool visible = true;
+  bool requireService = false;
+  @override
+  bool get requiresForeground => requireService;
+  @override
+  Future<bool> notificationsVisible() async => visible;
   @override
   Future<({bool exact, bool foreground})> sync(
       int? nextMs, int? untilMs) async {
@@ -94,6 +100,26 @@ void main() {
     await settle();
   }
 
+  test('notifications refusées, aucun REC autonome ni alarme silencieuse', () async {
+    bridge.visible = false;
+    expect(await recorder.schedule(a, show(a, 2, 7)), DvrResult.notificationsOff);
+    expect(await recorder.startNow(a, 'Mire', at(5)), DvrResult.notificationsOff);
+    expect(recorder.plans, isEmpty);
+    expect(captures, isEmpty);
+    final owner = Object();
+    expect(await recorder.reserveManual(owner, a, null), DvrResult.saved);
+    recorder.releaseManual(owner);
+  }, skip: !kNovaDvrLab);
+  test('un refus du FGS avant le téléchargement interdit toute ouverture réseau', () async {
+    bridge.requireService = true;
+    expect(await recorder.schedule(a, show(a, 1, 7)), DvrResult.saved);
+    bridge.refused = true;
+    await tick(1);
+    expect(captures.single.opened, isFalse);
+    expect(recorder.capturing, isFalse);
+    expect(recorder.plans.single.status, DvrStatus.failed);
+    expect(bridge.calls.last.$2, isNull);
+  });
   test('prochaine alarme, protection du service, fin puis désarmement',
       () async {
     expect(await recorder.schedule(a, show(a, 1, 7)), DvrResult.saved);

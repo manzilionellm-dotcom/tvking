@@ -65,13 +65,15 @@ class GalleryStore(private val context: Context) {
     }
 
     /** Invisible jusqu'à la clôture. Un deuxième appel avec la même clé ne crée pas de doublon. */
-    fun publish(
+    internal fun publish(
         file: File,
         name: String,
         mime: String = "video/mp4",
         takenAt: Long = file.lastModified(),
         remember: Boolean = true,
+        guard: PublicationGuard = PublicationGuard(),
     ) = synchronized(lock) {
+        guard.check()
         require(file.isFile && file.length() > 0L && mime.startsWith("video/"))
         checkName(name)
         if (remember && isPublished(name)) return@synchronized
@@ -81,7 +83,7 @@ class GalleryStore(private val context: Context) {
             put(MediaStore.Video.Media.DATE_TAKEN, takenAt)
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            publishLegacy(file, name, mime, takenAt)
+            publishLegacy(file, name, mime, takenAt, guard)
             return@synchronized
         }
         values.put(MediaStore.Video.Media.RELATIVE_PATH, directory)
@@ -90,10 +92,12 @@ class GalleryStore(private val context: Context) {
         try {
             if (remember && !journal.edit().putString(name, uri.toString()).commit())
                 throw IOException("Publication impossible à mémoriser")
-            val copied = resolver.openOutputStream(uri, "w")?.use { out -> file.inputStream().use { it.copyTo(out) } }
+            val copied = resolver.openOutputStream(uri, "w")?.use { out -> guard.copy(file, out) }
             if (copied != file.length()) throw IOException("Copie MediaStore incomplète")
             val finalValues = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-            if (resolver.update(uri, finalValues, null, null) != 1) throw IOException("Publication MediaStore refusée")
+            guard.publish {
+                if (resolver.update(uri, finalValues, null, null) != 1) throw IOException("Publication MediaStore refusée")
+            }
         } catch (e: Exception) {
             // Le journal conserve l'URI en cas de panne du fournisseur, pour la prochaine tentative.
             val retired = runCatching { resolver.delete(uri, null, null) }.isSuccess
@@ -104,7 +108,7 @@ class GalleryStore(private val context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun publishLegacy(file: File, name: String, mime: String, takenAt: Long) {
+    private fun publishLegacy(file: File, name: String, mime: String, takenAt: Long, guard: PublicationGuard) {
         val target = legacyFile(name)
         val dir = target.parentFile ?: throw IOException("Dossier Movies indisponible")
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Dossier Movies indisponible")
@@ -112,10 +116,12 @@ class GalleryStore(private val context: Context) {
             val stage = File.createTempFile(".zuno-", ".part", dir)
             try {
                 stage.outputStream().use { out ->
-                    if (file.inputStream().use { it.copyTo(out) } != file.length()) throw IOException("Copie incomplète")
+                    if (guard.copy(file, out) != file.length()) throw IOException("Copie incomplète")
                     out.fd.sync()
                 }
-                if (!stage.renameTo(target)) throw IOException("Création de la vidéo impossible")
+                guard.publish {
+                    if (!stage.renameTo(target)) throw IOException("Création de la vidéo impossible")
+                }
             } finally {
                 stage.delete()
             }

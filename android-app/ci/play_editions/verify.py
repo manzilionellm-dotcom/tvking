@@ -48,6 +48,26 @@ def verify_manifest(source, edition):
     services = {x.get(A + 'name') for x in app.findall('service')}
     assert (CAST_KEY in metadata) == (edition != 'tv'), 'Configuration Cast incorrecte'
     assert (CAST_SERVICE in services) == (edition != 'tv'), 'Service Cast incorrect'
+    if edition == 'auto':
+        # Contrôle du résultat de la fusion, y compris les ajouts des SDK.
+        expected = {'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_DATA_SYNC',
+                    'FOREGROUND_SERVICE_MEDIA_PLAYBACK'}
+        assert {p.split('.')[-1] for p in permissions
+                if p.startswith('android.permission.FOREGROUND_SERVICE')} == expected, 'Permissions FGS'
+        assert not any(p.startswith('android.permission.READ_MEDIA_') for p in permissions), 'Médiathèque'
+        typed = {}
+        for service in app.findall('service'):
+            kinds = service.get(A + 'foregroundServiceType')
+            if not kinds:
+                continue
+            assert service.get(A + 'exported') == 'false', 'Service FGS exporté'
+            # bundletool peut imprimer les flags sous forme numérique.
+            typed[service.get(A + 'name')] = (int(kinds, 0) if kinds[0].isdigit()
+                                               else set(kinds.split('|')))
+        dvr = 'com.example.tv_king.dvr.ZunoDvrService'
+        assert set(typed) == {dvr, CAST_SERVICE}, 'Service FGS inattendu'
+        assert typed[dvr] in (3, {'dataSync', 'mediaPlayback'}), 'Types DVR'
+        assert typed[CAST_SERVICE] in (2, {'mediaPlayback'}), 'Type Cast'
     return {'edition': edition, 'package': PACKAGES[edition], 'version_code': code,
             'version_name': name, 'cast_sender': edition != 'tv',
             'picture_in_picture': edition != 'tv',

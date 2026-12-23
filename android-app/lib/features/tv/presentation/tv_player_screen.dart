@@ -1321,6 +1321,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
           } else {
             _flash(switch(result) {
               DvrResult.saved => '${t.dvrStarting} · ${t.dvrUntil} ${tvTime(context, selected.until!)}',
+              DvrResult.notificationsOff => t.dvrNotificationRequired,
               DvrResult.past => t.dvrMobileFuture,
               DvrResult.conflict => selected.start == null ? t.dvrLimit : t.dvrConflict,
               DvrResult.disabled => t.dvrDisabled,
@@ -1390,6 +1391,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
         if (!mounted) return;
         _flash(switch(result) {
           DvrResult.saved => t.dvrStarting,
+          DvrResult.notificationsOff => t.dvrNotificationRequired,
           DvrResult.disabled => t.dvrDisabled,
           DvrResult.conflict => t.dvrLimit,
           _ => t.dvrUnavailable,

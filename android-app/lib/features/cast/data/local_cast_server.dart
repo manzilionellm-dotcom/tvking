@@ -47,6 +47,20 @@ class _RelayEntry {
   /// Reconnexions upstream effectuées SANS couper la TV (flux live).
   /// Journalisé à la première pour le diagnostic terrain.
   int upstreamReconnects = 0;
+
+  // Un même récepteur peut ouvrir plusieurs requêtes Range. La suppression
+  // du jeton doit interrompre aussi les connexions HTTP déjà acceptées.
+  final Set<HttpClient> clients = <HttpClient>{};
+  DateTime? lastDisconnect;
+  bool closed = false;
+
+  void close() {
+    closed = true;
+    for (final client in clients.toList()) {
+      client.close(force: true);
+    }
+    clients.clear();
+  }
 }
 
 class LocalCastServer {
@@ -110,6 +124,10 @@ class LocalCastServer {
       s.stop();
     }
     _hlsSessions.clear();
+    for (final entry in _relays.values) {
+      entry.close();
+    }
+    _relays.clear();
     await _server?.close(force: true);
     _server = null;
   }
@@ -390,7 +408,7 @@ class LocalCastServer {
                   MapEntry<String, _RelayEntry> b) =>
               a.value.createdAt.isBefore(b.value.createdAt) ? a : b)
           .key;
-      _relays.remove(oldest);
+      _relays.remove(oldest)?.close();
       // C3 — sessions HLS orphelines : une entrée _relays évincée peut avoir
       // une HlsRelaySession de MÊME token qui, elle, continue de tirer
       // l'upstream jusqu'à son idle-timeout (~120 s) → elle occupe le slot
@@ -441,7 +459,7 @@ class LocalCastServer {
     while (_hlsSessions.length >= _kMaxHlsSessions) {
       final String oldest = _hlsSessions.keys.first;
       _hlsSessions.remove(oldest)?.stop();
-      _relays.remove(oldest);
+      _relays.remove(oldest)?.close();
     }
   }
 
@@ -468,8 +486,21 @@ class LocalCastServer {
   void clearRelay(String relayUrl) {
     final String? token = _tokenFromUrl(relayUrl);
     if (token == null) return;
-    _relays.remove(token);
+    _relays.remove(token)?.close();
     _hlsSessions.remove(token)?.stop();
+  }
+
+  /// La TV peut disparaître sans envoyer de message au SDK. Pour le DLNA,
+  /// tolérer la même fenêtre de reconnexion que pour le relais HLS.
+  bool relayStillNeeded(String relayUrl) {
+    final token = _tokenFromUrl(relayUrl);
+    final entry = _relays[token];
+    if (entry == null || entry.closed) return false;
+    final hls = _hlsSessions[token];
+    if (hls != null) return !hls.isStopped;
+    return entry.clients.isNotEmpty ||
+        DateTime.now().difference(entry.lastDisconnect ?? entry.createdAt) <
+            HlsRelaySession.kIdleTimeout;
   }
 
   /// Etat REEL de la session HLS derriere [relayUrl], pour enrichir les
@@ -566,14 +597,24 @@ class LocalCastServer {
     }
 
     final HttpResponse out = req.response;
+    // Un direct peut marquer une longue pause après ses premiers octets.
+    // Envoyer immédiatement le premier bloc au récepteur.
+    out.bufferOutput = false;
     final String? rangeHeader = req.headers.value(HttpHeaders.rangeHeader);
     bool headersWritten = false;
     bool clientGone = false;
+    HttpClient? activeClient;
+    void receiverClosed() {
+      clientGone = true;
+      // Couper la source même si aucun nouveau bloc ne vient réveiller
+      // la boucle de lecture. Les autres requêtes Range restent autonomes.
+      activeClient?.close(force: true);
+    }
     // `done` complète (souvent avec erreur) dès que la TV ferme la
     // connexion — c'est notre signal d'arrêt de la boucle.
     unawaited(out.done.then<void>(
-      (_) => clientGone = true,
-      onError: (Object _) => clientGone = true,
+      (_) => receiverClosed(),
+      onError: (Object _) => receiverClosed(),
     ));
 
     // `true` une fois constaté que l'upstream est un flux SANS fin
@@ -584,7 +625,7 @@ class LocalCastServer {
     int consecutiveNoData = 0;
     const int kMaxConsecutiveNoData = 6;
 
-    while (!clientGone) {
+    while (!clientGone && !entry.closed) {
       final HttpClient client = HttpClient()
         ..connectionTimeout = const Duration(seconds: 8)
         // idleTimeout doit être LARGE — un flux LIVE peut avoir des
@@ -594,6 +635,8 @@ class LocalCastServer {
         ..idleTimeout = const Duration(minutes: 10)
         ..userAgent = _kUpstreamUserAgent
         ..autoUncompress = false;
+      entry.clients.add(client);
+      activeClient = client;
       bool gotData = false;
       try {
         final HttpClientRequest up =
@@ -623,7 +666,7 @@ class LocalCastServer {
         // pas pour une TV lente) et surface immédiatement l'erreur
         // d'écriture quand la TV coupe.
         await for (final List<int> chunk in upResp) {
-          if (clientGone) break;
+          if (clientGone || entry.closed) break;
           out.add(chunk);
           await out.flush();
           gotData = true;
@@ -644,6 +687,9 @@ class LocalCastServer {
           return;
         }
       } finally {
+        entry.clients.remove(client);
+        activeClient = null;
+        entry.lastDisconnect = DateTime.now();
         client.close(force: true);
       }
 
@@ -798,7 +844,7 @@ class LocalCastServer {
   }) async {
     await start();
     // Une seule session navigateur à la fois : on remplace la précédente.
-    if (_browserToken != null) _relays.remove(_browserToken);
+    if (_browserToken != null) _relays.remove(_browserToken)?.close();
     final DlnaProfile profile =
         DlnaProfiles.select(url: upstreamUrl, finalMime: null);
     final String token = _randomToken();
@@ -817,7 +863,7 @@ class LocalCastServer {
   /// Arrête la session navigateur (l'écran repassera en « attente »).
   void stopBrowser() {
     if (_browserToken != null) {
-      _relays.remove(_browserToken);
+      _relays.remove(_browserToken)?.close();
       _browserToken = null;
     }
   }

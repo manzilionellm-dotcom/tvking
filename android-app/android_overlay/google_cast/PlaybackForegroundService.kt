@@ -24,8 +24,8 @@
 //    4. Swipe de l'app hors des récents → onTaskRemoved → stopSelf
 //       (l'utilisateur a fermé l'app → on coupe le son de fond).
 //
-//  Ce fichier est CHECKÉ DANS le repo (android_overlay/) et copié par
-//  apply_cast_patch.sh vers android/app/src/main/kotlin/... au build CI.
+//  ZUNO Play compile ce fichier via syncSharedCast. Pour son relais
+//  mobile, le bouton Arrêter doit aussi interrompre le flux Dart.
 // =========================================================
 
 package com.manzilionellm.tvking
@@ -37,12 +37,15 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.ResultReceiver
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 
 class PlaybackForegroundService : Service() {
 
@@ -56,6 +59,22 @@ class PlaybackForegroundService : Service() {
         const val ACTION_START = "com.manzilionellm.tvking.playback.START"
         const val ACTION_STOP = "com.manzilionellm.tvking.playback.STOP"
         const val EXTRA_TITLE = "title"
+        const val EXTRA_RELAY_SESSION = "relaySession"
+        const val EXTRA_RELAY_CALLBACK = "relayCallback"
+        const val RELAY_STARTED = 1
+        const val RELAY_STOPPED = 2
+        const val RELAY_FAILED = 3
+
+        // Android peut autoriser le service tout en masquant sa notification.
+        // ZUNO exige que l'application et le canal permettent son affichage.
+        fun canShowRelayNotification(context: Context): Boolean = try {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                    manager.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE)
+        } catch (_: RuntimeException) {
+            false
+        }
 
         /// Texte de la 2e ligne de la notification. Par défaut le mode
         /// « Écouteurs » historique ; le CAST RELAIS (le téléphone
@@ -79,6 +98,8 @@ class PlaybackForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var relaySession = 0
+    private var relayCallback: ResultReceiver? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -89,32 +110,47 @@ class PlaybackForegroundService : Service() {
                 val body = intent.getStringExtra(EXTRA_BODY) ?: DEFAULT_BODY
                 val stopLabel =
                     intent.getStringExtra(EXTRA_STOP_LABEL) ?: DEFAULT_STOP_LABEL
-                Log.i(TAG, "START background keep-alive: $title ($body)")
-                createChannelIfNeeded(
-                    intent.getStringExtra(EXTRA_CHANNEL_NAME) ?: DEFAULT_CHANNEL_NAME,
-                    intent.getStringExtra(EXTRA_CHANNEL_DESC) ?: DEFAULT_CHANNEL_DESC,
-                )
-                startForeground(
-                    NOTIFICATION_ID,
-                    buildNotification(title, body, stopLabel),
-                )
+                // Aucun titre de programme ni URL dans les journaux.
+                relaySession = intent.getIntExtra(EXTRA_RELAY_SESSION, 0)
+                @Suppress("DEPRECATION")
+                relayCallback = intent.getParcelableExtra<ResultReceiver>(EXTRA_RELAY_CALLBACK)
+                try {
+                    createChannelIfNeeded(
+                        intent.getStringExtra(EXTRA_CHANNEL_NAME) ?: DEFAULT_CHANNEL_NAME,
+                        intent.getStringExtra(EXTRA_CHANNEL_DESC) ?: DEFAULT_CHANNEL_DESC,
+                    )
+                    if (relayCallback != null && !canShowRelayNotification(this)) {
+                        relayCallback?.send(RELAY_FAILED, null)
+                        finishPlayback()
+                        return START_NOT_STICKY
+                    }
+                    val notice = buildNotification(title, body, stopLabel)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        startForeground(NOTIFICATION_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                    } else {
+                        startForeground(NOTIFICATION_ID, notice)
+                    }
+                    relayCallback?.send(RELAY_STARTED, null)
+                    Log.i(TAG, "START mediaPlayback")
+                } catch (e: RuntimeException) {
+                    Log.w(TAG, "Échec de la promotion mediaPlayback : ${e.javaClass.simpleName}")
+                    relayCallback?.send(RELAY_FAILED, null)
+                    finishPlayback()
+                    return START_NOT_STICKY
+                }
                 acquireLocks()
             }
             ACTION_STOP -> {
-                Log.i(TAG, "STOP background audio")
-                releaseLocks()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                } else {
-                    @Suppress("DEPRECATION")
-                    stopForeground(true)
+                // Une ancienne notification ne doit pas couper la nouvelle TV.
+                if (relaySession != 0 && intent.getIntExtra(EXTRA_RELAY_SESSION, 0) != relaySession) {
+                    return START_NOT_STICKY
                 }
-                stopSelf()
+                relayCallback?.send(RELAY_STOPPED, null)
+                finishPlayback()
             }
             else -> {
                 // Re-livraison sans action exploitable → on s'arrête.
-                releaseLocks()
-                stopSelf()
+                finishPlayback()
             }
         }
         // NOT_STICKY : si l'OS tue le service, on NE le relance pas tout
@@ -127,7 +163,13 @@ class PlaybackForegroundService : Service() {
     /// L'utilisateur a "swipe" l'app hors des récents → il a fermé l'app,
     /// donc on COUPE le son de fond (≠ enregistrement qui, lui, survit).
     override fun onTaskRemoved(rootIntent: Intent?) {
-        Log.i(TAG, "onTaskRemoved — app fermée, on coupe l'audio de fond")
+        relayCallback?.send(RELAY_STOPPED, null)
+        finishPlayback()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun finishPlayback() {
+        forgetRelay()
         releaseLocks()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -136,10 +178,15 @@ class PlaybackForegroundService : Service() {
             stopForeground(true)
         }
         stopSelf()
-        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun forgetRelay() {
+        relayCallback = null
     }
 
     override fun onDestroy() {
+        Log.i(TAG, "STOP mediaPlayback")
+        forgetRelay()
         releaseLocks()
         super.onDestroy()
     }
@@ -168,10 +215,11 @@ class PlaybackForegroundService : Service() {
         // son de fond + retire la notification).
         val stopIntent = Intent(this, PlaybackForegroundService::class.java).apply {
             action = ACTION_STOP
+            putExtra(EXTRA_RELAY_SESSION, relaySession)
         }
         val stopPi = PendingIntent.getService(
             this,
-            1,
+            if (relaySession != 0) relaySession else 1,
             stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -181,6 +229,8 @@ class PlaybackForegroundService : Service() {
             .setContentText(body)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)

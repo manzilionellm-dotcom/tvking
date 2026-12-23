@@ -27,6 +27,17 @@ class GalleryExporter {
   static const MethodChannel _channel =
       MethodChannel('com.manzilionellm.tvking/gallery');
 
+  /// Annule uniquement la copie identifiée. Une publication déjà achevée
+  /// ne doit pas être présentée comme une annulation réussie.
+  static Future<bool> cancelPublication(String key) async {
+    try {
+      return await _channel.invokeMethod<bool>('cancelPublication',
+          {'recordingKey': key}).timeout(const Duration(seconds: 15)) == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Résultat de l'export. Contient un flag de succès et, en cas
   /// d'échec, le code + message d'erreur côté natif pour qu'on puisse
   /// l'afficher dans le snackbar (au lieu d'un "indisponible" vague).
@@ -36,6 +47,7 @@ class GalleryExporter {
     String? recordingKey,
     int? recordedAtMillis,
     int? expectedBytes,
+    bool retryCancelled = false,
   }) async {
     try {
       final bool? result = await _channel.invokeMethod<bool>(
@@ -44,6 +56,7 @@ class GalleryExporter {
         recordingKey == null ? 'exportVideo' : 'publishRecording',
         <String, dynamic>{
           if (recordingKey != null) 'recordingKey': recordingKey,
+          if (retryCancelled) 'retryCancelled': true,
           if (recordedAtMillis != null) 'recordedAtMillis': recordedAtMillis,
           if (expectedBytes != null) 'expectedBytes': expectedBytes,
           'srcPath': srcPath,

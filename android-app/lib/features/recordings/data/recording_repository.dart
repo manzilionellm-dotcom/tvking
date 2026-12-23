@@ -49,12 +49,34 @@ class RecordingRepository {
   final NovaDvrStorage? _storage;
   final _exportUntil = ValueNotifier<int?>(null);
 
-  /// Un export maintient le service Android sans occuper un créneau DVR.
+  /// Échéance de la réponse du worker, indépendante du service DVR.
   ValueListenable<int?> get exportUntil => _exportUntil;
 
   bool _initialized = false;
   static bool get publishesToGallery => _publishLocalRecordings;
   final Map<int, Future<bool>> _publishing = {};
+  final _cancelling = <int>{};
+
+  String _galleryKey(Recording rec) =>
+      '${rec.id}-${rec.startedAt}-${p.basename(rec.filePath)}';
+
+  /// Le travail peut déjà être dans WorkManager ou attendre derrière un
+  /// autre fichier. Une annulation confirmée ne doit jamais recréer ce travail.
+  Future<bool> cancelDeviceCopy(Recording rec) async {
+    final id = rec.id;
+    if (!kNovaDvrLab || !rec.deviceCopyPending || id == null ||
+        !_cancelling.add(id)) return false;
+    try {
+      if (!await GalleryExporter.cancelPublication(_galleryKey(rec))) return false;
+      final db = await PlaylistDatabase.instance.database;
+      await db.update('recordings', {'device_copy_status': 'CANCELLED'},
+          where: 'id = ? AND device_copy_status = ?', whereArgs: [id, 'pending']);
+      await _refresh();
+      return _cache.any((r) => r.id == id && r.deviceCopyStatus == 'CANCELLED');
+    } finally {
+      _cancelling.remove(id);
+    }
+  }
   final StreamController<List<Recording>> _controller =
       StreamController<List<Recording>>.broadcast();
   List<Recording> _cache = const <Recording>[];
@@ -311,7 +333,8 @@ class RecordingRepository {
     return GalleryExporter.exportVideo(
       srcPath: rec.filePath,
       displayName: p.basenameWithoutExtension(rec.filePath),
-      recordingKey: '${rec.id}-${rec.startedAt}-${p.basename(rec.filePath)}',
+      recordingKey: _galleryKey(rec),
+      retryCancelled: rec.deviceCopyStatus == 'CANCELLED',
       recordedAtMillis: rec.startedAt,
       expectedBytes: kNovaDvrLab ? rec.fileSizeBytes : null,
     );
@@ -322,6 +345,7 @@ class RecordingRepository {
     try {
       if (previous != null) await previous;
       if (kNovaDvrLab) {
+        if (!_cache.any((row) => row.id == id && row.deviceCopyPending)) return false;
         _exportUntil.value = DateTime.now().add(exportTimeout).millisecondsSinceEpoch;
       }
       final request = _sendToGallery(rec, justChecked && previous == null, _exportUntil.value);
@@ -358,8 +382,12 @@ class RecordingRepository {
 
   Future<void> retryDeviceCopy(Recording rec) async {
     if (!_publishLocalRecordings || !rec.deviceCopyFailed || rec.id == null) return;
+    // Une demande explicite ne doit pas se rattacher à l'ancien worker
+    // annulé encore en train de libérer ses ressources.
+    final previous = _publishing[rec.id];
+    if (previous != null) await previous;
     if (kNovaDvrLab && const {'PERMISSION_DENIED', 'PERMISSION_REQUIRED'}.contains(rec.deviceCopyStatus)) {
-      await NovaDvrRuntime().permissions();
+      await NovaDvrRuntime().storagePermission();
     }
     final db = await PlaylistDatabase.instance.database;
     final changed = await db.update(

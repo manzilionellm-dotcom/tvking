@@ -122,7 +122,8 @@ class _TvChannelGuideScreenState extends State<TvChannelGuideScreen> {
         title: t.dvrSchedule,
         description:
             '${program.title} · ${tvTime(context, program.startDateTime)}'
-            ' – ${tvTime(context, program.stopDateTime)}\n$hint',
+            ' – ${tvTime(context, program.stopDateTime)}\n$hint'
+            '${lab && !dvr.exact ? "\n${t.dvrBackgroundHint}" : ""}',
         choices: <int, String>{
           0: t.dvrOnTime,
           for (final m in [5, 10])
@@ -153,6 +154,7 @@ class _TvChannelGuideScreenState extends State<TvChannelGuideScreen> {
         return;
       }
       final message = switch (result) {
+        DvrResult.notificationsOff => t.dvrNotificationRequired,
         DvrResult.conflict => t.dvrConflict,
         DvrResult.disabled => t.dvrDisabled,
         _ => t.dvrUnavailable,

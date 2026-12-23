@@ -58,23 +58,14 @@ class GalleryExporter(
     messenger: BinaryMessenger,
     private val context: Context,
     private val activity: Activity? = null,
-    // Avec le DVR le moteur et l'export survivent à la fermeture du lecteur.
-    // Le rappel borne la durée de protection et n'emprunte aucune Activity.
+    // Retient le moteur pendant l’attente du résultat, sans prolonger le service DVR.
     private val beginPublication: (() -> Runnable)? = null,
 ) : MethodChannel.MethodCallHandler {
 
     companion object {
-        private const val TAG = "GalleryExporter"
         private const val CHANNEL = "com.manzilionellm.tvking/gallery"
-        // Taille plancher du tampon de copie d'échantillon (remux). Une
-        // I-frame 4K peut dépasser 1 MiB ; on prend large pour ne pas
-        // lever "buffer too small" sur readSampleData.
-        private const val MIN_BUFFER_BYTES = 4 * 1024 * 1024
-
-        // Délai d'attente unitaire des opérations MediaCodec (µs).
-        private const val CODEC_TIMEOUT_US = 10_000L
         private const val STORAGE_REQUEST_CODE = 55021
-        // Deux moteurs Flutter recréés partagent la même file de publications.
+        // L’export manuel reste disponible immédiatement et ne requiert aucun service.
         private val ioExecutor = Executors.newSingleThreadExecutor()
     }
 
@@ -85,44 +76,31 @@ class GalleryExporter(
 
     // Le transcodage est lourd → thread dédié. Les callbacks Flutter
     // doivent revenir sur le thread principal (mainHandler).
-    private val store = GalleryStore(context)
+    private val publications = GalleryPublications(context.applicationContext)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var attached = true
     internal var legacyDenied = false
     private var pendingPermission: Pair<Map<String, Any?>, MethodChannel.Result>? = null
 
-    private class ExportFailure(val code: String, message: String) : IOException(message)
-
-    private data class SourceTracks(
-        val videoTrack: Int,
-        val videoFormat: MediaFormat,
-        val audioTrack: Int,
-        val audioFormat: MediaFormat?,
-    ) {
-        val hasAudio: Boolean get() = audioFormat != null
-    }
-
-    /** Résultat interne d'un export, traduit ensuite en result.success/error. */
-    private class ExportOutcome private constructor(
-        val ok: Boolean,
-        val code: String?,
-        val message: String?,
-    ) {
-        companion object {
-            fun success() = ExportOutcome(true, null, null)
-            fun error(code: String, message: String?) = ExportOutcome(false, code, message)
-        }
-    }
-
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "cancelPublication" -> {
+                val key = (call.arguments as? Map<*, *>)?.get("recordingKey") as? String
+                if (key.isNullOrBlank()) {
+                    result.error("INVALID_ARGS", "Identifiant d’enregistrement requis", null)
+                    return
+                }
+                publications.cancel(key) { confirmed -> if (attached) result.success(confirmed) }
+            }
             "exportVideo", "publishRecording" -> {
                 if (pendingPermission != null) {
                     result.error("EXPORT_IN_PROGRESS", "Un export est déjà en cours", null)
                     return
                 }
                 @Suppress("UNCHECKED_CAST")
-                val args = call.arguments as? Map<String, Any?> ?: emptyMap()
+                val input = call.arguments as? Map<String, Any?> ?: emptyMap()
+                // Seule la commande DVR demande une publication persistante.
+                val args = if (call.method == "publishRecording") input else input - "recordingKey"
                 if (call.method == "publishRecording" && (args["recordingKey"] as? String).isNullOrBlank()) {
                     result.error("INVALID_ARGS", "Identifiant d’enregistrement requis", null)
                     return
@@ -155,6 +133,7 @@ class GalleryExporter(
 
     fun detach() {
         attached = false
+        publications.detach()
         channel.setMethodCallHandler(null)
         pendingPermission = null
     }
@@ -173,18 +152,16 @@ class GalleryExporter(
 
     private fun startExport(args: Map<String, Any?>, result: MethodChannel.Result) {
         val release = beginPublication?.invoke()
+        val complete = { outcome: ExportOutcome ->
+            try { finish(result, outcome) } finally { release?.run() }
+        }
+        if (args["recordingKey"] != null) {
+            publications.enqueue(args, complete)
+            return
+        }
         ioExecutor.execute {
-            val outcome = try {
-                exportVideoBlocking(args)
-            } catch (e: ExportFailure) {
-                ExportOutcome.error(e.code, e.message)
-            } catch (e: Exception) {
-                Log.e(TAG, "exportVideo failed: ${e.javaClass.simpleName}")
-                ExportOutcome.error("EXPORT_FAILED", e.message)
-            }
-            mainHandler.post {
-                try { finish(result, outcome) } finally { release?.run() }
-            }
+            val outcome = GalleryConversion(context.applicationContext).run(args)
+            mainHandler.post { complete(outcome) }
         }
     }
 
@@ -192,6 +169,71 @@ class GalleryExporter(
         if (!attached) return
         if (outcome.ok) result.success(true)
         else result.error(outcome.code ?: "EXPORT_FAILED", outcome.message, null)
+    }
+
+}
+
+/** Le même nom est utilisé pour reconnaître une sortie 126 antérieure à WorkManager. */
+internal fun galleryName(context: Context, displayName: String, key: String?): String {
+    val stem = GalleryExportPolicy.displayName(displayName).removeSuffix(".mp4")
+    val suffix = key?.let { UUID.nameUUIDFromBytes((context.packageName + "/" + it).toByteArray()) }
+        ?: UUID.randomUUID()
+    return "${stem}_${suffix}.mp4"
+}
+
+internal class ExportOutcome private constructor(
+    val ok: Boolean,
+    val code: String?,
+    val message: String?,
+) {
+    companion object {
+        fun success() = ExportOutcome(true, null, null)
+        fun error(code: String, message: String?) = ExportOutcome(false, code, message)
+    }
+}
+
+/** Pipeline partagé entre l’export manuel et un Worker recréé sans moteur Flutter. */
+internal class GalleryConversion(
+    private val context: Context,
+    private val guard: PublicationGuard = PublicationGuard(),
+) {
+    companion object {
+        private const val TAG = "GalleryExporter"
+        // Taille plancher du tampon de copie d'échantillon (remux). Une
+        // I-frame 4K peut dépasser 1 MiB ; on prend large pour ne pas
+        // lever "buffer too small" sur readSampleData.
+        private const val MIN_BUFFER_BYTES = 4 * 1024 * 1024
+
+        // Délai d'attente unitaire des opérations MediaCodec (µs).
+        private const val CODEC_TIMEOUT_US = 10_000L
+        // Une seule conversion matérielle à la fois, y compris si plusieurs REC se terminent ensemble.
+        private val codecLock = java.util.concurrent.locks.ReentrantLock(true)
+    }
+
+    private val store = GalleryStore(context)
+    private data class SourceTracks(
+        val videoTrack: Int,
+        val videoFormat: MediaFormat,
+        val audioTrack: Int,
+        val audioFormat: MediaFormat?,
+    ) {
+        val hasAudio: Boolean get() = audioFormat != null
+    }
+
+    fun run(args: Map<String, Any?>): ExportOutcome = try {
+        guard.check()
+        while (!codecLock.tryLock(250, java.util.concurrent.TimeUnit.MILLISECONDS)) guard.check()
+        try {
+            guard.check()
+            exportVideoBlocking(args)
+        } finally {
+            codecLock.unlock()
+        }
+    } catch (e: ExportFailure) {
+        ExportOutcome.error(e.code, e.message)
+    } catch (e: Exception) {
+        Log.e(TAG, "exportVideo failed: ${e.javaClass.simpleName}")
+        ExportOutcome.error("EXPORT_FAILED", e.message)
     }
 
     // ============================================================
@@ -209,11 +251,11 @@ class GalleryExporter(
         // Nom reproductible par enregistrement. Après une perte de connexion Flutter
         // entre la publication et son accusé, la relance retrouve exactement le même MP4.
         val key = args["recordingKey"] as? String
-        val stem = GalleryExportPolicy.displayName(displayName).removeSuffix(".mp4")
-        val suffix = key?.let { UUID.nameUUIDFromBytes((context.packageName + "/" + it).toByteArray()) }
-            ?: UUID.randomUUID()
-        val publicName = "${stem}_${suffix}.mp4"
-        if (key != null && store.isPublished(publicName)) return ExportOutcome.success()
+        val publicName = galleryName(context, displayName, key)
+        if (key != null && store.isPublished(publicName)) {
+            guard.publish { /* La sortie a survécu à la fermeture de l'application. */ }
+            return ExportOutcome.success()
+        }
 
         val srcFile = File(srcPath)
         // Une conversion peut être longue. Ne jamais présenter comme
@@ -233,15 +275,20 @@ class GalleryExporter(
             )
         }
 
+        guard.check()
         val source = inspectSource(srcFile)
-        val dataFile = remuxToMp4(srcFile, source) ?: transcodeToMp4(srcFile, source)
+        val dataFile = guard.convert(
+            remux = { remuxToMp4(srcFile, source) },
+            encode = { transcodeToMp4(srcFile, source) },
+        )
             ?: return ExportOutcome.error("CONVERSION_FAILED", "Aucun MP4 H.264/AAC complet n'a été produit")
         return try {
+            guard.check()
             validatePortableMp4(dataFile, source)
             if (changed()) return ExportOutcome.error("SRC_CHANGED", null)
             val takenAt = (args["recordedAtMillis"] as? Number)?.toLong()?.takeIf { it > 0L }
                 ?: srcFile.lastModified()
-            store.publish(dataFile, publicName, takenAt = takenAt, remember = key != null)
+            store.publish(dataFile, publicName, takenAt = takenAt, remember = key != null, guard = guard)
             ExportOutcome.success()
         } catch (e: ExportFailure) {
             ExportOutcome.error(e.code, e.message)
@@ -276,6 +323,7 @@ class GalleryExporter(
                 val read = FileInputStream(file).use { input ->
                     var position = 0
                     while (position < prefix.size) {
+                        guard.check()
                         val count = input.read(prefix, position, prefix.size - position)
                         if (count < 0) break
                         position += count
@@ -375,6 +423,7 @@ class GalleryExporter(
             val lastPts = HashMap<Int, Long>()
             val sampleCounts = HashMap<Int, Int>()
             while (true) {
+                guard.check()
                 var sampleSize: Int
                 while (true) {
                     try {
@@ -402,6 +451,7 @@ class GalleryExporter(
                         (markedAdts || isTransportStream && GalleryExportPolicy.adtsSync(buffer, 0, sampleSize))) {
                         val frames = GalleryExportPolicy.adtsFrames(buffer, sampleSize) ?: return null
                         for (frame in frames) {
+                            guard.check()
                             bufferInfo.set(frame.offset, frame.size, pts + frame.timeOffsetUs, bufferInfo.flags)
                             muxer.writeSampleData(dstTrack, buffer, bufferInfo)
                         }
@@ -420,6 +470,9 @@ class GalleryExporter(
             if (indexMap.values.any { (sampleCounts[it] ?: 0) == 0 }) return null
             complete = true
             return outFile
+        } catch (e: ExportFailure) {
+            // Une annulation ne doit jamais provoquer un repli vers le transcodage.
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "remux échoué (${e.javaClass.simpleName}: ${e.message})")
             try {
@@ -455,6 +508,7 @@ class GalleryExporter(
 
     /** Conversion native complète : l'audio présent dans la source est obligatoire. */
     private fun transcodeToMp4(srcFile: File, source: SourceTracks): File? {
+        guard.check()
         val vFormat = source.videoFormat
         if (!vFormat.containsKey(MediaFormat.KEY_WIDTH) || !vFormat.containsKey(MediaFormat.KEY_HEIGHT)) {
             throw ExportFailure("UNSUPPORTED_CODEC", "Dimensions vidéo inconnues")
@@ -576,6 +630,7 @@ class GalleryExporter(
     private fun configuredEncoder(format: MediaFormat, targetBitrate: Int): MediaCodec {
         val mime = format.getString(MediaFormat.KEY_MIME)!!
         for (info in MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos) {
+            guard.check()
             if (!info.isEncoder || !info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue
             var codec: MediaCodec? = null
             try {
@@ -613,6 +668,7 @@ class GalleryExporter(
             extractor.selectTrack(source.videoTrack)
             val timestamps = ArrayList<Long>()
             while (timestamps.size < 120 && extractor.sampleTime >= 0) {
+                guard.check()
                 timestamps.add(extractor.sampleTime)
                 if (!extractor.advance()) break
             }
@@ -679,8 +735,14 @@ class GalleryExporter(
                 muxer.start()
                 muxing = true
                 // Vide les échantillons mis en attente avant le démarrage.
-                for (p in pendingVideo) muxer.writeSampleData(videoMuxTrack, ByteBuffer.wrap(p.data), p.info)
-                for (p in pendingAudio) muxer.writeSampleData(audioMuxTrack, ByteBuffer.wrap(p.data), p.info)
+                for (p in pendingVideo) {
+                    guard.check()
+                    muxer.writeSampleData(videoMuxTrack, ByteBuffer.wrap(p.data), p.info)
+                }
+                for (p in pendingAudio) {
+                    guard.check()
+                    muxer.writeSampleData(audioMuxTrack, ByteBuffer.wrap(p.data), p.info)
+                }
                 pendingVideo.clear()
                 pendingAudio.clear()
                 pendingBytes = 0L
@@ -732,6 +794,7 @@ class GalleryExporter(
 
         try {
             while (!videoEncoderDone || !audioEncoderDone) {
+                guard.check()
                 if (GalleryExportPolicy.stalled(SystemClock.elapsedRealtime(), lastProgressMs)) {
                     Log.w(TAG, "transcode: aucune progression depuis une minute")
                     return false

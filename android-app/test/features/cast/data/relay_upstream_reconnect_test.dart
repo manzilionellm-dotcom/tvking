@@ -25,6 +25,61 @@ void main() {
   // par un mock qui répond 400 à tout — or ce test exerce de VRAIES
   // sockets loopback (même approche que hls_relay_session_test).
 
+  test('Arrêter ferme aussi une connexion DLNA déjà ouverte', () async {
+    final upstream = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final server = LocalCastServer.instance;
+    final tv = HttpClient();
+    final closed = Completer<void>();
+    Socket? source;
+    addTearDown(() async {
+      tv.close(force: true);
+      source?.destroy();
+      await upstream.close();
+      await server.stop();
+    });
+    upstream.listen((socket) {
+      source = socket;
+      // Lire la fermeture TCP directement. HttpResponse.done seul peut
+      // attendre indéfiniment quand la source n'écrit plus après le 1er bloc.
+      void onClosed() {
+        if (!closed.isCompleted) closed.complete();
+      }
+      var sent = false;
+      socket.listen((_) {
+        if (sent) return;
+        sent = true;
+        // Réponse chunked ouverte sans le dernier bloc de taille zéro.
+        socket.write('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n'
+            'Content-Type: video/mp2t\r\n\r\n4000\r\n');
+        socket.add(List<int>.filled(0x4000, 1));
+        socket.write('\r\n');
+      }, onDone: onClosed, onError: (Object _) => onClosed());
+    });
+    const profile = DlnaProfile(
+      mime: 'video/mp2t', profileName: null,
+      transferMode: DlnaTransferMode.streaming,
+      objectClass: 'object.item.videoItem', fileExtension: 'ts',
+    );
+    final relay = (await server.registerRelay(
+      upstreamUrl: 'http://127.0.0.1:${upstream.port}/demo.ts',
+      profile: profile, receiverHost: '127.0.0.1',
+    ))!;
+    final uri = Uri.parse(relay).replace(host: '127.0.0.1');
+    final reply = await (await tv.getUrl(uri)).close().timeout(const Duration(seconds: 5));
+    expect(reply.statusCode, 200);
+    expect(server.relayStillNeeded(relay), isTrue);
+    final received = Completer<void>();
+    final finished = reply.forEach((bytes) {
+      if (bytes.isNotEmpty && !received.isCompleted) received.complete();
+    });
+    await received.future.timeout(const Duration(seconds: 5));
+    expect(closed.isCompleted, isFalse);
+    server.clearRelay(relay);
+    expect(server.relayStillNeeded(relay), isFalse);
+    await finished.timeout(const Duration(seconds: 5));
+    await closed.future.timeout(const Duration(seconds: 5));
+  });
+
   test('relais live : reconnexion upstream sans couper la TV', () async {
     // Upstream factice : chaque connexion envoie 1000 octets marqués
     // du numéro de connexion, puis FERME (simule la coupure Xtream).

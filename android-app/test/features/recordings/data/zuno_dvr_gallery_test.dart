@@ -19,6 +19,12 @@ import 'package:tv_king/features/recordings/domain/recording.dart';
 class _Bridge extends NovaDvrRuntime {
   final calls = <(int?, int?, String)>[];
   int prompts = 0;
+  int storagePrompts = 0;
+  @override
+  Future<void> storagePermission() async {
+    storagePrompts++;
+    await dialog?.future;
+  }
   Completer<void>? dialog;
 
   @override
@@ -84,7 +90,7 @@ void main() {
   Future<Recording> capture() async {
     counter++;
     final file =
-        await File('${dir.path}/DVR-$counter.ts').writeAsBytes([1, 2, 3, 4]);
+        await File('${dir.path}${Platform.pathSeparator}DVR-$counter.ts').writeAsBytes([1, 2, 3, 4]);
     return repo.startRecording(
       channelId: 'fixture',
       channelName: 'Mire',
@@ -117,7 +123,7 @@ void main() {
     });
 
     test(
-      'le service poursuit la conversion sans immobiliser le planning',
+      'la copie différée ne démarre ni ne prolonge le service DVR',
       () async {
         final bridge = _Bridge();
         final rec = await capture();
@@ -167,11 +173,11 @@ void main() {
         expect(dvr.capturing, isFalse);
         expect(repo.current.single.deviceCopyPending, isTrue);
         expect(repo.exportUntil.value, greaterThan(next));
-        expect(bridge.calls.last, (next, repo.exportUntil.value, 'exporting'));
-        expect(bridge.calls.skip(before).every((c) => c.$2 != null), isTrue);
+        expect(bridge.calls.last, (next, null, 'recording'));
+        expect(bridge.calls.skip(before).every((c) => c.$2 == null), isTrue);
         expect(calls.single.arguments['expectedBytes'], 4);
         expect(await dvr.cancel(dvr.plans.single.id), isTrue);
-        expect(bridge.calls.last, (null, repo.exportUntil.value, 'exporting'));
+        expect(bridge.calls.last, (null, null, 'recording'));
         release.complete(true);
         await _idle(repo);
         await dvr.tick();
@@ -181,6 +187,37 @@ void main() {
         expect(await File(rec.filePath).readAsBytes(), [1, 2, 3, 4]);
       },
     );
+
+    test('annulation confirmée, original intact et aucune reprise automatique', () async {
+      final rec = await capture();
+      final started = Completer<void>();
+      final finished = Completer<bool>();
+      messenger.setMockMethodCallHandler(gallery, (call) async {
+        calls.add(call);
+        if (call.method == 'cancelPublication') {
+          expect(call.arguments['recordingKey'], calls.first.arguments['recordingKey']);
+          finished.completeError(PlatformException(code: 'CANCELLED'));
+          return true;
+        }
+        if (call.arguments['retryCancelled'] == true) return true;
+        started.complete();
+        return finished.future;
+      });
+      await repo.finishRecording(rec, expectedBytes: 4);
+      await started.future;
+      expect(await repo.cancelDeviceCopy(repo.current.single), isTrue);
+      await _idle(repo);
+      expect(repo.current.single.deviceCopyStatus, 'CANCELLED');
+      expect(await File(rec.filePath).readAsBytes(), [1, 2, 3, 4]);
+      await repo.resumeExports();
+      final reopened = RecordingRepository.testing();
+      await reopened.initialize();
+      expect(reopened.current.single.deviceCopyStatus, 'CANCELLED');
+      expect(calls.map((c) => c.method), ['publishRecording', 'cancelPublication']);
+      await reopened.retryDeviceCopy(reopened.current.single);
+      expect(reopened.current.single.deviceCopySaved, isTrue);
+      expect(calls.last.arguments['retryCancelled'], isTrue);
+    });
 
     test('le dialogue de permission ne bloque pas la minuterie', () async {
       final bridge = _Bridge()..dialog = Completer<void>();
@@ -203,7 +240,8 @@ void main() {
       final waiting = dvr.reserveManual(owner, channel, null);
       try {
         await dvr.tick().timeout(const Duration(seconds: 2));
-        expect(bridge.prompts, 1);
+        expect(bridge.prompts, 0);
+        expect(bridge.storagePrompts, 1);
       } finally {
         bridge.dialog!.complete();
       }
@@ -213,7 +251,7 @@ void main() {
     });
 
     test(
-      'deux exports sont sérialisés sans couper le service entre les deux',
+      'deux exports se partagent la file de copie sans service DVR',
       () async {
         final a = await capture();
         final b = await capture();

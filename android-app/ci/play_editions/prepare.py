@@ -95,6 +95,12 @@ def edition_manifest(source, edition):
     # Le bundle ne télécharge ni n'installe d'autre exécutable : mises à jour Play.
     set_named(root, 'uses-permission', 'android.permission.REQUEST_INSTALL_PACKAGES',
               **{T + 'node': 'remove'})
+    if edition == 'auto':
+        # open_filex ajoute des accès à toute la médiathèque. ZUNO ouvre ses
+        # propres fichiers ou une URI transmise par l'utilisateur (ACTION_SEND).
+        for media in ('AUDIO', 'IMAGES', 'VIDEO'):
+            set_named(root, 'uses-permission', 'android.permission.READ_MEDIA_' + media,
+                      **{T + 'node': 'remove'})
     # Dans le paquet adaptatif, le PiP est déclaré pour les téléphones ;
     # le code natif refuse son activation sur TV et box.
     activity.set(A + 'supportsPictureInPicture', str(edition != 'tv').lower())

@@ -17,9 +17,12 @@ void main() {
   final bridge =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   final storage = NovaDvrStorage.testing(channel);
-  const local = '/app/files/Recordings';
-  const usb = '/removable/box/files/Recordings';
-  const file = '$usb/DVR-1.ts';
+  // Les chemins du faux volume sont absolus aussi sur l'hôte Windows.
+  final sep = Platform.pathSeparator;
+  final root = Platform.isWindows ? 'C:' : '';
+  final local = [root, 'app', 'files', 'Recordings'].join(sep);
+  final usb = [root, 'removable', 'box', 'files', 'Recordings'].join(sep);
+  final file = [usb, 'DVR-1.ts'].join(sep);
   const giB = 1024 * 1024 * 1024;
   final calls = <MethodCall>[];
   late String selected;
@@ -80,7 +83,7 @@ void main() {
           if (check != null) return check!.future;
           return available >= giB ~/ 8;
         case 'mayExport':
-          return (call.arguments['path'] as String).startsWith('$local/');
+          return (call.arguments['path'] as String).startsWith('$local$sep');
         case 'copyDocument':
           return copied;
         default:
@@ -141,7 +144,7 @@ void main() {
       available = giB ~/ 8 - 1;
       expect(await storage.hasSpace(file), isFalse);
       expect(await storage.mayExport(file), isFalse);
-      expect(await storage.mayExport('$local/DVR-2.ts'), isTrue);
+      expect(await storage.mayExport([local, 'DVR-2.ts'].join(sep)), isTrue);
     },
   );
 

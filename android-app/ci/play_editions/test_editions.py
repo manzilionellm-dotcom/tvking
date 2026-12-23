@@ -31,7 +31,8 @@ class EditionTests(unittest.TestCase):
         if edition != 'tv':
             app = root.find('application')
             ET.SubElement(app, 'meta-data', {A + 'name': CAST_KEY, A + 'value': 'provider'})
-            ET.SubElement(app, 'service', {A + 'name': CAST_SERVICE})
+            ET.SubElement(app, 'service', {A + 'name': CAST_SERVICE, A + 'exported': 'false',
+                                          A + 'foregroundServiceType': 'mediaPlayback'})
         return root
 
     def test_distinct_packages_and_version_sequences(self):
@@ -174,7 +175,20 @@ class EditionTests(unittest.TestCase):
             self.assertEqual([x.get(A + 'mimeType') for x in intent.findall('data')], ['video/*'])
             self.assertFalse(any(x.get(A + 'name') in {
                 'android.permission.MANAGE_EXTERNAL_STORAGE', 'android.permission.READ_MEDIA_VIDEO'
-            } for x in root.findall('uses-permission')))
+            } for x in root.findall('uses-permission') if x.get(T + 'node') != 'remove'))
+
+    def test_auto_rejects_unexpected_fgs_in_merged_bundle(self):
+        root = self.merged('auto')
+        ET.SubElement(root, 'uses-permission',
+                      {A + 'name': 'android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING'})
+        with self.assertRaisesRegex(AssertionError, 'Permissions FGS'):
+            verify_manifest(ET.tostring(root), 'auto')
+        root = self.merged('auto')
+        service = next(x for x in root.findall('application/service')
+                       if x.get(A + 'name', '').endswith('.ZunoDvrService'))
+        service.set(A + 'foregroundServiceType', 'dataSync|mediaProcessing')
+        with self.assertRaisesRegex(AssertionError, 'Types DVR'):
+            verify_manifest(ET.tostring(root), 'auto')
 
     def test_package_collision_is_rejected(self):
         root = self.merged('mobile')

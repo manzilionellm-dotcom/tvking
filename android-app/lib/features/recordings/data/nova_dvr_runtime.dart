@@ -19,6 +19,29 @@ class NovaDvrRuntime {
   List<List<int>>? windows;
   static Future<void>? _request;
 
+  bool get requiresForeground => supported;
+
+  Future<bool> notificationsVisible() async {
+    if (!supported) return true;
+    try {
+      return await _channel.invokeMethod<bool>('visibility')
+          .timeout(const Duration(seconds: 2)) == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Le REC manuel lié à l'écran ne démarre pas de service.
+  Future<void> storagePermission() async {
+    if (!supported) return;
+    try {
+      await _channel.invokeMethod<dynamic>('storage')
+          .timeout(const Duration(seconds: 45));
+    } catch (_) {
+      // Un refus de la galerie n'interdit pas la copie privée.
+    }
+  }
+
   /// Une seule demande depuis un geste de l'utilisateur, jamais à l'alarme.
   /// Le refus de publier n'empêche pas la capture privée du programme.
   Future<void> permissions() {

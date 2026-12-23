@@ -33,6 +33,7 @@ Future<void> scheduleWithRemote(
   if (result != DvrResult.saved) {
     await showDvrChoice(context,
         title: switch (result) {
+          DvrResult.notificationsOff => l.dvrNotificationRequired,
           DvrResult.past => l.dvrMobileFuture,
           DvrResult.conflict => l.dvrConflict,
           DvrResult.disabled => l.dvrDisabled,
@@ -174,6 +175,7 @@ class _RemoteScheduleState extends State<_RemoteSchedule> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis),
             const SizedBox(height: TvDimens.cardRadius),
+            Text(l.dvrBackgroundHint, style: t.ui(TvDimens.caption, color: t.muted)),
             field('date', material.dateInputLabel,
                 material.formatMediumDate(_day), (step) {
               final day = DateTime(_day.year, _day.month, _day.day + step);

@@ -19,7 +19,7 @@ import 'nova_dvr_runtime.dart';
 import 'recording_repository.dart';
 import '../../playlists/domain/playlist.dart';
 
-enum DvrResult { saved, disabled, conflict, unavailable, past }
+enum DvrResult { saved, disabled, conflict, unavailable, past, notificationsOff }
 
 enum DvrStatus { scheduled, starting, recording, failed, missed }
 
@@ -302,29 +302,12 @@ class NovaDvr extends ChangeNotifier {
 
   AppLifecycleListener? _lifecycle;
 
-  void _watchExports() {
-    if (!kNovaDvrLab || _runtime == null) return;
-    _videos.exportUntil.removeListener(_onExportChanged);
-    _videos.exportUntil.addListener(_onExportChanged);
-  }
-
-  void _onExportChanged() {
-    // Pendant un arrêt, attendre la fermeture du relais avant de recalculer
-    // le service. Ne jamais bloquer la file DVR sur le transcodage vidéo.
-    if (_closed || !_loaded) return;
-    unawaited(_serial(() async => _arm()));
-  }
-
   /// Une seule écoute pour toute la durée de vie de l'application TV.
   void bindToTv() {
     if (_closed || _lifecycle != null) return;
     if (NovaDvrRuntime.supported) {
       _runtime = NovaDvrRuntime();
-      _watchExports();
-      _runtime!.listen(() async {
-        await tick();
-        await RecordingRepository.instance.resumeExports();
-      }, stopAll);
+      _runtime!.listen(tick, stopAll);
     }
     _sources = () => PlaylistRepository.instance.currentPlaylists;
     _catalog = PlaylistRepository.instance.playlistsStream.listen((_) {
@@ -336,7 +319,7 @@ class NovaDvr extends ChangeNotifier {
     });
     _lifecycle = AppLifecycleListener(onResume: () {
       unawaited(tick());
-      unawaited(RecordingRepository.instance.resumeExports());
+      unawaited(_videos.resumeExports());
     });
     SubscriptionState.instance.addListener(_checkActivePlans);
     ProfileRepository.instance.addListener(_checkActivePlans);
@@ -386,7 +369,6 @@ class NovaDvr extends ChangeNotifier {
       // Un planning local illisible ne bloque ni le lecteur ni l'activation.
     }
     _loaded = true;
-    _watchExports();
     await _tick();
     _notify();
   }
@@ -453,12 +435,16 @@ class NovaDvr extends ChangeNotifier {
   }
 
   // Ne pas tenir le verrou du planning pendant un dialogue Android.
-  Future<DvrResult> _fromUser(Future<DvrResult> Function() work) {
+  Future<DvrResult> _fromUser(Future<DvrResult> Function() work, {bool manual = false}) {
     final runtime = _runtime;
     if (!kNovaDvrLab || runtime == null || _closed || !_enabled) {
       return _serial(work);
     }
-    return runtime.permissions().then((_) => _serial(work));
+    if (manual) return runtime.storagePermission().then((_) => _serial(work));
+    return runtime.permissions().then((_) async {
+      if (!await runtime.notificationsVisible()) return DvrResult.notificationsOff;
+      return _serial(work);
+    });
   }
 
   Future<DvrResult> schedule(Channel channel, EpgProgram program,
@@ -561,7 +547,7 @@ class NovaDvr extends ChangeNotifier {
         _stopManual = onStop;
         _until = end;
         return DvrResult.saved;
-      });
+      }, manual: true);
 
   void releaseManual(Object owner) {
     if (!identical(owner, _manual)) return;
@@ -643,7 +629,15 @@ class NovaDvr extends ChangeNotifier {
           _items[index] = plan.withStatus(DvrStatus.starting);
           if (await _save() && !_closed) {
             final capture = _running[plan.id] = _factory();
-            unawaited(_open(plan, c, capture));
+            // Attendre la confirmation native avant toute connexion réseau.
+            // Un refus, une révocation ou un quota épuisé interdisent le REC.
+            if (_runtime?.requiresForeground == true && !await _arm()) {
+              _running.remove(plan.id);
+              await capture.stop();
+              _items[index] = plan.withStatus(DvrStatus.failed);
+            } else if (!_closed && _running[plan.id] == capture) {
+              unawaited(_open(plan, c, capture));
+            }
           } else {
             _items[index] = plan.withStatus(DvrStatus.failed);
           }
@@ -729,9 +723,10 @@ class NovaDvr extends ChangeNotifier {
     }
   }
 
-  void _arm() {
+  Future<bool> _arm() {
     _timer?.cancel();
-    if (_closed) return;
+    if (_closed) return Future.value(false);
+    Future<bool>? ready;
     int? next, alarm, end;
     final now = _now().millisecondsSinceEpoch;
     for (final p in _items.where((p) => p.pending)) {
@@ -753,45 +748,33 @@ class NovaDvr extends ChangeNotifier {
               [p.startMs, p.endMs],
       ];
       if (kNovaDvrLab) {
-        final exportEnd = _videos.exportUntil.value;
-        if (exportEnd != null &&
-            exportEnd > now &&
-            (end == null || exportEnd > end)) {
-          end = exportEnd;
-        }
-        _runtime!.phase = _running.isEmpty && exportEnd != null
-            ? 'exporting'
-            : _running.isNotEmpty &&
-                    !_items.any((p) =>
-                        _running.containsKey(p.id) &&
-                        p.status == DvrStatus.recording)
-                ? 'starting'
-                : 'recording';
+        // Un export en attente ne doit jamais prolonger le service.
+        _runtime!.phase = _running.isNotEmpty &&
+                !_items.any((p) => _running.containsKey(p.id) &&
+                    p.status == DvrStatus.recording)
+            ? 'starting' : 'recording';
       }
       final rev = ++_revision;
-      unawaited(_runtime!.sync(_enabled ? alarm : null, end).then((status) {
-        if (_closed ||
-            rev != _revision ||
-            (_exact == status.exact && _foreground == status.foreground)) {
-          return;
+      ready = _runtime!.sync(_enabled ? alarm : null, end).then((status) {
+        if (_closed || rev != _revision) return false;
+        if (_exact != status.exact || _foreground != status.foreground) {
+          _exact = status.exact;
+          _foreground = status.foreground;
+          _notify();
         }
-        _exact = status.exact;
-        _foreground = status.foreground;
-        _notify();
-      }));
+        return status.foreground;
+      });
     }
     if (next != null) {
       final delay = (next - _now().millisecondsSinceEpoch).clamp(100, 60000);
       _timer = Timer(Duration(milliseconds: delay), () => unawaited(tick()));
     }
+    return ready ?? Future.value(false);
   }
 
   @override
   void dispose() {
     _closed = true;
-    if (kNovaDvrLab && _runtime != null) {
-      _videos.exportUntil.removeListener(_onExportChanged);
-    }
     if (_lifecycle != null) {
       _lifecycle!.dispose();
       SubscriptionState.instance.removeListener(_checkActivePlans);

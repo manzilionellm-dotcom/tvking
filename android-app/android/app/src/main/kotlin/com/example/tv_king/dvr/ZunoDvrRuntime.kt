@@ -9,6 +9,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.UiModeManager
+import android.content.res.Configuration
+import android.util.Log
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -40,7 +43,7 @@ private const val NOTICE = 0x445652
 private const val CATEGORY = "zuno.dvr"
 private const val PERMISSIONS = 55031
 private const val EXPORT_LIMIT = 25 * 60_000L
-private const val START_GRACE = 90_000L
+private const val START_GRACE = 45_000L
 private const val FINISH_GRACE = 30_000L
 private const val LEASE = 120_000L
 private const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -48,7 +51,6 @@ private const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPD
 internal enum class DvrPhase(val label: Int) {
     STARTING(R.string.zuno_dvr_start),
     RECORDING(R.string.zuno_dvr_recording),
-    EXPORTING(R.string.zuno_dvr_export),
 }
 
 // Il suffit d'une paire d'horaires, même lorsque plusieurs chaînes
@@ -88,6 +90,7 @@ object ZunoDvrRuntime {
     private var service: ZunoDvrService? = null
     private var until = 0L
     private var starting = false
+    private var stopping = false
     private var revision = 0L
     private val replies = mutableListOf<(Boolean) -> Unit>()
 
@@ -132,6 +135,8 @@ object ZunoDvrRuntime {
                             result,
                         )
                         "permissions" -> askPermissions(app, result)
+                        "visibility" -> result.success(permissionState(app)["notifications"])
+                        "storage" -> askPermissions(app, result, false)
                         "attached" -> result.success(host.get() != null)
                         "settings" -> result.success(askForExactAlarm())
                         else -> result.notImplemented()
@@ -188,7 +193,7 @@ object ZunoDvrRuntime {
     private fun galleryAllowed(app: Context) = Build.VERSION.SDK_INT !in 23..28 ||
         (granted(app, Manifest.permission.WRITE_EXTERNAL_STORAGE) && granted(app, Manifest.permission.READ_EXTERNAL_STORAGE))
 
-    private fun permissionState(app: Context): Map<String, Boolean> {
+    internal fun permissionState(app: Context): Map<String, Boolean> {
         val visible = runCatching {
             val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             (Build.VERSION.SDK_INT < 33 || granted(app, Manifest.permission.POST_NOTIFICATIONS)) &&
@@ -208,13 +213,13 @@ object ZunoDvrRuntime {
         results.forEach { it.success(state) }
     }
 
-    private fun askPermissions(app: Context, result: MethodChannel.Result) {
+    private fun askPermissions(app: Context, result: MethodChannel.Result, notify: Boolean = true) {
         permissions.add(result)
         if (permissions.size > 1) return
         val activity = host.get()
         val missing = when {
             !galleryAllowed(app) -> arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.READ_EXTERNAL_STORAGE)
-            Build.VERSION.SDK_INT >= 33 && !granted(app, Manifest.permission.POST_NOTIFICATIONS) ->
+            notify && Build.VERSION.SDK_INT >= 33 && !granted(app, Manifest.permission.POST_NOTIFICATIONS) ->
                 arrayOf(Manifest.permission.POST_NOTIFICATIONS)
             else -> emptyArray()
         }
@@ -239,32 +244,26 @@ object ZunoDvrRuntime {
         finishPermissions(activity.applicationContext)
     }
 
-    // La conversion MP4 peut dépasser les 30 secondes réservées à la
-    // clôture du fichier. Garder le moteur et le service en vie jusqu'au
-    // retour de MediaStore, avec le même plafond de 25 min que côté Dart.
-    // Une conversion n'autorise jamais à lancer seule un service en fond.
+    // La copie locale peut attendre. Seul le moteur qui attend la réponse
+    // du worker est retenu brièvement, sans FGS ni verrou de réveil DVR.
     private fun beginPublication(): Runnable {
         val releaseExport = object : Runnable {
             override fun run() {
                 if (publications.remove(this) == null) return
                 ui.removeCallbacks(this)
-                service?.let { protect(it) }
                 releaseIfIdle()
             }
         }
         ui.removeCallbacks(release)
         publications[releaseExport] = System.currentTimeMillis() + EXPORT_LIMIT
         ui.postDelayed(releaseExport, EXPORT_LIMIT)
-        service?.let { protect(it) }
         return releaseExport
     }
 
     private fun protect(owner: ZunoDvrService) {
-        val end = maxOf(until, publications.values.maxOrNull() ?: 0L)
-        if (end <= System.currentTimeMillis()) { owner.finish(); return }
-        val state = if (until <= System.currentTimeMillis()) DvrPhase.EXPORTING else phase
-        owner.update(state, publications.isNotEmpty())
-        if (service === owner) owner.protect(end)
+        if (stopping || until <= System.currentTimeMillis()) { owner.finish(); return }
+        owner.update(phase)
+        if (service === owner) owner.protect(until)
     }
 
     private fun askForExactAlarm(): Boolean {
@@ -289,14 +288,13 @@ object ZunoDvrRuntime {
         until = end?.takeIf { it > System.currentTimeMillis() } ?: 0L
         phase = when (state) {
             "starting" -> DvrPhase.STARTING
-            "exporting" -> DvrPhase.EXPORTING
             else -> DvrPhase.RECORDING
         }
         val live = service
         // Une minuterie Dart de l’activité masquée peut précéder de peu
         // l’alarme Android. Ne pas supprimer l’alarme avant d’avoir le
         // service, elle peut être la seule autorisation de le démarrer.
-        val due = until > 0L && phase != DvrPhase.EXPORTING && live == null &&
+        val due = until > 0L && live == null &&
             ZunoDvrAlarm.waiting(app)
         val exact = due || ZunoDvrAlarm.schedule(app, next, windows)
         val answer = { ready: Boolean ->
@@ -307,18 +305,22 @@ object ZunoDvrRuntime {
             reply.success(mapOf("exact" to armed, "foreground" to ready))
         }
         if (until == 0L) {
+            stopping = false
             live?.let { protect(it) }
+            answer(false)
+        } else if (stopping || permissionState(app)["notifications"] != true) {
+            if (live != null) expired(live)
             answer(false)
         } else if (live != null) {
             protect(live)
             answer(service === live)
-        } else if (phase == DvrPhase.EXPORTING && host.get()?.let {
-                !it.isFinishing && !it.isDestroyed && it.hasWindowFocus()
-            } != true) {
-            // Après un onTimeout Android, la copie peut rester en attente.
-            // Seul le retour volontaire dans l'app peut lancer un service
-            // pour la copie seule. Une capture continue utilise celui du REC.
-            answer(false)
+        } else if (host.get()?.let { !it.isFinishing && !it.isDestroyed && it.hasWindowFocus() } != true) {
+            // Le minuteur Dart n'autorise pas de démarrage en arrière-plan.
+            // Seul le receiver de l'alarme exacte peut le demander à l'heure prévue.
+            if (due) {
+                replies.add(answer)
+                ui.postDelayed({ if (replies.remove(answer)) answer(false) }, 2_500L)
+            } else answer(false)
         } else {
             // Le retour de startForegroundService ne confirme pas que la
             // notification a bien été publiée. Attendre onStartCommand.
@@ -361,6 +363,8 @@ object ZunoDvrRuntime {
     }
 
     internal fun alarm(app: Context, windowStart: Long?) {
+        if (windowStart == null || !ZunoDvrAlarm.pending(app, windowStart) || stopping ||
+            permissionState(app)["notifications"] != true) return
         if (service == null) {
             launch(app, WAKE, windowStart)
         } else {
@@ -400,15 +404,14 @@ object ZunoDvrRuntime {
 
     internal fun expired(owner: ZunoDvrService) {
         if (service !== owner) return
-        signal("stopAll")
-        owner.finish()
+        stopping = true
+        try { signal("stopAll") } finally { owner.finish() }
     }
 
     internal fun stopRequested() {
         val owner = service ?: return
-        if (phase == DvrPhase.EXPORTING) return
-        // Le DVR termine ses fichiers depuis Dart. En cas de blocage,
-        // le délai de clôture libère tout de même les ressources natives.
+        stopping = true
+        // Une seule demande, même si plusieurs appuis arrivent pendant la fermeture.
         owner.protect(System.currentTimeMillis())
         signal("stopAll")
     }
@@ -551,7 +554,8 @@ class ZunoDvrService : Service() {
         // L'intention peut être livrée après annulation, prise en charge
         // par Dart ou fin du créneau. Respecter un autre service déjà actif.
         val start = intent.getLongExtra(NEXT, 0L)
-        if (action == WAKE && start > 0L && !ZunoDvrAlarm.pending(this, start)) {
+        if (ZunoDvrRuntime.permissionState(this)["notifications"] != true ||
+            (action == WAKE && (start <= 0L || !ZunoDvrAlarm.pending(this, start)))) {
             if (displayed == null) {
                 ZunoDvrRuntime.refused(this)
                 finish()
@@ -559,7 +563,7 @@ class ZunoDvrService : Service() {
             return START_NOT_STICKY
         }
         try {
-            update(if (action == WAKE) DvrPhase.STARTING else ZunoDvrRuntime.phase, false)
+            update(if (action == WAKE) DvrPhase.STARTING else ZunoDvrRuntime.phase)
             if (displayed == null) return START_NOT_STICKY
             ZunoDvrRuntime.ready(this, action == WAKE)
         } catch (_: RuntimeException) {
@@ -569,14 +573,15 @@ class ZunoDvrService : Service() {
         return START_NOT_STICKY
     }
 
-    // À partir d'Android 15, le traitement vidéo a son propre type de
-    // service. Les deux tâches peuvent coexister pendant un second REC.
-    internal fun update(phase: DvrPhase, publishing: Boolean) {
-        var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        if (Build.VERSION.SDK_INT >= 35) {
-            if (phase == DvrPhase.EXPORTING) type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-            else if (publishing) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-        }
+    // Android classe le DVR de la TV dans mediaPlayback. Sur téléphone
+    // et tablette, le relais télécharge le flux réseau pendant le créneau.
+    // Les deux types du manifeste ne sont jamais activés ensemble.
+    internal fun update(phase: DvrPhase) {
+        val tv = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            (getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager)?.currentModeType ==
+                Configuration.UI_MODE_TYPE_TELEVISION
+        val type = if (tv) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                   else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         if (displayed == phase && activeType == type) return
         try {
             val notification = notice(phase)
@@ -584,6 +589,7 @@ class ZunoDvrService : Service() {
             else startForeground(NOTICE, notification)
             displayed = phase
             activeType = type
+            Log.i("ZunoDvr", "foreground phase=$phase type=$type")
         } catch (_: RuntimeException) {
             displayed = null
             ZunoDvrRuntime.refused(this)
@@ -612,15 +618,15 @@ class ZunoDvrService : Service() {
             launch.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             builder.setContentIntent(PendingIntent.getActivity(this, NOTICE, launch, FLAGS))
         }
-        if (phase != DvrPhase.EXPORTING) {
-            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.zuno_dvr_stop), stop)
-        }
+        builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.zuno_dvr_stop), stop)
         if (Build.VERSION.SDK_INT >= 31) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         }
         return builder.setSmallIcon(android.R.drawable.ic_menu_save)
             .setContentTitle(title)
             .setContentText(getString(phase.label))
+            .setUsesChronometer(phase == DvrPhase.RECORDING)
+            .setShowWhen(true)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_SERVICE)
@@ -636,6 +642,10 @@ class ZunoDvrService : Service() {
     private val checkDeadline = object : Runnable {
         override fun run() {
             val remaining = end - System.currentTimeMillis() + FINISH_GRACE
+            if (ZunoDvrRuntime.permissionState(this@ZunoDvrService)["notifications"] != true) {
+                ZunoDvrRuntime.expired(this@ZunoDvrService)
+                return
+            }
             if (remaining <= 0L) {
                 ZunoDvrRuntime.expired(this@ZunoDvrService)
                 return
@@ -655,6 +665,8 @@ class ZunoDvrService : Service() {
 
     private fun release() {
         timer.removeCallbacks(checkDeadline)
+        if (displayed != null) Log.i("ZunoDvr", "foreground stopped type=$activeType")
+        displayed = null
         val held = lock
         lock = null
         if (held?.isHeld == true) runCatching { held.release() }
@@ -672,7 +684,9 @@ class ZunoDvrService : Service() {
     // Sur Android 15, le quota dataSync est partagé entre services. L’arrêt
     // du service n’attend jamais la finalisation des fichiers par Dart.
     override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.i("ZunoDvr", "timeout type=$fgsType")
         ZunoDvrRuntime.expired(this)
+        if (displayed != null) finish()
     }
 
     override fun onDestroy() {

@@ -402,6 +402,7 @@ class MobileRecordingCard extends StatefulWidget {
     required this.onDelete,
     required this.onExport,
     required this.onRetry,
+    this.onCancelCopy,
     super.key,
   });
   final Recording recording;
@@ -409,6 +410,7 @@ class MobileRecordingCard extends StatefulWidget {
   final VoidCallback onDelete;
   final VoidCallback onExport;
   final Future<void> Function() onRetry;
+  final VoidCallback? onCancelCopy;
 
   @override
   State<MobileRecordingCard> createState() => _MobileRecordingCardState();
@@ -446,7 +448,9 @@ class _MobileRecordingCardState extends State<MobileRecordingCard> {
         ? l.recordingGallerySaved
         : copying
             ? l.recordingGallerySaving
-            : rec.deviceCopyFailed
+            : rec.deviceCopyStatus == 'CANCELLED'
+                ? l.dvrMobileLocalOnly
+                : rec.deviceCopyFailed
                 ? l.dvrMobileGalleryFailed
                 : rec.autoStopReason != null || rec.fileSizeBytes <= 0
                     ? l.dvrFailed
@@ -509,12 +513,20 @@ class _MobileRecordingCardState extends State<MobileRecordingCard> {
               ),
             ),
           ),
-          if (copying)
+          if (copying) ...[
             const Padding(
               padding: EdgeInsets.all(TvDimens.cardRadius),
               child: LinearProgressIndicator(),
-            )
-          else
+            ),
+            if (rec.deviceCopyPending && widget.onCancelCopy != null)
+              TextButton.icon(
+                key: const ValueKey('dvr-phone-cancel-copy'),
+                icon: const Icon(Icons.stop_circle_outlined),
+                onPressed: widget.onCancelCopy,
+                label: Text(l.dvrCancelCopy),
+                style: TextButton.styleFrom(foregroundColor: t.accentBright),
+              ),
+          ] else
             Wrap(
               alignment: WrapAlignment.end,
               crossAxisAlignment: WrapCrossAlignment.center,

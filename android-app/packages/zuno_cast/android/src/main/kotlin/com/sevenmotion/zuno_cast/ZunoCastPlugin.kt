@@ -6,6 +6,12 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.ResultReceiver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import com.manzilionellm.tvking.GoogleCastApi
 import com.manzilionellm.tvking.MulticastLockBridge
 import com.manzilionellm.tvking.PlaybackForegroundService
@@ -26,6 +32,8 @@ class ZunoCastPlugin : FlutterPlugin, ActivityAware {
     private var cast: GoogleCastApi? = null
     private var multicast: MulticastLockBridge? = null
     private var handset = false
+    private var activityLifecycle: Lifecycle? = null
+    private var currentRelay: Int? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         this.binding = binding
@@ -62,8 +70,48 @@ class ZunoCastPlugin : FlutterPlugin, ActivityAware {
                 setMethodCallHandler { call, result ->
                     when (call.method) {
                         "startBackgroundAudio" -> {
+                            // Dans ZUNO le lecteur local est géré par MainActivity.
+                            // Seul le relais d'une lecture distante, déjà confirmé
+                            // par le lecteur, peut demander ce service au plugin.
+                            val session = call.argument<Number>(PlaybackForegroundService.EXTRA_RELAY_SESSION)?.toInt()
+                            if (session == null || session <= 0 ||
+                                !PlaybackForegroundService.canShowRelayNotification(context) ||
+                                activityLifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != true) {
+                                result.success(false)
+                                return@setMethodCallHandler
+                            }
+                            currentRelay = session
+                            val main = Handler(Looper.getMainLooper())
+                            var answered = false
+                            fun answer(started: Boolean) {
+                                if (answered) return
+                                answered = true
+                                if (!started && currentRelay == session) currentRelay = null
+                                result.success(started)
+                            }
+                            // Le retour de startForegroundService confirme seulement
+                            // l'envoi de l'intention. Attendre la promotion réelle.
+                            val callback = object : ResultReceiver(main) {
+                                override fun onReceiveResult(code: Int, data: Bundle?) {
+                                    if (currentRelay != session) {
+                                        answer(false)
+                                        return
+                                    }
+                                    when (code) {
+                                        PlaybackForegroundService.RELAY_STARTED -> answer(true)
+                                        PlaybackForegroundService.RELAY_FAILED -> answer(false)
+                                        PlaybackForegroundService.RELAY_STOPPED -> {
+                                            currentRelay = null
+                                            answer(false)
+                                            playbackChannel?.invokeMethod("onRelayStopped", session)
+                                        }
+                                    }
+                                }
+                            }
                             val intent = Intent(context, PlaybackForegroundService::class.java).apply {
                                 action = PlaybackForegroundService.ACTION_START
+                                putExtra(PlaybackForegroundService.EXTRA_RELAY_SESSION, session)
+                                putExtra(PlaybackForegroundService.EXTRA_RELAY_CALLBACK, callback)
                                 putExtra(PlaybackForegroundService.EXTRA_TITLE,
                                     call.argument<String>("title") ?: "Zuno")
                                 for (extra in listOf(
@@ -81,12 +129,22 @@ class ZunoCastPlugin : FlutterPlugin, ActivityAware {
                                 } else {
                                     context.startService(intent)
                                 }
-                                // Le Dart de 7 MOTION distingue un refus de
-                                // démarrage d'un vrai maintien demandé à l'OS.
-                                result.success(started != null)
+                                if (started == null) {
+                                    answer(false)
+                                } else {
+                                    // Si la session est supprimée avant onStartCommand,
+                                    // aucun accusé de démarrage ne reviendra au moteur.
+                                    main.postDelayed({
+                                        if (!answered && currentRelay == session) stopPlaybackService(context)
+                                        answer(false)
+                                    }, 6000L)
+                                }
                             } catch (_: Exception) {
-                                result.success(false)
+                                answer(false)
                             }
+                        }
+                        "canShowRelayNotification" -> {
+                            result.success(PlaybackForegroundService.canShowRelayNotification(context))
                         }
                         "stopBackgroundAudio" -> {
                             stopPlaybackService(context)
@@ -101,11 +159,13 @@ class ZunoCastPlugin : FlutterPlugin, ActivityAware {
     override fun onAttachedToActivity(activity: ActivityPluginBinding) {
         val engine = binding ?: return
         if (!handset) return
+        activityLifecycle = (activity.activity as? LifecycleOwner)?.lifecycle
         // Le bridge gère lui-même les téléphones sans Google Play Services.
         cast = GoogleCastApi(engine.binaryMessenger, activity.activity)
         multicast = MulticastLockBridge(engine.binaryMessenger, engine.applicationContext)
     }
     private fun detachActivity() {
+        activityLifecycle = null
         cast?.dispose(); cast = null
         multicast?.dispose(); multicast = null
     }
@@ -124,6 +184,7 @@ class ZunoCastPlugin : FlutterPlugin, ActivityAware {
     }
 
     private fun stopPlaybackService(context: Context) {
+        currentRelay = null
         // stopService est idempotent et ne crée jamais un nouveau service
         // en arrière-plan. onDestroy du service partagé libère les verrous.
         try {

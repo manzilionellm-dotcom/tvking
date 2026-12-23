@@ -20,7 +20,38 @@ void main() {
     });
     await LocaleRepository.instance.initialize();
   });
-  tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  tearDown(() {
+    PipService.instance.onRelayStopped = null;
+    messenger.setMockMethodCallHandler(channel, null);
+  });
+
+  test('ZUNO relie la notification à la session sans relancer le service', () async {
+    final stopped = <int>[];
+    final bridge = PipService.instance;
+    bridge.onRelayStopped = stopped.add;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return call.method == 'startBackgroundAudio' ? true : null;
+    });
+    final words = lookupAppLocalizations(const Locale('fr'));
+    await LocaleRepository.instance.setLocale(const Locale('fr'));
+    expect(await bridge.startBackgroundAudio(
+      'Diffusion de test', body: words.castNotifRelayBody, relaySession: 42,
+    ), isTrue);
+    final args = calls.single.arguments as Map;
+    expect(args['relaySession'], 42);
+    expect(args['channelName'], words.castInProgressTitle);
+    expect(args['channelDesc'], words.castNotifRelayBody);
+    expect(await bridge.canShowRelayNotification(), isFalse);
+    expect(calls.map((call) => call.method),
+        <String>['startBackgroundAudio', 'canShowRelayNotification']);
+    await messenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(const MethodCall('onRelayStopped', 42)),
+      (_) {},
+    );
+    expect(stopped, <int>[42]);
+  });
 
   for (final code in <String>['fr', 'en']) {
     test('START : accord natif et payload 7 MOTION localisé ($code)', () async {

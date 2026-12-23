@@ -6,7 +6,7 @@
         android:maxSdkVersion="28" tools:replace="android:maxSdkVersion"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
     <application
         android:label="tv_king"
@@ -45,7 +45,7 @@
             android:name="com.example.tv_king.dvr.ZunoDvrService"
             android:exported="false"
             android:stopWithTask="false"
-            android:foregroundServiceType="dataSync|mediaProcessing" />
+            android:foregroundServiceType="dataSync|mediaPlayback" />
         <receiver android:name="com.example.tv_king.dvr.ZunoDvrAlarm" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
