@@ -452,13 +452,15 @@ class ZunoDvrAlarm : BroadcastReceiver() {
         }
 
         internal fun waiting(context: Context): Boolean {
-            if (Build.VERSION.SDK_INT < 31) return false
             val prefs = context.getSharedPreferences(CATEGORY, Context.MODE_PRIVATE)
             val previous = prefs.getLong(NEXT, 0L)
             val now = System.currentTimeMillis()
             if (previous <= 0L || previous > now) return false
             val active = windows(context)?.any { it.active(now) } ?: (now - previous <= 60_000L)
             if (!active) return false
+            // Avant Android 12 les alarmes exactes ne requièrent pas d'accès
+            // spécial. Le minuteur Dart peut tout de même les précéder.
+            if (Build.VERSION.SDK_INT < 31) return true
             val alarm = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
             return runCatching { alarm?.canScheduleExactAlarms() == true }.getOrDefault(false)
         }
