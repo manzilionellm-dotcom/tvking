@@ -62,6 +62,7 @@ class CastNativeMediaState {
     required this.isPaused,
     required this.isBuffering,
     this.idleReason = 'none',
+    this.loadId,
   });
 
   final CastNativePlayerState playerState;
@@ -74,6 +75,7 @@ class CastNativeMediaState {
   /// `error` = la TV a REFUSE le media (codec/conteneur non supporte,
   /// URL injoignable…) — distinct d'une fin normale (`finished`).
   final String idleReason;
+  final String? loadId;
 }
 
 class GoogleCastApi {
@@ -115,6 +117,11 @@ class GoogleCastApi {
   Stream<CastNativeSessionEvent> get sessionEventStream =>
       _sessionEventCtrl.stream;
 
+  // Une session restaurée ou une ancienne chaîne ne peut pas déclencher
+  // une reprise automatique de la lecture courante.
+  String? _currentLoadId;
+  String? get currentLoadId => _currentLoadId;
+
   Future<dynamic> _onMethodCall(MethodCall call) async {
     try {
       switch (call.method) {
@@ -122,7 +129,10 @@ class GoogleCastApi {
           final Map<Object?, Object?> args =
               (call.arguments as Map<Object?, Object?>?) ?? const {};
           final String stateStr = (args['playerState'] as String?) ?? 'unknown';
+          final loadId = args['loadId'] as String?;
+          if (loadId != null && loadId != _currentLoadId) break;
           _mediaStateCtrl.add(CastNativeMediaState(
+            loadId: loadId,
             playerState: _parsePlayerState(stateStr),
             isPlaying: (args['isPlaying'] as bool?) ?? false,
             isPaused: (args['isPaused'] as bool?) ?? false,
@@ -197,6 +207,47 @@ class GoogleCastApi {
     }
   }
 
+  /// Aligne l'App ID receiver du SDK sur [appId] AVANT le prochain load
+  /// (bascule custom ⇄ Default, cf. google_cast_transport / CAST_HANDOFF
+  /// §6.2). Retourne :
+  ///   - 'ok'          : déjà sur le bon receiver, ou App ID reconfiguré
+  ///                     sans session active à fermer ;
+  ///   - 'switching'   : une session tournait sur un AUTRE receiver → le
+  ///                     natif l'a terminée et re-sélectionne la même TV
+  ///                     tout seul (attendre la reconnexion côté caller) ;
+  ///   - 'unavailable' : SDK absent / méthode non câblée (iOS) — le caller
+  ///                     continue avec le receiver courant.
+  /// Ne jette jamais.
+  Future<String> setReceiverApplicationId(String appId) async {
+    try {
+      final String? result = await _channel.invokeMethod<String>(
+        'setReceiverApplicationId',
+        <String, dynamic>{'appId': appId},
+      );
+      return result ?? 'unavailable';
+    } on PlatformException catch (e) {
+      if (kDebugMode) {
+        debugPrint('[GoogleCast] setReceiverApplicationId: ${e.message}');
+      }
+      return 'unavailable';
+    } on MissingPluginException {
+      return 'unavailable';
+    }
+  }
+
+  /// App ID du receiver de la session ACTUELLEMENT connectée, ou `null`
+  /// (pas de session, métadonnées pas encore remontées, SDK absent).
+  Future<String?> currentReceiverApplicationId() async {
+    try {
+      return await _channel
+          .invokeMethod<String>('currentReceiverApplicationId');
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   /// Y a-t-il une session Cast active maintenant ?
   /// (l'utilisateur a déjà sélectionné une TV et le SDK est connecté)
   Future<bool> hasActiveSession() async {
@@ -221,16 +272,20 @@ class GoogleCastApi {
     String mime = 'video/mp2t',
     String? subtitle,
     String? imageUrl,
+    bool debug = false,
   }) async {
     try {
+      _currentLoadId = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
       final bool? result = await _channel.invokeMethod<bool>(
         'loadMedia',
         <String, dynamic>{
           'streamUrl': streamUrl,
+          'loadId': _currentLoadId,
           'title': title,
           'mime': mime,
           if (subtitle != null) 'subtitle': subtitle,
           if (imageUrl != null) 'imageUrl': imageUrl,
+          if (debug) 'debug': true,
         },
       );
       return result ?? false;

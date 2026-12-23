@@ -3,7 +3,7 @@
 // =========================================================
 //  Wrapper Dart au-dessus du MethodChannel
 //  `com.manzilionellm.tvking/gallery` (impl Kotlin dans
-//  android_overlay/google_cast/GalleryExporter.kt).
+//  gallery/GalleryExporter.kt pour ZUNO).
 //
 //  Le `RecordingRepository` actuel sauvegarde les .ts dans
 //  `/storage/emulated/0/Android/data/<package>/files/Recordings`
@@ -15,11 +15,7 @@
 //  accessible à toutes les apps (Galerie, YouTube, WhatsApp upload, etc.)
 //  et survit à la désinstallation.
 //
-//  Stratégie : côté natif (GalleryExporter.kt), on REMUXE le MPEG-TS
-//  dans un VRAI conteneur MP4 (MediaExtractor + MediaMuxer, copie des
-//  pistes sans ré-encodage) → fichier accepté par la galerie de la
-//  plupart des téléphones. Repli sur copie brute si un codec n'est pas
-//  muxable. Pas de ffmpeg embarqué, pas de perte de qualité.
+//  Sous ZUNO, le MP4 H.264/AAC validé paraît dans Movies/ZUNO.
 // =========================================================
 
 import 'package:flutter/foundation.dart';
@@ -31,17 +27,38 @@ class GalleryExporter {
   static const MethodChannel _channel =
       MethodChannel('com.manzilionellm.tvking/gallery');
 
+  /// Annule uniquement la copie identifiée. Une publication déjà achevée
+  /// ne doit pas être présentée comme une annulation réussie.
+  static Future<bool> cancelPublication(String key) async {
+    try {
+      return await _channel.invokeMethod<bool>('cancelPublication',
+          {'recordingKey': key}).timeout(const Duration(seconds: 15)) == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Résultat de l'export. Contient un flag de succès et, en cas
   /// d'échec, le code + message d'erreur côté natif pour qu'on puisse
   /// l'afficher dans le snackbar (au lieu d'un "indisponible" vague).
   static Future<GalleryExportResult> exportVideo({
     required String srcPath,
     required String displayName,
+    String? recordingKey,
+    int? recordedAtMillis,
+    int? expectedBytes,
+    bool retryCancelled = false,
   }) async {
     try {
       final bool? result = await _channel.invokeMethod<bool>(
-        'exportVideo',
+        // Le canal historique mobile conserve sa commande d’export manuel.
+        // La commande LAB reconnaît la même capture après un redémarrage.
+        recordingKey == null ? 'exportVideo' : 'publishRecording',
         <String, dynamic>{
+          if (recordingKey != null) 'recordingKey': recordingKey,
+          if (retryCancelled) 'retryCancelled': true,
+          if (recordedAtMillis != null) 'recordedAtMillis': recordedAtMillis,
+          if (expectedBytes != null) 'expectedBytes': expectedBytes,
           'srcPath': srcPath,
           'displayName': displayName,
         },

@@ -20,6 +20,24 @@ void main() {
 
   const String ts = 'http://a.example.invalid:8080/live/u/p/123.ts';
 
+  test('le secours Xtream précède toute lecture du catalogue', () {
+    final current = _ch('1', 'News', ts);
+    final backup = _ch('2', 'News', 'https://other.example.invalid/news.m3u8');
+    var scans = 0;
+    final fallback = LiveFallbackUrls(current, () {
+      scans++;
+      return [current, backup];
+    }, deferBackups: true);
+    for (final variant in LiveFallback.formatVariants(ts)) {
+      expect(fallback.next(ts), variant);
+      expect(scans, 0);
+    }
+    expect(fallback.next(ts), backup.streamUrl);
+    expect(scans, 1);
+    expect(fallback.next(ts), ts);
+    expect(scans, 1);
+  });
+
   test('formats Xtream : .ts → .m3u8 puis ancien chemin, sans l\'original', () {
     expect(LiveFallback.formatVariants(ts), <String>[
       'http://a.example.invalid:8080/live/u/p/123.m3u8',

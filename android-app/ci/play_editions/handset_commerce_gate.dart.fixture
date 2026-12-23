@@ -1,0 +1,222 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:in_app_purchase/in_app_purchase.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../../core/i18n/l10n_extension.dart';
+import '../../subscription/data/subscription_backend.dart' show kSubscriptionBaseUrl;
+
+/// La boutique n'est consultée qu'après activation du tarif par le panel.
+class HandsetCommerceGate extends StatefulWidget {
+  const HandsetCommerceGate({super.key, required this.child});
+  final Widget child;
+  @override
+  State<HandsetCommerceGate> createState() => _HandsetCommerceGateState();
+}
+
+class _HandsetCommerceGateState extends State<HandsetCommerceGate>
+    with WidgetsBindingObserver {
+  static const sku = 'zuno_mobile_lifetime';
+  static const modeKey = 'zuno.handset.play.paid';
+  static const verifiedKey = 'zuno.handset.play.lastVerified';
+  // Une boutique bloquée ne doit pas empêcher la prochaine relecture du
+  // mode gratuit décidé par le propriétaire dans le panel.
+  static const storeTimeout = Duration(seconds: 8);
+  final _client = http.Client();
+  final _processing = <String>{};
+  Timer? _timer;
+  StreamSubscription<List<PurchaseDetails>>? _events;
+  ProductDetails? _offer;
+  bool _paid = false;
+  bool _entitled = false;
+  bool _pending = false;
+  bool _problem = false;
+  bool _refreshing = false;
+  bool _loaded = false;
+  // null = boutique non vérifiée ; false = absence d'offre confirmée.
+  // Une erreur Play ne prouve pas l'absence d'offre dans le pays.
+  bool? _availableHere;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_refresh());
+    _timer = Timer.periodic(const Duration(minutes: 5), (_) {
+      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        unawaited(_refresh());
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_refresh());
+  }
+
+  Uri _endpoint(String path) => Uri.parse('$kSubscriptionBaseUrl/api/zuno-mobile/$path');
+
+  Future<void> _refresh() async {
+    if (_refreshing) return;
+    _refreshing = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      final last = prefs.getInt(verifiedKey) ?? 0;
+      final age = DateTime.now().millisecondsSinceEpoch - last;
+      setState(() {
+        _loaded = true;
+        _paid = prefs.getBool(modeKey) ?? false;
+        _availableHere = prefs.getBool('$modeKey.available');
+        _entitled = last > 0 && age >= 0 && age < const Duration(days: 1).inMilliseconds;
+      });
+      try {
+        final res = await _client.get(_endpoint('commerce')).timeout(const Duration(seconds: 6));
+        if (res.statusCode == 200) {
+          final data = jsonDecode(res.body);
+          if (data is Map && data['productId'] == sku &&
+              (data['mode'] == 'paid' || data['mode'] == 'free')) {
+            final paid = data['mode'] == 'paid';
+            await prefs.setBool(modeKey, paid);
+            if (!mounted) return;
+            setState(() { _paid = paid; });
+          }
+        }
+      } catch (_) {
+        // Hors ligne, conserver la dernière politique confirmée.
+      }
+      if (!mounted || !_paid) return;
+      final store = InAppPurchase.instance;
+      _events ??= store.purchaseStream.listen(
+        (items) => unawaited(_handlePurchases(items)),
+        onError: (_) => _showProblem(),
+      );
+      if (!await store.isAvailable().timeout(storeTimeout)) { _showProblem(); return; }
+      final response = await store.queryProductDetails({sku}).timeout(storeTimeout);
+      if (!mounted) return;
+      if (response.error != null) { _showProblem(); return; }
+      final offers = response.productDetails.where((offer) => offer.id == sku);
+      if (offers.isEmpty && !response.notFoundIDs.contains(sku)) {
+        _showProblem();
+        return;
+      }
+      final offer = offers.firstOrNull;
+      await prefs.setBool('$modeKey.available', offer != null);
+      if (!mounted) return;
+      setState(() {
+        _offer = offer;
+        _availableHere = offer != null;
+        _problem = false;
+      });
+      // Interroger aussi les achats précédents après réinstallation ou remboursement.
+      await store.restorePurchases().timeout(storeTimeout);
+    } catch (_) {
+      _showProblem();
+    } finally {
+      _refreshing = false;
+      if (mounted && !_loaded) setState(() => _loaded = true);
+    }
+  }
+
+  void _showProblem() {
+    if (mounted) setState(() { _problem = true; _pending = false; });
+  }
+
+  Future<void> _handlePurchases(List<PurchaseDetails> items) async {
+    if (!mounted) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    if (items.isEmpty && _processing.isEmpty) {
+      await prefs.remove(verifiedKey);
+      if (mounted) setState(() => _entitled = false);
+      return;
+    }
+    for (final item in items.where((item) => item.productID == sku)) {
+      if (!mounted) return;
+      if (item.status == PurchaseStatus.pending) {
+        setState(() => _pending = true);
+        continue;
+      }
+      if (item.status == PurchaseStatus.canceled || item.status == PurchaseStatus.error) {
+        setState(() {
+          _pending = false;
+          _problem = item.status == PurchaseStatus.error;
+        });
+        continue;
+      }
+      if (item.status != PurchaseStatus.purchased && item.status != PurchaseStatus.restored) continue;
+      final token = item.verificationData.serverVerificationData;
+      if (token.isEmpty || !_processing.add(token)) continue;
+      try {
+        final res = await _client.post(_endpoint('play-purchase'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'productId': sku, 'purchaseToken': token}),
+        ).timeout(const Duration(seconds: 10));
+        if (res.statusCode != 200) { _showProblem(); continue; }
+        final result = jsonDecode(res.body);
+        if (result is! Map || result['entitled'] is! bool) { _showProblem(); continue; }
+        final ok = result['entitled'] == true;
+        if (ok) {
+          await prefs.setInt(verifiedKey, DateTime.now().millisecondsSinceEpoch);
+        } else {
+          await prefs.remove(verifiedKey);
+        }
+        if (!mounted) return;
+        setState(() { _entitled = ok; _pending = false; _problem = !ok; });
+        if (ok && item.pendingCompletePurchase) {
+          await InAppPurchase.instance.completePurchase(item);
+        }
+      } catch (_) {
+        _showProblem();
+      } finally {
+        _processing.remove(token);
+      }
+    }
+  }
+
+  Future<void> _buy() async {
+    final offer = _offer;
+    if (offer == null || _pending) return;
+    setState(() { _pending = true; _problem = false; });
+    try {
+      final opened = await InAppPurchase.instance.buyNonConsumable(
+        purchaseParam: PurchaseParam(productDetails: offer),
+      );
+      if (!opened) _showProblem();
+    } catch (_) { _showProblem(); }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _events?.cancel();
+    _client.close();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_loaded) return const SizedBox.expand();
+    if (!_paid || _availableHere == false || _entitled) return widget.child;
+    final tr = context.l10n;
+    return Scaffold(body: SafeArea(child: Center(child: SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text('ZUNO · ${tr.pricingLifetime}', style: Theme.of(context).textTheme.headlineSmall),
+        const SizedBox(height: 12),
+        Text(tr.tvLegalSection3Body, textAlign: TextAlign.center),
+        if (_problem || _pending) Padding(padding: const EdgeInsets.only(top: 12),
+          child: Text(_pending ? tr.zunoPurchasePending : tr.zunoPurchaseUnavailable,
+              textAlign: TextAlign.center)),
+        const SizedBox(height: 16),
+        if (_offer != null) FilledButton(onPressed: _pending ? null : _buy,
+          child: Text('${tr.zunoBuyOnce} · ${_offer!.price}')),
+        TextButton(onPressed: _refresh, child: Text(tr.zunoRestorePurchase)),
+      ]),
+    ))));
+  }
+}

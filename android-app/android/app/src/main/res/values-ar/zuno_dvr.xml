@@ -1,0 +1,6 @@
+<resources>
+    <string name="zuno_dvr_start" formatted="false">"جارٍ التحضير للتسجيل…"</string>
+    <string name="zuno_dvr_recording" formatted="false">"تسجيل جارٍ"</string>
+    <string name="zuno_dvr_export" formatted="false">"جارٍ الحفظ في المعرض…"</string>
+    <string name="zuno_dvr_stop" formatted="false">"إيقاف جميع التسجيلات"</string>
+</resources>
