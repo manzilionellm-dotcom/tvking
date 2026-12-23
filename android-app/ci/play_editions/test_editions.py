@@ -5,10 +5,24 @@ import xml.etree.ElementTree as ET
 
 from prepare import (A, APP, CAST_KEY, CAST_SERVICE, EDITION_KEY, PACKAGES,
                      RESTRICTED_RESIZABILITY, T, edition_manifest, load_module, version_for)
-from verify import verify_manifest
+from verify import verify_dvr_bridge, verify_manifest
+from io import BytesIO
+import zipfile
 
 
 class EditionTests(unittest.TestCase):
+    def test_auto_requires_rec_bridge_per_abi(self):
+        complete = b'recordingTap startRecording stopRecording zuno/dvr'
+        def artifact(arm):
+            output = BytesIO()
+            with zipfile.ZipFile(output, 'w') as archive:
+                archive.writestr('base/lib/x86_64/libapp.so', complete)
+                archive.writestr('base/lib/arm64-v8a/libapp.so', arm)
+            return output
+        verify_dvr_bridge(artifact(complete))
+        with self.assertRaisesRegex(AssertionError, 'recordingTap'):
+            verify_dvr_bridge(artifact(complete.replace(b'recordingTap', b'')))
+
     def source(self, edition):
         patcher = load_module('manifest_test', APP / 'ci/tv/patch_manifest.py')
         original = (APP / 'android/app/src/main/AndroidManifest.xml').read_text()

@@ -219,6 +219,9 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun enterPhonePip(): Boolean {
+        // L'autorisation du DVR doit rester lisible et interactive. Sur
+        // certains appareils son dialogue déclenche onUserLeaveHint.
+        if (dvrEnabled && ZunoDvrRuntime.requestingPermission(this)) return false
         if (!playbackActive || !activityVisible || !supportsPhonePip() ||
             isFinishing || isDestroyed
         ) return false
@@ -287,6 +290,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && dvrEnabled) ZunoDvrRuntime.focused(this)
         // Focus perdu seul = overlay encore sur l'app. On ne coupe pas.
         AppForeground.onWindowFocus(hasFocus)
         // La fenêtre peut obtenir son focus après la première image Flutter.

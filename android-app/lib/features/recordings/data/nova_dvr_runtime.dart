@@ -1,12 +1,11 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/services.dart';
+import 'package:native_video_player/recording_config.dart' show kNovaDvrLab;
 
-/// Le lecteur adaptatif ZUNO distribué sur Play et en APK embarque le
-/// service Android. Les autres variantes gardent leur réglage explicite.
-const kNovaDvrLab = bool.fromEnvironment('ZUNO_DVR',
-    defaultValue: bool.fromEnvironment('PLAY_BUILD') &&
-        String.fromEnvironment('ZUNO_EDITION') == 'auto');
+// Conserver le même import pour le planificateur et les écrans. La décision
+// est partagée avec la création de la vue native du direct.
+export 'package:native_video_player/recording_config.dart' show kNovaDvrLab;
 
 /// Seules les échéances sortent de Dart. Pas d'adresse de flux, de nom
 /// de programme ou de compte dans les extras d'alarme ou la notification.

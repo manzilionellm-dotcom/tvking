@@ -204,7 +204,17 @@ object ZunoDvrRuntime {
         return mapOf("gallery" to galleryAllowed(app), "notifications" to visible)
     }
 
+    internal fun requestingPermission(activity: Activity): Boolean =
+        host.get() === activity && permissions.isNotEmpty()
+
+    private var waitingForFocus = false
+
+    internal fun focused(activity: Activity) {
+        if (waitingForFocus && requestingPermission(activity)) finishPermissions(activity)
+    }
+
     private fun finishPermissions(app: Context) {
+        waitingForFocus = false
         if (permissions.isEmpty()) return
         ui.removeCallbacks(permissionTimeout)
         val results = permissions.toList()
@@ -240,6 +250,14 @@ object ZunoDvrRuntime {
         if (code != PERMISSIONS || activity !== host.get() || permissions.isEmpty()) return
         if (Build.VERSION.SDK_INT in 23..28 && grants.isNotEmpty()) {
             gallery?.legacyDenied = !galleryAllowed(activity)
+        }
+        // Android peut répondre avant que la fenêtre recouvre le focus.
+        // Attendre son retour avant toute tentative de REC au premier plan.
+        if (!activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed) {
+            waitingForFocus = true
+            ui.removeCallbacks(permissionTimeout)
+            ui.postDelayed(permissionTimeout, 2_500L)
+            return
         }
         finishPermissions(activity.applicationContext)
     }
@@ -295,7 +313,7 @@ object ZunoDvrRuntime {
         // l’alarme Android. Ne pas supprimer l’alarme avant d’avoir le
         // service, elle peut être la seule autorisation de le démarrer.
         val due = until > 0L && live == null &&
-            ZunoDvrAlarm.waiting(app)
+            (starting || ZunoDvrAlarm.waiting(app))
         val exact = due || ZunoDvrAlarm.schedule(app, next, windows)
         val answer = { ready: Boolean ->
             // Une réponse tardive ne doit pas ressusciter une annulation.

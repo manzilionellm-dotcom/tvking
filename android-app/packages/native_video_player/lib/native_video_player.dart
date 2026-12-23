@@ -20,6 +20,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'playback_lease.dart';
+import 'recording_config.dart';
 import 'spoken_track.dart';
 import 'video_quality.dart';
 
@@ -1055,8 +1056,7 @@ class NativeVideoView extends StatelessWidget {
           viewType: _viewType,
           layoutDirection: TextDirection.ltr,
           // Les films et les autres éditions conservent leur chemin initial.
-          creationParams: const bool.fromEnvironment('ZUNO_DVR') &&
-                  !controller.openAsVod
+          creationParams: kNovaDvrLab && !controller.openAsVod
               ? const <String, bool>{'recordingTap': true}
               : null,
           creationParamsCodec: const StandardMessageCodec(),

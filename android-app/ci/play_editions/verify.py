@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
+import zipfile
 
 from prepare import (A, CAST_KEY, CAST_SERVICE, EDITION_KEY, LABELS, PACKAGES,
                      RESTRICTED_RESIZABILITY, version_for)
@@ -75,6 +76,19 @@ def verify_manifest(source, edition):
             'min_sdk': 24}
 
 
+def verify_dvr_bridge(bundle):
+    # Ces clés transitent dans StandardMessageCodec et doivent survivre à
+    # l'élimination du code mort sur chaque architecture du paquet commun.
+    with zipfile.ZipFile(bundle) as archive:
+        libraries = [name for name in archive.namelist()
+                     if name.startswith('base/lib/') and name.endswith('/libapp.so')]
+        assert libraries, 'Bibliothèque Flutter absente'
+        for library in libraries:
+            data = archive.read(library)
+            for key in (b'recordingTap', b'startRecording', b'stopRecording', b'zuno/dvr'):
+                assert key in data, f'Pont REC incomplet dans {library} : {key!r}'
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--edition', required=True, choices=PACKAGES)
@@ -83,6 +97,8 @@ if __name__ == '__main__':
     parser.add_argument('--source-sha', required=True)
     args = parser.parse_args()
     report = verify_manifest(args.manifest.read_text(), args.edition)
+    if args.edition == 'auto':
+        verify_dvr_bridge(args.bundle)
     report.update(source_sha=args.source_sha,
                   sha256=hashlib.sha256(args.bundle.read_bytes()).hexdigest(),
                   file=args.bundle.name)

@@ -437,6 +437,11 @@ class NovaDvr extends ChangeNotifier {
   // Ne pas tenir le verrou du planning pendant un dialogue Android.
   Future<DvrResult> _fromUser(Future<DvrResult> Function() work, {bool manual = false}) {
     final runtime = _runtime;
+    // Au démarrage, le catalogue peut être disponible avant le pont Android.
+    // Le manuel reste lié au lecteur et ne lance aucun service.
+    if (!manual && _androidRuntimeMissing) {
+      return Future.value(DvrResult.unavailable);
+    }
     if (!kNovaDvrLab || runtime == null || _closed || !_enabled) {
       return _serial(work);
     }
@@ -631,7 +636,8 @@ class NovaDvr extends ChangeNotifier {
             final capture = _running[plan.id] = _factory();
             // Attendre la confirmation native avant toute connexion réseau.
             // Un refus, une révocation ou un quota épuisé interdisent le REC.
-            if (_runtime?.requiresForeground == true && !await _arm()) {
+            if (_androidRuntimeMissing ||
+                (_runtime?.requiresForeground == true && !await _arm())) {
               _running.remove(plan.id);
               await capture.stop();
               _items[index] = plan.withStatus(DvrStatus.failed);
@@ -722,6 +728,9 @@ class NovaDvr extends ChangeNotifier {
       return false;
     }
   }
+
+  bool get _androidRuntimeMissing =>
+      _runtime == null && identical(this, instance) && NovaDvrRuntime.supported;
 
   Future<bool> _arm() {
     _timer?.cancel();
