@@ -1,0 +1,215 @@
+name: ZUNO LAB · compare signed release-mode APKs with only the live-speed ceiling changed
+on:
+  push:
+    branches: [bench/zuno-visible-playback-20261130]
+    paths: ['.github/workflows/zuno-live-catchup-ab.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: reference
+            revision: 7233250bd9ebbb8388e2d3ac72154bbfdaa3f182
+          - variant: candidate
+            revision: 77f2a5b0dca4fc1eeece4fc0b100159c48784a51
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: false
+          pub-cache: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - run: python3 ci/play_editions/prepare.py --edition handset
+      - name: Conserver SharedPreferences déjà validé dans le bundle officiel
+        run: |
+          # La mise à jour reprend la version 2.5.0 déjà validée
+          # dans le bundle signé. Ce pin reste local au runner.
+          python3 - <<'PYEOF'
+          from pathlib import Path
+          path = Path('pubspec.yaml')
+          source = path.read_text(encoding='utf-8')
+          anchor = '  shared_preferences: ^2.3.4\n'
+          if source.count(anchor) != 1 or '  shared_preferences_android:' in source:
+              raise SystemExit('Contrainte SharedPreferences inattendue : vérifier le pin TV.')
+          source = source.replace(anchor, anchor + '  shared_preferences_android: 2.5.0\n', 1)
+          import os
+          if '\nhooks:' in source:
+              raise SystemExit('Existing build hooks require review')
+          request_id = os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT']
+          pattern = 'https://github.com/simolus3/sqlite3.dart/releases/download/$RELEASE_TAG/$FILENAME?lab=' + request_id
+          source += f'\nhooks:\n  user_defines:\n    sqlite3:\n      url_pattern: "{pattern}"\n'
+          path.write_text(source, encoding='utf-8')
+          PYEOF
+
+      - run: flutter pub get
+      - name: Patch screen_brightness_android build.gradle (si nécessaire)
+        run: |
+          set -e
+          FILE=$(find ~/.pub-cache/hosted/pub.dev -path "*/screen_brightness_android-*/android/build.gradle" 2>/dev/null | head -1)
+          if [ -z "$FILE" ]; then
+            echo "⊙ screen_brightness_android pas dans pub-cache, skip"
+            exit 0
+          fi
+          export PATCH_FILE="$FILE"
+          python3 - <<'PYEOF'
+          import os, re
+          file = os.environ['PATCH_FILE']
+          lines = open(file).readlines()
+          out, in_kotlin, depth, removed = [], False, 0, 0
+          for line in lines:
+              if not in_kotlin:
+                  if re.match(r'^\s*kotlin\s*\{', line):
+                      in_kotlin = True
+                      depth = line.count('{') - line.count('}')
+                      removed += 1
+                      if depth <= 0:
+                          in_kotlin = False
+                      continue
+                  out.append(line)
+              else:
+                  depth += line.count('{') - line.count('}')
+                  removed += 1
+                  if depth <= 0:
+                      in_kotlin = False
+          if removed:
+              open(file, 'w').writelines(out)
+              print(f'retiré {removed} ligne(s) kotlin{{}}')
+          else:
+              print('aucun bloc kotlin{} (déjà propre)')
+          PYEOF
+
+      - name: Build and verify an APK with disposable laboratory signing
+        env:
+          SHA: ${{ matrix.revision }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SHA"
+          keytool -genkeypair -keystore android/app/laboratory.jks -alias laboratory -storepass labonly123 -keypass labonly123 -dname 'CN=ZUNO optical laboratory' -keyalg RSA -keysize 2048 -validity 365
+          cat >android/key.properties <<'PROP'
+          storeFile=laboratory.jks
+          storePassword=labonly123
+          keyAlias=laboratory
+          keyPassword=labonly123
+          PROP
+          python3 -m venv "$RUNNER_TEMP/branding"
+          "$RUNNER_TEMP/branding/bin/pip" -q install --only-binary=:all: Pillow==12.1.1
+          "$RUNNER_TEMP/branding/bin/python" ci/play_editions/branding/apply.py
+          flutter build apk --release --no-tree-shake-icons --build-number=1794999779 --build-name=120-lab \
+            --obfuscate --split-debug-info=build/lab-symbols --dart-define=PLAY_BUILD=true \
+            --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_EDITION=handset \
+            --dart-define=ZUNO_LAB_FAST_ZAP=true --dart-define=ZUNO_LAB_PROGRESSIVE_XTREAM=true \
+            --dart-define=GIT_SHA="$SHA" --target=lib/main_tv.dart
+          out="$RUNNER_TEMP/lab-$VARIANT"
+          mkdir -p "$out"
+          cp build/app/outputs/flutter-apk/app-release.apk "$out/ZUNO-$VARIANT.apk"
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/apksigner" verify --verbose --print-certs "$out/ZUNO-$VARIANT.apk" >"$out/signature.txt"
+          "$bt/aapt" dump badging "$out/ZUNO-$VARIANT.apk" | head -n 1 >"$out/manifest.txt" || test -s "$out/manifest.txt"
+          grep -F "com.sevenmotion.tv.seven_tv" "$out/manifest.txt"
+          echo "$SHA" >"$out/commit.txt"
+          sha256sum pubspec.lock >"$out/dependencies.sha256"
+          (cd "$out" && sha256sum "ZUNO-$VARIANT.apk" >checksum.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: lab-apk-${{ matrix.variant }}
+          path: ${{ runner.temp }}/lab-${{ matrix.variant }}
+          retention-days: 30
+  paired:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [reference-first, candidate-first]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      STUDY_ORDER: ${{ matrix.order }}
+      ANDROID_SERIAL: emulator-5554
+      BENCH_OUTAGES: "1"
+      BENCH_CATCHUP: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: lab-apk-*
+          path: ${{ runner.temp }}/binaries
+      - name: Prepare official release and disposable AVD
+        run: |
+          set -euo pipefail
+          export BENCH_EVIDENCE="$RUNNER_TEMP/bench-proof"
+          echo "BENCH_EVIDENCE=$BENCH_EVIDENCE" >> "$GITHUB_ENV"
+          mkdir -p "$BENCH_EVIDENCE"
+          cd "$RUNNER_TEMP"
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y ffmpeg fonts-dejavu-core tesseract-ocr python3-pil python3-numpy
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sdkmanager 'system-images;android-29;default;x86_64' emulator >/dev/null
+          avdmanager create avd --name bench --package 'system-images;android-29;default;x86_64' --device pixel_2 <<< no
+      - name: Calibrate and observe the signed handset
+        run: |
+          set -euo pipefail
+          cd android-app/test/perf/optical
+          /usr/bin/python3 calibrate.py "$BENCH_EVIDENCE/controls"
+          /usr/bin/python3 serve.py --count 4 --channels 4 --root "$RUNNER_TEMP/media" > "$RUNNER_TEMP/provider.log" 2>&1 &
+          provider=$!
+          "$ANDROID_HOME/emulator/emulator" -avd bench -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu swiftshader -accel on -cores 2 -memory 2048 > "$RUNNER_TEMP/avd.log" 2>&1 &
+          avd=$!
+          trap 'kill "$provider" "$avd" 2>/dev/null || true' EXIT
+          for i in {1..100}; do
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]]; then break; fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell svc power stayon true
+          adb shell settings put system screen_off_timeout 1800000
+          root="$BENCH_EVIDENCE"
+          variants=(reference candidate)
+          if [[ "$STUDY_ORDER" == candidate-first ]]; then variants=(candidate reference); fi
+          for variant in "${variants[@]}"; do
+            export BENCH_EVIDENCE="$root/$variant"
+            mkdir -p "$BENCH_EVIDENCE"
+            bin="$RUNNER_TEMP/binaries/lab-apk-$variant"
+            (cd "$bin" && sha256sum -c checksum.sha256)
+            cp "$bin"/{checksum.sha256,manifest.txt,signature.txt,commit.txt} "$BENCH_EVIDENCE/"
+            adb uninstall com.sevenmotion.tv.seven_tv >/dev/null 2>&1 || true
+            adb install "$bin/ZUNO-$variant.apk"
+            apk_path=$(adb shell pm path com.sevenmotion.tv.seven_tv | tr -d '\r' | sed -n 's/^package://p' | head -1)
+            adb pull "$apk_path" "$RUNNER_TEMP/installed-$variant.apk" >/dev/null
+            installed_sha=$(sha256sum "$RUNNER_TEMP/installed-$variant.apk" | cut -d' ' -f1)
+            test "$installed_sha" = "$(cut -d' ' -f1 "$bin/checksum.sha256")"
+            echo "$installed_sha" >"$BENCH_EVIDENCE/installed.sha256"
+            /usr/bin/python3 inventory.py --serial "$ANDROID_SERIAL" --output "$BENCH_EVIDENCE/device.json"
+            /usr/bin/python3 avd_smoke.py || true
+            /usr/bin/python3 diagnostic_counts.py "$BENCH_EVIDENCE/app-diagnostics.json"
+            cp "$RUNNER_TEMP/media/network.jsonl" "$BENCH_EVIDENCE/gate.jsonl"
+            cp "$RUNNER_TEMP/media/requests.jsonl" "$BENCH_EVIDENCE/provider.jsonl"
+            for idx in 1 2 3 4; do cp "$RUNNER_TEMP/media/$idx/live-clock.csv" "$BENCH_EVIDENCE/source-clock-$idx.csv"; done
+            adb shell am force-stop com.sevenmotion.tv.seven_tv
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: paired-live-catchup-${{ matrix.order }}
+          path: ${{ runner.temp }}/bench-proof
+          retention-days: 14
