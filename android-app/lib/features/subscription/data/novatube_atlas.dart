@@ -34,6 +34,8 @@ import '../../../core/app/build_info.dart';
 import '../../device/data/device_identity.dart';
 import '../../device/data/novatube_identity.dart';
 import '../../../core/blackbox/black_box_redaction.dart';
+import 'now_playing.dart';
+import 'playback_health.dart';
 import 'subscription_backend.dart';
 
 /// Réponse brute d'une route NovaTube (code HTTP + corps JSON s'il existe).
@@ -88,7 +90,12 @@ class NovatubePairing {
 }
 
 class NovatubeAtlas {
-  NovatubeAtlas._();
+  NovatubeAtlas._() : _playback = PlaybackHealth.instance;
+
+  @visibleForTesting
+  NovatubeAtlas.forTesting(this._playback);
+
+  final PlaybackHealth _playback;
   static final NovatubeAtlas instance = NovatubeAtlas._();
 
   static const String _prefix = '/api/novatube4k/';
@@ -294,17 +301,40 @@ class NovatubeAtlas {
     }
   }
 
+  // Un nom de chaîne fourni par une liste peut en réalité être une URL,
+  // une clé ou des identifiants. Dans ce cas omettre la paire entière.
+  static final _privateLabel = RegExp(
+    r'[\x00-\x1f\x7f/@?=\\]|\b(?:[a-z0-9_-]{32,}|\d{7,}|NVMAX-)|'
+    r'\b(?:[0-9a-f]{2}[:-]){4,}|\b(?:\d{1,3}\.){3}\d{1,3}\b',
+    caseSensitive: false,
+  );
+
   Future<void> _maybeTelemetry() async {
     final DateTime now = DateTime.now();
     if (now.difference(_lastTelemetry) < telemetryEvery) return;
     _lastTelemetry = now;
     try {
       final Map<String, String> info = await DeviceIdentity.instance.deviceInfo();
-      await post('panel', <String, Object?>{
+      final version = await _appVersion();
+      // Lire les deux valeurs sans attente intermédiaire pour ne pas
+      // attribuer une mesure à la chaîne ouverte au zap suivant.
+      final name = NowPlaying.instance.current;
+      final sample = _playback.observing &&
+              name.isNotEmpty &&
+              name.length <= 120 &&
+              !_privateLabel.hasMatch(name) &&
+              redactBlackBox(name) == name
+          ? _playback.snapshot()
+          : null;
+      final reply = await post('panel', <String, Object?>{
         'model': info['model'] ?? '',
         'build': info['build'] ?? '',
         'android': info['release'] ?? '',
-        'appVersion': await _appVersion(),
+        'appVersion': version,
+        if (sample != null) ...{
+          'channel': name,
+          'quality': sample.percent,
+        },
         'appBuild': kBuildTs,
         'platform': 'tv',
         // Inventaire SANS identifiant ni mot de passe (le serveur l'efface
@@ -312,6 +342,14 @@ class NovatubeAtlas {
         'sources': SubscriptionBackend.sourcesInventoryForPanel(),
         'recent': SubscriptionBackend.recentInventoryForPanel(),
       });
+      // Même en HTTP 200, Atlas peut n'avoir traité que les commandes.
+      if (sample != null &&
+          reply.ok &&
+          reply.body?['app_id'] == 'app_novatube4k' &&
+          reply.body?['mac'] == NovatubeIdentity.instance.macSync &&
+          reply.body?['telemetry_ok'] == true) {
+        _playback.confirm(sample);
+      }
     } catch (_) {
       // Présence best-effort : ne bloque jamais la lecture.
     }
