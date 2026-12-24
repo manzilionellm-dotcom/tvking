@@ -227,3 +227,96 @@ test('parc sur base sans colonne playing, ignorer une mesure périmée ou absent
   db.exec('UPDATE presence SET quality=NULL');
   assert.equal((await risk()).n, 0);
 });
+
+test('un reçu historique contradictoire ne prouve ni application ni délai de réception', async (t) => {
+  const { db, lookup } = setup(t);
+  db.exec(`ALTER TABLE box_orders ADD COLUMN result TEXT;
+    ALTER TABLE box_orders ADD COLUMN error_code TEXT;
+    ALTER TABLE box_orders ADD COLUMN applied_rev INTEGER;
+    UPDATE box_orders SET state='applied',applied_srv=${now},received_srv=${now},result='refused',applied_rev=12;`);
+  const read = async () => (await (await lookup(mac)).json()).devices[0].orders[0];
+  for (const [result, code, rev] of [
+    ['refused', null, 12],
+    ['ok', 'failed', 12],
+    ['ok', null, 13],
+    ['ok', null, null],
+  ]) {
+    db.prepare('UPDATE box_orders SET result=?,error_code=?,applied_rev=?').run(result, code, rev);
+    const order = await read();
+    assert.equal(order.state, 'unconfirmed');
+    assert.equal(order.applied, null);
+    assert.equal(order.received, null);
+  }
+  db.exec("UPDATE box_orders SET applied_rev=12,result='config_saved'");
+  assert.equal((await read()).state, 'config_saved');
+  db.exec("UPDATE box_orders SET result='ok'");
+  assert.equal((await read()).state, 'applied');
+});
+
+test('la dernière liste reste visible après vingt autres opérations', async (t) => {
+  const { db, lookup } = setup(t);
+  for (let i = 0; i < 22; i++)
+    db.prepare("INSERT INTO box_orders(order_id,kind,created_at,state,mac) VALUES(?,'other',?,'sent',?)").run(
+      'other_' + i,
+      now,
+      mac,
+    );
+  const d = (await (await lookup(mac)).json()).devices[0];
+  assert.equal(d.orders.length, 20);
+  assert.equal(d.findings[1].n, 1);
+  assert.match(d.findings[1].evidence, /expired/);
+});
+
+test('fiche ZUNO séparée avec preuve d’installation et sans compte commun', async (t) => {
+  const { db, lookup } = setup(t);
+  db.exec(`CREATE TABLE zuno125_devices (device_id TEXT PRIMARY KEY, mac TEXT UNIQUE,key_hash TEXT,last_seen_at INTEGER);
+    INSERT INTO zuno125_devices VALUES ('z125_fixture','MK:00:00:00:00:77','valid',${now});
+    CREATE TABLE zuno125_operations(id TEXT PRIMARY KEY,device_id TEXT,source_rev INTEGER,state TEXT,updated_at INTEGER);
+    INSERT INTO zuno125_operations VALUES('operation_2','z125_fixture',8,'tv_contacted',${now});`);
+  for (const key of ['MK:00:00:00:00:77', 'operation_2', 'z125_fixture']) {
+    const result = await lookup(key);
+    assert.equal(result.status, 200);
+    const d = (await result.json()).devices[0];
+    assert.equal(d.app, 'ZUNO');
+    assert.equal(d.licenses.length, 0);
+    assert.equal(d.imports[0].confirmed, false);
+  }
+  db.exec('UPDATE zuno125_devices SET key_hash=NULL');
+  assert.equal((await lookup('operation_2')).status, 404);
+});
+
+test('MAC physique normalisée, refus des installations ambiguës et lecture DVR facultative', async (t) => {
+  const { db, lookup } = setup(t);
+  db.exec(`ALTER TABLE emotiontv_devices ADD COLUMN raw_mac TEXT;
+    UPDATE emotiontv_devices SET raw_mac='AABBCCDD0001';
+    ALTER TABLE emotiontv_devices DROP COLUMN dvr_enabled;`);
+  for (const key of ['AA:BB:CC:DD:00:01', 'aabbccdd0001']) {
+    const result = await lookup(key);
+    assert.equal(result.status, 200);
+    const d = (await result.json()).devices[0];
+    assert.equal(d.app, 'Emotion TV');
+    assert.equal(d.dvr, null);
+  }
+  db.exec(`CREATE TABLE novatube4k_devices(device_id TEXT,mac TEXT,raw_mac TEXT,device_key_hash TEXT);
+    INSERT INTO devices(id,mac) VALUES('dev2','MK:00:00:00:00:02');
+    INSERT INTO novatube4k_devices VALUES('dev2','MK:00:00:00:00:02','AABBCCDD0001','valid')`);
+  assert.equal((await lookup('aabbccdd0001')).status, 409);
+});
+
+test('parc sans qualité, absence de recyclage du score et échéances exclusivement futures', async (t) => {
+  const { db, lookup } = setup(t);
+  db.exec(`CREATE TABLE presence(mac TEXT PRIMARY KEY,channel TEXT,last_seen INTEGER);
+    INSERT INTO presence VALUES('${mac}','Test',${now});`);
+  const result = await lookup('');
+  assert.equal(result.status, 200);
+  assert.ok((await result.json()).findings.find((f) => f.topic === 'Non-renouvellement').start >= now);
+  db.exec(`ALTER TABLE presence ADD COLUMN quality INTEGER;
+    UPDATE presence SET quality=20;
+    CREATE TABLE atlas_online_reports(mac TEXT,signal_at INTEGER,playing INTEGER,quality INTEGER);
+    INSERT INTO atlas_online_reports VALUES('${mac}',${now - 100000},1,30)`);
+  const risk = async () =>
+    (await (await lookup('')).json()).findings.find((f) => f.topic === 'Lecture en cours');
+  assert.equal((await risk()).n, 0);
+  db.exec('UPDATE atlas_online_reports SET signal_at=' + now);
+  assert.equal((await risk()).n, 1);
+});

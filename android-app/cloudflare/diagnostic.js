@@ -100,7 +100,7 @@ async function findDevices(env, tables, q, now) {
       .filter((f) => tables.has(f + '_devices') && !/^(MK|EM):/.test(mac))
       .map((f) => 'd.mac IN (SELECT mac FROM ' + f + '_devices WHERE raw_mac=?)');
     where = ['d.mac=?', ...extra].join(' OR ');
-    args = [mac, ...extra.map(() => mac)];
+    args = [mac, ...extra.map(() => mac.replaceAll(':', ''))];
   } else {
     const terms = ['d.id=?', 'd.customer_id=?'];
     args = [q, q];
@@ -130,6 +130,24 @@ async function findDevices(env, tables, q, now) {
     )
     .bind(...args)
     .all();
+  // Une installation ZUNO peut être liée sans fiche client commune.
+  // Son identifiant interne n'est pas une clé de licence du registre commun.
+  if (!results.length && tables.has('zuno125_devices')) {
+    const byOperation = tables.has('zuno125_operations') && !numeric && !mac;
+    const predicate = byOperation
+      ? ' OR device_id IN (SELECT device_id FROM zuno125_operations WHERE id=?)'
+      : '';
+    const exact = numeric ? args[0] : (mac ?? q);
+    const fallback = await db
+      .prepare(
+        `SELECT NULL AS id,mac,last_seen_at FROM zuno125_devices
+      WHERE key_hash IS NOT NULL AND (mac=? OR device_id=?${predicate}) LIMIT 2`,
+      )
+      .bind(exact, exact, ...(byOperation ? [exact] : []))
+      .all();
+    if (fallback.results.length > 1) return { error: 409 };
+    return { rows: fallback.results };
+  }
   if (mac && results.length > 1) return { error: 409 };
   return { rows: results };
 }
@@ -165,12 +183,17 @@ function order(row, now) {
   // Une date de réception distincte ne peut pas en être déduite.
   const receipt = received && received !== applied && received !== failed ? received : null;
   let state = row.state;
+  const versioned = ['source', 'source_clear', 'reset'].includes(row.kind) && row.config_rev != null;
+  const conflict =
+    failed || row.error_code || row.result === 'refused' || (versioned && row.applied_rev !== row.config_rev);
+  if (state === 'applied' && (conflict || applied < created || applied > now)) state = 'unconfirmed';
   if (
     (state === 'applied' && !applied) ||
     (state === 'failed' && !failed) ||
     (state === 'received' && !receipt)
   )
     state = 'unconfirmed';
+  if (state === 'applied' && row.result === 'config_saved') state = 'config_saved';
   if (created && now - created > 600000 && ['sent', 'received', 'created'].includes(state)) state = 'expired';
   return {
     id: safe(row.order_id),
@@ -178,8 +201,8 @@ function order(row, now) {
     state: safe(state),
     created,
     received: receipt,
-    applied,
-    failed,
+    applied: state === 'applied' ? applied : null,
+    failed: state === 'failed' ? failed : null,
     revision: row.config_rev,
   };
 }
@@ -193,7 +216,7 @@ function licenseState(l, now) {
   return (date(l.expires_at) ?? 0) > now ? 'active' : 'expired';
 }
 
-async function device(env, tables, d, q, now) {
+async function device(env, tables, d, q, now, orderFields, dvrTables) {
   const db = env.DB;
   const ref = /^\d{6,7}$/.test(q) ? null : q;
   const queries = {
@@ -203,13 +226,23 @@ async function device(env, tables, d, q, now) {
       )
       .bind(d.id),
   };
-  if (tables.has('box_orders'))
+  if (tables.has('box_orders')) {
+    const columns = `order_id,kind,state,created_at,received_srv,applied_srv,failed_srv,config_rev,${orderFields}`;
     queries.orders = db
       .prepare(
-        `SELECT order_id,kind,state,created_at,received_srv,applied_srv,failed_srv,config_rev
-      FROM box_orders WHERE mac=? ORDER BY CASE WHEN order_id=? OR trace_id=? THEN 0 ELSE 1 END,created_at DESC LIMIT 20`,
+        `SELECT ${columns} FROM box_orders WHERE mac=?
+      ORDER BY CASE WHEN order_id=? OR trace_id=? THEN 0 ELSE 1 END,created_at DESC LIMIT 20`,
       )
       .bind(d.mac, ref, ref);
+    // Compter sur toute la fenêtre, indépendamment de la page d'historique.
+    queries.sync = db
+      .prepare(
+        `SELECT ${columns},COUNT(*) OVER () AS total FROM box_orders
+      WHERE mac=? AND kind IN ('source','source_clear') AND created_at BETWEEN ? AND ?
+      ORDER BY created_at DESC,rowid DESC LIMIT 1`,
+      )
+      .bind(d.mac, now - WEEK, now);
+  }
   for (const [app, table, id, stamp] of operations(tables)) {
     queries[table] = db
       .prepare(
@@ -242,13 +275,13 @@ async function device(env, tables, d, q, now) {
   if (tables.has('emotiontv_devices'))
     queries.emotion = db
       .prepare(
-        'SELECT device_id,dvr_enabled FROM emotiontv_devices WHERE mac=? AND device_id=? AND device_key_hash IS NOT NULL',
+        `SELECT device_id,${dvrTables.has('emotiontv_devices') ? 'dvr_enabled' : 'NULL AS dvr_enabled'} FROM emotiontv_devices WHERE mac=? AND device_id=? AND device_key_hash IS NOT NULL`,
       )
       .bind(d.mac, d.id);
   if (tables.has('novatube4k_devices'))
     queries.nova = db
       .prepare(
-        'SELECT device_id FROM novatube4k_devices WHERE mac=? AND device_id=? AND device_key_hash IS NOT NULL',
+        `SELECT device_id,${dvrTables.has('novatube4k_devices') ? 'dvr_enabled' : 'NULL AS dvr_enabled'} FROM novatube4k_devices WHERE mac=? AND device_id=? AND device_key_hash IS NOT NULL`,
       )
       .bind(d.mac, d.id);
   if (tables.has('zuno125_devices'))
@@ -265,6 +298,7 @@ async function device(env, tables, d, q, now) {
   const conflict = names.length > 1;
   const app = names.length === 1 ? names[0][1] : null;
   const emotion = app === 'Emotion TV' ? rows.emotion[0] : null;
+  const dvr = emotion?.dvr_enabled ?? (app === 'NovaTube' ? rows.nova[0]?.dvr_enabled : null);
   const metrics =
     emotion && tables.has('emotiontv_pilot_reports') ? await playback(env, emotion.device_id, now) : null;
   const orders = (rows.orders ?? []).map((o) => order(o, now));
@@ -279,10 +313,7 @@ async function device(env, tables, d, q, now) {
       updated: stamp === 'updated_at',
     })),
   );
-  const sync = orders
-    .filter((o) => ['source', 'source_clear'].includes(o.kind) && o.created >= now - WEEK && o.created <= now)
-    .sort((a, b) => b.created - a.created);
-  const last = sync[0];
+  const last = rows.sync?.length ? order(rows.sync[0], now) : null;
   const seen = Math.max(date(d.last_seen_at) || 0, date(rows.signal?.[0]?.last_seen) || 0) || null;
   const recent = !!seen && seen <= now && now - seen < 90000;
   const observed = metrics?.starts > 0;
@@ -303,7 +334,7 @@ async function device(env, tables, d, q, now) {
     finding(
       'Listes',
       now,
-      sync.length,
+      rows.sync?.[0]?.total ?? 0,
       last ? `Dernière commande de liste • ${last.state}` : 'Aucune commande de liste observée',
       last?.state === 'failed'
         ? 'Échec déclaré par le lecteur'
@@ -357,7 +388,7 @@ async function device(env, tables, d, q, now) {
     last_seen: seen,
     recent,
     blocked: safe(d.block_status),
-    dvr: emotion ? emotion.dvr_enabled === 1 : null,
+    dvr: dvr == null ? null : dvr === 1,
     licenses: rows.licenses.map((l) => ({
       app: safe(l.app_id),
       plan: safe(l.plan),
@@ -417,7 +448,7 @@ async function fleet(db, tables, now) {
   findings.push(
     finding(
       'Non-renouvellement',
-      now,
+      now + WEEK,
       renewal.n,
       `${renewal.devices} appareils hors essai à échéance sous 7 jours`,
       null,
@@ -427,22 +458,34 @@ async function fleet(db, tables, now) {
   );
   let risks = [];
   if (tables.has('presence')) {
+    const cols = new Set(
+      (await db.prepare("SELECT name FROM pragma_table_info('presence')").all()).results.map((r) => r.name),
+    );
     const active = tables.has('atlas_online_reports');
     const seen = epochSql('p.last_seen');
-    // La table historique n'a pas toujours de colonne playing. Le dernier
-    // rapport du lecteur doit correspondre au même battement de présence.
-    risks = (
-      await db
-        .prepare(
-          `SELECT d.mac FROM presence p JOIN devices d ON d.mac=p.mac
+    // Un score historique sans rapport du même battement n'est exploitable
+    // que pour le chemin NovaTube, qui écrit sa qualité directement.
+    const direct = cols.has('quality') ? 'p.quality' : 'NULL';
+    const nova = tables.has('novatube4k_devices')
+      ? `EXISTS (SELECT 1 FROM novatube4k_devices n
+      WHERE n.mac=d.mac AND n.device_id=d.id AND n.device_key_hash IS NOT NULL)`
+      : '0';
+    const score = active
+      ? `CASE WHEN r.signal_at IS NOT NULL THEN r.quality WHEN ${nova} THEN ${direct} END`
+      : direct;
+    if (cols.has('channel'))
+      risks = (
+        await db
+          .prepare(
+            `SELECT d.mac,${score} AS score FROM presence p JOIN devices d ON d.mac=p.mac
       ${active ? 'LEFT JOIN atlas_online_reports r ON r.mac=p.mac AND r.signal_at=' + seen : ''}
       WHERE ${seen} BETWEEN ? AND ? AND trim(COALESCE(p.channel,''))<>''
-        AND ${active ? 'r.playing IS NOT 0 AND CASE WHEN r.signal_at IS NOT NULL THEN r.quality ELSE p.quality END' : 'p.quality'} BETWEEN 0 AND 69
-      ORDER BY p.quality LIMIT 20`,
-        )
-        .bind(now - 90000, now)
-        .all()
-    ).results;
+        ${active ? 'AND r.playing IS NOT 0' : ''} AND (${score}) BETWEEN 0 AND 69
+      ORDER BY score LIMIT 20`,
+          )
+          .bind(now - 90000, now)
+          .all()
+      ).results;
   }
   findings.push({
     ...finding(
@@ -518,6 +561,24 @@ export async function diagnostic(request, env, user, headers) {
   if (!q) return send(await fleet(env.DB, tables, now));
   const result = await findDevices(env, tables, q, now);
   if (result.error || !result.rows?.length) return fail(result.error || 404);
-  const devices = await Promise.all(result.rows.slice(0, 5).map((d) => device(env, tables, d, q, now)));
+  const available = new Set(
+    (await env.DB.prepare("SELECT name FROM pragma_table_info('box_orders')").all()).results.map(
+      (r) => r.name,
+    ),
+  );
+  const orderFields = ['result', 'error_code', 'applied_rev']
+    .map((k) => (available.has(k) ? k : 'NULL AS ' + k))
+    .join(',');
+  const dvrTables = new Set(
+    (
+      await env.DB.prepare(
+        `SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) p
+    WHERE m.type='table' AND m.name IN ('novatube4k_devices','emotiontv_devices') AND p.name='dvr_enabled'`,
+      ).all()
+    ).results.map((r) => r.name),
+  );
+  const devices = await Promise.all(
+    result.rows.slice(0, 5).map((d) => device(env, tables, d, q, now, orderFields, dvrTables)),
+  );
   return send({ devices, truncated: result.rows.length > 5 });
 }
