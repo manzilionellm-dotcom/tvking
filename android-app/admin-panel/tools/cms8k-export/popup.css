@@ -3,3 +3,4 @@ h1{font-size:20px;margin-bottom:0}p{color:#c3cee0}button,input{font:inherit;bord
 button{color:#08172b;font-weight:650;background:#74e0bd;cursor:pointer;margin-top:8px}
 button:disabled{opacity:.55;cursor:default}#read{width:100%}#clear{background:#e8eef5}
 input{width:95px}#summary{white-space:pre-line;background:#1f2c42;padding:12px;border-radius:8px}#note{color:#ffdba1}
+#clearLog{margin:0 0 12px;background:#e8eef5}#note[data-error]{border-left:3px solid #ff9a84;padding-left:9px}

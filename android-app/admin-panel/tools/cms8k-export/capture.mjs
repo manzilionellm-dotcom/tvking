@@ -18,7 +18,6 @@ export async function capture(salt) {
   if (!(total === 0 && start === 0 && end === 0) &&
       !(start >= 1 && end >= start && end <= total && total <= 100000 && end - start < 1000))
     return { error: 'Pagination incohérente.' }
-  if (log && start > 1) return { error: 'Afficher la première page du journal.' }
   const shift = system === 'E2' ? -2 : 0
   const headers = log
     ? [[1,'Username'], [3,'Date'], [4,'Credits'], [5,'Type'], [6,'System']]
@@ -26,10 +25,13 @@ export async function capture(salt) {
   const tables = shown('table').filter(t => headers.every(([i, label]) => t.tHead?.rows[0]?.cells[i]?.innerText.trim() === label))
   if (tables.length !== 1) return { error: 'Colonnes inattendues. Vérifier la langue et la liste.' }
   const table = tables[0]
-  const order = [...table.tHead.rows[0].cells].map(c => c.getAttribute('aria-sort') || '').join('|')
+  const sort = () => [...table.tHead.rows[0].cells].map(c => c.getAttribute('aria-sort') || '').join('|')
+  const order = sort()
+  if (log && table.tHead.rows[0].cells[3].getAttribute('aria-sort') === 'ascending')
+    return { error: 'Trier le journal par date, de la plus récente à la plus ancienne.' }
   const domRows = [...table.tBodies[0].rows].filter(r => visible(r) && r.cells.length > 1)
   if (domRows.length !== (total ? end - start + 1 : 0)) return { error: 'Liste incomplète. Attendre la fin du chargement.' }
-  const dates = s => /^\d{4}-\d\d-\d\d$/.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0,10) === s
+  const dates = s => /^20\d\d-\d\d-\d\d$/.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0,10) === s
   const statusMap = new Map([['Yes','active'], ['Almost Expired','soon'], ['Expired','expired'], ['Disabled','disabled']])
   const text = new TextEncoder()
   const rows = []
@@ -48,7 +50,9 @@ export async function capture(salt) {
     if (log) {
       const date = col(3).slice(0,10), event = col(5), cost = col(4)
       if (!dates(date) || !['New','Renew','Demo'].includes(event)) return { error: 'Opération non reconnue. Journal facultatif.' }
-      rows.push({ key, date, event, system: source, cost: /^\d+(\.\d+)?$/.test(cost) ? Number(cost) : null })
+      const amount = /^\d+(\.\d+)?$/.test(cost) ? Number(cost) : null
+      if (amount > 1e9) return { error: 'Montant hors limite dans le journal.' }
+      rows.push({ key, date, event, system: source, cost: amount })
     } else {
       const expires = col(3+shift), created = col(12+shift), status = statusMap.get(col(7+shift))
       const usage = col(10+shift)
@@ -60,9 +64,10 @@ export async function capture(salt) {
       rows.push({ key, end: tail, system, expires, created, status, online: !!con && Number(con[1]) > 0 })
     }
   }
-  if (infos[0].innerText.trim() !== info || domRows.some(r => !r.isConnected))
+  if (!infos[0].isConnected || infos[0].innerText.trim() !== info || !table.isConnected || sort() !== order ||
+      shown('.dataTables_processing, .dt-processing').length || domRows.some(r => !r.isConnected))
     return { error: 'La page a changé pendant la capture. Recommencer.' }
-  const bouquets = [...(shown('#filter_template')[0]?.options || [])].map(o => o.text.trim()).filter(v => v && v !== 'All')
+  const bouquets = log ? [] : [...(shown('#filter_template')[0]?.options || [])].map(o => o.text.trim()).filter(v => v && v !== 'All')
   if (bouquets.some(v => v.length > 160 || /[<>\u0000-\u001f]|:\/\/|api[_-]?key|password|(?:token|pass|username|authorization|secret)\s*[:=]/i.test(v)))
     return { error: 'Nom de bouquet non conforme. Vérifier les libellés avant export.' }
   return { system, start, total, order, rows, bouquets }

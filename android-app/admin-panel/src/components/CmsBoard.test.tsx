@@ -189,8 +189,10 @@ describe('CMS-8K dans Atlas', () => {
     click('Élodie Exemple · ••91');
     act(() => el<HTMLInputElement>('dialog input[type=checkbox]').click());
     click('Fermer');
-    expect(button('Détails L101').textContent).toContain(contact.label);
     expect(host.textContent).toContain('1 à traiter');
+    expect(refs()).toEqual(['L102']);
+    click('Voir toutes les échéances');
+    expect(button('Détails L101').textContent).toContain(contact.label);
 
     const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     const create = vi.fn((_source: Blob | MediaSource) => 'blob:local-test');
@@ -235,4 +237,117 @@ describe('CMS-8K dans Atlas', () => {
     await act(async () => finish([contact]));
     expect(host.textContent).not.toContain(contact.label);
   });
+});
+
+describe('Relances et historique CMS-8K', () => {
+  it('fait remonter la neuvième échéance et conserve le statut CMS dans toutes les lignes', () => {
+    const lines = Array.from({length: 9}, (_, i) => ({...fixture.lines[0], ref: 'L10' + (i + 1)}));
+    act(() => root.render(<CmsBoard initial={{...fixture, lines}} />));
+    expect(refs()).toHaveLength(8);
+    expect(refs()).not.toContain('L109');
+    for (const {ref} of lines.slice(0, 8)) {
+      click('Détails ' + ref);
+      act(() => el<HTMLInputElement>('dialog input[type=checkbox]').click());
+      click('Fermer');
+    }
+    expect(refs()).toEqual(['L109']);
+    click('1 à traiter');
+    expect(el<HTMLSelectElement>('[aria-label="État"]').value).toBe('À traiter');
+    expect(refs()).toEqual(['L109']);
+    input('[aria-label="État"]', 'Traitées');
+    expect(refs()).toHaveLength(8);
+    expect(button('Détails L101').textContent).toContain('Fin proche');
+    expect(button('Détails L101').textContent).toContain('Traitée');
+    click('Détails L101');
+    act(() => el<HTMLInputElement>('dialog input[type=checkbox]').click());
+    click('Fermer');
+    click('Vue d’ensemble');
+    expect(refs()).toEqual(['L101', 'L109']);
+  });
+
+  it('avertit avant un rechargement si le suivi a changé et ne garde rien après démontage', () => {
+    const leave = () => window.dispatchEvent(new Event('beforeunload', {cancelable: true}));
+    act(() => root.render(<CmsBoard initial={fixture} />));
+    expect(leave()).toBe(true);
+    click('Détails L101');
+    act(() => el<HTMLInputElement>('dialog input[type=checkbox]').click());
+    click('Fermer');
+    expect(leave()).toBe(false);
+    act(() => root.render(null));
+    expect(leave()).toBe(true);
+    act(() => root.render(<CmsBoard initial={fixture} />));
+    expect(leave()).toBe(true);
+    expect(host.textContent).toContain('2 à traiter');
+    expect(refs()).toEqual(['L101', 'L102']);
+  });
+
+  it('signale un relevé ancien même si une fiche reste ouverte à minuit à Stockholm', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2032-03-10T22:59:25Z'));
+      act(() => root.render(<CmsBoard initial={fixture} />));
+      click('Détails L101');
+      input('dialog textarea', 'Brouillon de test');
+      expect(host.querySelector('.cm-warning')).toBeNull();
+      act(() => {vi.advanceTimersByTime(60000)});
+      expect(el('dialog .cm-warning').textContent).toContain('10/03/2032');
+      expect(el<HTMLTextAreaElement>('dialog textarea').value).toBe('Brouillon de test');
+      act(() => root.render(null));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('lit le fichier via FileReader sans File.text et accepte un BOM UTF-8', async () => {
+    act(() => root.render(<CmsBoard />));
+    const file = new File(['\uFEFF' + JSON.stringify(fixture)], 'test.json',{type:'application/json'});
+    Object.defineProperty(file, 'text', {value:undefined});
+    const reader = new FileReader();
+    const loaded = new Promise<void>(resolve => reader.onloadend = () => resolve());
+    const Native = FileReader;
+    vi.stubGlobal('FileReader', class extends Native {constructor() {super();return reader}});
+    const field = el<HTMLInputElement>('input[type=file]');
+    Object.defineProperty(field, 'files', {configurable:true,value:[file]});
+    await act(async () => {field.dispatchEvent(new Event('change', {bubbles:true}));await loaded;});
+    expect(refs()).toEqual(['L101','L102']);
+    expect(host.querySelector('[role=alert]')).toBeNull();
+  });
+
+  it('filtre les dates incluses sur deux années et totalise seulement les coûts connus, sur toutes les pages', () => {
+    const op=fixture.operations[0];
+    const operations:Snapshot['operations']=[
+      {...op,date:'2031-12-31',cost:2.5,system:'MAG',event:'Renew'},
+      {...op,date:'2032-01-01',cost:null},
+      ...Array.from({length:13},()=>({...op,cost:1})),
+    ];
+    act(() => root.render(<CmsBoard initial={{...fixture,operations}} />));
+    click('Voir le journal');
+    expect(el('.cm-summary').textContent).toContain('15,5 cr.');
+    expect(el('.cm-summary').textContent).toContain('1 coût inconnu exclu');
+    expect(el('time').textContent).toBe('10/03/2032');
+    click('Suivant');
+    input('.cm-period label:nth-child(2) input','2032-01-01');
+    expect(host.querySelectorAll('time')).toHaveLength(2);
+    expect(el('.cm-summary b').textContent).toBe('2,5 cr.');
+    input('.cm-period label:first-child input','2032-01-01');
+    expect(el('.cm-summary b').textContent).toBe('Indisponible');
+    input('.cm-period label:first-child input','2032-01-02');
+    expect(el('[role=alert]').textContent).toContain('date de début');
+    expect(host.querySelector('.cm-summary')).toBeNull();
+    click('Réinitialiser');
+    input('[aria-label="Type d’opération"]','Renew');
+    input('[aria-label="Système"]','MAG');
+    expect(el('time').textContent).toBe('31/12/2031');
+    expect(el('.cm-summary b').textContent).toBe('2,5 cr.');
+    expect(fixture.operations).toEqual([op]);
+  });
+});
+
+it('isole la démonstration du CMS, de la recherche et des transferts de fichiers', () => {
+  act(() => root.render(<CmsBoard initial={fixture} demo />));
+  expect(host.querySelector('input[type=file],a')).toBeNull();
+  expect(host.textContent).not.toContain('Exporter JSON');
+  click('Détails L101');
+  click('Client et bouquet');
+  expect(host.querySelector('input[type=search],a')).toBeNull();
+  expect(host.textContent).toContain('Données fictives');
 });

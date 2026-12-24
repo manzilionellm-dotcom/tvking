@@ -157,3 +157,49 @@
   .cms8 .cm-brand strong {font-size:17px}
   .cms8 .cm-head h2 {font-size:16px}
 }
+
+.cms8 .cm-session {margin:0 0 16px; color:var(--orange)}
+.cms8 .cm-modal .cm-warning {margin:0}
+.cms8 .cm-line .cm-checked {display:flex;align-items:center;gap:3px;color:var(--mint)}
+.cms8 .cm-line .cm-checked svg {color:inherit}
+.cms8 .cm-pending {gap:4px;min-height:36px}
+.cms8 .cm-pending:hover {background:#4b3828}
+.cms8 .cm-period {align-items:flex-end}
+.cms8 .cm-period label {display:grid;min-width:0;gap:5px;font-size:12px;color:var(--dim)}
+.cms8 .cm-summary {display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:12px 22px;background:#142034;color:var(--dim);font-size:13px}
+.cms8 .cm-summary small {color:var(--orange)}
+.cms8 :is(.cm-summary,.cm-metric,.cm-modal,.cm-log>div) {overflow-wrap:anywhere}
+.cms8 .cm-modal :is(label,.cm-row,.cm-btn,select) {min-width:0;max-width:100%}
+.cms8 .cm-modal label {grid-template-columns:minmax(0,1fr)}
+.cms8 .cm-modal :is(textarea,select,input[type=search]) {width:100%}
+.cms8 .cm-log>div {grid-template-columns:minmax(92px,1fr) minmax(125px,1.5fr) .65fr 1fr}
+@container(max-width:560px) {
+  .cms8 .cm-summary {padding:12px 14px}
+  .cms8 .cm-log>div {grid-template-columns:minmax(0,1fr) auto;font-size:13px;gap:4px 12px;padding:12px 14px}
+  .cms8 .cm-log>div time {grid-area:2/1;font-size:12px}
+  .cms8 .cm-log>div span {grid-area:2/2;text-align:right;font-size:12px}
+  .cms8 .cm-log>div b:last-child {grid-area:1/2}
+  .cms8 .cm-filters select,.cms8 .cm-period label {flex:1 1 152px}
+  .cms8 .cm-period .cm-btn {flex:1 1 130px}
+  .cms8 .cm-btn,.cms8 .cm-modal .cm-icon,.cms8 .cm-tabs button,.cms8 .cm-pending {min-height:44px}
+  .cms8 .cm-modal .cm-tabs {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .cms8 .cm-modal .cm-tabs button {white-space:normal;line-height:1.35;justify-content:center}
+  .cms8 .cm-modal :is(input[type=search],select,textarea),.cms8 .cm-filters :is(input[type=search],input[type=date],select) {font-size:16px}
+  .cms8 nav.cm-tabs {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:12px}
+  .cms8 nav.cm-tabs button {justify-content:space-between;font-size:12px;white-space:normal;text-align:left}
+  .cms8 .cm-activity div {padding-left:6px}
+}
+@container(min-width:380px) and (max-width:560px) {
+  .cms8 .cm-tabs em {display:inline}
+}
+@container(max-width:350px) {
+  .cms8 .cm-pager {padding:12px 8px;gap:3px}
+  .cms8 .cm-pager button {padding:8px}
+  .cms8 .cm-pager span {font-size:12px}
+  .cms8 .cm-line {padding-inline:10px}
+  .cms8 .cm-top .cm-btn {gap:5px;padding-inline:6px}
+  .cms8 .cm-ringrow {gap:9px}
+  .cms8 .cm-legend div {gap:5px}
+  .cms8 .cm-activity {gap:4px}
+  .cms8 .cm-activity small {font-size:11px}
+}

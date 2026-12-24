@@ -34,3 +34,16 @@ describe('Relevés CMS privés',()=>{
     }
   });
 });
+
+describe('Compatibilité des exports du journal', () => {
+  it('accepte le BOM, compte les octets et refuse un journal trop volumineux', () => {
+    expect(parseSnapshot('\uFEFF'+JSON.stringify(example))).toEqual(example);
+    const operation={date:example.date,event:'New',system:'M3U',cost:2};
+    const operations=Array(10000).fill(operation);
+    expect(load({...example,operations}).operations).toHaveLength(10000);
+    expect(()=>load({...example,operations:[...operations,operation]})).toThrow();
+    const huge=JSON.stringify({...example,operations,bouquets:Array(3000).fill('中'.repeat(160))});
+    const padded=' '.repeat(5_000_000-huge.length)+huge;
+    expect(()=>parseSnapshot(padded)).toThrow();
+  });
+});

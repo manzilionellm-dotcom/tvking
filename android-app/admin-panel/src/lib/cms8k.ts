@@ -19,11 +19,12 @@ export const gap = (from: string, to: string) => (Date.parse(to) - Date.parse(fr
 export const dateLabel = (iso: string, year = false) => new Date(iso).toLocaleDateString('fr-FR', {
   timeZone:'UTC', day:'numeric', month: year ? 'long' : 'short', year: year ? 'numeric' : undefined,
 });
+const numericDay = new Intl.DateTimeFormat('fr-FR', { timeZone:'UTC', day:'2-digit', month:'2-digit', year:'numeric' });
+export const shortDate = (iso: string) => numericDay.format(new Date(iso));
 export const normalize = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase();
 export const kindName = {Demo:'Essai', New:'Nouveau', Renew:'Renouvellement', unknown:'À vérifier'};
-export function currentDay() {
-  return new Intl.DateTimeFormat('sv-SE', {timeZone:'Europe/Stockholm'}).format(new Date());
-}
+const stockholm = new Intl.DateTimeFormat('sv-SE', {timeZone:'Europe/Stockholm'});
+export const currentDay = () => stockholm.format(new Date());
 
 function check(ok: unknown): asserts ok {
   if (!ok) throw new Error('Relevé invalide. Utilisez un export Atlas CMS-8K sans champs supplémentaires.');
@@ -40,8 +41,8 @@ function amount(v: unknown) {
   return v===null || (typeof v==='number' && Number.isFinite(v) && v>=0 && v<=1e9);
 }
 export function parseSnapshot(text: string): Snapshot {
-  check(text.length <= MAX_BYTES);
-  const s: Snapshot = JSON.parse(text);
+  check(text.length <= MAX_BYTES && new Blob([text]).size <= MAX_BYTES);
+  const s: Snapshot = JSON.parse(text.replace(/^\uFEFF/, ''));
   exact(s,['format','date','credits','lines','bouquets','operations']);
   check(s.format === 'atlas-cms-v1' && dateOk(s.date) && amount(s.credits));
   check(Array.isArray(s.lines) && s.lines.length <= 20000 && Array.isArray(s.bouquets) && s.bouquets.length<=3000);
@@ -71,6 +72,15 @@ export function totals(s:Snapshot) {
   const expired=s.lines.filter(l=>l.status==='expired').length;
   return {valid, due, expired, disabled:s.lines.length-valid.length-expired,
     online:s.lines.filter(l=>l.online).length, today:s.operations.filter(o=>o.date===s.date)};
+}
+export function journalSummary(entries: Operation[]) {
+  // Ne pas confondre un coût inconnu avec une opération gratuite.
+  let total = 0, missing = 0;
+  for (const op of entries) {
+    if (op.cost === null) missing++;
+    else total += op.cost;
+  }
+  return {total, missing};
 }
 export const languages = {fr:'Français',en:'English',sv:'Svenska',de:'Deutsch',es:'Español',ar:'العربية'};
 export type Lang = keyof typeof languages;

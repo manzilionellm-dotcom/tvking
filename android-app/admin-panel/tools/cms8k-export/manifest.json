@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Atlas • Export local CMS-8K",
   "description": "Relevé manuel des pages de listes et du journal vers un fichier privé pour Atlas.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "permissions": ["activeTab", "scripting", "storage"],
   "action": { "default_popup": "popup.html" },
   "content_security_policy": {
