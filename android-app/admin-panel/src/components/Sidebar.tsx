@@ -32,6 +32,7 @@ const OWNER_NAV: NavSection[] = [
       { key: 'nav.dashboard',     to: '/' },
       { key: 'nav.online',        to: '/online' },
       { key: 'nav.insights',      to: '/insights' },
+      { key: 'nav.cms8k',         to: '/cms-8k' },
       { key: 'nav.controlCenter', to: '/control-center' },
     ],
   },
@@ -164,6 +165,8 @@ function NavIcon({ name }: { name: string }) {
       return <svg {...common}><path d="M2 12h2" /><path d="M20 12h2" /><path d="M12 2v2" /><circle cx="12" cy="12" r="3" /><path d="M5 19a9 9 0 0 1 14 0" /></svg>;
     case 'nav.insights':
       return <svg {...common}><path d="M4 20V10" /><path d="M10 20V4" /><path d="M16 20v-7" /><path d="M22 20H2" /></svg>;
+    case 'nav.cms8k':
+      return <svg {...common}><rect x="3" y="3" width="18" height="18" rx="3" /><path d="M3 9h18M10 9v12M14 13h3M14 17h3" /></svg>;
     case 'nav.history':
       return <svg {...common}><circle cx="12" cy="12" r="9" /><path d="M12 7v6l4 2" /></svg>;
     case 'nav.account':
@@ -194,7 +197,7 @@ export function Sidebar({
   const sections = (owner ? OWNER_NAV : RESELLER_NAV)
     .map((sec) => ({
       ...sec,
-      items: sec.items.filter((it) => (!['/alerts', '/novatube/activation'].includes(it.to) || user?.role === 'super_admin') && (!it.cap || userCan(user, it.cap))),
+      items: sec.items.filter((it) => (!['/alerts', '/novatube/activation', '/cms-8k'].includes(it.to) || user?.role === 'super_admin') && (!it.cap || userCan(user, it.cap))),
     }))
     .filter((sec) => sec.items.length > 0);
   const who = user?.name || user?.email;

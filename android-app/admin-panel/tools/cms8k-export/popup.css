@@ -1,0 +1,5 @@
+body{font:14px/1.5 system-ui;width:325px;background:#111b2c;color:#f5f8ff;margin:20px}
+h1{font-size:20px;margin-bottom:0}p{color:#c3cee0}button,input{font:inherit;border:0;border-radius:7px;padding:8px 12px}
+button{color:#08172b;font-weight:650;background:#74e0bd;cursor:pointer;margin-top:8px}
+button:disabled{opacity:.55;cursor:default}#read{width:100%}#clear{background:#e8eef5}
+input{width:95px}#summary{white-space:pre-line;background:#1f2c42;padding:12px;border-radius:8px}#note{color:#ffdba1}
