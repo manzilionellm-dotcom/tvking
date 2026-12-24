@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:tv_king/core/app/app_platform.dart';
+import 'package:tv_king/features/subscription/data/playback_health.dart';
 import 'package:tv_king/features/subscription/data/subscription_backend.dart';
 
 void main() {
@@ -13,6 +14,39 @@ void main() {
   const channel = MethodChannel('com.manzilionellm.tvking/device');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  test('le heartbeat conserve la mesure après panne ou réponse illisible', () async {
+    int now = 0;
+    final health = PlaybackHealth(clock: () => now);
+    health.mark(stalled: true);
+    now += 10000;
+    final sent = <Map<String, dynamic>>[];
+    PackageInfo.setMockInitialValues(
+      appName: 'Édition de test',
+      packageName: '',
+      version: '127',
+      buildNumber: '127',
+      buildSignature: '',
+    );
+    await http.runWithClient(
+      () async {
+        for (int i = 0; i < 5; i++) {
+          await SubscriptionBackend.heartbeat('MK:00:00:00:EE:01', playback: health);
+        }
+      },
+      () => MockClient((request) async {
+        sent.add(jsonDecode(request.body) as Map<String, dynamic>);
+        if (sent.length == 1) return http.Response('busy', 503);
+        if (sent.length == 2) return http.Response('incomplet', 200);
+        if (sent.length == 3) return http.Response('{"ok":false}', 200);
+        return http.Response('{"status":"active","ok":true}', 200);
+      }),
+    );
+    expect(sent, hasLength(5));
+    expect(sent.map((body) => body['quality']), [0, 0, 0, 0, null]);
+    expect(sent.every((body) => !body.containsKey('packageName')), isTrue);
+    expect(sent.last.containsKey('quality'), isFalse);
+  });
 
   test(
     'le vrai heartbeat transporte le matériel sans changer le produit ZUNO',
@@ -68,6 +102,8 @@ void main() {
         expect(requests.last['manufacturer'], 'Samsung');
         expect(requests.last['android'], '16');
         expect(requests.last['appVersion'], '1.14.0');
+        expect(requests.last['packageName'], 'com.sevenmotion.zuno.tv');
+        expect(requests.last.containsKey('quality'), isFalse);
         expect(requests.every((body) => body['platform'] == 'tv'), isTrue);
         expect(infoReads, 2);
       } finally {

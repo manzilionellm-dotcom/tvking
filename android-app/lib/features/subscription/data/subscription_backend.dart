@@ -214,7 +214,10 @@ abstract final class SubscriptionBackend {
   /// Réservé au démarrage, au bouton « Vérifier » et à la présence
   /// (au plus une fois par minute pendant l'attente). La veille
   /// rapide passe par [getStatus], qui ne fait PAS d'écriture.
-  static Future<RemoteStatusRead> heartbeat(String mac) async {
+  static Future<RemoteStatusRead> heartbeat(
+    String mac, {
+    PlaybackHealth? playback,
+  }) async {
     try {
       // Infos appareil → le panel recense chaque Android où l'app tourne
       // (même partagée via WhatsApp), avec son modèle + numéro de build.
@@ -224,8 +227,9 @@ abstract final class SubscriptionBackend {
       // panel pro peut ainsi rechercher/vérifier par identifiant Android réel
       // et afficher la version installée.
       final String androidId = await DeviceIdentity.instance.androidId();
-      final String appVersion = await _appVersion();
-      final int? quality = PlaybackHealth.instance.takePercent();
+      final PackageInfo? app = await _packageInfo();
+      final health = playback ?? PlaybackHealth.instance;
+      final sample = health.snapshot();
       final Map<String, Object?> payload = <String, Object?>{
         'mac': mac,
         'model': info['model'] ?? '',
@@ -245,13 +249,17 @@ abstract final class SubscriptionBackend {
             ? info['deviceKind']
             : 'unknown',
         'androidId': androidId,
-        'appVersion': appVersion,
+        'appVersion': app?.version ?? '',
+        // Seul le système connaît le paquet installé. La marque ou la
+        // version ne suffisent pas à identifier une édition d'Atlas.
+        if (app != null && app.packageName.isNotEmpty)
+          'packageName': app.packageName,
         'appBuild': kBuildTs,
         // Chaîne en cours de visionnage (vide si rien) → panel « En ligne ».
         'channel': NowPlaying.instance.current,
         // Qualité de lecture depuis le dernier signal (0–100). Absente si
         // rien ne joue : le panel affiche « — », pas un chiffre inventé.
-        if (quality != null) 'quality': quality,
+        if (sample != null) 'quality': sample.percent,
         // Namespace PRODUIT inchangé : mobile = 7 MOTION, tv = ZUNO.
         'platform': AppPlatform.id,
         // INVENTAIRE des sources réellement présentes sur l'appareil (celles
@@ -282,13 +290,19 @@ abstract final class SubscriptionBackend {
       }
       final Map<String, dynamic> body =
           jsonDecode(resp.body) as Map<String, dynamic>;
+      final status = RemoteSubscriptionStatus.fromJson(body);
+      // Les anciens Workers répondent avec status sans le champ ok.
+      // Ce succès confirme le heartbeat, pas la persistance analytique D1.
+      if (sample != null && body['ok'] != false && body['status'] is String) {
+        health.confirm(sample);
+      }
       _notifyStatus(body);
       return RemoteStatusRead(
-        status: RemoteSubscriptionStatus.fromJson(body),
+        status: status,
         reached: true,
       );
     } catch (e) {
-      if (kDebugMode) debugPrint('[Subscription] heartbeat error: $e');
+      if (kDebugMode) debugPrint('[Subscription] heartbeat error: ${e.runtimeType}');
       return RemoteStatusRead.offline;
     }
   }
@@ -356,21 +370,18 @@ abstract final class SubscriptionBackend {
         reached: true,
       );
     } catch (e) {
-      if (kDebugMode) debugPrint('[Subscription] getStatus error: $e');
+      if (kDebugMode) debugPrint('[Subscription] getStatus error: ${e.runtimeType}');
       return RemoteStatusRead.offline;
     }
   }
 
-  // Version lisible de l'app (ex. « 0.3.0 »), mise en cache. Best-effort.
-  static String? _appVersionCache;
-  static Future<String> _appVersion() async {
-    if (_appVersionCache != null) return _appVersionCache!;
+  // Le plugin met lui-même en cache la réponse. Si le pont Android n'est
+  // pas prêt, on le consultera de nouveau au prochain heartbeat.
+  static Future<PackageInfo?> _packageInfo() async {
     try {
-      final PackageInfo pkg = await PackageInfo.fromPlatform();
-      _appVersionCache = pkg.version;
+      return await PackageInfo.fromPlatform();
     } catch (_) {
-      _appVersionCache = '';
+      return null;
     }
-    return _appVersionCache!;
   }
 }
