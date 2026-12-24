@@ -27,7 +27,7 @@ import { sessionValid } from './account_security.js';
 // =========================================================
 
 import { publishDeviceEvent } from './device_realtime.js';
-import { createOrder, markOrderSent, recordAck } from './box_orders.js';
+import { createOrder, markOrderSent, ORDER_TTL_MS, recordAck } from './box_orders.js';
 
 /// Noms d'ordres connus. Inconnu = refusé, pour qu'un appelant
 /// ne glisse pas un texte libre (ni un secret) dans le canal.
@@ -102,11 +102,15 @@ export function clampTimeout(raw) {
 export function eventsAfter(ring, after) {
   const cursor = Number(after);
   const min = Number.isFinite(cursor) ? cursor : 0;
+  const cutoff = Date.now() - ORDER_TTL_MS;
   const out = [];
   for (const item of ring || []) {
     if (!item || typeof item !== 'object') continue;
     const seq = Number(item.seq);
     if (!Number.isFinite(seq) || seq <= min) continue;
+    // Au réveil de la box, on conserve l'historique en D1 mais on évite
+    // de déclencher un ancien reset. Une trame sans date ne vaut pas ordre.
+    if (!Number.isFinite(item.at) || item.at < cutoff) continue;
     out.push(item);
   }
   return out;
@@ -219,6 +223,10 @@ export function createMacMailbox(storage) {
     const event = await enqueue(async () => {
       const seq = (Number(await storage.get('seq')) || 0) + 1;
       const ring = eventsAfter(await storage.get('ring'), 0);
+      if (safeId(ids.order_id)) {
+        const existing = ring.find(item => item.order_id === ids.order_id && item.mac === clean && item.type === type);
+        if (existing) return { ...existing, replayed: true };
+      }
       const next = { v: 1, seq, type, mac: clean, at: Date.now() };
       if (safeId(ids.order_id)) next.order_id = ids.order_id;
       if (safeId(ids.trace_id)) next.trace_id = ids.trace_id;
@@ -228,6 +236,7 @@ export function createMacMailbox(storage) {
       await storage.put('ring', ring);
       return next;
     });
+    if (event.replayed) return event;
     const pending = waiters.splice(0, waiters.length);
     for (const waiter of pending) {
       waiter.done = true;
@@ -272,6 +281,27 @@ function stub(env, name) {
   return env.RT_HUB.get(env.RT_HUB.idFromName(name));
 }
 
+// Le hub conserve le même numéro lors d'une réponse perdue. Sans identifiant
+// stable la seule reprise sûre reste la lecture périodique de l'état.
+async function postBoxSignal(env, macStub, body, orderId) {
+  if (!macStub) return;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await macStub.fetch('https://hub/notify', { method: 'POST', body });
+      if (res.ok) {
+        const event = await res.json();
+        if (orderId && Number.isSafeInteger(event.seq) && event.seq > 0) {
+          await markOrderSent(env, orderId, event.seq, event.at || Date.now());
+        }
+        return;
+      }
+      if (res.status < 500) return;
+    } catch (_) { /* réseau ou réponse perdue */ }
+    if (!orderId || attempt > 0) return;
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
+}
+
 /// Préviens la box (et le panel) qu'il faut relire. N'échoue jamais
 /// l'action du panel : la liste est déjà écrite, la lecture
 /// régulière la verra quand même.
@@ -292,26 +322,17 @@ export async function notifyBox(env, mac, kind, opts = {}) {
       mac: clean, kind: type, traceId: opts.traceId, t0: opts.t0, t1: opts.t1,
       t2: opts.t2 || Date.now(), configRev: opts.configRev,
     });
-    await publishDeviceEvent(env, { type, mac: clean });
     if (realtimePushOff(env)) return orderId;
     const ids = { order_id: orderId || undefined, trace_id: opts.traceId || undefined };
     const body = JSON.stringify({ kind: type, mac: clean, ...ids });
     const macStub = stub(env, clean);
     const panelStub = stub(env, PANEL_NAME);
-    // Deux instances : l'échec de l'une ne doit pas empêcher l'autre.
-    if (macStub) {
-      try {
-        const res = await macStub.fetch('https://hub/notify', { method: 'POST', body });
-        let seq = null;
-        try { seq = (await res.json()).seq || null; } catch (_) { seq = null; }
-        if (res.ok && orderId) await markOrderSent(env, orderId, seq);
-      } catch (_) { /* la box relira au prochain tour ; l'ordre reste CREATED */ }
-    }
-    if (panelStub) {
-      try {
-        await panelStub.fetch('https://hub/fanout', { method: 'POST', body });
-      } catch (_) { /* le panel garde son sondage de secours */ }
-    }
+    // Le chemin direct démarre sans attendre le hub global ou le panel.
+    await Promise.allSettled([
+      postBoxSignal(env, macStub, body, orderId),
+      publishDeviceEvent(env, { type, mac: clean }),
+      panelStub?.fetch('https://hub/fanout', { method: 'POST', body }),
+    ]);
   } catch (_) {
     // Filet : le PUT / l'activation restent valides.
   }
@@ -341,8 +362,11 @@ export async function handleBoxRoute(request, env, segments) {
     if (!ackMac) return json({ error: 'bad_mac' }, 400);
     let payload = null;
     try { payload = await request.json(); } catch (_) { payload = null; }
-    const list = payload && Array.isArray(payload.orders) ? payload.orders.slice(0, 20) : null;
-    if (!list || !env || !env.DB) return json({ ok: true });
+    const list = payload && Array.isArray(payload.orders) ? payload.orders : null;
+    // Les anciens curseurs sans accusé d'ordre restent compatibles.
+    if (!list) return json({ ok: true });
+    if (list.length > RING_MAX) return json({ ok: false, error: 'too_many_orders' }, 400);
+    if (!env?.DB) return json({ ok: false, error: 'orders_unavailable' }, 503);
     const results = [];
     for (const item of list) {
       try {
@@ -352,7 +376,10 @@ export async function handleBoxRoute(request, env, segments) {
         results.push({ order_id: item && item.order_id, status: 500, error: 'ack_failed' });
       }
     }
-    return json({ ok: true, results });
+    // Les anciennes applications réessaient seulement sur HTTP 5xx. Les
+    // éléments déjà engagés sont idempotents lors du rejeu du lot complet.
+    const retry = results.some(result => result.status >= 500);
+    return json({ ok: results.every(result => result.status === 200), results }, retry ? 503 : 200);
   }
 
   if (realtimePushOff(env) || !env || !env.RT_HUB) return notFound();
@@ -505,11 +532,12 @@ export class RealtimeHub {
       order_id: payload.order_id, trace_id: payload.trace_id,
     });
     if (!event) return json({ error: 'ignored' }, 400);
+    if (event.replayed) return json({ ok: true, seq: event.seq, at: event.at });
     const text = JSON.stringify(publicEvent(event));
     if (containsSecretKey(JSON.parse(text))) return json({ error: 'blocked' }, 500);
     if (fanout) await this.#sendPanel(text, event.mac);
     else this.#sendAll(text);
-    return json({ ok: true, seq: event.seq });
+    return json({ ok: true, seq: event.seq, at: event.at });
   }
 
   #sendAll(text) {

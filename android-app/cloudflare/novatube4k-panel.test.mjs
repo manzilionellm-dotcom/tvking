@@ -227,7 +227,12 @@ test('ACK partiel, source nécessite le vrai ACK de révision, unsupported enreg
   assert.notEqual(f.db.prepare('SELECT state FROM box_orders WHERE order_id=?').get(pushed.order_id).state, 'applied');
   const state = await f.device('state');
   assert.equal((await f.device('ack', { source_rev: state.json.source_rev, applied: true })).status, 200);
-  assert.equal(f.db.prepare('SELECT state FROM box_orders WHERE order_id=?').get(pushed.order_id).state, 'applied');
+  const saved = f.db.prepare('SELECT * FROM box_orders WHERE order_id=?').get(pushed.order_id);
+  assert.equal(saved.state, 'applied');
+  assert.equal(saved.received_srv, null);
+  assert.equal(saved.received_at, null);
+  assert.equal(saved.applied_at, null);
+  assert.ok(saved.applied_srv > 0);
   const id = 'ord_' + crypto.randomUUID();
   f.db.prepare("INSERT INTO box_orders (order_id,mac,kind,state,created_at,updated_at) VALUES (?,?,'home','created',?,?)")
     .run(id, mac, Date.now(), Date.now());
@@ -244,8 +249,39 @@ test('vieux ordres source sans ACK ne masquent pas une révocation récente', as
   for (let i = 0; i < 55; i++) insert.run('ord_' + crypto.randomUUID(), mac, 'source', 'expired', now - 10000 - i, now - 10000 - i);
   const revoke = 'ord_' + crypto.randomUUID(); insert.run(revoke, mac, 'suspend', 'created', now, now);
   const r = await f.device('panel');
-  assert.equal(r.json.commands.length, 50); assert.equal(r.json.commands[0].order_id, revoke);
+  assert.equal(r.json.commands.length, 1); assert.equal(r.json.commands[0].order_id, revoke);
   assert.equal(r.json.commands[0].state, 'sent');
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM box_orders WHERE state='expired'").get().n, 55);
+});
+
+test('le délai de validité empêche une remise tardive sans consultation préalable du panel', async (t) => {
+  const f = fixture(t), mac = await f.register(); await f.device('panel');
+  const before = Date.now() - 11 * 60_000;
+  f.db.prepare("INSERT INTO box_orders (order_id,mac,kind,state,created_at,updated_at) VALUES (?,?,'reset','sent',?,?)")
+    .run('ord_fixture-stale', mac, before, before);
+  const r = await f.device('panel');
+  assert.equal(r.json.commands_ok, true);
+  assert.deepEqual(r.json.commands, []);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM novatube4k_order_delivery').get().n, 0);
+});
+
+test('la remise de 50 ordres est atomique et ne confirme jamais leur application', async (t) => {
+  const f = fixture(t), mac = await f.register();
+  await f.device('panel');
+  const now = Date.now();
+  const insert = f.db.prepare("INSERT INTO box_orders (order_id,mac,kind,state,created_at,updated_at) VALUES (?,?,'home','created',?,?)");
+  for (let i = 0; i < 50; i++) insert.run('ord_' + crypto.randomUUID(), mac, now - i, now - i);
+  f.faults.add({ match: /UPDATE box_orders SET/ });
+  const failed = await f.device('panel');
+  assert.equal(failed.json.commands_ok, false);
+  assert.deepEqual(failed.json.commands, []);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM novatube4k_order_delivery').get().n, 0);
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM box_orders WHERE state='created'").get().n, 50);
+  const retry = await f.device('panel');
+  assert.equal(retry.json.commands_ok, true);
+  assert.equal(retry.json.commands.length, 50);
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM box_orders WHERE state='sent' AND applied_srv IS NULL").get().n, 50);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM novatube4k_order_delivery').get().n, 50);
 });
 
 test('wait utilise la MAC de clé seulement, bornes et arrêt RT explicites', async (t) => {
