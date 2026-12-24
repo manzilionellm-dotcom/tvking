@@ -1,5 +1,6 @@
 // Le panel déployé possède la page Analyses, mais la baseline 317 n'a pas
 // encore son handler. On ajoute cette seule lecture sans remplacer son auth.
+import { diagnostic } from './diagnostic.js';
 import { readInsights } from './insights.js';
 
 export async function readNovatubePanelActor(request, env, ctx, original) {
@@ -20,13 +21,20 @@ export async function readNovatubePanelActor(request, env, ctx, original) {
 
 export async function handleNovatubePanelAdmin(request, env, ctx, original) {
   const path = new URL(request.url).pathname.split('/').filter(Boolean).join('/');
-  if (path !== 'api/v1/insights' || request.method !== 'GET') return null;
+  const lookup = path === 'api/v1/diagnostic' && request.method === 'POST';
+  if (!lookup && (path !== 'api/v1/insights' || request.method !== 'GET')) return null;
   const actor = await readNovatubePanelActor(request, env, ctx, original);
   if (actor.error) return actor.error;
   const { user, headers } = actor;
   // Identique au garde de la route /insights dans les sources du panel.
   if (user?.role !== 'super_admin') {
     return Response.json({ error: 'forbidden', message: 'Owner only' }, { status: 403, headers });
+  }
+  if (lookup) {
+    try { return await diagnostic(request, env, user, headers); }
+    catch {
+      return Response.json({ error: 'diagnostic_unavailable' }, { status: 503, headers });
+    }
   }
   return Response.json(await readInsights(env), { headers });
 }
