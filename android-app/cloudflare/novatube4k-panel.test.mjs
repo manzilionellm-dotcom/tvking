@@ -468,3 +468,23 @@ test('transfert et essais d’anciennes MAC conservent exactement requête et r�
     }
   } finally { db.close(); }
 });
+
+test('un contrôle de licence ne détruit ni ne redate un relevé de lecture encore frais', async t=>{
+  const f=fixture(t), mac=await f.register();
+  const report=await f.device('panel',{channel:'Information',quality:42});
+  assert.equal(report.json.telemetry_ok,true);
+  const age=seconds=>{
+    const old=Date.now()-seconds*1000;
+    f.db.prepare('UPDATE novatube4k_devices SET updated_at=?').run(old);
+    f.db.prepare('UPDATE presence SET last_seen=? WHERE mac=?').run(old,mac);
+    return old;
+  };
+  const read=()=>f.db.prepare('SELECT channel,quality,last_seen FROM presence WHERE mac=?').get(mac);
+  const fresh=age(35);
+  await f.device('state');
+  assert.deepEqual({...read()},{channel:'Information',quality:42,last_seen:fresh});
+  age(100);
+  await f.device('state');
+  assert.equal(read().channel,'');
+  assert.ok(read().last_seen>fresh);
+});
