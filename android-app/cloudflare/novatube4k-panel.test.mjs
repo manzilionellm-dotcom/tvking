@@ -24,6 +24,23 @@ function fixture(t) {
     ACCOUNT_ENCRYPTION_KEY: crypto.randomUUID(), DEVICE_TOKEN_SECRET: crypto.randomUUID(),
     GOLD_PANEL_API_KEY: 'fixtureOnlyKeyNeverUsedOutsideTests1234', DEFAULT_SERVERS: '[]' };
   env.RT_HUB = fakeRealtimeHub(env, entry.RealtimeHub);
+  // Les points d'entrée récents authentifient aussi chaque installation
+  // dans un Durable Object. Seul son stockage est simulé, par instance.
+  for (const [binding, Durable] of [['NOVA_INSTALLATIONS', entry.NovaInstallation], ['IP_RATE_LIMITER', entry.IpRateLimiter]]) {
+    if (!Durable) continue;
+    const instances = new Map();
+    env[binding] = { getByName(name) {
+      if (!instances.has(name)) {
+        const data = new Map();
+        const kv = {
+          get: key => structuredClone(data.get(key)),
+          put: (key, value) => data.set(key, structuredClone(value)),
+        };
+        instances.set(name, new Durable({ storage: { kv, transactionSync: fn => fn() } }));
+      }
+      return { fetch: (url, init) => instances.get(name).fetch(new Request(url, init)) };
+    } };
+  }
   const pending = [], outbound = [], rooms = [];
   const hubGet = env.RT_HUB.get;
   env.RT_HUB.get = (id) => { rooms.push(id); return hubGet(id); };
@@ -53,7 +70,7 @@ function fixture(t) {
   }
   async function register(raw = RAW, key = KEY) {
     const r = await device('register', {}, key, raw);
-    assert.equal(r.status, 200, 'fixture register');
+    assert.equal(r.status, 200, 'fixture register ' + (r.json?.error || ''));
     return r.json.mac;
   }
   async function admin() {
@@ -268,6 +285,148 @@ test('feedback imposé à la MAC authentifiée, notes valides et route publique 
   assert.ok(!rows[0].message.includes('private.test'));
   assert.equal((await f.api('GET', '/api/v1/feedback', { token })).status, 200);
   assert.equal((await f.api('POST', '/api/feedback', { body: { mac, rating: 5, message: 'spoof' } })).status, 401);
+});
+
+// Les appels du banc passent par les vraies routes authentifiées de la
+// fixture. Le simulateur lui-même n'a ni transport ni accès au Worker.
+async function lostReceipt(t) {
+  const f = fixture(t), mac = await f.register(), token = await f.admin();
+  await f.activate(token, mac);
+  const { order_id: orderId } = await f.source(token, mac);
+  const poll = await f.device('panel');
+  const command = poll.json.commands.find(c => c.order_id === orderId);
+  assert.equal(command.state, 'sent');
+  const now = Date.now();
+  const { sourceRepair } = await import('./test_support/source_repair.mjs');
+  const run = (after = 0, overrides = {}) =>
+    sourceRepair(f.db, { mac, orderId, mode: 'simulate', now: now + after, ...overrides });
+  return { ...f, mac, token, orderId, rev: command.config_rev, run, sourceRepair };
+}
+
+test('reprise locale • aperçu sans écriture, deux essais maximum, retour au repos', async t => {
+  const f = await lostReceipt(t);
+  const baseline = () => ['customers', 'devices', 'novatube4k_devices', 'licenses', 'payments',
+    'device_sources', 'source_revisions', 'box_orders', 'novatube4k_order_delivery']
+    .map(name => f.db.prepare('SELECT * FROM ' + name).all());
+  const before = baseline();
+  const preview = f.run(20000, { mode: undefined });
+  assert.equal(preview.decision, 'would_reread');
+  assert.equal(preview.wakeup, undefined);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM sqlite_temp_master WHERE name LIKE 'source_repair_%'").get().n, 0);
+  assert.equal(f.run().decision, 'cooldown');
+  assert.deepEqual(f.run(20000).wakeup, { action: 'reread_state', orderId: f.orderId, rev: f.rev });
+  for (let i = 0; i < 100; i++) assert.equal(f.run(20000).wakeup, undefined);
+  assert.equal(f.run(19000).decision, 'clock_regression');
+  assert.equal(f.run(64999).decision, 'cooldown');
+  assert.equal(f.run(65000).attempt, 2);
+  assert.equal(f.run(110000).decision, 'manual_review');
+  assert.equal(f.run(220000).wakeup, undefined);
+  const events = f.db.prepare('SELECT * FROM temp.source_repair_log ORDER BY seq').all();
+  assert.deepEqual(events.map(e => e.decision), ['reread', 'reread', 'manual_review']);
+  assert.ok(!JSON.stringify(events).includes(f.mac));
+  assert.equal(f.db.prepare('SELECT count(*) n FROM temp.source_repair_pending').get().n, 0);
+  assert.deepEqual(baseline(), before);
+});
+
+test('reprise locale • reçu, état servi puis révision confirmée uniquement par ACK', async t => {
+  const f = await lostReceipt(t);
+  const retry = f.run(20000);
+  assert.equal(retry.decision, 'reread');
+  const received = await f.device('orders-ack', { orders: [
+    { order_id: retry.wakeup.orderId, state: 'received', received_at: Date.now() },
+  ] });
+  assert.equal(received.json.results[0].status, 200);
+  assert.equal(f.run(66000).decision, 'received');
+  const state = await f.device('state');
+  assert.equal(state.json.source_rev, retry.wakeup.rev);
+  assert.equal(f.run(67000).decision, 'served');
+  assert.equal((await f.device('ack', { source_rev: f.rev + 1, applied: true })).status, 409);
+  assert.equal(f.run(68000).decision, 'served');
+  assert.equal((await f.device('ack', { source_rev: f.rev, applied: true })).status, 200);
+  assert.equal(f.run(69000).decision, 'config_saved');
+  assert.equal(f.run(79000).wakeup, undefined);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM temp.source_repair_log WHERE decision='reread'").get().n, 1);
+});
+
+test('reprise locale • identité, accès, nature, livraison, révision remplacée et expiration', async t => {
+  const f = await lostReceipt(t);
+  assert.equal(f.run(20000, { mac: await f.register(RAW2, KEY2) }).decision, 'ineligible');
+  const activation = f.db.prepare("SELECT order_id FROM box_orders WHERE kind IN ('activate','renew')").get();
+  assert.equal(f.run(20000, { orderId: activation.order_id }).decision, 'ineligible');
+  f.db.exec('SAVEPOINT blocked');
+  f.db.exec("UPDATE licenses SET status='inactive'");
+  assert.equal(f.run(20000).decision, 'ineligible');
+  f.db.exec('ROLLBACK TO blocked');
+  f.db.exec('DELETE FROM novatube4k_order_delivery');
+  assert.equal(f.run(20000).decision, 'ineligible');
+  f.db.exec('ROLLBACK TO blocked');
+  f.db.exec("INSERT INTO box_orders (order_id, mac, kind, config_rev, state, created_at, updated_at) SELECT 'ord_' || hex(randomblob(16)), mac, kind, config_rev, state, created_at, updated_at FROM box_orders WHERE kind='source'");
+  assert.equal(f.run(20000).decision, 'ineligible');
+  f.db.exec('ROLLBACK TO blocked; RELEASE blocked');
+  assert.equal(f.run(610000, { mode: 'preview' }).decision, 'expired');
+  assert.equal(f.run(20000).decision, 'reread');
+  await f.source(f.token, f.mac, 'Autre liste de test');
+  assert.equal(f.run(66000).decision, 'replaced');
+  assert.equal(f.run(120000).wakeup, undefined);
+});
+
+test('reprise locale • rejet de la TV et annulation de la simulation', async t => {
+  const f = await lostReceipt(t);
+  assert.equal(f.run(20000).decision, 'reread');
+  const rejected = await f.device('orders-ack', { orders: [
+    { order_id: f.orderId, state: 'failed', error_code: 'unsupported' },
+  ] });
+  if (entry.NovaInstallation) {
+    // Le contrat récent exige /ack après /state pour les erreurs d'import.
+    // Le refus de l'ACK générique ne constitue pas un échec terminal.
+    assert.equal(rejected.json.results[0].status, 409);
+    assert.equal(rejected.json.results[0].error, 'source_ack_required');
+    const state = await f.device('state');
+    assert.equal(state.json.source_rev, f.rev);
+    const error = await f.device('ack', { source_rev: f.rev, stage: 'error', reason: 'import_failed' });
+    assert.equal(error.status, 200);
+    assert.equal(error.json.result, 'error');
+    assert.equal(f.run(65000).decision, 'served');
+    assert.equal(f.run(120000).wakeup, undefined);
+    assert.equal(f.db.prepare('SELECT state FROM box_orders WHERE order_id=?').get(f.orderId).state, 'sent');
+    return;
+  }
+  assert.equal(rejected.json.results[0].status, 200);
+  assert.equal(f.run(65000).decision, 'failed');
+  assert.equal(f.run(120000).wakeup, undefined);
+  assert.equal(f.db.prepare('SELECT state FROM box_orders WHERE order_id=?').get(f.orderId).state, 'failed');
+});
+
+test('reprise locale • action et journal atomiques, arrêt manuel définitif, bases externes refusées', async t => {
+  const f = await lostReceipt(t);
+  assert.throws(() => f.sourceRepair(f.env.DB, {}), /memory_only/);
+  f.db.exec("ATTACH ':memory:' AS other");
+  assert.throws(() => f.run(20000), /memory_only/);
+  f.db.exec('DETACH other');
+  assert.throws(() => f.run(20000, { mode: 'live' }), /invalid/);
+  assert.equal(f.run(20000).decision, 'reread');
+  f.db.exec(`CREATE TEMP TRIGGER no_journal BEFORE INSERT ON source_repair_log
+    BEGIN SELECT RAISE(ABORT, 'no_journal'); END`);
+  assert.throws(() => f.run(65000), /no_journal/);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM temp.source_repair_log').get().n, 1);
+  assert.equal(f.db.prepare('SELECT attempt FROM temp.source_repair_pending').get().attempt, 1);
+  f.db.exec('DROP TRIGGER temp.no_journal');
+  assert.equal(f.run(65000, { mode: 'cancel' }).decision, 'cancelled');
+  assert.equal(f.run(100000).wakeup, undefined);
+  assert.equal(f.run(120000).attempt, 1);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM temp.source_repair_pending').get().n, 0);
+});
+
+test('reprise locale • perte des droits pendant la tentative, suppression du suivi et arrêt durable', async t => {
+  const f = await lostReceipt(t);
+  assert.equal(f.run(20000).decision, 'reread');
+  assert.equal(f.run(25000, { mac: await f.register(RAW2, KEY2) }).decision, 'ineligible');
+  assert.equal(f.db.prepare('SELECT attempt FROM temp.source_repair_pending').get().attempt, 1);
+  f.db.prepare("UPDATE devices SET block_status='frozen' WHERE mac=?").run(f.mac);
+  assert.equal(f.run(65000).decision, 'ineligible');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM temp.source_repair_pending').get().n, 0);
+  f.db.prepare('UPDATE devices SET block_status=NULL WHERE mac=?').run(f.mac);
+  assert.equal(f.run(120000).wakeup, undefined);
 });
 
 test('historique et sauvegarde sous licence, clé exclue, données limitées à l’appareil', async (t) => {
