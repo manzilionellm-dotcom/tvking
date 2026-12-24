@@ -136,7 +136,7 @@ const STR: Record<string, Record<Lang, string>> = {
   'dash.expired': { fr: 'Expirées', en: 'Expired', ar: 'منتهية' },
   'dash.apps': { fr: 'Apps gérées', en: 'Managed apps', ar: 'التطبيقات' },
   'dash.resellers': { fr: 'Revendeurs', en: 'Resellers', ar: 'الموزّعون' },
-  'dash.revenue30': { fr: 'Revenu 30j', en: 'Revenue 30d', ar: 'إيراد 30 يوم' },
+  'dash.revenue30': { fr: 'Paiements confirmés (30 j)', en: 'Confirmed payments (30d)', ar: 'المدفوعات المؤكدة (٣٠ يومًا)' },
   'dash.myCredits': { fr: 'Mes crédits', en: 'My credits', ar: 'أرصدتي' },
 
   // --- Mon compte ---

@@ -1,3 +1,6 @@
+import { licenseDate, licenseLabel } from '@/lib/commerce';
+import { formatDateTime } from '@/lib/robust';
+import { planLabel } from '@/lib/activation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AppLayout } from '@/components/AppLayout';
@@ -12,7 +15,7 @@ import { macSearchMatches } from '@/lib/mac-format/mac-search';
 
 const PLAN_FR: Record<string, string> = {
   monthly: '1 mois', quarterly: '3 mois', biannual: '6 mois',
-  yearly: '1 an', lifetime: 'À vie',
+  yearly: '1 an', lifetime: 'À vie', custom: 'Personnalisée', trial: 'Essai',
 };
 
 export function ActivationsPage({ onLogout }: { onLogout: () => void }) {
@@ -123,9 +126,9 @@ export function ActivationsPage({ onLogout }: { onLogout: () => void }) {
                 <td className="px-4 py-3 font-medium">{l.customer_name || l.customer_email || '—'}</td>
                 <td className="px-4 py-3">{l.app_name || '—'}</td>
                 <td className="px-4 py-3 font-mono text-xs text-accent">{l.device_mac}</td>
-                <td className="px-4 py-3 text-ink-secondary">{PLAN_FR[l.plan] || l.plan}</td>
-                <td className="px-4 py-3"><StatusBadge status={l.status} /></td>
-                <td className="px-4 py-3 text-ink-secondary">{expiryPhrase(l.expires_at)}</td>
+                <td className="px-4 py-3 text-ink-secondary">{PLAN_FR[l.plan] || planLabel(l.plan)}</td>
+                <td className="px-4 py-3"><StatusBadge status={l.status} label={licenseLabel(l)} /></td>
+                <td className="px-4 py-3 text-ink-secondary">{licenseDate(l, expiryPhrase, formatDateTime)}</td>
               </tr>
             ))}
           </tbody>
