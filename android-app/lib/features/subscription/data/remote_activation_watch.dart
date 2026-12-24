@@ -199,8 +199,9 @@ class RemoteActivationWatch {
     try {
       final bool waiting = _isWaiting;
       final bool heartbeatDue =
-          waiting &&
-          DateTime.now().difference(_lastHeartbeat) >= _heartbeatWhileWaiting;
+          SubscriptionBackend.presenceDue ||
+          (waiting &&
+              DateTime.now().difference(_lastHeartbeat) >= _heartbeatWhileWaiting);
       final RemoteSyncOutcome outcome = heartbeatDue
           ? await SubscriptionState.instance.syncWithBackend()
           : await SubscriptionState.instance.refreshRemote();

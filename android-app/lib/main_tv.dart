@@ -21,6 +21,9 @@ import 'package:native_video_player/native_video_player.dart';
 import 'core/app/app_platform.dart';
 import 'core/app/box_memory_budget.dart';
 import 'core/blackbox/black_box.dart';
+import 'core/network/atlas_presence.dart';
+import 'core/support/atlas_support.dart';
+import 'features/voice/presentation/voice_navigation.dart';
 import 'core/blackbox/black_box_upload.dart';
 import 'features/player/data/audio_diag_prefs.dart';
 import 'features/player/data/image_prefs.dart';
@@ -242,6 +245,11 @@ Future<void> bootstrapZunoTv({Widget Function(Widget app)? wrap}) async {
   // attend le plus lent, pas la somme.
   // https://docs.flutter.dev/perf/best-practices
   final hasActivity = await NovaDvrRuntime.attached();
+  // Aucun relevé ni message privé lors d'un réveil DVR sans écran.
+  if (Platform.isAndroid && hasActivity) {
+    unawaited(AtlasPresence.instance.start());
+    AtlasSupport.instance.bind(VoiceNavigation.navigatorKey);
+  }
   await Future.wait<void>(<Future<void>>[
     StartupTrace.boot('accessCache', ZunoPairing.instance.loadCachedAccess),
     StartupTrace.boot('audioPreferences', AudioDiagPrefs.load),

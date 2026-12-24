@@ -26,6 +26,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.util.Log
 import android.util.Rational
+import com.manzilionellm.tvking_device.AtlasNetwork
 import com.manzilionellm.tvking_device.DeviceHardwareInfo
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -97,6 +98,7 @@ class MainActivity : FlutterFragmentActivity() {
         try {
             MethodChannel(messenger, DEVICE_CHANNEL).setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getAtlasNetwork" -> result.success(AtlasNetwork.read(applicationContext))
                     "getAndroidId" -> {
                         try {
                             val id = android.provider.Settings.Secure.getString(
