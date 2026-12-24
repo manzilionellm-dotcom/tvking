@@ -77,15 +77,20 @@ test('santé : seulement les box en ligne qui regardent', async () => {
   assert.equal(out.health.byCountry.find((c) => c.key === 'FR').count, 3);
 });
 
-test('argent : nouveaux abonnés, expirations, perdus, journal des revendeurs', async () => {
+test('licences hors essai, échéances et crédits sans paiement confirmé', async () => {
   const t = seed();
   const { money } = await readInsights({ DB: t.DB }, NOW);
-  // Payées créées dans les 30 jours : l1 et l5 (pas l'essai, pas les anciennes).
-  assert.equal(money.newPaid30, 2);
-  assert.equal(money.paidActive, 3);   // l1, l3, l5
-  assert.equal(money.paidExpired, 2);  // l2, l6
-  assert.deepEqual(money.expiring.map((p) => p.mac), ['MK:00:00:00:00:01']);
-  assert.equal(money.expiring[0].reseller, 'Revendeur Un');
+  // Aucune transaction enregistrée dans cette fixture. On conserve les
+  // comptes de licences sans les confondre avec des encaissements.
+  assert.equal(money.nonTrialCreated30, 2);
+  assert.equal(money.nonTrialActive, 3);   // l1, l3, l5
+  assert.equal(money.nonTrialExpired, 2);  // l2, l6
+  assert.equal(money.newPaid30, 0);
+  assert.equal(money.paidActive, 0);
+  assert.equal(money.paidExpired, 0);
+  assert.equal(money.trialsExpiring7d, 1);
+  assert.deepEqual(money.expiring.map((p) => p.mac), ['MK:00:00:00:00:04','MK:00:00:00:00:01']);
+  assert.equal(money.expiring[1].reseller, 'Revendeur Un');
   // Perdu = fini depuis plus de 30 jours (l6, fini il y a 3 jours, n'y est pas).
   assert.deepEqual(money.lost.map((p) => p.mac), ['MK:00:00:00:00:02']);
   assert.equal(money.resellerActivations30, 1);

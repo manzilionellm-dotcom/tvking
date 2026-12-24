@@ -15,6 +15,7 @@
 //   • Un essai gratuit n'est jamais compté comme une vente.
 // =========================================================
 
+import { LICENSE_STATE, NON_TRIAL, licenseCounters, paymentMetrics } from './commerce_metrics.js';
 import { epochSql, epochMs } from './page_query.js';
 
 const DAY = 86400000;
@@ -82,60 +83,53 @@ async function health(env, now) {
 }
 
 async function money(env, now) {
-  // Une box n'a qu'UNE ligne de licence par application : un renouvellement
-  // repousse sa date, il ne crée pas de ligne. Donc :
-  //   • « nouveaux abonnés » = lignes payées créées dans la période ;
-  //   • les renouvellements se lisent dans le journal des crédits, qui
-  //     ne contient que les activations faites par un revendeur.
+  // La date de création d'une licence ne donne ni la date d'achat ni
+  // celle d'un changement de formule. Ventiler ces trois notions séparément.
   const created = epochSql('l.created_at');
   const exp = epochSql('l.expires_at');
-  // L'enrôlement NOVATUBE crée une licence inactive custom avec expires_at=0.
-  // Cette fiche technique n'est pas une vente. Les essais trial7/trial30
-  // doivent également rester hors des abonnements payés.
-  const paid = `l.plan IS NOT NULL AND l.plan NOT LIKE 'trial%' ` +
-    `AND NOT (l.app_id = 'app_novatube4k' AND l.plan = 'custom' AND l.expires_at = 0)`;
+  const [totals, payments] = await Promise.all([
+    licenseCounters(env.DB, now), paymentMetrics(env.DB, now),
+  ]);
+  if (totals.license_counts_unavailable) throw new Error('license_counts_unavailable');
   const since30 = now - 30 * DAY;
   const perDay = await env.DB.prepare(
     `SELECT CAST(${created} / ${DAY} AS INTEGER) AS day, COUNT(*) AS n FROM licenses l ` +
-    `WHERE ${paid} AND ${created} > ? GROUP BY day ORDER BY day ASC LIMIT 40`,
-  ).bind(since30).all();
+    `WHERE ${NON_TRIAL} AND ${created} > ? AND ${created} <= ? GROUP BY day ORDER BY day ASC LIMIT 40`,
+  ).bind(since30, now).all();
   const byPlan = await env.DB.prepare(
     `SELECT l.plan AS k, COUNT(*) AS n FROM licenses l ` +
-    `WHERE ${paid} AND ${created} > ? GROUP BY l.plan ORDER BY n DESC LIMIT 12`,
-  ).bind(since30).all();
+    `WHERE ${NON_TRIAL} AND ${created} > ? AND ${created} <= ? GROUP BY l.plan ORDER BY n DESC LIMIT 12`,
+  ).bind(since30, now).all();
   const byReseller = await env.DB.prepare(
-    `SELECT COALESCE(r.name, r.email, 'Direct') AS k, COUNT(*) AS n FROM licenses l ` +
+    `SELECT COALESCE(NULLIF(r.name,''), CASE WHEN l.reseller_id IS NULL THEN 'Direct' ELSE 'Revendeur' END) AS k, COUNT(*) AS n FROM licenses l ` +
     `LEFT JOIN resellers r ON r.id = l.reseller_id ` +
-    `WHERE ${paid} AND ${created} > ? GROUP BY k ORDER BY n DESC LIMIT 20`,
-  ).bind(since30).all();
-  const totals = await env.DB.prepare(
-    `SELECT SUM(CASE WHEN l.expires_at IS NULL OR ${exp} > ? THEN 1 ELSE 0 END) AS active, ` +
-    `SUM(CASE WHEN l.expires_at IS NOT NULL AND ${exp} <= ? THEN 1 ELSE 0 END) AS expired ` +
-    `FROM licenses l WHERE ${paid}`,
-  ).bind(now, now).first();
+    `WHERE ${NON_TRIAL} AND ${created} > ? AND ${created} <= ? GROUP BY l.reseller_id ORDER BY n DESC LIMIT 20`,
+  ).bind(since30, now).all();
   const listCols =
     `d.mac AS mac, l.plan AS plan, l.expires_at AS expires_at, ` +
-    `c.name AS customer, COALESCE(r.name, r.email, '') AS reseller ` +
+    `c.name AS customer, COALESCE(NULLIF(r.name,''), CASE WHEN l.reseller_id IS NULL THEN '' ELSE 'Revendeur' END) AS reseller ` +
     `FROM licenses l JOIN devices d ON d.id = l.device_id ` +
     `LEFT JOIN customers c ON c.id = l.customer_id ` +
     `LEFT JOIN resellers r ON r.id = l.reseller_id`;
+  // Même périmètre que le tableau de bord, essais compris. Le plafond
+  // porte sur le détail uniquement, jamais sur le nombre d'échéances.
   const expiring = await env.DB.prepare(
-    `SELECT ${listCols} WHERE ${paid} AND l.expires_at IS NOT NULL ` +
-    `AND ${exp} > ? AND ${exp} <= ? ORDER BY ${exp} ASC LIMIT 200`,
+    `SELECT ${listCols} WHERE (${LICENSE_STATE})='active' AND ${exp} <= ?
+      ORDER BY ${exp}, l.id LIMIT 200`,
   ).bind(now, now + 7 * DAY).all();
   const lost = await env.DB.prepare(
-    `SELECT ${listCols} WHERE ${paid} AND l.expires_at IS NOT NULL ` +
-    `AND ${exp} <= ? AND ${exp} > ? ORDER BY ${exp} DESC LIMIT 200`,
-  ).bind(now - 30 * DAY, now - 180 * DAY).all();
-  // Journal des crédits (revendeurs seulement). Table absente : zéro.
+    `SELECT ${listCols} WHERE ${NON_TRIAL} AND (${LICENSE_STATE})='expired'
+      AND ${exp} <= ? AND ${exp} > ? ORDER BY ${exp} DESC, l.id LIMIT 200`,
+  ).bind(now, now - 30 * DAY, now - 180 * DAY).all();
   let ledger = null;
   try {
     ledger = await env.DB.prepare(
-      `SELECT SUM(CASE WHEN reason = 'activation' THEN 1 ELSE 0 END) AS first, ` +
-      `SUM(CASE WHEN reason = 'renew' THEN 1 ELSE 0 END) AS renew ` +
-      `FROM credit_ledger WHERE ${epochSql('created_at')} > ?`,
-    ).bind(since30).first();
-  } catch (_) { /* pas de journal des crédits */ }
+      `SELECT COUNT(*) FILTER (WHERE reason = 'activation') AS first,
+         COUNT(*) FILTER (WHERE reason = 'renew') AS renew
+       FROM credit_ledger WHERE delta<0 AND ${epochSql('created_at')} > ?
+         AND ${epochSql('created_at')} <= ?`,
+    ).bind(since30, now).first();
+  } catch { /* absence signalée par unavailable */ }
   const person = (r) => ({
     mac: String(r.mac || ''),
     plan: String(r.plan || ''),
@@ -146,16 +140,25 @@ async function money(env, now) {
   const kv = (r) => ({ key: String(r.k || ''), count: int(r.n) });
   const days = rows(perDay).map((r) => ({ day: int(r.day) * DAY, count: int(r.n) }));
   return {
-    newPaid30: days.reduce((sum, d) => sum + d.count, 0),
+    payments30: payments,
+    // Champs historiques limités aux licences reliées à un paiement confirmé.
+    newPaid30: payments.linked_new ?? null,
+    paidActive: payments.linked_active ?? null,
+    paidExpired: payments.linked_expired ?? null,
+    nonTrialCreated30: days.reduce((sum, d) => sum + d.count, 0),
     perDay: days,
     byPlan: rows(byPlan).map(kv),
     byReseller: rows(byReseller).map(kv),
-    paidActive: int(totals && totals.active),
-    paidExpired: int(totals && totals.expired),
+    nonTrialActive: totals.active_non_trial,
+    nonTrialExpired: totals.expired_non_trial,
+    activeTrials: totals.active_trials,
+    expiredTrials: totals.expired_trials,
+    expiring7d: totals.expiring_7d,
+    trialsExpiring7d: totals.trials_expiring_7d,
     expiring: rows(expiring).map(person),
     lost: rows(lost).map(person),
-    resellerActivations30: int(ledger && ledger.first),
-    resellerRenewals30: int(ledger && ledger.renew),
+    resellerActivations30: ledger?.first ?? null,
+    resellerRenewals30: ledger?.renew ?? null,
   };
 }
 
@@ -179,9 +182,9 @@ const EMPTY_HEALTH = {
   byChannel: [], byCountry: [], byVersion: [],
 };
 const EMPTY_MONEY = {
-  newPaid30: 0, perDay: [], byPlan: [], byReseller: [],
-  paidActive: 0, paidExpired: 0, expiring: [], lost: [],
-  resellerActivations30: 0, resellerRenewals30: 0,
+  newPaid30: null, perDay: [], byPlan: [], byReseller: [],
+  paidActive: null, paidExpired: null, expiring: [], lost: [],
+  resellerActivations30: null, resellerRenewals30: null,
 };
 
 /// Tout le pilotage. Ne lève jamais : un bloc en échec revient vide,
@@ -193,7 +196,11 @@ export async function readInsights(env, now = Date.now()) {
   };
   if (!env || !env.DB) { out.unavailable = ['health', 'money', 'fraud']; return out; }
   try { out.health = await health(env, now); } catch (_) { out.unavailable.push('health'); }
-  try { out.money = await money(env, now); } catch (_) { out.unavailable.push('money'); }
+  try {
+    out.money = await money(env, now);
+    if (!out.money.payments30.available) out.unavailable.push('payments');
+    if (out.money.resellerActivations30 === null) out.unavailable.push('credits');
+  } catch (_) { out.unavailable.push('money'); }
   try { out.fraud = await fraud(env); } catch (_) { out.unavailable.push('fraud'); }
   return out;
 }
