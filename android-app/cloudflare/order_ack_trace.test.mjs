@@ -194,6 +194,15 @@ async function main() {
   const foreign = await api(env, 'GET', `/api/v1/timeline?q=${MAC}`, { token: res.token });
   ok(foreign.status === 200 && foreign.json.devices.length === 0 && foreign.json.events.length === 0, 'un revendeur ne voit pas la chronologie d’un appareil qui n’est pas à lui');
 
+  // Deux actions d'acteurs différents peuvent avoir la même référence.
+  // Seule la cible rattachée au revendeur justifie l'accès à un événement.
+  db.prepare('UPDATE devices SET reseller_id=? WHERE mac=?').run(res.id, MAC);
+  db.prepare(`INSERT INTO audit_logs(id,actor_type,actor_id,action,target_type,target_id,correlation_id,created_at)
+    VALUES('fixture_foreign','admin','fixture','fixture.foreign','device','dev_unrelated',?,?)`).run(TRACE,Date.now());
+  const scoped = await api(env, 'GET', `/api/v1/timeline?q=${TRACE}`, { token: res.token });
+  ok(scoped.status === 200 && scoped.json.events.some(e => e.type === 'ORDER_CREATED')
+    && !scoped.json.events.some(e => e.type === 'fixture.foreign'), 'une corrélation partagée ne donne aucun droit sur une autre cible');
+
   // ---- 7. Latence : centiles réels, null sans mesure ----
   const m = await api(env, 'GET', '/api/v1/metrics/latency?hours=1', { token: admin });
   const actSeg = m.json.ops.activation && m.json.ops.activation.segments;

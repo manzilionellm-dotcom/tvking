@@ -43,6 +43,13 @@ export function redactBlackBox(input) {
   const fieldRe = /\b(password|passwd|pwd|username|user|login|token|auth|pass)\b\s*[:=]\s*[^\s&,;]+/gi;
   const labelRe = /\b(utilisateur|identifiant)\b\s*[:=]?\s+\S+/gi;
   const emailRe = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
+  // Un ancien client peut transmettre en-têtes HTTP, JSON, clés, MAC ou
+  // codes d'activation. Chaque règle doit rester stable à la relecture.
+  text = text.replace(/\b(?:authorization|cookie|set-cookie|x-device-key|x-admin-secret)\s*:[^\r\n]*/gi, '[en-tête masqué]');
+  text = text.replace(/\b(?:bearer|basic)\s+[^\s,;]+/gi, '[accès masqué]');
+  text = text.replace(/["']?\b(?:api[_-]?key|device[_-]?key|secret|password|passwd|pwd|username|login|token|access[_-]?token|refresh[_-]?token|session[_-]?id|auth|pass)\b["']?\s*[:=]\s*(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s&,;]+)/gi, '[masqué]');
+  text = text.replace(/\b(?:MK|[\da-f]{2})(?::[\da-f]{2}){5}\b|\b[\da-f]{64}\b/gi, '[identifiant]');
+  text = text.replace(/\b(?:code|activation|pairing|jumelage)\s*[:=]?\s*\d{6,7}\b/gi, '[code masqué]');
   text = text.replace(urlRe, '[lien]');
   text = text.replace(userInfoRe, '[identifiants]');
   text = text.replace(pathRe, (_, kind) => `/${kind}/[masqué]/[masqué]/`);
@@ -103,19 +110,17 @@ export async function saveBlackBox(env, mac, text, now = Date.now()) {
 
 export async function readBlackBox(env, mac) {
   if (!env || !env.DB) return { body: '', updated_at: 0 };
-  try {
-    await ensureBlackboxTable(env);
-    const row = await env.DB.prepare(
-      'SELECT body, updated_at FROM device_blackbox WHERE mac = ?',
-    ).bind(mac).first();
-    if (!row) return { body: '', updated_at: 0 };
-    return {
-      body: typeof row.body === 'string' ? row.body : '',
-      updated_at: Number(row.updated_at) || 0,
-    };
-  } catch (_) {
-    return { body: '', updated_at: 0 };
-  }
+  // L'absence de rapport est distincte d'une lecture D1 en échec.
+  // Propager cette dernière jusqu'au filet HTTP de l'API.
+  await ensureBlackboxTable(env);
+  const row = await env.DB.prepare(
+    'SELECT body, updated_at FROM device_blackbox WHERE mac = ?',
+  ).bind(mac).first();
+  if (!row) return { body: '', updated_at: 0 };
+  return {
+    body: prepareBlackBoxText(row.body) || '',
+    updated_at: Number(row.updated_at) || 0,
+  };
 }
 
 /// Horodatage de la demande panel (0 = personne ne regarde).

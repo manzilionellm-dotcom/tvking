@@ -92,21 +92,24 @@ export function num(row, key) {
   return Number.isFinite(v) ? v : 0;
 }
 
-/// Journal Worker : on garde la cause pour l'opérateur, on retire
-/// tout ce qui ressemble à un secret ou à un lien de flux.
+/// Une exception peut contenir le corps, un chemin privé ou du SQL.
+/// Retourner un code de diagnostic stable sans recopier la chaîne source.
 export function redact(value) {
-  return String(value == null ? '' : value)
-    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
-    .replace(
-      /(password|passwd|token|secret|authorization|m3u_url|m3u)\s*[=:]\s*\S+/gi,
-      '$1=[redacted]',
-    )
-    .slice(0, 500);
+  const text = String(value ?? '');
+  if (/no such (?:column|table)|schema/i.test(text)) return 'db_schema';
+  if (/constraint|reseller_(?:expired|plan_limit|activation_limit|child_limit)/i.test(text)) return 'db_constraint';
+  if (/timeout|timed out|abort/i.test(text)) return 'timeout';
+  if (/D1_|SQLITE|disk I\/O/i.test(text)) return 'db_error';
+  if (/JSON/i.test(text)) return 'invalid_json';
+  return 'internal_error';
 }
 
 export function safeRoute(request) {
   try {
-    return new URL(request.url).pathname.slice(0, 120);
+    const group = new URL(request.url).pathname.split('/')[3];
+    // Ni identifiant, ni MAC, ni texte arbitraire en cas de route inconnue.
+    return /^(?:auth|me|activate|devices|customers|resellers|sources|licenses|audit-logs|orders|backup|blackbox|timeline|families|apps|stats|metrics|references|transfer|servers)$/.test(group)
+      ? '/api/v1/' + group : 'other';
   } catch (_) {
     return 'unknown';
   }
