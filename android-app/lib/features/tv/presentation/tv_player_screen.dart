@@ -408,6 +408,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
       onVisibilityChanged: (bool visible) {
         if (!visible) _coverZap();
         _appActive = visible;
+        if (kNovatubeTv && !visible) PlaybackHealth.instance.stop();
         _sinceProgress.reset();
       },
     );
@@ -499,6 +500,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
   }
 
   void _suspendOutside(bool forceStop) {
+    if (kNovatubeTv) PlaybackHealth.instance.stop();
     _coverZap();
     _appActive = false;
     _traceEnd('background');
@@ -618,6 +620,19 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     _videoKey.currentState?.setAspect(aspect);
   }
 
+  void _measureLive({required bool stalled}) {
+    if (kNovatubeTv) {
+      PlaybackHealth.instance.observeLive(
+        local: _appActive && !_casting && !_catchup && !_zapHolding &&
+            _livePausedAt == null && _current.isLive,
+        playing: _controller.isPlaying,
+        stalled: stalled,
+      );
+    } else {
+      PlaybackHealth.instance.mark(stalled: stalled);
+    }
+  }
+
   void _onPlayer() {
     _publishVideoAspect();
     _updatePip();
@@ -666,6 +681,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
       _sinceProgress.reset();
     }
     if (_controller.engineExhausted) {
+      if (kNovatubeTv) _measureLive(stalled: true);
       _traceEnd('engine_exhausted');
       if (!_fatal && mounted) {
         setState(() {
@@ -726,7 +742,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     }
     // Qualité de lecture pour le panel : « bloqué » = chargement, erreur ou
     // reconnexion, même quand la dernière image reste affichée (holdFrame).
-    PlaybackHealth.instance.mark(
+    _measureLive(
       stalled: _controller.isBuffering ||
           !_controller.firstFrame ||
           _controller.holdFrame ||
@@ -854,6 +870,8 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
     // On ne peut enregistrer qu'1 chaîne à la fois (1 connexion) : changer de
     // chaîne clôt et SAUVEGARDE l'enregistrement en cours.
     if (_isRecording) _finalizeRecording(resumeDirect: false);
+    // Deux flux peuvent avoir le même libellé. Couper la mesure au zap.
+    if (kNovatubeTv) NowPlaying.instance.clear();
     _livePausedAt = null;
     setState(() {
       _index = next;
@@ -889,7 +907,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
 
   void _showFatal() {
     _traceEnd('failed');
-    PlaybackHealth.instance.mark(stalled: true);
+    _measureLive(stalled: true);
     _cancelRecover();
     if (!mounted) return;
     setState(() {
@@ -1768,6 +1786,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
       // On retient l'heure murale. Tant que le tampon (45 s) suffit,
       // Lecture reprend ce flux. Plus longtemps, et seulement si le
       // fournisseur a un catch-up, on ouvrira le timeshift.
+      if (kNovatubeTv) PlaybackHealth.instance.stop();
       _livePausedAt = DateTime.now();
       _sinceProgress.reset();
       _controller.pause();
@@ -2170,6 +2189,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen>
                             if (!mounted) return;
                             if (active) {
                               _coverZap();
+                              if (kNovatubeTv) PlaybackHealth.instance.stop();
                               _traceEnd('cast');
                             }
                             _cancelRecover();

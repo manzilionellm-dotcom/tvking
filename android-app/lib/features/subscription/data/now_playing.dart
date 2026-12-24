@@ -8,6 +8,8 @@
 //  Volontairement minimal (pas de provider) : c'est une donnée éphémère,
 //  remise à '' dès qu'on quitte le lecteur.
 // =========================================================
+import 'playback_health.dart';
+
 class NowPlaying {
   NowPlaying._();
   static final NowPlaying instance = NowPlaying._();
@@ -19,11 +21,15 @@ class NowPlaying {
 
   /// Le lecteur appelle ceci quand une chaîne démarre.
   void set(String channelName) {
-    _current = channelName.trim();
+    final name = channelName.trim();
+    if (name != _current) PlaybackHealth.instance.resetWindow();
+    _current = name;
   }
 
   /// À la fermeture du lecteur : plus rien en cours.
   void clear() {
+    PlaybackHealth.instance.stop();
+    PlaybackHealth.instance.resetWindow();
     _current = '';
   }
 }

@@ -56,6 +56,50 @@ void main() {
     expect(health.takePercent(), 0);
   });
 
+  test('un signal précoce conserve la fenêtre encore trop courte', () {
+    health.mark(stalled: false);
+    now += 6000;
+    expect(health.takePercent(), isNull);
+    health.mark(stalled: true);
+    now += 4000;
+    expect(health.takePercent(), 60);
+  });
+
+  test('un blocage continu ne se transforme pas en petits zaps', () {
+    health.mark(stalled: true);
+    for (int i = 0; i < 4; i++) {
+      now += 2000;
+      expect(health.takePercent(), isNull);
+    }
+    now += 2000;
+    expect(health.takePercent(), 0);
+  });
+
+  test('une confirmation tardive préserve le temps observé pendant le POST', () {
+    health.mark(stalled: false);
+    now += 10000;
+    final first = health.snapshot()!;
+    expect(first.percent, 100);
+    health.mark(stalled: true);
+    now += 10000;
+    health.mark(stalled: false);
+    health.confirm(first);
+    health.confirm(first);
+    expect(health.takePercent(), 0);
+    expect(health.snapshot(), isNull);
+  });
+
+  test('un changement de chaîne isole mesures et confirmations', () {
+    health.mark(stalled: true);
+    now += 10000;
+    final old = health.snapshot()!;
+    health.resetWindow();
+    health.mark(stalled: false);
+    now += 10000;
+    health.confirm(old);
+    expect(health.takePercent(), 100);
+  });
+
   test('chaque signal repart de zéro ; lecteur fermé = on ne compte plus', () {
     health.mark(stalled: false);
     now += 20000;
