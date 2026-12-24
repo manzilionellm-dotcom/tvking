@@ -499,6 +499,11 @@ export interface PanelAlertPreferences {
 export interface PanelAlertEvent {
   v: 1; event_id: string; type: PanelAlertType; title: string; message: string;
   url: string; seq: number; created_at: number; read_at: number | null;
+  occurrences?: number; priority?: 'P0' | 'P1' | 'P2' | 'P3';
+  scope?: 'individual' | 'collective'; recent_devices?: number;
+}
+export interface AlertPage {
+  before?: number; through?: number; incident?: string;
 }
 export interface PanelAlertSubscription {
   id: string; label: string; enabled: boolean; current_session: boolean;
@@ -509,9 +514,21 @@ export const panelAlertsApi = {
   preferences: (signal?: AbortSignal) => request<PanelAlertPreferences>('/api/v1/panel-alerts/preferences', { signal }),
   savePreferences: (enabled: boolean, types: PanelAlertTypes) =>
     request<PanelAlertPreferences>('/api/v1/panel-alerts/preferences', { method: 'PUT', body: { enabled, types } }),
-  events: (after?: number, signal?: AbortSignal) =>
-    request<{ ok: boolean; items: PanelAlertEvent[]; next_cursor: number; unread_count: number }>(
-      `/api/v1/panel-alerts/events?limit=50${after === undefined ? '' : `&after=${after}`}`, { signal }),
+  events: (after?: number, signal?: AbortSignal, page: AlertPage = {}) => {
+    const params = new URLSearchParams({ limit: '50' });
+    // Les anciens Workers ignorent view et retournent les événements bruts.
+    if (after != null) params.set('after', String(after));
+    else params.set('view', page.incident ? 'history' : 'incidents');
+    if (page.before) params.set('before', String(page.before));
+    if (page.through) params.set('through', String(page.through));
+    if (page.incident) params.set('incident', page.incident);
+    return request<{ ok: boolean; items: PanelAlertEvent[]; next_cursor: number; unread_count: number;
+      view?: 'incidents'; next_before?: number | null; unread_incidents?: number }
+      | { ok: boolean; items: PanelAlertEvent[]; view: 'history'; next_before: number | null }>(
+      `/api/v1/panel-alerts/events?${params}`, { signal });
+  },
+  readIncident: (incident: string) => request<{ ok: boolean; updated: number }>(
+    '/api/v1/panel-alerts/read', { method: 'POST', body: { incident } }),
   read: (eventIds: string[]) => request<{ ok: boolean }>('/api/v1/panel-alerts/read', { method: 'POST', body: { event_ids: eventIds } }),
   subscriptions: (signal?: AbortSignal) => request<{ ok: boolean; items: PanelAlertSubscription[] }>('/api/v1/panel-alerts/subscriptions', { signal }),
   subscribe: (subscription: PushSubscriptionJSON, label: string) =>
