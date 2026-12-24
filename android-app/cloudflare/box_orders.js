@@ -96,14 +96,15 @@ export function effectiveState(row, now = Date.now()) {
   return created > 0 && now - created > ORDER_TTL_MS ? ORDER_STATES.EXPIRED : state;
 }
 
-/// Les messages d'erreur viennent de la box : ils peuvent contenir une
-/// adresse de liste. On retire identifiants et requêtes d'URL.
+/// Le chemin de la liste lui-même peut contenir le compte fournisseur.
+/// Nettoyer avant troncature (même règle pour les champs courts).
 export function redactError(text) {
   if (text == null) return null;
-  let s = String(text).slice(0, 600);
-  s = s.replace(/([?&](?:username|password|user|pass|token|key)=)[^&\s"']*/gi, '$1***');
-  s = s.replace(/(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi, '$1***@');
-  s = s.replace(/(https?:\/\/[^\s?#"']+)\?[^\s"']*/gi, '$1?***');
+  let s = String(text).slice(0, 600).replace(/[\u0000-\u001f]/g, ' ');
+  s = s.replace(/https?:\/\/[^\s"']+/gi, '[URL]');
+  s = s.replace(/\b(?:MK|EM|[0-9a-f]{2})(?::[0-9a-f]{2}){5}\b/gi, '[MAC]');
+  s = s.replace(/\bBearer\s+\S+/gi, 'Bearer ***');
+  s = s.replace(/\b(username|password|user|pass|token|key|device_key|access_token)["']?\s*[:=]\s*["']?[^&\s"']+/gi, '$1=***');
   return s.slice(0, 300);
 }
 
@@ -115,7 +116,10 @@ export function validateAck(raw) {
   const state = String(raw.state || '').toLowerCase();
   if (!ACK_STATES.has(state)) return { error: 'state must be received, applied or failed' };
   const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : null);
-  const short = (v, n) => (v == null ? null : String(v).replace(/[\u0000-\u001f]/g, ' ').slice(0, n));
+  const short = (v, n) => (v == null ? null : redactError(v).slice(0, n));
+  const rev = raw.config_rev;
+  if (rev != null && !((typeof rev === 'number' || (typeof rev === 'string' && /^\d+$/.test(rev)))
+    && Number.isSafeInteger(Number(rev)) && Number(rev) > 0)) return { error: 'bad config_rev' };
   return {
     ack: {
       order_id: orderId,
@@ -279,31 +283,42 @@ export async function markOrderSent(env, orderId, seq, t3 = Date.now()) {
 export async function recordAck(env, mac, raw, now = Date.now()) {
   const v = validateAck(raw);
   if (v.error) {
-    logAck('rejected', { mac, reason: v.error });
+    logAck('rejected', { reason: v.error });
     return { status: 400, body: { error: 'bad_ack', message: v.error } };
   }
   const ack = v.ack;
   await ensureOrderTables(env);
-  const row = await env.DB.prepare('SELECT * FROM box_orders WHERE order_id = ?')
-    .bind(ack.order_id).first();
+  const row = await env.DB.prepare('SELECT kind, state, created_at, config_rev FROM box_orders WHERE order_id = ? AND mac = ?')
+    .bind(ack.order_id, mac).first();
   // Ordre inconnu, ou d'une autre box : refusé ET journalisé (jamais lu ni modifié).
-  if (!row || row.mac !== mac) {
-    logAck('unknown_order', { mac, order_id: ack.order_id });
+  if (!row) {
+    logAck('unknown_order', {});
     return { status: 404, body: { error: 'unknown_order' } };
   }
   const current = effectiveState(row, now);
   const next = nextOrderState(current, ack.state);
   if (next === current) {
-    if (current !== ack.state) logAck('transition_refused', { order_id: ack.order_id, from: current, to: ack.state });
+    if (current !== ack.state) logAck('transition_refused', { from: current, to: ack.state });
     return { status: 200, body: { ok: true, order_id: ack.order_id, state: current, changed: false } };
   }
   const late = current === 'expired' ? 1 : 0;
   const isApplied = next === 'applied';
   const isFailed = next === 'failed';
-  // Condition sur l'état LU : deux accusés simultanés ne s'écrasent pas
-  // (le perdant ne change rien et reçoit changed: false).
-  const upd = await env.DB.prepare(
-    'UPDATE box_orders SET state = ?, late_ack = MAX(late_ack, ?), '
+  const versioned = ['source', 'source_clear', 'reset'].includes(row.kind) && row.config_rev != null;
+  // Ne pas approuver une autre version si deux listes ont été envoyées
+  // presque ensemble. Un échec réseau sans révision reste enregistrable.
+  if (versioned && (isApplied || ack.config_rev != null) && ack.config_rev !== row.config_rev) {
+    return { status: 409, body: { error: 'source_revision_conflict' } };
+  }
+  if (isApplied && (ack.result === 'refused' || ack.error_code)) {
+    return { status: 409, body: { error: 'contradictory_ack' } };
+  }
+  // Vérifier les prédécesseurs permis AU MOMENT de l'écriture. Si RECEIVED
+  // ou SENT est passé entre le SELECT et l'UPDATE, le résultat final reste
+  // valide. Un second résultat terminal ne peut jamais l'écraser.
+  const from = Object.keys(ORDER_TRANSITIONS).filter(state => canTransition(state, next));
+  const update = env.DB.prepare(
+    "UPDATE box_orders SET state = ?, late_ack = MAX(late_ack, state = 'expired', ?), "
     + 'received_at = COALESCE(received_at, ?), received_srv = COALESCE(received_srv, ?), '
     + 'applied_at = CASE WHEN ? THEN COALESCE(?, applied_at) ELSE applied_at END, '
     + 'applied_srv = CASE WHEN ? THEN ? ELSE applied_srv END, '
@@ -312,28 +327,33 @@ export async function recordAck(env, mac, raw, now = Date.now()) {
     + 'result = COALESCE(?, result), error_code = COALESCE(?, error_code), '
     + 'error_message = COALESCE(?, error_message), applied_rev = COALESCE(?, applied_rev), '
     + 'app_version = COALESCE(?, app_version), updated_at = ? '
-    + 'WHERE order_id = ? AND state = ?',
+    + 'WHERE order_id = ? AND mac = ? AND state IN (' + from.map(() => '?').join(',') + ')',
   ).bind(
     next, late,
-    ack.received_at || ack.applied_at, now,
+    // T4 serveur n'existe que si la TV a envoyé un accusé de réception.
+    ack.received_at, next === 'received' ? now : null,
     isApplied ? 1 : 0, ack.applied_at,
     isApplied ? 1 : 0, now,
-    isFailed ? 1 : 0, ack.applied_at || ack.received_at,
+    isFailed ? 1 : 0, ack.applied_at,
     isFailed ? 1 : 0, now,
-    ack.result, ack.error_code, ack.error_message, ack.config_rev, ack.app_version, now,
-    ack.order_id, row.state,
-  ).run();
+    ack.result, ack.error_code, ack.error_message, isApplied ? ack.config_rev : null, ack.app_version, now,
+    ack.order_id, mac, ...from,
+  );
+  // En D1, batch est transactionnel. Si la deuxième écriture échoue, la
+  // première est annulée. changes() évite de valider la révision perdante.
+  const linkRevision = versioned && (isApplied || isFailed) && ack.config_rev != null;
+  const upd = linkRevision ? (await env.DB.batch([
+    update,
+    env.DB.prepare(
+      'UPDATE source_revisions SET state = ?, acked_at = ?, ack_result = ?, ack_error = ? '
+      + "WHERE changes() = 1 AND mac = ? AND rev = ? AND state = 'published'",
+    ).bind(isApplied ? 'acknowledged' : 'rejected_by_box', now, ack.result, ack.error_message, mac, row.config_rev),
+  ]))[0] : await update.run();
   if (!(upd && upd.meta && upd.meta.changes === 1)) {
-    const fresh = await env.DB.prepare('SELECT state FROM box_orders WHERE order_id = ?').bind(ack.order_id).first();
-    return { status: 200, body: { ok: true, order_id: ack.order_id, state: fresh ? fresh.state : current, changed: false } };
-  }
-  // Accusé d'une révision de listes : la révision passe ACKNOWLEDGED ou
-  // REJECTED_BY_BOX (la box garde alors la précédente). Une révision déjà
-  // tranchée ne change plus (WHERE state = 'published').
-  if ((isApplied || isFailed) && ack.config_rev
-    && (row.kind === 'source' || row.kind === 'source_clear' || row.kind === 'reset')) {
-    await markRevisionAck(env, mac, ack.config_rev, isApplied && ack.result !== 'refused',
-      ack.result, ack.error_message, now);
+    const fresh = await env.DB.prepare('SELECT state, created_at FROM box_orders WHERE order_id = ? AND mac = ?')
+      .bind(ack.order_id, mac).first();
+    if (!fresh) return { status: 404, body: { error: 'unknown_order' } };
+    return { status: 200, body: { ok: true, order_id: ack.order_id, state: effectiveState(fresh, now), changed: false } };
   }
   return { status: 200, body: { ok: true, order_id: ack.order_id, state: next, changed: true, late_ack: !!late } };
 }

@@ -385,7 +385,7 @@ async function acknowledge(env, binding, input, deps) {
   for (const order of orders.results || []) {
     const result = await deps.recordAck(env, binding.mac, {
       order_id: order.order_id, state: 'applied', config_rev: rev,
-      result: 'config_saved', received_at: now, applied_at: now, app_version: appVersion,
+      result: 'config_saved', app_version: appVersion,
     }, now);
     if (result?.status !== 200 || result?.body?.state !== 'applied') return error('ack_unavailable', 503);
   }

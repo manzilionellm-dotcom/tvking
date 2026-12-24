@@ -468,7 +468,13 @@ test('échec de reçu de livraison ou d’ACK ne produit pas de confirmation men
   assert.equal((await call(f, 'ack', { raw_mac: RAW, source_rev: 1, applied: true })).status, 409);
   await call(f, 'state');
   f.faults.add({ match: /UPDATE source_revisions SET state/, times: 2 });
-  assert.equal((await call(f, 'ack', { raw_mac: RAW, source_rev: 1, applied: true })).status, 503);
-  assert.equal(f.db.prepare('SELECT state FROM source_revisions WHERE rev=1').get().state, 'published');
+  // Chaque panne annule son propre lot. Aucun second UPDATE silencieux
+  // ne consomme la panne suivante, ni ne laisse l'ordre seul à « appliqué ».
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.equal((await call(f, 'ack', { raw_mac: RAW, source_rev: 1, applied: true })).status, 503);
+    assert.equal(f.db.prepare('SELECT state FROM source_revisions WHERE rev=1').get().state, 'published');
+    assert.equal(f.db.prepare('SELECT state FROM box_orders WHERE config_rev=1').get().state, 'created');
+  }
   assert.equal((await call(f, 'ack', { raw_mac: RAW, source_rev: 1, applied: true })).status, 200);
+  assert.equal(f.db.prepare('SELECT state FROM box_orders WHERE config_rev=1').get().state, 'applied');
 });

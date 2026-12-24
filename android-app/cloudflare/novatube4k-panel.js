@@ -3,6 +3,7 @@
 // La clé est vérifiée par novatube4k.js AVANT tout appel à ces fonctions.
 // Les handlers historiques restent la référence des formats et du stockage.
 import { collectNovatubeBlackboxIncidents } from './panel-alerts-blackbox.js';
+import { ORDER_TTL_MS } from './box_orders.js';
 
 export const PANEL_BODY_LIMITS = Object.freeze({
   panel: 16 * 1024,
@@ -241,25 +242,31 @@ async function configuration(env, input, request, deps, now) {
 }
 
 async function commands(env, binding, deps, now) {
-  if (typeof deps.ensureOrderTables !== 'function' || typeof deps.markOrderSent !== 'function') {
+  if (typeof deps.ensureOrderTables !== 'function') {
     throw new Error('missing_orders');
   }
   await deps.ensureOrderTables(env);
-  const rows = await env.DB.prepare(`SELECT order_id, kind, trace_id, config_rev, created_at, state
-    FROM box_orders WHERE mac = ? AND state NOT IN ('applied', 'failed')
-    ORDER BY created_at DESC, order_id DESC LIMIT 50`).bind(binding.mac).all();
-  // Les anciens ordres source ne peuvent pas confirmer une révision plus
-  // récente. Ils restent auditables, sans affamer une révocation ou un reset.
-  const result = [];
-  for (const row of rows.results || []) {
-    if (!ORDER_ID.test(row.order_id || '')) continue;
-    await env.DB.prepare(`INSERT INTO novatube4k_order_delivery (mac, order_id, served_at)
-      VALUES (?, ?, ?) ON CONFLICT(mac, order_id) DO UPDATE SET served_at = excluded.served_at`)
-      .bind(binding.mac, row.order_id, now).run();
-    await deps.markOrderSent(env, row.order_id, null, now);
-    result.push({ ...row, state: row.state === 'created' ? 'sent' : row.state });
-  }
-  return result;
+  const active = "mac = ? AND state IN ('created', 'sent', 'received') AND created_at >= ?";
+  const recent = ' ORDER BY created_at DESC, order_id DESC LIMIT 50';
+  const rows = await env.DB.prepare('SELECT order_id FROM box_orders WHERE ' + active + recent)
+    .bind(binding.mac, now - ORDER_TTL_MS).all();
+  const ids = rows.results.map(row => row.order_id).filter(id => ORDER_ID.test(id));
+  if (!ids.length) return [];
+  // Deux allers-retours D1 au plus, au lieu de 1 + 2 par ordre. Dans le
+  // même lot, revérifier l'éligibilité, consigner la première remise puis
+  // relire les états engagés. Un échec annule le lot entier.
+  const where = active + ' AND order_id IN (' + ids.map(() => '?').join(',') + ')';
+  const args = [binding.mac, now - ORDER_TTL_MS, ...ids];
+  const [, , delivered] = await env.DB.batch([
+    env.DB.prepare(`INSERT INTO novatube4k_order_delivery (mac, order_id, served_at)
+      SELECT mac, order_id, ? FROM box_orders WHERE ${where}
+      ON CONFLICT(mac, order_id) DO NOTHING`).bind(now, ...args),
+    env.DB.prepare(`UPDATE box_orders SET state = 'sent', t3_published = COALESCE(t3_published, ?),
+      updated_at = ? WHERE ${where} AND state = 'created'`).bind(now, now, ...args),
+    env.DB.prepare(`SELECT order_id, kind, trace_id, config_rev, created_at, state
+      FROM box_orders WHERE ${where}${recent}`).bind(...args),
+  ]);
+  return delivered.results;
 }
 
 async function ordersAck(env, binding, input, deps) {
