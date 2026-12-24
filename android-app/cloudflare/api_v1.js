@@ -582,6 +582,9 @@ async function handleAuditLogsList(request, env) {
     );
     page.items = page.items.map((row) => ({
       ...row,
+      target_id: auditReference(row.target_type, row.target_id),
+      before_json: readAuditFacts(row.before_json),
+      after_json: readAuditFacts(row.after_json),
       created_at: epochMs(row.created_at),
     }));
     return jsonResp(page);
@@ -796,9 +799,49 @@ async function ensureAuditCorrelationColumn(env) {
   _auditCorrelationReady.add(env.DB);
 }
 
+// Ne conserver dans les détails qu'un ensemble fermé de faits utiles.
+// Les champs libres, paramètres de configuration et objets imbriqués ne
+// sont pas des preuves d'état. Les références restent dans leurs colonnes.
+function auditFacts(value) {
+  if (!value || typeof value !== 'object') return null;
+  const facts = {};
+  for (const [k,v] of Object.entries(value)) {
+    if (/^(?:status|count|amount|amount_cents|balance|cost|credits_charged|credit_balance|devices|events|expires_at|started_at|took_ms|rev|rollback_of|days|trialDays|min_build_ts|enabled|is_active|max_activations|max_sub_resellers)$/.test(k)
+        && (v == null || typeof v === 'boolean' || Number.isFinite(v))) facts[k] = v;
+    if (/^(?:method|status|plan|kind|platform|role|type|block_status)$/.test(k)
+        && typeof v === 'string' && /^(?:GET|POST|DELETE|PUT|PATCH|active|inactive|pending|banned|frozen|suspended|expired|monthly|quarterly|biannual|yearly|lifetime|custom|trial(?:_?\d+[hd]?)?|mac|device|customer|email|trace|tv|mobile|admin|super_admin|reseller|support|m3u|xtream)$/.test(v)) facts[k] = v;
+    if (k === 'currency' && typeof v === 'string' && /^[A-Z]{3}$/.test(v)) facts[k] = v;
+    if (k === 'types' && Array.isArray(v)) facts.types = v.filter(t => t === 'm3u' || t === 'xtream');
+  }
+  return facts;
+}
+
+function readAuditFacts(text) {
+  try { return text ? JSON.stringify(auditFacts(JSON.parse(text))) : null; }
+  catch { return null; }
+}
+
+function auditReference(type, id) {
+  if (!id || type === 'session') return null;
+  if (type === 'route') return safeRoute({url:'https://audit.invalid' + id});
+  return /^[a-z0-9_-]{1,100}$/i.test(id) ? id : null;
+}
+
+function auditCorrelation(value) {
+  if (!value || value.length > 64) return null;
+  // UUID du panel, repli historique et anciennes références de trace.
+  return /^(?:[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}|(?:trace|req|k|nova|novatube)-[a-z\d_-]{5,})$/i.test(value)
+    ? value : null;
+}
+
 export async function logAudit(env, request, actor, action, target, before, after) {
   try {
     await ensureAuditCorrelationColumn(env);
+    // Conserver le lien avec la fiche via l'identifiant interne sans recopier
+    // l'adresse MAC dans le journal.
+    const reference = /^MK(?::[A-F0-9]{2}){5}$/i.test(target.id || '')
+      ? (await env.DB.prepare('SELECT id FROM devices WHERE mac=?').bind(target.id).first())?.id ?? null
+      : auditReference(target.type, target.id);
     await env.DB
       .prepare(
         `INSERT INTO audit_logs
@@ -812,13 +855,13 @@ export async function logAudit(env, request, actor, action, target, before, afte
         actor.id,
         action,
         target.type || null,
-        target.id || null,
-        before ? JSON.stringify(before) : null,
-        after ? JSON.stringify(after) : null,
-        request && request.headers ? request.headers.get('CF-Connecting-IP') : null,
-        request && request.headers ? request.headers.get('User-Agent') : null,
+        reference,
+        before ? JSON.stringify(auditFacts(before)) : null,
+        after ? JSON.stringify(auditFacts(after)) : null,
+        null,
+        null,
         Date.now(),
-        request && request.headers ? (request.headers.get('X-Request-Id') || null) : null,
+        auditCorrelation(request?.headers?.get('X-Request-Id')),
       )
       .run();
   } catch (e) {
@@ -844,8 +887,7 @@ export async function logAudit(env, request, actor, action, target, before, afte
 // la moindre exception renvoie une réponse JSON AVEC les en-têtes CORS.
 // Sinon, un crash (ex. table D1 absente) renvoie un 500 BRUT sans CORS →
 // le navigateur le voit comme une panne réseau et le panel affiche
-// "Connexion impossible" au lieu du vrai message. Avec ce filet, on voit
-// l'erreur réelle (ex. "no such table: admin_users") et on peut la régler.
+// "Connexion impossible". Le journal conserve une catégorie d'erreur.
 /// Identifiant de corrélation accepté du client (panel) : court, sans
 /// caractère de contrôle. Sinon on en fabrique un.
 function requestIdFrom(request) {
@@ -912,23 +954,21 @@ export async function apiV1(request, env) {
     res = withResponseHeader(res, 'X-Request-Id', requestId);
   } catch (e) {
     const raw = (e && e.message) ? String(e.message) : String(e);
+    // La requête peut proposer un identifiant libre. Un identifiant généré
+    // par le serveur relie la réponse d'erreur à la trace publique.
+    const errorId = crypto.randomUUID();
     console.error(JSON.stringify({
       level: 'error',
       source: 'api_v1',
-      request_id: requestId,
+      request_id: errorId,
       route: safeRoute(request),
       message: redact(raw),
     }));
-    // Une table manquante est un message d'exploitation utile et sans
-    // secret. Tout le reste (SQL, pile, jeton) reste côté journal.
-    const safe = /no such table|no such column/i.test(raw)
-      ? raw.replace(/\s+/g, ' ').slice(0, 180)
-      : 'Erreur interne.';
     if (/reseller_(expired|plan_limit|activation_limit|child_limit)/.test(raw)) return applyCors(request, env, errResp('reseller_limit', 'Limite du revendeur atteinte, plan interdit ou compte expiré.', 403));
     res = jsonResp({
       error: 'internal_error',
-      message: safe,
-      request_id: requestId,
+      message: 'Erreur interne.',
+      request_id: errorId,
     }, 500);
   }
   return applyCors(request, env, res);
@@ -1090,7 +1130,7 @@ async function apiV1Inner(request, env) {
     return handleStatsOverview(env, a.user);
   }
 
-  // /backup — export JSON de toute la base (filet de sécurité). Owner only.
+  // /backup — export métier expurgé du propriétaire.
   if (parts[0] === 'backup' && parts.length === 1) {
     if (a.user.role !== 'super_admin') {
       return errResp('forbidden', 'Owner only', 403);
@@ -1664,9 +1704,8 @@ function redactSecrets(row) {
   return out;
 }
 
-// Export JSON de toute la base (sauvegarde téléchargeable depuis le
-// panel). Filet de sécurité : si la D1 est perdue, on peut restaurer.
-// On EXCLUT le hash de mot de passe des admins (sécurité).
+// Export métier expurgé du propriétaire. La restauration intégrale exige
+// un instantané de base distinct, avec contraintes, secrets et historique.
 async function handleBackup(env) {
   const tables = [
     'apps', 'resellers', 'customers', 'devices', 'licenses', 'playlists',
@@ -1675,28 +1714,38 @@ async function handleBackup(env) {
     'home_layout_history', 'presence',
   ];
   const dump = {};
-  for (const tbl of tables) {
-    // Défense en profondeur : `tbl` vient déjà d'une liste blanche EN DUR
-    // ci-dessus (aucune entrée utilisateur), mais on valide quand même le
-    // nom comme identifiant SQL pur — si quelqu'un ajoute un jour une valeur
-    // dynamique à `tables`, l'interpolation reste inoffensive.
-    if (!/^[a-z_]+$/.test(tbl)) continue;
+  const absent = [];
+  const optional = new Set(['app_config','app_broadcasts','default_servers','feedback','home_layout','home_layout_history','presence']);
+  for (const table of [...tables, 'admin_users']) {
+    const fields = table === 'admin_users' ? 'id, email, name, role, is_active, created_at' : '*';
     try {
-      const rs = await env.DB.prepare('SELECT * FROM ' + tbl).all();
-      dump[tbl] = ((rs && rs.results) || []).map(redactSecrets);
-    } catch (_) {
-      dump[tbl] = []; // table absente sur cette base → on ignore
+      // La liste des tables et les colonnes viennent exclusivement du code.
+      const result = await env.DB.prepare('SELECT ' + fields + ' FROM ' + table).all();
+      if (result?.success === false || !Array.isArray(result?.results)) throw new Error('D1_incomplete');
+      dump[table] = result.results.filter(row =>
+        table !== 'app_config' || !/secret|token|key|password|credential|auth|_enc$/i.test(row.key)
+      ).map(row => {
+        const clean = redactSecrets(row);
+        for (const key of Object.keys(clean)) {
+          if (/username|_enc$|_hash$|_key$|metadata_json/i.test(key)) delete clean[key];
+          else if (typeof clean[key] === 'string' && /(?:https?:\/\/[^\s/]*@|[?&](?:username|password|token|key)=|\/(?:live|series|movie)\/[^/]+\/[^/]+\/)/i.test(clean[key])) delete clean[key];
+        }
+        return clean;
+      });
+    } catch (error) {
+      // Une table facultative jamais créée est explicitement distinguée
+      // d'un résultat vide. Une panne de lecture invalide tout le fichier.
+      if (optional.has(table) && new RegExp('no such table: (?:main\\.)?' + table + '\\b','i').test(String(error?.message))) {
+        absent.push(table);
+        dump[table] = [];
+        continue;
+      }
+      console.error(JSON.stringify({source:'backup',table,event:'export_failed',message:redact(error?.message)}));
+      return errResp('export_incomplete', 'Export interrompu. Aucune sauvegarde complète générée.', 503);
     }
   }
-  try {
-    const rs = await env.DB
-      .prepare('SELECT id, email, name, role, status, created_at FROM admin_users')
-      .all();
-    dump.admin_users = ((rs && rs.results) || []).map(redactSecrets);
-  } catch (_) {
-    dump.admin_users = [];
-  }
-  return jsonResp({ generatedAt: Date.now(), version: 1, tables: dump });
+  return jsonResp({ generatedAt: Date.now(), version: 1, tables: dump,
+    restorable: false, absent_tables: absent });
 }
 
 async function handleStatsOverview(env, user) {
@@ -3340,16 +3389,8 @@ async function handleLatencyMetrics(request, env) {
   });
 }
 
-const TIMELINE_DROP_KEYS = new Set(['password', 'username', 'm3u_url', 'server_url', 'url', 'email', 'phone']);
 function timelineScrub(value) {
-  if (Array.isArray(value)) return value.map(timelineScrub);
-  if (!value || typeof value !== 'object') return value;
-  const out = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (TIMELINE_DROP_KEYS.has(String(k).toLowerCase())) continue;
-    out[k] = timelineScrub(v);
-  }
-  return out;
+  return auditFacts(value);
 }
 
 function normalizeQueryMac(q) {
@@ -3420,11 +3461,13 @@ async function handleTimeline(request, env, actor, user) {
   }
   const targets = [...macs, ...deviceIds, ...licenseIds];
   let audits = [];
-  if (targets.length || traces.length) {
+  const allowTrace = user?.role !== 'reseller';
+  if (targets.length || (allowTrace && traces.length)) {
     const conds = [];
     const binds = [];
     if (targets.length) { conds.push(`target_id IN (${targets.map(() => '?').join(',')})`); binds.push(...targets); }
-    if (traces.length) { conds.push(`correlation_id IN (${traces.map(() => '?').join(',')})`); binds.push(...traces); }
+    // Une corrélation fournie par le client ne prouve aucune appartenance.
+    if (allowTrace && traces.length) { conds.push(`correlation_id IN (${traces.map(() => '?').join(',')})`); binds.push(...traces); }
     try {
       audits = (await env.DB.prepare(
         `SELECT action, actor_type, actor_id, target_type, target_id, before_json, after_json, correlation_id, created_at

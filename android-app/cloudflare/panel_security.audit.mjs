@@ -138,6 +138,9 @@ function createDb(seed = {}) {
   }
   const db = {
     writes,
+    // policySchema crée les contraintes D1 en lot avant toute mutation.
+    // Les assertions d'isolation doivent atteindre le contrôle de rôle.
+    async batch(statements) { return Promise.all(statements.map(stmt => stmt.run())); },
     prepare(sql) {
       const exec = (args) => ({
         first: async () => first(sql, args),
@@ -209,7 +212,12 @@ const reseller = {
     method: 'OPTIONS',
     headers: { Origin: 'https://tvking-admin.pages.dev' },
   }), env);
-  ok(panel.headers.get('access-control-allow-origin') === 'https://tvking-admin.pages.dev',
+  ok(!panel.headers.has('access-control-allow-origin'), 'CORS rejects the retired admin origin');
+  const current = await apiV1(new Request('https://app.x/api/v1/auth/login', {
+    method: 'OPTIONS',
+    headers: { Origin: 'https://atlas-console-k7q2.vercel.app' },
+  }), env);
+  ok(current.headers.get('access-control-allow-origin') === 'https://atlas-console-k7q2.vercel.app',
     'CORS allows the admin panel origin');
 }
 

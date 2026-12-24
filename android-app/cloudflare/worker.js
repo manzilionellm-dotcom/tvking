@@ -1124,7 +1124,7 @@ async function refresh() {
     document.getElementById('main').style.display = 'block';
     render();
   } catch (e) {
-    console.error(e);
+    console.error('[admin] refresh_failed');
   }
 }
 
@@ -3545,7 +3545,7 @@ async function handleDeviceBackup(request, env, mac, method) {
       return jsonPrivate({ ok: true, mac: MAC, updated_at: now });
     } catch (e) {
       // Pas de fuite de message interne au client (cf. P1-8) ; on loggue côté serveur.
-      try { console.error('[backup] put failed', String(e && e.stack ? e.stack : e)); } catch (_) {}
+      try { console.error('[backup] put failed'); } catch (_) {}
       return jsonPrivate({ ok: false, error: 'backup_failed' }, 500);
     }
   }
@@ -3655,7 +3655,7 @@ async function handleAiSearch(request, env) {
     if (!filter) return json({ error: 'ai_parse' }, 502);
     return json({ ok: true, filter });
   } catch (e) {
-    try { console.error('[ai] error', String(e && e.stack ? e.stack : e)); } catch (_) {}
+    try { console.error('[ai] error'); } catch (_) {}
     return json({ error: 'ai_error' }, 502);
   }
 }
@@ -3837,8 +3837,7 @@ export default {
         (globalThis.crypto && crypto.randomUUID && crypto.randomUUID())
         || Date.now().toString(36);
       try {
-        console.error('[worker] unhandled error', requestId,
-          e && e.stack ? e.stack : String(e));
+        console.error('[worker] unhandled error', requestId);
       } catch (_) { /* logging best-effort */ }
       return json({ error: 'internal_error', request_id: requestId }, 500);
     }

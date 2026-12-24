@@ -66,7 +66,7 @@ async function history(env, mac, event, f = {}) {
       .bind(rid('gh'), mac, event, f.line_id || null, f.gold_user_id || null, f.sub ?? null, f.expire || null,
         f.ip || null, f.app_version || null, f.actor || null, f.detail ? JSON.stringify(f.detail) : null, Date.now())
       .run();
-  } catch (e) { console.log('gold.history_failed', String(e && e.message)); }
+  } catch (e) { console.log('gold.history_failed'); }
 }
 
 async function audit(env, actorId, action, mac, after) {
@@ -75,7 +75,7 @@ async function audit(env, actorId, action, mac, after) {
       before_json, after_json, ip, user_agent, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
       .bind(rid('aud'), actorId && actorId.startsWith('device:') ? 'customer' : 'admin', actorId || 'system',
         action, 'gold_line', mac, null, JSON.stringify(after || {}), null, 'gold-integration', Date.now()).run();
-  } catch (e) { console.log('gold.audit_failed', String(e && e.message)); }
+  } catch (e) { console.log('gold.audit_failed'); }
 }
 
 // ---- Gold API (key never logged / returned) ----
@@ -598,7 +598,7 @@ async function afterActivate(env, ctx, request, reqBody, resp) {
     if (existing) { const r = await renew(env, ctx, mac, 12, user.sub); await audit(env, user.sub, 'gold.hook.renew', mac, r); return; }
     const r = await provision(env, ctx, { kind: 'paid', mac, sub: 12, actor: user.sub });
     await audit(env, user.sub, 'gold.hook.provision', mac, { http: r.http, error: r.error, created: r.created });
-  } catch (e) { console.log('gold.hook_failed', String(e && e.message)); }
+  } catch (e) { console.log('gold.hook_failed'); }
 }
 
 export default {
