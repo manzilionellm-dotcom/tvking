@@ -1,0 +1,183 @@
+name: ZUNO 129 • Contrôle du paquet adaptatif sans signature
+on:
+  push:
+    branches: ['qa/zuno-129-unsigned-atlas-20261224']
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: a261d4498d507a2d26380f813f4d0e822a01619e
+jobs:
+  verify:
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner
+    name: Compiler l’édition auto et contrôler ses fichiers non signés
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Autoriser uniquement la construction sans publication
+        working-directory: .
+        env:
+          APP_OPERATION: build
+          APP_PUBLISH: 'false'
+          APP_TEST_BOX: 'false'
+          APP_PLAY_AAB: 'true'
+          APP_VARIANT: box
+        run: node .github/app-release-guard.mjs
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.7'
+          channel: stable
+          cache: false
+          pub-cache: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Accepter les licences Android du constructeur existant
+        run: yes | sdkmanager --licenses >/dev/null 2>&1 || true
+      - name: Tester la présence et les messages en local
+        run: |
+          flutter pub get
+          flutter gen-l10n
+          flutter test --no-pub --reporter expanded \
+            test/core/network/atlas_presence_test.dart \
+            test/core/support/atlas_support_test.dart \
+            test/features/subscription/atlas_private_heartbeat_test.dart \
+            test/features/subscription/heartbeat_device_kind_test.dart \
+            test/features/subscription/playback_health_test.dart
+      - name: Conserver la réservation téléphone de la version 128
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, sys
+          sys.path.insert(0, 'ci')
+          from play_tv_version import validate_version
+          path = Path('ci/play-tv-version.json')
+          data = json.loads(path.read_text())
+          assert validate_version(data) == (1794999790, '128')
+          assert data['reservedHandsetVersionCode'] == 1794999791
+          # La compilation 51325044167 a signé le code 1794999790.
+          data.update(lastSignedApkVersionCode=1794999790,
+                      previousReservedHandsetVersionCode=1794999791,
+                      versionCode=1794999792, versionName='129',
+                      reservedHandsetVersionCode=1794999793, handsetVersionName='129')
+          assert validate_version(data) == (1794999792, '129')
+          path.write_text(json.dumps(data, indent=2) + '\n')
+          PY
+          python3 ci/play_editions/prepare.py --edition auto
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('android/app/build.gradle.kts')
+          source = path.read_text()
+          old = 'signingConfig = if (keystorePropertiesFile.exists()) signingConfigs.getByName("release") else signingConfigs.getByName("debug")'
+          assert not Path('android/key.properties').exists()
+          assert source.count(old) == 1
+          path.write_text(source.replace(old, 'signingConfig = null', 1))
+          PY
+      - name: Conserver SharedPreferences déjà validé dans le bundle officiel
+        run: |
+          # La mise à jour reprend la version 2.5.0 déjà validée
+          # dans le bundle signé. Ce pin reste local au runner.
+          python3 - <<'PYEOF'
+          from pathlib import Path
+          path = Path('pubspec.yaml')
+          source = path.read_text(encoding='utf-8')
+          anchor = '  shared_preferences: ^2.3.4\n'
+          if source.count(anchor) != 1 or '  shared_preferences_android:' in source:
+              raise SystemExit('Contrainte SharedPreferences inattendue : vérifier le pin TV.')
+          source = source.replace(anchor, anchor + '  shared_preferences_android: 2.5.0\n', 1)
+          path.write_text(source, encoding='utf-8')
+          PYEOF
+
+      - run: flutter pub get
+      - name: Patch screen_brightness_android build.gradle (si nécessaire)
+        run: |
+          set -e
+          FILE=$(find ~/.pub-cache/hosted/pub.dev -path "*/screen_brightness_android-*/android/build.gradle" 2>/dev/null | head -1)
+          if [ -z "$FILE" ]; then
+            echo "⊙ screen_brightness_android pas dans pub-cache, skip"
+            exit 0
+          fi
+          export PATCH_FILE="$FILE"
+          python3 - <<'PYEOF'
+          import os, re
+          file = os.environ['PATCH_FILE']
+          lines = open(file).readlines()
+          out, in_kotlin, depth, removed = [], False, 0, 0
+          for line in lines:
+              if not in_kotlin:
+                  if re.match(r'^\s*kotlin\s*\{', line):
+                      in_kotlin = True
+                      depth = line.count('{') - line.count('}')
+                      removed += 1
+                      if depth <= 0:
+                          in_kotlin = False
+                      continue
+                  out.append(line)
+              else:
+                  depth += line.count('{') - line.count('}')
+                  removed += 1
+                  if depth <= 0:
+                      in_kotlin = False
+          if removed:
+              open(file, 'w').writelines(out)
+              print(f'retiré {removed} ligne(s) kotlin{{}}')
+          else:
+              print('aucun bloc kotlin{} (déjà propre)')
+          PYEOF
+      - run: flutter gen-l10n
+      - name: Générer les icônes ZUNO
+        run: dart run flutter_launcher_icons -f flutter_launcher_icons_zuno_tv.yaml
+      - name: Compiler le bundle de cette édition
+        run: |
+          set -e
+          python3 ci/play_editions/install_mobile_ads.py
+          python3 -m venv "$RUNNER_TEMP/zuno-branding"
+          "$RUNNER_TEMP/zuno-branding/bin/pip" install --only-binary=:all: Pillow==12.1.1
+          "$RUNNER_TEMP/zuno-branding/bin/python" ci/play_editions/branding/apply.py
+          flutter build appbundle --release --no-tree-shake-icons \
+            --android-skip-build-dependency-validation \
+            --build-number="$PLAY_VERSION_CODE" --build-name="$PLAY_VERSION_NAME" \
+            --obfuscate --split-debug-info=build/symbols-play \
+            --dart-define=PLAY_BUILD=true --dart-define=ZUNO_FREE_PLAYER=true --dart-define=ZUNO_EDITION="$ZUNO_EDITION" \
+            --dart-define=ZUNO_LAB_FAST_ZAP=true --dart-define=ZUNO_LAB_PROGRESSIVE_XTREAM=true \
+            --dart-define=GIT_SHA="$SOURCE_SHA" --dart-define=APP_BUILD_TS="$(date +%s)" \
+            --target=lib/main_tv.dart
+          mkdir -p build/play
+          cp build/app/outputs/bundle/release/app-release.aab "build/play/ZUNO-$ZUNO_EDITION-$PLAY_VERSION_NAME.aab"
+      - name: Vérifier le manifeste, les bibliothèques et la variante universelle
+        run: |
+          set -eu
+          AAB="build/play/ZUNO-auto-129.aab"
+          curl -fsSL -o "$RUNNER_TEMP/bundletool.jar" https://github.com/google/bundletool/releases/download/1.18.1/bundletool-all-1.18.1.jar
+          java -jar "$RUNNER_TEMP/bundletool.jar" validate --bundle "$AAB"
+          java -jar "$RUNNER_TEMP/bundletool.jar" dump manifest --bundle "$AAB" > build/play/AndroidManifest.xml
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          python3 ci/tv/verify_apk_jni.py "$AAB" --bundle --dexdump "$BUILD_TOOLS/dexdump"
+          python3 ci/play_editions/verify.py --edition auto --manifest build/play/AndroidManifest.xml --bundle "$AAB" --source-sha "$SOURCE_SHA"
+          test -z "$(unzip -Z1 "$AAB" | grep -Ei '^META-INF/[^/]+\.(RSA|DSA|EC|SF)$' || true)"
+          APK=build/play/ZUNO-auto-129-unsigned.apk
+          mkdir -p "$RUNNER_TEMP/zuno-home"
+          HOME="$RUNNER_TEMP/zuno-home" java -Duser.home="$RUNNER_TEMP/zuno-home" -jar "$RUNNER_TEMP/bundletool.jar" build-apks --bundle "$AAB" --output "$RUNNER_TEMP/zuno.apks" --mode universal
+          unzip -p "$RUNNER_TEMP/zuno.apks" universal.apk > "$APK"
+          bash ci/mobile/verify_work_database.sh "$APK"
+          if "$BUILD_TOOLS/apksigner" verify "$APK"; then
+            echo "::error::Une signature inattendue a été détectée"
+            exit 1
+          fi
+          "$BUILD_TOOLS/aapt" dump badging "$APK" | head -1
+          (cd build/play && sha256sum *.aab *.apk > SHA256SUMS)
+      - name: Conserver uniquement les fichiers non signés pendant un jour
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: zuno-129-auto-unsigned
+          path: android-app/build/play/
+          retention-days: 1
+          if-no-files-found: error
