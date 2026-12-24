@@ -48,3 +48,26 @@ test('l’écran Listes n’annonce plus « la box est prévenue » sur la seule
   assert.equal(/box est prévenue/.test(page), false);
   assert.match(page, /deliveryStatus\(/);
 });
+
+test('une expiration ne présume ni panne ni application à la reconnexion', () => {
+  for (const verb of ['load', 'remove'] as const) {
+    const status = deliveryStatus({ order_id: 'o', state: 'expired' }, verb);
+    assert.doesNotMatch(status.text, /appliquera|éteinte|hors ligne/);
+    assert.equal(status.done, true);
+    assert.match(status.text, /expiré/i);
+  }
+});
+
+test('la sauvegarde ou un accusé incohérent ne prouve pas l’import', () => {
+  const ok = { order_id: 'o', state: 'applied', config_rev: 5, applied_rev: 5, applied_srv: 200, created_at: 100 };
+  for (const other of [{ result: 'refused' }, { error_code: 'DENIED' }, { failed_srv: 150 },
+    { applied_rev: 4 }, { applied_rev: null }, { applied_srv: null }, { applied_srv: 10 }]) {
+    const status = deliveryStatus({ ...ok, ...other });
+    assert.equal(status.kind, 'late');
+    assert.equal(status.done, true);
+  }
+  const saved = { ...ok, result: 'config_saved' };
+  assert.match(deliveryStatus(saved).text, /import non confirmé/i);
+  assert.notEqual(deliveryStatus(saved, 'remove').kind, 'ok');
+  assert.equal(deliveryStatus(ok).kind, 'ok');
+});
