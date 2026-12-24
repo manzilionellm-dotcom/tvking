@@ -289,7 +289,7 @@ async function touchPresence(env, binding, request, recordPresence, now, created
     if (reserved?.meta?.changes !== 1) return;
     await recordPresence(env, binding.mac,
       (request.headers.get('CF-Connecting-IP') || '').slice(0, 64),
-      (request.headers.get('CF-IPCountry') || '').slice(0, 8), now, '');
+      (request.headers.get('CF-IPCountry') || '').slice(0, 8), now, '', null, now - 90_000);
   } catch (_) {
     // La présence est un indicateur du panel, jamais une preuve de licence.
   }

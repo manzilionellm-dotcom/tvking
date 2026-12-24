@@ -517,7 +517,7 @@ function presenceQuality(raw) {
   return q >= 0 && q <= 100 ? q : null;
 }
 
-async function recordPresence(env, mac, ip, country, now, channel, quality) {
+async function recordPresence(env, mac, ip, country, now, channel, quality, preserveSince = 0) {
   if (!env.DB) return;
   try {
     // DDL UNE fois par isolate (au lieu d'à chaque heartbeat — gros gain à
@@ -540,9 +540,12 @@ async function recordPresence(env, mac, ip, country, now, channel, quality) {
         'INSERT INTO presence (mac, ip, country, last_seen, channel, quality) VALUES (?, ?, ?, ?, ?, ?) ' +
           'ON CONFLICT(mac) DO UPDATE SET ip = excluded.ip, ' +
           'country = excluded.country, last_seen = excluded.last_seen, ' +
-          'channel = excluded.channel, quality = excluded.quality'
+          'channel = excluded.channel, quality = excluded.quality ' +
+          // Un contrôle de licence ne vaut pas une nouvelle mesure du lecteur.
+          "WHERE presence.last_seen IS NULL OR (presence.last_seen <= excluded.last_seen AND " +
+          "(? = 0 OR COALESCE(presence.channel,'') = '' OR presence.last_seen <= ?))"
       )
-      .bind(mac, ip, country, now, chan, presenceQuality(quality))
+      .bind(mac, ip, country, now, chan, presenceQuality(quality), preserveSince, preserveSince)
       .run();
   } catch (_) {
     // best-effort : la présence ne doit jamais faire échouer un heartbeat.
