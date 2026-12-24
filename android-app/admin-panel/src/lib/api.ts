@@ -93,7 +93,7 @@ interface RequestOpts {
 import { newIdempotencyKey } from './idempotency';
 export { newIdempotencyKey, keepIdempotencyKeyAfter } from './idempotency';
 
-async function request<T = unknown>(
+export async function request<T = unknown>(
   path: string,
   opts: RequestOpts = {},
 ): Promise<T> {

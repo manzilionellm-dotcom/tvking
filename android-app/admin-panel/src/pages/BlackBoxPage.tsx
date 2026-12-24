@@ -9,6 +9,7 @@
 // =========================================================
 
 import { TracePanel } from './TracePanel';
+import { Diagnostic } from './Diagnostic';
 import { FormEvent, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { AppLayout } from '@/components/AppLayout';
@@ -147,6 +148,7 @@ export function BlackBoxPage({ onLogout }: { onLogout: () => void }) {
           Afficher
         </button>
       </form>
+      <Diagnostic onLogout={onLogout} />
 
       {err && (
         <div className="mb-4 max-w-3xl rounded-lg border border-accent/30 bg-accent/10 px-4 py-3 text-sm">
