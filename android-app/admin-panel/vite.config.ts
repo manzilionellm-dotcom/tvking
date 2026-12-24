@@ -11,6 +11,10 @@ import path from 'node:path';
 //  pour pouvoir tester en local sans deploy.
 // =========================================================
 
+// Jeu d’essai autonome, sans API. Aucune entrée supplémentaire hors de la préversion CMS.
+const cmsDemo = process.env.VERCEL_ENV === 'preview' &&
+  process.env.VERCEL_GIT_COMMIT_REF === 'feature/atlas-cms8k-lecture-20261224';
+
 export default defineConfig({
   plugins: [react()],
   resolve: {
@@ -28,6 +32,9 @@ export default defineConfig({
     },
   },
   build: {
+    rollupOptions: cmsDemo ? {
+      input: { app: path.resolve(__dirname, 'index.html'), demo: path.resolve(__dirname, 'assets/cms8k-exemple.html') },
+    } : undefined,
     outDir: 'dist',
     sourcemap: false,
     target: 'es2022',

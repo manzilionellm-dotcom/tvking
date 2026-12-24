@@ -22,6 +22,8 @@ describe('Liens d’alerte et retour après connexion', () => {
     expect(loginDestination(target, ORIGIN)).toBe(target);
     expect(loginDestination('/novatube/activation', ORIGIN)).toBe('/novatube/activation');
     expect(loginDestination('/novatube/activation?code=123456', ORIGIN)).toBe('/');
+    expect(loginDestination('/cms-8k', ORIGIN)).toBe('/cms-8k');
+    expect(loginDestination('/cms-8k?file=private', ORIGIN)).toBe('/');
     expect(loginDestination('/account', ORIGIN)).toBe('/account');
     expect(loginDestination('https://evil.invalid', ORIGIN)).toBe('/');
     expect(loginDestination({ url: target }, ORIGIN)).toBe('/');

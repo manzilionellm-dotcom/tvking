@@ -1,8 +1,8 @@
 import { securityApi, refreshAccess } from '@/lib/api';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, Route, Routes, useNavigate, useLocation } from 'react-router-dom';
 import {
-  authApi, getToken, setToken, setCurrentUser,
+  authApi, getToken, setToken, getCurrentUser, setCurrentUser,
   ApiError,
 } from '@/lib/api';
 import { LoginPage } from '@/pages/LoginPage';
@@ -37,6 +37,8 @@ import { startPanelChannel } from '@/lib/box-channel';
 import { loginDestination } from '@/lib/panel-links';
 import { PanelAlertsPage } from '@/pages/PanelAlertsPage';
 import { revokePanelPushForLogout } from '@/lib/panel-alerts';
+
+const Cms8k = lazy(() => import('@/pages/Cms8k'));
 
 /// Etats possibles de l'app :
 ///   - bootstrapping : on verifie si le token est encore valide
@@ -151,6 +153,13 @@ export default function App() {
       <Route path="/force-update" element={<ForceUpdatePage onLogout={handleLogout} />} />
       <Route path="/online" element={<OnlinePage onLogout={handleLogout} />} />
       <Route path="/insights" element={<InsightsPage onLogout={handleLogout} />} />
+      <Route path="/cms-8k" element={
+        getCurrentUser()?.role === 'super_admin'
+          ? <Suspense fallback={<div role="status" className="p-6 text-ink-secondary">CMS-8K…</div>}>
+              <Cms8k onLogout={handleLogout} />
+            </Suspense>
+          : <Navigate to="/" replace />
+      } />
       <Route path="/featured" element={<FeaturedPage onLogout={handleLogout} />} />
       <Route path="/theme" element={<ThemePage onLogout={handleLogout} />} />
       <Route path="/ad" element={<AdPage onLogout={handleLogout} />} />
