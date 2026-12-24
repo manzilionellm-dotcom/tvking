@@ -49,21 +49,31 @@ function payloadFor(row) {
 }
 
 async function enqueue(env, now) {
-  // NOT EXISTS évite qu'un historique déjà traité monopolise la limite. L'index
-  // unique reste l'arbitre lorsque deux invocations de cron se chevauchent.
+  // Un seul envoi par abonnement, application, appareil et tranche UTC pour
+  // ces deux familles répétitives. Une livraison en attente ou réussie reste
+  // dans le classement, sinon le cron suivant renverrait la seconde occurrence.
+  // Une livraison en échec terminal ne bloque pas une nouvelle occurrence.
   const result = await env.DB.prepare(`
     INSERT OR IGNORE INTO panel_push_deliveries
       (event_id, subscription_id, state, attempts, next_attempt_at, created_at, updated_at)
-    SELECT e.event_id, s.id, 'pending', 0, ?, ?, ?
-    FROM panel_alert_events e
-    JOIN panel_push_subscriptions s ON 1 = 1
-    JOIN panel_alert_preferences p ON p.actor_id = s.actor_id
-    JOIN admin_users a ON a.id = s.actor_id
-    JOIN auth_sessions z ON z.id = s.session_id
-    WHERE ${ELIGIBLE}
-      AND NOT EXISTS (SELECT 1 FROM panel_push_deliveries d
-        WHERE d.event_id = e.event_id AND d.subscription_id = s.id)
-    ORDER BY e.seq ASC LIMIT 500
+    SELECT event_id, subscription_id, 'pending', 0, ?, ?, ? FROM (
+      SELECT e.event_id, s.id AS subscription_id, e.seq, d.state,
+        ROW_NUMBER() OVER (PARTITION BY s.id,
+          CASE
+            WHEN e.type='problem' AND e.source_kind='recovery'
+              THEN json_array(e.source_kind, e.app_id, e.mac, CAST(e.created_at / ${6 * HOUR} AS INTEGER))
+            WHEN e.type='problem' AND e.source_kind='novatube_blackbox'
+              THEN json_array(e.source_kind, e.app_id, e.mac, e.source_id, CAST(e.created_at / ${HOUR} AS INTEGER))
+            ELSE e.event_id
+          END ORDER BY e.seq) AS position
+      FROM panel_alert_events e
+      JOIN panel_push_subscriptions s ON 1 = 1
+      JOIN panel_alert_preferences p ON p.actor_id = s.actor_id
+      JOIN admin_users a ON a.id = s.actor_id
+      JOIN auth_sessions z ON z.id = s.session_id
+      LEFT JOIN panel_push_deliveries d ON d.event_id=e.event_id AND d.subscription_id=s.id
+      WHERE ${ELIGIBLE} AND (d.state IS NULL OR d.state NOT IN ('failed','cancelled'))
+    ) WHERE position=1 AND state IS NULL ORDER BY seq ASC LIMIT 500
   `).bind(now, now, now, now, now, now - 24 * HOUR, now).run();
   return result.meta?.changes || 0;
 }

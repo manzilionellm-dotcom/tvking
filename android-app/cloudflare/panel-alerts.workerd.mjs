@@ -179,6 +179,21 @@ try{
     status(await api('DELETE',prefix+'/subscriptions/'+r.data.id,{token}),200);
     assert.equal((await DB.prepare('SELECT enabled FROM panel_push_subscriptions WHERE id=?').bind(r.data.id).first()).enabled,0);
   });
+  await step('dossiers privés paginés, lecture isolée et historique sans code de réassociation',async()=>{
+    const path=prefix+'/events?view=incidents';
+    status(await api('GET',path,{token:reseller.token}),403);
+    const page=await api('GET',path,{token});status(page,200);
+    const issue=page.data.items.find(item=>item.priority==='P1');
+    assert.ok(issue && issue.occurrences>=1);
+    const history=await api('GET',prefix+'/events?view=history&incident='+issue.event_id,{token});status(history,200);
+    assert.equal(history.data.items.length,issue.occurrences);
+    assert.doesNotMatch(history.text+page.text,/source_id|dedupe_key|device_key|raw_mac/);
+    const read=await api('POST',prefix+'/read',{token,body:{incident:issue.event_id}});status(read,200);
+    assert.equal(read.data.updated,issue.occurrences);
+    const fresh=await api('GET',path,{token});status(fresh,200);
+    assert.equal(fresh.data.unread_count,page.data.unread_count-issue.occurrences);
+    assert.equal(fresh.data.unread_incidents,page.data.unread_incidents-1);
+  });
   await step('inbox privée et lecture sans publication d’annonces client',async()=>{
     const inbox=await api('GET',prefix+'/events',{token});status(inbox,200);assert.ok(inbox.data.items.length>=6);
     assert.ok(inbox.data.items.every(e=>e.url.startsWith('/devices?mac=')||e.url.startsWith('/blackbox?mac=')));
