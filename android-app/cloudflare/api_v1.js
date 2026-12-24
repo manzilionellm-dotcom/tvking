@@ -1,3 +1,4 @@
+import { LICENSE_STATE, licenseCounters, paymentMetrics } from './commerce_metrics.js';
 import { policySchema, getPolicy, savePolicy, parsePolicy } from './reseller_policy.js';
 import { strongPassword, digest, securitySchema, createSession, sessionCookie, sessionValid, refreshSession, revokeSessions, revokeSession, factorStatus, startFactor, confirmFactor, verifyFactor, disableFactor, validateWriteBody } from './account_security.js';
 import {
@@ -1701,74 +1702,33 @@ async function handleBackup(env) {
 
 async function handleStatsOverview(env, user) {
   const now = Date.now();
-  const month = 30 * 24 * 60 * 60 * 1000;
-  const isReseller = user && user.role === 'reseller';
+  const isReseller = user.role === 'reseller';
   const rid = isReseller ? user.sub : null;
-  // Dates en secondes ou en ms : sans ça, un expires_at en secondes
-  // est toujours « déjà passé » face à Date.now() en millisecondes.
-  const exp = epochSql('expires_at');
-  const activeSql = `status='active' AND (expires_at IS NULL OR expires_at = 0 OR ${exp} > ?)`;
-  const expiredSql = `expires_at IS NOT NULL AND expires_at > 0 AND ${exp} <= ?`;
-
-  // Compteurs, filtres par revendeur si l'acteur est un revendeur.
-  const [customers, devices, licenses, activeLicenses, expiredLicenses, apps] =
-    await Promise.all([
-      isReseller
-        ? env.DB.prepare('SELECT COUNT(*) as n FROM customers WHERE reseller_id = ?').bind(rid).first()
-        : env.DB.prepare('SELECT COUNT(*) as n FROM customers').first(),
-      isReseller
-        ? env.DB.prepare('SELECT COUNT(*) as n FROM devices WHERE reseller_id = ?').bind(rid).first()
-        : env.DB.prepare('SELECT COUNT(*) as n FROM devices').first(),
-      isReseller
-        ? env.DB.prepare('SELECT COUNT(*) as n FROM licenses WHERE reseller_id = ?').bind(rid).first()
-        : env.DB.prepare('SELECT COUNT(*) as n FROM licenses').first(),
-      isReseller
-        ? env.DB.prepare(`SELECT COUNT(*) as n FROM licenses WHERE ${activeSql} AND reseller_id = ?`).bind(now, rid).first()
-        : env.DB.prepare(`SELECT COUNT(*) as n FROM licenses WHERE ${activeSql}`).bind(now).first(),
-      isReseller
-        ? env.DB.prepare(`SELECT COUNT(*) as n FROM licenses WHERE ${expiredSql} AND reseller_id = ?`).bind(now, rid).first()
-        : env.DB.prepare(`SELECT COUNT(*) as n FROM licenses WHERE ${expiredSql}`).bind(now).first(),
-      env.DB.prepare('SELECT COUNT(*) as n FROM apps WHERE is_active = 1').first(),
-    ]);
-
-  // num() : un COUNT qui renvoie null (table vide / driver) ne doit
-  // pas faire planter tout le tableau de bord.
+  if (isReseller && !rid) return errResp('forbidden', 'Compte requis.', 403);
+  const scope = isReseller ? ' WHERE reseller_id = ?' : '';
+  const params = isReseller ? [rid] : [];
+  const [customers, devices, counters, apps] = await Promise.all([
+    env.DB.prepare('SELECT COUNT(*) AS n FROM customers' + scope).bind(...params).first(),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM devices' + scope).bind(...params).first(),
+    licenseCounters(env.DB, now, rid),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM apps WHERE is_active=1').first(),
+  ]);
   const out = {
-    customers: num(customers, 'n'),
-    devices: num(devices, 'n'),
-    licenses: num(licenses, 'n'),
-    active_licenses: num(activeLicenses, 'n'),
-    expired_licenses: num(expiredLicenses, 'n'),
-    apps: num(apps, 'n'),
+    customers: num(customers, 'n'), devices: num(devices, 'n'), apps: num(apps, 'n'),
+    ...counters, generated_at: now,
   };
-
-  // Abonnements ACTIFS qui expirent dans les 7 jours → relance/renouvellement.
-  const week = 7 * 24 * 60 * 60 * 1000;
-  const soonSql = `status='active' AND expires_at IS NOT NULL AND expires_at > 0 AND ${exp} > ? AND ${exp} <= ?`;
-  const expSoon = isReseller
-    ? await env.DB.prepare(`SELECT COUNT(*) as n FROM licenses WHERE ${soonSql} AND reseller_id = ?`).bind(now, now + week, rid).first()
-    : await env.DB.prepare(`SELECT COUNT(*) as n FROM licenses WHERE ${soonSql}`).bind(now, now + week).first();
-  out.expiring_7d = num(expSoon, 'n');
-
   if (isReseller) {
-    const r = await env.DB
-      .prepare('SELECT credit_balance FROM resellers WHERE id = ?')
-      .bind(rid)
-      .first();
-    out.credit_balance = r ? r.credit_balance : 0;
+    const row = await env.DB.prepare('SELECT credit_balance FROM resellers WHERE id = ?').bind(rid).first();
+    out.credit_balance = row?.credit_balance ?? null;
   } else {
-    const [resellers, paidLastMonth] = await Promise.all([
-      env.DB.prepare('SELECT COUNT(*) as n FROM resellers').first(),
-      env.DB
-        .prepare(
-          `SELECT COALESCE(SUM(amount_cents), 0) as cents
-           FROM payments WHERE status = 'succeeded' AND paid_at > ?`,
-        )
-        .bind(now - month)
-        .first(),
-    ]);
-    out.resellers = num(resellers, 'n');
-    out.revenue_30d_cents = num(paidLastMonth, 'cents');
+    out.resellers = num(await env.DB.prepare('SELECT COUNT(*) AS n FROM resellers').first(), 'n');
+    if (user.role === 'super_admin') {
+      const payments = await paymentMetrics(env.DB, now);
+      out.payments_30d = payments;
+      // Le panel historique formate ce champ exclusivement en EUR.
+      out.revenue_30d_cents = payments.available
+        ? (payments.by_currency.find(r => r.currency === 'EUR')?.cents ?? 0) : null;
+    }
   }
   return jsonResp(out);
 }
@@ -3937,7 +3897,7 @@ async function handleDeviceOverview(env, id, user) {
       .first();
     if (lic) {
       license = {
-        status: liveLicenseStatus(lic.status, lic.expires_at, now),
+        status: liveLicenseStatus(lic.status, lic.expires_at, now, lic.plan),
         plan: lic.plan || null,
         started_at: epochMs(lic.started_at),
         expires_at: epochMs(lic.expires_at),
@@ -4142,11 +4102,12 @@ function unknownPlanMessage(plan) {
 }
 
 async function handleLicensesList(request, env, user) {
+  const now = Date.now();
   const url = new URL(request.url);
   const status = url.searchParams.get('status');
   const appId = url.searchParams.get('app_id');
   const where = []; const binds = [];
-  if (status) { where.push('l.status = ?'); binds.push(status); }
+  if (status) { where.push(`(${LICENSE_STATE}) = ?`); binds.push(now, status); }
   if (appId)  { where.push('l.app_id = ?'); binds.push(appId); }
   if (user && user.role === 'reseller') {
     where.push('l.reseller_id = ?');
@@ -4168,17 +4129,17 @@ async function handleLicensesList(request, env, user) {
             d.mac as device_mac, d.label as device_label,
             a.name as app_name
        ${from}${whereSql}
-      ORDER BY l.created_at DESC LIMIT ? OFFSET ?`,
+      ORDER BY l.created_at DESC, l.id LIMIT ? OFFSET ?`,
     binds,
     limit,
     offset,
   );
-  const now = Date.now();
   // Le statut en base reste souvent « active » après la date. On le
   // recalcule ici, en acceptant les secondes comme les millisecondes.
   page.items = page.items.map((row) => ({
     ...row,
-    status: liveLicenseStatus(row.status, row.expires_at, now),
+    status: liveLicenseStatus(row.status, row.expires_at, now, row.plan),
+    stored_status: row.status,
     started_at: epochMs(row.started_at),
     expires_at: epochMs(row.expires_at),
   }));

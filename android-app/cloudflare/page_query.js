@@ -74,16 +74,13 @@ export function epochSql(column) {
 /// Le champ `status` en base reste souvent « active » après la date :
 /// le tableau et le compteur « expirés » se contredisaient.
 /// Gelé / banni restent gelé / banni, même si la date est passée.
-/// expires_at null ou 0 = à vie (pas expiré).
-export function liveLicenseStatus(status, expiresAt, now) {
-  if (status === 'banned' || status === 'frozen') return status;
-  const exp = epochMs(expiresAt);
-  if (exp == null) {
-    if (!status || status === 'active' || status === 'expired') return 'active';
-    return status;
-  }
-  if (status && status !== 'active' && status !== 'expired') return status;
-  return exp > now ? 'active' : 'expired';
+/// Même priorité que LICENSE_STATE. Une date future ne réactive jamais une
+/// suspension ou une expiration explicite. Un essai ne devient pas illimité.
+export function liveLicenseStatus(status, expiresAt, now, plan = '') {
+  if (status !== 'active') return status || 'unknown';
+  if (expiresAt === null) return /^trial/i.test(plan) ? 'inactive' : 'active';
+  if (!Number.isInteger(expiresAt)) return 'unknown';
+  return (epochMs(expiresAt) ?? 0) > now ? 'active' : 'expired';
 }
 
 /// Lit un COUNT(*) sans planter si D1 renvoie null.
