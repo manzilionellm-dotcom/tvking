@@ -118,6 +118,7 @@ class TvkingDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
                 }
                 result.success(free)
             }
+            "getAtlasNetwork" -> result.success(AtlasNetwork.read(appContext))
             "getDeviceInfo" -> {
                 result.success(DeviceHardwareInfo.read(appContext))
             }

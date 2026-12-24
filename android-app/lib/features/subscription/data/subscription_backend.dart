@@ -22,11 +22,21 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/app/app_platform.dart';
 import '../../../core/app/build_info.dart';
+import '../../../core/network/atlas_presence.dart';
+import '../../../core/notifications/notification_service.dart' show NotificationService;
+import '../../../core/support/atlas_support.dart';
+import '../../device/data/device_secret.dart' show kDeviceSecretHeader;
+import '../../panel_board/data/panel_board_flags.dart';
+import '../../profiles/data/profile_repository.dart';
+import '../../security/data/parental_controls.dart';
+import '../../tv/data/zuno_pairing.dart' show ZunoPairing;
 import '../../device/data/device_identity.dart';
 import '../../playlists/domain/source_fingerprint.dart';
 import 'source_privacy.dart';
@@ -192,6 +202,65 @@ class RemoteStatusRead {
 }
 
 abstract final class SubscriptionBackend {
+  static final _sinceHeartbeat = Stopwatch()..start();
+
+  static bool get _inApp => AppPlatform.isZuno &&
+      AtlasSupport.instance.capable &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+
+  static SharedPreferences? _noticePrefs;
+
+  /// Même valeur par défaut que les annonces de service. Si le stockage
+  /// est inaccessible ou sa valeur invalide, aucun message privé.
+  @visibleForTesting
+  static bool announcementsAllowed(SharedPreferences? prefs) {
+    if (prefs == null) return false;
+    final value = prefs.get(NotificationService.prefAnnouncements);
+    return value == null || value == true;
+  }
+
+  static bool get _noticesAllowed => _inApp &&
+      announcementsAllowed(_noticePrefs) &&
+      panelNoticeFlag.value &&
+      ProfileRepository.instance.isReady &&
+      !ProfileRepository.instance.activeIsKids &&
+      !ParentalControls.instance.kidsMode.value;
+
+  /// Une lecture de statut habituelle devient occasionnellement un
+  /// heartbeat. Un changement de chaîne vient déjà de le faire ? On attend.
+  static bool get presenceDue => _inApp &&
+      (AtlasPresence.instance.enabled || _noticesAllowed) &&
+      _sinceHeartbeat.elapsed >= const Duration(minutes: 1);
+
+  /// La preuve n'est jamais placée dans le corps ni sur une redirection.
+  static Future<http.Response> postHeartbeat(
+    Uri origin,
+    Map<String, Object?> payload, {
+    String? proof,
+  }) async {
+    if (proof != null && (!origin.isScheme('https') || origin.host.isEmpty ||
+        origin.userInfo.isNotEmpty || origin.hasQuery || origin.hasFragment ||
+        origin.path.length > 1)) {
+      throw const FormatException();
+    }
+    final request = http.Request('POST', origin.resolve('/api/heartbeat'))
+      ..followRedirects = false
+      ..headers.addAll({
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        if (proof != null) kDeviceSecretHeader: proof,
+      })
+      ..bodyBytes = utf8.encode(jsonEncode(payload));
+    final client = http.Client();
+    try {
+      return await client.send(request)
+          .then(http.Response.fromStream)
+          .timeout(const Duration(seconds: 8));
+    } finally {
+      client.close();
+    }
+  }
+
   /// Corps JSON déjà décodé d'un heartbeat ou d'un statut réussi.
   /// La boîte noire s'en sert pour voir `blackbox_pull` (le panel
   /// demande le journal) sans ouvrir une deuxième veille.
@@ -200,6 +269,9 @@ abstract final class SubscriptionBackend {
 
   static void _notifyStatus(Map<String, dynamic> body) {
     try {
+      // Ne transmettre le texte d'assistance à aucun autre observateur,
+      // y compris si un ancien serveur l'ajoutait au statut générique.
+      body.remove('support_message');
       onStatusBody?.call(body);
     } catch (_) {
       // Un auditeur ne doit jamais faire échouer le statut.
@@ -228,10 +300,28 @@ abstract final class SubscriptionBackend {
       // et afficher la version installée.
       final String androidId = await DeviceIdentity.instance.androidId();
       final PackageInfo? app = await _packageInfo();
+      final presence = AtlasPresence.instance;
+      if (AtlasSupport.instance.capable) {
+        try {
+          await panelNoticeFlag.load();
+          // La même instance reflète les changements effectués durant
+          // le trajet HTTP. Revérifier les deux boutons avant le rendu.
+          _noticePrefs = await SharedPreferences.getInstance();
+        } catch (_) {
+          _noticePrefs = null;
+        }
+      }
+      final diagnostics = await presence.snapshot();
+      final proof = _inApp ? ZunoPairing.instance.supportProofFor(mac) : null;
+      final notices = proof != null && _noticesAllowed;
+      final support = AtlasSupport.instance;
       final health = playback ?? PlaybackHealth.instance;
       final sample = health.snapshot();
       final Map<String, Object?> payload = <String, Object?>{
         'mac': mac,
+        if (proof != null && presence.enabled) ...diagnostics,
+        if (notices) ...support.requestFields,
+        if (proof != null && !notices) 'support_capable': false,
         'model': info['model'] ?? '',
         'manufacturer': info['manufacturer'] ?? '',
         'android': info['release'] ?? '',
@@ -272,16 +362,12 @@ abstract final class SubscriptionBackend {
         // sauvegardé côté serveur → restauré sur une 2e box (cf. /api/history).
         'recent': _recentInventory(),
       };
-      final http.Response resp = await http
-          .post(
-            Uri.parse('$kSubscriptionBaseUrl/api/heartbeat'),
-            headers: const <String, String>{
-              'Content-Type': 'application/json',
-              'Accept': 'application/json',
-            },
-            body: jsonEncode(payload),
-          )
-          .timeout(const Duration(seconds: 8));
+      _sinceHeartbeat.reset();
+      final elapsed = Stopwatch()..start();
+      final resp = await postHeartbeat(
+        Uri.parse(kSubscriptionBaseUrl), payload, proof: proof,
+      );
+      elapsed.stop();
       if (resp.statusCode != 200) {
         if (kDebugMode) {
           debugPrint('[Subscription] heartbeat HTTP ${resp.statusCode}');
@@ -289,12 +375,17 @@ abstract final class SubscriptionBackend {
         return RemoteStatusRead.offline;
       }
       final Map<String, dynamic> body =
-          jsonDecode(resp.body) as Map<String, dynamic>;
+          jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
       final status = RemoteSubscriptionStatus.fromJson(body);
       // Les anciens Workers répondent avec status sans le champ ok.
       // Ce succès confirme le heartbeat, pas la persistance analytique D1.
-      if (sample != null && body['ok'] != false && body['status'] is String) {
-        health.confirm(sample);
+      if (body['ok'] != false && body['status'] is String) {
+        if (sample != null) health.confirm(sample);
+        presence.recordRoundTrip(diagnostics, elapsed.elapsedMilliseconds);
+        if (notices && body['support_verified'] == true &&
+            _noticesAllowed && ZunoPairing.instance.supportProofFor(mac) == proof) {
+          support.receive(body, sentAck: payload['support_ack'] as String?);
+        }
       }
       _notifyStatus(body);
       return RemoteStatusRead(

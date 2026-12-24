@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../core/i18n/l10n_extension.dart';
+import '../../../core/support/atlas_diagnostic_hint.dart';
 
 import '../../../core/blackbox/black_box_upload_flag.dart';
 import '../box_flag.dart';
@@ -181,8 +182,11 @@ class _TvExtrasScreenState extends State<TvExtrasScreen> {
     final bool subsOn = subtitlesFlag.value;
     final bool voiceOn = ClearVoiceFlag.value;
     final bool boxOn = blackBoxUploadFlag.value;
+    final String logStatus = boxOn
+        ? context.l10n.tvLogToSupportOn
+        : context.l10n.tvLogToSupportOff;
     final bool fpsOn = ImagePrefs.frameRateMatch;
-    final bool contrastAvailable =
+    final bool androidDevice =
         !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     final String engine = switch (ImagePrefs.engine) {
       ImageEngine.software => context.l10n.tvSoftware,
@@ -273,9 +277,9 @@ class _TvExtrasScreenState extends State<TvExtrasScreen> {
         ),
         ExtrasRow(
           title: context.l10n.tvLogToSupport,
-          subtitle: boxOn
-              ? context.l10n.tvLogToSupportOn
-              : context.l10n.tvLogToSupportOff,
+          subtitle: androidDevice
+              ? '$logStatus\n${atlasDiagnosticHint(code)}'
+              : logStatus,
           onSelect: _toggleBlackBox,
         ),
         ExtrasRow(
@@ -292,16 +296,16 @@ class _TvExtrasScreenState extends State<TvExtrasScreen> {
         ),
         ExtrasRow(
           title: context.l10n.tvContrast,
-          subtitle: !contrastAvailable
+          subtitle: !androidDevice
               ? context.l10n.tvContrastUnavailable
               : ImagePrefs.lightContrast
                   ? context.l10n.tvContrastOn
                   : context.l10n.tvContrastOff,
-          onSelect: contrastAvailable ? _toggleContrast : () {},
+          onSelect: androidDevice ? _toggleContrast : () {},
         ),
         // Même condition que le contraste : seul le lecteur Android lit
         // le flux image par image avant le décodeur.
-        if (contrastAvailable)
+        if (androidDevice)
           ExtrasRow(
             title: context.l10n.tvHdrCompat,
             subtitle: ImagePrefs.hdrCompat

@@ -386,6 +386,15 @@ class ZunoPairing extends ChangeNotifier {
   String? _reason;
   int _backoff = 0;
   static final instance = ZunoPairing._();
+
+  /// Réutiliser la preuve de cette installation, y compris après rotation.
+  /// Ne pas lancer un second appairage, ni se rabattre sur la seule MAC.
+  String? supportProofFor(String target) {
+    if (!registered || unauthorized || identityConflict ||
+        target.toUpperCase() != _device || _proof.isEmpty) return null;
+    return _proof;
+  }
+
   static const _lock = 'zuno.atlas.lock.v1';
   final access = ValueNotifier(ZunoAccess.inherit);
 

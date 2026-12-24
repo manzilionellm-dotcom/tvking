@@ -1,0 +1,20 @@
+/// Même vocabulaire sur TV et téléphone, pour les deux positions du bouton.
+String atlasDiagnosticHint(String code) => switch (code) {
+  'fr' => 'Le partage inclut le type de réseau, l’état du VPN, le délai de réponse d’Atlas et la durée d’utilisation de l’app au premier plan.',
+  'ar' => 'تشمل المشاركة نوع الشبكة وحالة VPN وزمن استجابة Atlas ومدة استخدام التطبيق في المقدمة.',
+  'da' => 'Deling omfatter netværkstype, VPN-status, svartid for Atlas og tid med appen i forgrunden.',
+  'de' => 'Geteilt werden auch Netzwerktyp, VPN-Status, Antwortzeit von Atlas und Nutzungsdauer der App im Vordergrund.',
+  'es' => 'Se comparten también el tipo de red, el estado de la VPN, el tiempo de respuesta de Atlas y el uso de la app en primer plano.',
+  'hi' => 'साझा की गई जानकारी में नेटवर्क का प्रकार, VPN की स्थिति, Atlas का जवाब आने का समय और ऐप के फ़ोरग्राउंड में चलने की अवधि शामिल हैं।',
+  'it' => 'La condivisione include il tipo di rete, lo stato della VPN, il tempo di risposta di Atlas e il tempo di utilizzo dell’app in primo piano.',
+  'nb' || 'no' => 'Deling omfatter nettverkstype, VPN-status, svartid for Atlas og tid med appen i forgrunnen.',
+  'nl' => 'Ook het netwerktype, de VPN-status, de reactietijd van Atlas en de tijd dat de app op de voorgrond staat, worden gedeeld.',
+  'pt' => 'A partilha inclui o tipo de rede, o estado da VPN, o tempo de resposta do Atlas e o tempo de uso da aplicação em primeiro plano.',
+  'ru' => 'Передаются также тип сети, статус VPN, время отклика Atlas и длительность работы приложения на переднем плане.',
+  'so' => 'Wadaagistu waxa ay ka kooban tahay nooca shabakadda, xaaladda VPN, waqtiga jawaabta Atlas iyo muddada appku shaashadda ka muuqdo.',
+  'sv' => 'Delningen omfattar nätverkstyp, VPN-status, svarstid för Atlas och tiden som appen är i förgrunden.',
+  'sw' => 'Taarifa zinazoshirikiwa ni pamoja na aina ya mtandao, hali ya VPN, muda wa majibu ya Atlas na muda wa kutumia programu ikiwa mbele.',
+  'tr' => 'Ağ türü, VPN durumu, Atlas yanıt süresi ve uygulamanın ön planda kullanım süresi de paylaşılır.',
+  'zh' => '共享数据包括网络类型、VPN 状态、Atlas 响应时间和应用在前台的使用时长。',
+  _ => 'Sharing includes network type, VPN status, Atlas response time and time spent using the app in the foreground.',
+};
