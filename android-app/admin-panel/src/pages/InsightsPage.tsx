@@ -1,3 +1,4 @@
+import { expiryCount, commerceNote } from '@/lib/commerce';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AppLayout } from '@/components/AppLayout';
 import { Alert, EmptyState } from '@/components/ui';
@@ -12,14 +13,16 @@ import { agoLabel, formatDateTime, qualityLevel } from '@/lib/robust';
 
 /// Page « Pilotage » (owner) : ce qu'il faut regarder chaque matin.
 ///   1. Santé : est-ce que ça coupe, et où (chaîne, pays, version) ?
-///   2. Ventes : nouveaux abonnés, qui expire cette semaine, qui est parti.
+///   2. Licences, échéances et paiements confirmés.
 ///   3. Fraude : la même box sous plusieurs MAC.
 /// Lecture seule. Rafraîchi toutes les 30 s : ces chiffres bougent lentement.
 const REFRESH_MS = 30000;
 
 const BLOCK_NAME: Record<string, string> = {
   health: 'la santé des chaînes',
-  money: 'les ventes',
+  money: 'les licences',
+  payments: 'les paiements',
+  credits: 'les crédits',
   fraud: 'la détection de fraude',
 };
 
@@ -60,7 +63,7 @@ export function InsightsPage({ onLogout }: { onLogout: () => void }) {
   return (
     <AppLayout
       title="Pilotage"
-      subtitle="Santé des chaînes, ventes et alertes, en un coup d'œil"
+      subtitle="Santé des chaînes, licences et alertes, en un coup d'œil"
       onLogout={onLogout}
     >
       {err && <Alert>{err}</Alert>}
@@ -110,43 +113,45 @@ export function InsightsPage({ onLogout }: { onLogout: () => void }) {
               rows={h.byCountry}
               labelOf={(k) => `${flagEmoji(k)} ${countryName(k) || k}`}
             />
-            <QualityList title="Par version de l'app" rows={h.byVersion} labelOf={(k) => (k === '?' ? 'Inconnue' : `ZUNO v${k}`)} />
+            <QualityList title="Par version de l'app" rows={h.byVersion} labelOf={(k) => (k === '?' ? 'Inconnue' : `v${k}`)} />
           </div>
 
-          {/* ---------- 2. VENTES ---------- */}
-          <SectionTitle>Abonnés</SectionTitle>
+          {!data.unavailable?.includes('money') && <>
+          {/* ---------- 2. LICENCES ---------- */}
+          <SectionTitle>Licences</SectionTitle>
           <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Stat label="Abonnés payants actifs" value={String(m.paidActive)} color="#6FCF97" />
-            <Stat label="Nouveaux abonnés (30 j)" value={String(m.newPaid30)} />
-            <Stat label="Expirent sous 7 jours" value={String(m.expiring.length)} color={m.expiring.length ? '#F2C94C' : undefined} />
-            <Stat label="Abonnements expirés" value={String(m.paidExpired)} />
+            <Stat label="Actives hors essai" value={String(m.nonTrialActive ?? m.paidActive ?? '—')} color="#6FCF97" />
+            <Stat label="Hors essai créées (30 j)" value={String(m.nonTrialCreated30 ?? m.newPaid30 ?? '—')} />
+            <Stat label="Expirent sous 7 jours" value={expiryCount(m)} color={m.expiring.length ? '#F2C94C' : undefined} />
+            <Stat label="Expirées hors essai" value={String(m.nonTrialExpired ?? m.paidExpired ?? '—')} />
           </div>
           <div className="mb-5 grid gap-4 lg:grid-cols-3">
             <DayBars days={m.perDay} />
-            <CountList title="Nouveaux abonnés par plan (30 j)" rows={m.byPlan} labelOf={planLabel} />
-            <CountList title="Nouveaux abonnés par revendeur (30 j)" rows={m.byReseller} />
+            <CountList title="Licences hors essai par plan (30 j)" rows={m.byPlan} labelOf={planLabel} />
+            <CountList title="Licences hors essai par revendeur (30 j)" rows={m.byReseller} />
           </div>
           <p className="mb-8 text-xs text-ink-tertiary">
-            Revendeurs, 30 derniers jours : {m.resellerActivations30} activation(s) et{' '}
-            {m.resellerRenewals30} renouvellement(s) payés en crédits. Tes propres activations
-            directes ne passent pas par les crédits : elles ne sont pas dans ce compte.
+            {commerceNote(m)}
           </p>
 
           <PeopleTable
             title="Expirent dans les 7 jours"
-            hint="À relancer en priorité : un message avant la fin évite de perdre le client."
+            hint={m.expiring7d == null
+              ? 'Ancienne API, liste limitée à 200 licences hors essai.'
+              : `Dont ${m.trialsExpiring7d ?? '—'} essai(s). Liste et export limités à 200 lignes.`}
             file="zuno-expirent-7-jours.csv"
             rows={m.expiring}
             empty="Personne n’expire cette semaine."
           />
           <PeopleTable
-            title="Clients perdus (expirés depuis 30 à 180 jours)"
-            hint="Ils ont payé une fois et ne sont pas revenus."
-            file="zuno-clients-perdus.csv"
+            title="Licences échues depuis 30 à 180 jours"
+            hint="Vérifier les autres licences du client avant toute relance."
+            file="licences-echues.csv"
             rows={m.lost}
-            empty="Aucun client perdu sur cette période."
+            empty="Aucune licence échue sur cette période."
           />
 
+          </>}
           {/* ---------- 3. FRAUDE ---------- */}
           <SectionTitle>Même box, plusieurs MAC</SectionTitle>
           <p className="mb-3 text-xs text-ink-tertiary">
@@ -276,15 +281,15 @@ function CountList({
   );
 }
 
-/// Nouveaux abonnés par jour : une barre par jour, la date au survol.
+/// Licences hors essai par jour : une barre par jour, la date au survol.
 function DayBars({ days }: { days: { day: number; count: number }[] }) {
   const max = days.reduce((mx, d) => Math.max(mx, d.count), 0) || 1;
   return (
-    <Card title="Nouveaux abonnés par jour (30 j)">
+    <Card title="Licences hors essai par jour (30 j)">
       {days.length === 0 ? (
         <div className="text-xs text-ink-tertiary">Rien sur la période.</div>
       ) : (
-        <div className="flex h-24 items-end gap-1" role="img" aria-label="Nouveaux abonnés par jour">
+        <div className="flex h-24 items-end gap-1" role="img" aria-label="Licences hors essai par jour">
           {days.map((d) => (
             <div
               key={d.day}
@@ -328,8 +333,8 @@ function PeopleTable({
             <tr><Th>MAC</Th><Th>Client</Th><Th>Plan</Th><Th>Fin</Th><Th>Revendeur</Th></tr>
           </thead>
           <tbody>
-            {rows.map((p) => (
-              <tr key={p.mac} className="border-t border-white/5">
+            {rows.map((p, index) => (
+              <tr key={p.mac + index} className="border-t border-white/5">
                 <td className="px-4 py-2.5 font-mono text-xs text-ink-secondary">{p.mac}</td>
                 <td className="px-4 py-2.5">{p.customer || '—'}</td>
                 <td className="px-4 py-2.5 text-xs">{planLabel(p.plan)}</td>

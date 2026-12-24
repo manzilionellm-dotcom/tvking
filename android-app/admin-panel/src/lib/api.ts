@@ -242,6 +242,15 @@ export const authApi = {
     }),
 };
 
+export type PaymentSummary = { available: false } | {
+  available: true;
+  confirmed: number;
+  unresolved: number;
+  unmatched_orders: number;
+  fulfillment_review: number;
+  by_currency: { currency: string; cents: number; count: number }[];
+};
+
 export interface StatsOverview {
   customers: number;
   devices: number;
@@ -250,7 +259,8 @@ export interface StatsOverview {
   expired_licenses: number;
   expiring_7d?: number;     // abonnements actifs qui expirent sous 7 jours
   apps: number;
-  revenue_30d_cents?: number;
+  revenue_30d_cents?: number | null;
+  payments_30d?: PaymentSummary;
   resellers?: number;       // present pour l'owner
   credit_balance?: number;  // present pour un revendeur
 }
@@ -524,6 +534,7 @@ export const panelAlertsApi = {
 };
 
 export interface License {
+  stored_status?: string;
   id: string;
   customer_id: string;
   device_id: string;
@@ -1242,11 +1253,14 @@ export interface Insights {
     byChannel: InsightStat[]; byCountry: InsightStat[]; byVersion: InsightStat[];
   };
   money: {
-    newPaid30: number; perDay: { day: number; count: number }[];
+    payments30?: PaymentSummary;
+    nonTrialActive?: number; nonTrialExpired?: number; nonTrialCreated30?: number;
+    activeTrials?: number; expiring7d?: number; trialsExpiring7d?: number;
+    newPaid30: number | null; perDay: { day: number; count: number }[];
     byPlan: InsightCount[]; byReseller: InsightCount[];
-    paidActive: number; paidExpired: number;
+    paidActive: number | null; paidExpired: number | null;
     expiring: InsightPerson[]; lost: InsightPerson[];
-    resellerActivations30: number; resellerRenewals30: number;
+    resellerActivations30: number | null; resellerRenewals30: number | null;
   };
   fraud: { sameBox: { id: string; count: number; macs: string[] }[] };
 }

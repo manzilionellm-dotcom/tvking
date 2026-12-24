@@ -1,3 +1,4 @@
+import { paymentLabel } from '@/lib/commerce';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AppLayout } from '@/components/AppLayout';
@@ -81,10 +82,10 @@ export function DashboardPage({ onLogout }: { onLogout: () => void }) {
         <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4">
           <KpiCard label={t('dash.clients')}  value={stats.customers} />
           <KpiCard label={t('dash.devices')}  value={stats.devices} />
-          <KpiCard label={t('dash.licenses')} value={stats.licenses} />
-          <KpiCard label={t('dash.active')}   value={stats.active_licenses} accent />
-          <KpiCard label={t('dash.expired')}  value={stats.expired_licenses} />
-          <KpiCard label="Expirent (7 j)" value={stats.expiring_7d ?? 0} accent />
+          <KpiCard label={t('dash.licenses')} value={stats.licenses ?? '—'} />
+          <KpiCard label={t('dash.active')}   value={stats.active_licenses ?? '—'} accent />
+          <KpiCard label={t('dash.expired')}  value={stats.expired_licenses ?? '—'} />
+          <KpiCard label="Expirent (7 j)" value={stats.expiring_7d ?? '—'} accent />
           {isOwnerRole(getCurrentUser()?.role) ? (
             <>
               <KpiCard label={t('dash.apps')} value={stats.apps} />
@@ -93,14 +94,14 @@ export function DashboardPage({ onLogout }: { onLogout: () => void }) {
               )}
               <KpiCard
                 label={t('dash.revenue30')}
-                value={formatMoney(stats.revenue_30d_cents ?? 0)}
+                value={paymentLabel(stats, formatMoney)}
                 wide
               />
             </>
           ) : (
             <KpiCard
               label={t('dash.myCredits')}
-              value={stats.credit_balance ?? 0}
+              value={stats.credit_balance ?? '—'}
               accent
             />
           )}
