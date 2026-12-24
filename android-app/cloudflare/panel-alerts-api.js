@@ -1,6 +1,7 @@
 // API privée des alertes du propriétaire. Chaque appel réutilise la session,
 // le rôle courant et les contrôles d'origine du Worker historique.
 import { readNovatubePanelActor } from './novatube4k-panel-admin.js';
+import { incidentHistory, listIncidents, markIncidentRead } from './panel-incidents.js';
 import { ensurePanelAlertsSchema, panelAlertPayload } from './panel-alerts.js';
 
 const PREFIX = '/api/v1/panel-alerts';
@@ -151,6 +152,22 @@ export async function handlePanelAlertsApi(request, env, ctx, original, deps = {
       const after = rawAfter == null ? null : Number(rawAfter), limit = rawLimit == null ? 50 : Number(rawLimit);
       if ((after !== null && (!Number.isSafeInteger(after) || after < 0 || !/^\d+$/.test(rawAfter)))
         || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) return fail(headers, 'invalid_request');
+      const view = url.searchParams.get('view');
+      if (view != null) {
+        const cursor = name => {
+          const value = url.searchParams.get(name);
+          if (value == null) return Number.MAX_SAFE_INTEGER;
+          return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
+        };
+        const before = cursor('before'), through = cursor('through');
+        if (!before || !through || after !== null) return fail(headers, 'invalid_request');
+        if (view === 'incidents') {
+          return json(headers, await listIncidents(env.DB, user.sub, { before, through, limit }, now));
+        }
+        const id = url.searchParams.get('incident');
+        if (view !== 'history' || !id || !EVENT_ID.test(id)) return fail(headers, 'invalid_request');
+        return json(headers, await incidentHistory(env.DB, user.sub, id, before, limit));
+      }
       const query = `SELECT e.*,r.read_at FROM panel_alert_events e
         LEFT JOIN panel_alert_reads r ON r.event_id=e.event_id AND r.actor_id=?
         ${after === null ? '' : 'WHERE e.seq > ?'} ORDER BY e.seq ${after === null ? 'DESC' : 'ASC'} LIMIT ?`;
@@ -167,6 +184,13 @@ export async function handlePanelAlertsApi(request, env, ctx, original, deps = {
     if (tail === '/read' && request.method === 'POST') {
       const parsed = await readBody(request);
       if (parsed.tooLarge) return fail(headers, 'body_too_large', 413);
+      if (parsed.body?.incident != null) {
+        const id = parsed.body.incident;
+        if (typeof id !== 'string' || !EVENT_ID.test(id) || Object.keys(parsed.body).length !== 1) {
+          return fail(headers, 'invalid_request');
+        }
+        return json(headers, await markIncidentRead(env.DB, user.sub, id, now));
+      }
       const ids = parsed.body?.event_ids;
       if (!Array.isArray(ids) || !ids.length || ids.length > 100 || ids.some((id) => typeof id !== 'string' || !EVENT_ID.test(id))) {
         return fail(headers, 'invalid_request');

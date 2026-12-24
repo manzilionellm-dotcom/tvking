@@ -332,3 +332,80 @@ test('payload Push uniquement borné et liens internes, aucune URL fournisseur',
     {url:'/devices?mac=MK:11:22:33:44:55&token=secret'},{message:'https://private.test/u/p'},
     {title:'x'.repeat(97)},{event_id:'bad'},{url:'/devices?mac=MK:11:22:33:44:55#secret'}]) assert.equal(panelAlertPayload({...valid,...patch}),null);
 });
+
+function incidentFixture(f, n, { mac = 'MK:01:02:03:04:05', app = 'app_fixture', kind = 'recovery',
+  cause = 'fixture_hidden', time = Date.now(), type = 'problem' } = {}) {
+  const id = 'pae_test_' + n;
+  f.db.prepare(`INSERT INTO panel_alert_events
+    (event_id,dedupe_key,type,mac,app_id,created_at,title,message,url,source_kind,source_id)
+    VALUES(?,?,?,?,?,?,'Événement','Détection',?,?,?)`)
+    .run(id, id, type, mac, app, time, '/devices?mac=' + mac, kind, cause);
+  return id;
+}
+
+test('100 occurrences, une seule fiche, historique complet et lecture bornée par propriétaire', async t => {
+  const f = await fixture(t), second = await f.secondOwner();
+  const url = ROOT + '/events?view=incidents';
+  const get = async (tail = '', token = f.token) => (await f.api('GET', url + tail, { token })).json;
+  assert.equal((await get()).unread_incidents, 0);
+  for (let i=0; i<100; i++) incidentFixture(f, i, { cause: 'fixture_hidden_' + i });
+  const result = await get();
+  assert.equal(result.items.length,1);
+  assert.equal(result.unread_count,100);
+  assert.equal(result.unread_incidents,1);
+  const issue = result.items[0];
+  assert.equal(issue.occurrences,100); assert.equal(issue.priority,'P1');
+  assert.equal(issue.scope, 'individual'); assert.equal(issue.unread,100);
+  assert.doesNotMatch(JSON.stringify(result),/fixture_hidden|source_id|dedupe_key/);
+  const incident = issue.event_id;
+  const historyUrl = ROOT + '/events?view=history&incident=' + incident;
+  const first = (await f.api('GET',historyUrl,{token:f.token})).json;
+  const secondPage = (await f.api('GET',historyUrl+'&before='+first.next_before,{token:f.token})).json;
+  assert.equal(new Set([...first.items,...secondPage.items].map(x => x.event_id)).size,100);
+  assert.equal(secondPage.next_before,null);
+  incidentFixture(f,100);
+  const read = () => f.api('POST', ROOT+'/read',{ token: f.token, body: { incident } });
+  assert.equal((await read()).json.updated,100); assert.equal((await read()).json.updated,0);
+  assert.equal((await get()).unread_count,1);
+  assert.equal((await get()).items[0].read_at,null);
+  assert.equal((await get('',second.token)).unread_count,101);
+  assert.equal((await get('&through='+result.next_cursor)).items[0].occurrences,100);
+  assert.equal(f.events().length,101);
+  assert.equal((await f.api('GET',ROOT+'/events',{token:f.token})).json.items.length,50);
+});
+
+test('corrélation récente par application, appareil et cause sans fusion des licences', async t => {
+  const f = await fixture(t);
+  const read = async (tail = '') => (await f.api('GET',ROOT+'/events?view=incidents'+tail,{token:f.token})).json;
+  const kind='novatube_blackbox';
+  incidentFixture(f,'past',{kind,time:Date.now()-620000});
+  for (let i=10;i<20;i++) incidentFixture(f,i,{kind, mac:'MK:01:02:03:04:'+i});
+  incidentFixture(f,21,{kind,app:'another'});
+  incidentFixture(f,22,{kind,cause:'other'});
+  for (const id of [23,24]) incidentFixture(f,id,{kind:'licenses',type:'activation'});
+  const data = await read();
+  assert.equal(data.items.length,15);
+  assert.equal(data.items.filter(x=>x.priority==='P0' && x.scope==='collective' && x.recent_devices===10).length,10);
+  assert.equal(data.items.filter(x=>x.priority==='P2').length,3);
+  assert.equal(data.items.filter(x=>x.priority==='P3').length,2);
+  const page = await read('&limit=3');
+  const next = await read('&before='+page.next_before);
+  assert.equal(next.items.length,12); assert.equal(next.next_before,null);
+  assert.equal(next.unread_count,15); assert.equal(next.unread_incidents,15);
+});
+
+test('vue privée, curseurs stricts et échec de lecture sans faux succès', async t => {
+  const f = await fixture(t);
+  const incident = incidentFixture(f,1);
+  const url = ROOT+'/events?view=incidents';
+  assert.equal((await f.api('GET',url)).status,401);
+  for(const suffix of ['&before=0','&through=1.1','&after=5','&before=-2','&limit=101']) {
+    assert.equal((await f.api('GET',url+suffix,{token:f.token})).status,400);
+  }
+  for(const body of [{incident,event_ids:[incident]},{incident:'!'}]) {
+    assert.equal((await f.api('POST',ROOT+'/read',{token:f.token,body})).status,400);
+  }
+  f.faults.add({ match:/INSERT INTO panel_alert_reads/ });
+  assert.equal((await f.api('POST',ROOT+'/read',{token:f.token,body:{incident}})).status,503);
+  assert.equal((await f.api('GET',url,{token:f.token})).json.unread_count,1);
+});

@@ -15,7 +15,7 @@ function fixture(t) {
   sqlite.exec(`
     CREATE TABLE admin_users(id TEXT PRIMARY KEY, role TEXT, is_active INTEGER, password_changed_at INTEGER);
     CREATE TABLE auth_sessions(id TEXT PRIMARY KEY, actor TEXT, expires_at INTEGER, created_at INTEGER);
-    CREATE TABLE panel_alert_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,event_id TEXT UNIQUE,type TEXT,created_at INTEGER,title TEXT,message TEXT,url TEXT);
+    CREATE TABLE panel_alert_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,event_id TEXT UNIQUE,type TEXT,created_at INTEGER,title TEXT,message TEXT,url TEXT,mac TEXT,app_id TEXT,source_kind TEXT,source_id TEXT);
     CREATE TABLE panel_alert_preferences(actor_id TEXT PRIMARY KEY,enabled INTEGER,new_device INTEGER,activation INTEGER,problem INTEGER,enabled_at INTEGER);
     CREATE TABLE panel_push_subscriptions(id TEXT PRIMARY KEY,actor_id TEXT,session_id TEXT,endpoint TEXT,p256dh TEXT,auth TEXT,enabled INTEGER,consented_at INTEGER,expires_at INTEGER,revoked_at INTEGER,revoked_reason TEXT,updated_at INTEGER,last_success_at INTEGER);
     CREATE TABLE panel_push_deliveries(event_id TEXT,subscription_id TEXT,state TEXT,attempts INTEGER,next_attempt_at INTEGER,lease_token TEXT,lease_until INTEGER,last_status INTEGER,last_error TEXT,sent_at INTEGER,created_at INTEGER,updated_at INTEGER,PRIMARY KEY(event_id,subscription_id));
@@ -247,4 +247,26 @@ test('mauvaise paire VAPID refusée avant toute mise en file ou révocation clie
   await assert.rejects(dispatchAlerts(env, async () => { throw new Error('must not send'); }, NOW), /configuration_invalid/);
   assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM panel_push_deliveries').get().n, 0);
   assert.equal(sqlite.prepare('SELECT enabled FROM panel_push_subscriptions').get().enabled, 1);
+});
+
+test('100 demandes de vérification, un push par abonnement et tranche, historique intact', async t => {
+  const { env, sqlite } = fixture(t);
+  sqlite.exec('DELETE FROM panel_alert_events');
+  const insert = sqlite.prepare(`INSERT INTO panel_alert_events
+    (event_id,type,created_at,title,message,url,mac,app_id,source_kind,source_id)
+    VALUES(?,'problem',?,'Vérification','Détection',?,?,'app_fixture','recovery',?)`);
+  const add = (n, mac = 'MK:11:22:33:44:55', now = NOW) =>
+    insert.run('pae_fixture_' + n, now, '/devices?mac=' + mac, mac, 'private_fixture_' + n);
+  for (let i=0; i<100; i++) add(i);
+  let calls = 0;
+  const fetcher = async () => { calls++; return new Response(null, {status:201}); };
+  assert.equal((await dispatchAlerts(env,fetcher,NOW)).sent,1);
+  assert.equal((await dispatchAlerts(env,fetcher,NOW+60000)).queued,0);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM panel_alert_events').get().n,100);
+  add(101,'MK:11:22:33:44:56');
+  assert.equal((await dispatchAlerts(env,fetcher,NOW+60000)).sent,1);
+  const next = NOW + 6*3600000;
+  add(102,undefined,next);
+  assert.equal((await dispatchAlerts(env,fetcher,next)).sent,1);
+  assert.equal(calls,3);
 });
