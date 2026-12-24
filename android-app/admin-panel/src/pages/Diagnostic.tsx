@@ -68,6 +68,7 @@ const states: Record<string, string> = {
   sent: 'ENVOYÉ',
   received: 'REÇU',
   applied: 'APPLIQUÉ',
+  config_saved: 'CONFIGURATION ENREGISTRÉE · IMPORT NON CONFIRMÉ',
   failed: 'ÉCHEC',
   expired: 'EXPIRÉ',
   unconfirmed: 'NON CONFIRMÉ',

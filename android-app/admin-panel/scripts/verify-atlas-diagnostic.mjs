@@ -47,7 +47,7 @@ try {
               mac: 'EM:00:00:00:00:01',
               app: 'Emotion TV',
               licenses: [],
-              orders: [],
+              orders: [{ id: 'a', state: 'config_saved', kind: 'source', created: 1 }],
               findings: [{ topic: 'Lecture', start: 1, end: 2, n: 0, cause: 'DONNÉES INSUFFISANTES' }],
             },
           ],
@@ -63,6 +63,8 @@ try {
   await page.getByLabel(/Code, MAC/).fill('0123456');
   await page.getByRole('button', { name: 'Analyser' }).click();
   await page.getByText(/DONNÉES INSUFFISANTES/).waitFor();
+  await page.getByText('Listes, opérations et incidents', { exact: true }).click();
+  await page.getByText(/CONFIGURATION ENREGISTRÉE · IMPORT NON CONFIRMÉ/).waitFor();
   assert.equal(count, 1);
   assert.deepEqual(failures, []);
   console.log('Chromium • recherche, fiche et seuils vérifiés');

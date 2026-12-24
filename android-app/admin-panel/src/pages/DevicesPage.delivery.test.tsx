@@ -166,6 +166,14 @@ describe('DevicesPage — confirmation de l’envoi exact', () => {
     expect(pageText()).toContain('En attente de la box');
   });
 
+  it('APPLIED avec simple sauvegarde n’annonce pas un import réussi', async () => {
+    mocks.orders.mockResolvedValue({ items: [{ ...order('order-a', 'APPLIED'), result: 'config_saved' }] });
+    await openDevice();
+    await click('⚡ Envoi instantané');
+    expectUnconfirmed();
+    expect(pageText()).toContain('Import non confirmé');
+  });
+
   it('seul APPLIED pour l’order_id exact affiche la confirmation', async () => {
     mocks.orders.mockResolvedValueOnce({ items: [order('order-a', 'RECEIVED')] });
     await openDevice();
@@ -179,7 +187,7 @@ describe('DevicesPage — confirmation de l’envoi exact', () => {
 
   it.each([
     ['FAILED', 'La box n’a pas chargé la liste : Fournisseur indisponible.'],
-    ['expired', 'La box n’a pas répondu en 10 minutes'],
+    ['expired', 'Ordre expiré. Application non confirmée par la box.'],
   ])('%s reste terminal malgré les événements et minuteries suivants', async (state, expected) => {
     mocks.orders.mockResolvedValue({ items: [order('order-a', state, 'Fournisseur indisponible.')] });
     await openDevice();

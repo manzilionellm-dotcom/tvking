@@ -14,6 +14,12 @@
 export interface OrderLike {
   order_id: string;
   state?: string | null;
+  config_rev?: number | null;
+  applied_rev?: number | null;
+  created_at?: number | null;
+  applied_srv?: number | null;
+  failed_srv?: number | null;
+  result?: string | null;
   error_message?: string | null;
   error_code?: string | null;
 }
@@ -40,7 +46,21 @@ export function deliveryStatus(order: OrderLike | null, verb: 'load' | 'remove' 
       done: false,
     };
   }
-  if (state === 'applied') {
+  if (state === 'applied' && order) {
+    // Les anciennes API peuvent omettre les horodatages. Si ces champs sont
+    // fournis, ils doivent confirmer l’état et la révision de cet ordre.
+    if (order.failed_srv || order.error_code || order.result === 'refused'
+        || (order.config_rev != null && order.applied_rev !== order.config_rev)
+        || ('applied_srv' in order && (!order.applied_srv || order.applied_srv < (order.created_at ?? 0)))) {
+      return { kind: 'late', text: 'Accusé incohérent. Application non confirmée.', done: true };
+    }
+    if (order.result === 'config_saved') {
+      return {
+        kind: 'late',
+        text: verb === 'remove' ? 'Configuration enregistrée. Retrait non confirmé.' : 'Configuration enregistrée. Import non confirmé.',
+        done: true,
+      };
+    }
     return {
       kind: 'ok',
       text: verb === 'remove' ? 'Retrait confirmé par la box.' : 'Listes confirmées sur la box.',
@@ -58,7 +78,7 @@ export function deliveryStatus(order: OrderLike | null, verb: 'load' | 'remove' 
   if (state === 'expired') {
     return {
       kind: 'late',
-      text: 'La box n’a pas répondu en 10 minutes (éteinte ou hors ligne). Elle appliquera la liste à sa prochaine connexion.',
+      text: 'Ordre expiré. Application non confirmée par la box.',
       done: true,
     };
   }

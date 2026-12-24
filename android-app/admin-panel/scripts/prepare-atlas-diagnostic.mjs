@@ -36,7 +36,18 @@ const component = `const AtlasDiagnostic=(()=>{
 const page = 'function nj({onLogout:e})';
 const hook = 'children:"Afficher"})]}),p&&s.jsx("div",{className:"mb-4 max-w-3xl';
 if (js.split(page).length !== 2 || js.split(hook).length !== 2) throw Error('Point de montage ambigu');
-const result = js
+// Le suivi des listes et la fiche doivent distinguer un enregistrement
+// d’un import confirmé. Réutiliser la même fonction que dans les sources.
+const delivery = await readFile(new URL('../src/lib/delivery.ts', import.meta.url), 'utf8');
+const marker = 'export function deliveryStatus(';
+const start = js.indexOf('function Zs(');
+const end = js.indexOf('function ', start + 10);
+if (delivery.split(marker).length !== 2 || start < 0 || !js.slice(start, end).includes('Elle appliquera'))
+  throw Error('Vérifier le suivi des envois');
+const status = ts.transpileModule('function Zs(' + delivery.split(marker)[1], {
+  compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.None },
+}).outputText;
+const result = (js.slice(0, start) + status + js.slice(end))
   .replace(page, () => component + page)
   .replace(hook, () => hook.replace('p&&', 's.jsx(AtlasDiagnostic,{onLogout:e}),p&&'));
 if (
