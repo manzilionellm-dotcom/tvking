@@ -9,6 +9,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import com.manzilionellm.native_video_player.ZunoExtractorsFactory
 import okhttp3.OkHttpClient
 
 /**
@@ -42,7 +43,7 @@ internal class PlaybackProxyMedia(private val context: Context) {
         }
         val http = OkHttpDataSource.Factory(checkNotNull(client))
             .setUserAgent("VLC/3.0.20 LibVLC/3.0.20")
-        return DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
+        return DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http), ZunoExtractorsFactory())
             .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
             .createMediaSource(item)
     }

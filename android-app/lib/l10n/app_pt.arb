@@ -2991,6 +2991,7 @@
   "dvrMobileGalleryFailed": "Não foi possível copiar para a galeria. O vídeo continua em «Minhas gravações».",
   "dvrMobileLocalOnly": "Vídeo guardado apenas em «Minhas gravações».",
   "dvrMobileFuture": "Escolhe uma data e uma hora futuras.",
+  "dvrAudioFormatChanged": "O formato de áudio mudou. A gravação parou antes de terminar.",
   "dvrNoticeStart": "A preparar a gravação…",
   "zunoPaidActivate": "Ativar a aplicação",
   "zunoPaidBody": "Precisa de uma licença para continuar a reprodução. A licença desbloqueia todas as funções do leitor sem publicidade. As suas listas são mantidas.",

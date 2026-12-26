@@ -3340,6 +3340,7 @@
   "dvrMobileGalleryFailed": "Copie impossible. La vidéo reste dans Mes enregistrements.",
   "dvrMobileLocalOnly": "Vidéo enregistrée dans Mes enregistrements uniquement.",
   "dvrMobileFuture": "Choisis une date et une heure à venir.",
+  "dvrAudioFormatChanged": "Le format audio a changé. L’enregistrement s’est arrêté avant la fin.",
   "dvrNoticeStart": "Préparation de l’enregistrement…",
   "zunoPaidActivate": "Activer l’application",
   "zunoPaidBody": "Une licence est nécessaire pour continuer la lecture. Elle débloque toutes les fonctions du lecteur sans publicité. Tes listes sont conservées.",

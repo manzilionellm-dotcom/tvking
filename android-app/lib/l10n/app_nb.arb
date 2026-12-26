@@ -1554,6 +1554,7 @@
   "dvrMobileGalleryFailed": "Kunne ikke kopiere til galleriet. Videoen ligger fortsatt i Mine opptak.",
   "dvrMobileLocalOnly": "Videoen er bare lagret i Mine opptak.",
   "dvrMobileFuture": "Velg en dato og et klokkeslett frem i tid.",
+  "dvrAudioFormatChanged": "Lydformatet ble endret. Opptaket stoppet før tiden.",
   "dvrNoticeStart": "Forbereder opptak…",
   "zunoPaidActivate": "Aktiver appen",
   "zunoPaidBody": "Du trenger en lisens for å fortsette avspillingen. Den gir tilgang til alle funksjonene i spilleren uten reklame. Spillelistene dine beholdes.",

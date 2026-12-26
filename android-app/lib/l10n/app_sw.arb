@@ -1554,6 +1554,7 @@
   "dvrMobileGalleryFailed": "Imeshindikana kunakili kwenye matunzio. Video bado ipo kwenye Rekodi zangu.",
   "dvrMobileLocalOnly": "Video imehifadhiwa kwenye Rekodi zangu pekee.",
   "dvrMobileFuture": "Chagua tarehe na saa ya baadaye.",
+  "dvrAudioFormatChanged": "Umbizo la sauti limebadilika. Urekodi umesimama kabla ya kukamilika.",
   "dvrNoticeStart": "Inajiandaa kurekodi…",
   "zunoPaidActivate": "Washa programu",
   "zunoPaidBody": "Unahitaji leseni ili kuendelea kutazama. Leseni hukupa ufikiaji wa vipengele vyote vya kichezaji bila matangazo ya biashara. Orodha zako za kucheza zitahifadhiwa.",

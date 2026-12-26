@@ -2991,6 +2991,7 @@
   "dvrMobileGalleryFailed": "Galeriye kopyalanamadı. Video hâlâ Kayıtlarım bölümünde.",
   "dvrMobileLocalOnly": "Video yalnızca Kayıtlarım bölümüne kaydedildi.",
   "dvrMobileFuture": "Gelecekte bir tarih ve saat seç.",
+  "dvrAudioFormatChanged": "Ses biçimi değişti. Kayıt tamamlanmadan durdu.",
   "dvrNoticeStart": "Kayıt hazırlanıyor…",
   "zunoPaidActivate": "Uygulamayı etkinleştir",
   "zunoPaidBody": "Oynatmaya devam etmek için lisans gereklidir. Lisans, oynatıcının tüm özelliklerini reklamsız kullanmanızı sağlar. Listeleriniz korunur.",

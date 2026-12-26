@@ -41,7 +41,19 @@ internal class PlaybackRecordingTap(private val context: Context, private val ma
         if (source !== owner) return
         if (hasSession || protectedFormat(format)) { protectedSource = true; end("protected") }
         if (kind == C.TRACK_TYPE_VIDEO) video = format else audio = format
-        session?.let { if (it.owner === source && !it.accepts(kind, format)) end("error") }
+        session?.let {
+            if (it.owner === source && !it.accepts(kind, format)) {
+                // Une piste MP4 du multiplexeur n'accepte qu'une configuration.
+                // Fermer la portion valide avant le premier échantillon différent.
+                val changed = kind == C.TRACK_TYPE_AUDIO && !protectedSource &&
+                    it.audio.id == format.id && format.sampleMimeType == MimeTypes.AUDIO_AAC &&
+                    it.audio.codecs == "mp4a.40.2" && format.codecs == it.audio.codecs &&
+                    format.sampleRate == it.audio.sampleRate &&
+                    ((it.audio.channelCount == 2 && format.channelCount == 6) ||
+                        (it.audio.channelCount == 6 && format.channelCount == 2))
+                end(if (changed) "audio-format-changed" else "error")
+            }
+        }
     }
 
     fun sample(source: Any, kind: Int, format: Format?, buffer: DecoderInputBuffer, from: Int) {

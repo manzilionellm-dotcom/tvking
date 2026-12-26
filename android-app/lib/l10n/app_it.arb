@@ -2991,6 +2991,7 @@
   "dvrMobileGalleryFailed": "Copia nella galleria non riuscita. Il video resta in «Le mie registrazioni».",
   "dvrMobileLocalOnly": "Video salvato solo in «Le mie registrazioni».",
   "dvrMobileFuture": "Scegli una data e un’ora future.",
+  "dvrAudioFormatChanged": "Il formato audio è cambiato. La registrazione si è interrotta prima della fine.",
   "dvrNoticeStart": "Preparazione della registrazione…",
   "zunoPaidActivate": "Attiva l’app",
   "zunoPaidBody": "Per continuare la riproduzione serve una licenza. La licenza sblocca tutte le funzioni del lettore senza pubblicità. Le tue playlist vengono conservate.",

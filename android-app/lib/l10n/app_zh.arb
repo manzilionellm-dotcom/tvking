@@ -2991,6 +2991,7 @@
   "dvrMobileGalleryFailed": "无法复制到相册。视频仍保存在“我的录制”中。",
   "dvrMobileLocalOnly": "视频仅保存在“我的录制”中。",
   "dvrMobileFuture": "请选择将来的日期和时间。",
+  "dvrAudioFormatChanged": "音频格式已更改。录制提前停止。",
   "dvrNoticeStart": "正在准备录制…",
   "zunoPaidActivate": "激活应用",
   "zunoPaidBody": "需要许可证才能继续播放。激活后即可使用播放器的全部功能，且无广告。您的播放列表将保留。",

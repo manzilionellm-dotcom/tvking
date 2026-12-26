@@ -1623,6 +1623,7 @@
   "dvrMobileGalleryFailed": "Couldn’t save to gallery. Your video is still in My recordings.",
   "dvrMobileLocalOnly": "Video saved to My recordings only.",
   "dvrMobileFuture": "Choose a future date and time.",
+  "dvrAudioFormatChanged": "The audio format changed. Recording stopped early.",
   "dvrNoticeStart": "Preparing to record…",
   "zunoPaidActivate": "Activate the app",
   "zunoPaidBody": "You need a licence to continue playback. It unlocks all player features without ads. Your playlists are saved.",

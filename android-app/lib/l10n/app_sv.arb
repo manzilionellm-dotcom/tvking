@@ -1554,6 +1554,7 @@
   "dvrMobileGalleryFailed": "Det gick inte att kopiera till galleriet. Videon finns kvar i Mina inspelningar.",
   "dvrMobileLocalOnly": "Videon har bara sparats i Mina inspelningar.",
   "dvrMobileFuture": "Välj ett datum och en tid i framtiden.",
+  "dvrAudioFormatChanged": "Ljudformatet ändrades. Inspelningen avbröts i förtid.",
   "dvrNoticeStart": "Förbereder inspelning…",
   "zunoPaidActivate": "Aktivera appen",
   "zunoPaidBody": "Du behöver en licens för att fortsätta uppspelningen. Den låser upp alla funktioner i spelaren utan reklam. Dina spellistor sparas.",

@@ -2991,6 +2991,7 @@
   "dvrMobileGalleryFailed": "Kopiëren naar de galerij is mislukt. De video staat nog in Mijn opnames.",
   "dvrMobileLocalOnly": "Video alleen opgeslagen in Mijn opnames.",
   "dvrMobileFuture": "Kies een datum en tijd in de toekomst.",
+  "dvrAudioFormatChanged": "Het audioformaat is gewijzigd. De opname is voortijdig gestopt.",
   "dvrNoticeStart": "Opname voorbereiden…",
   "zunoPaidActivate": "App activeren",
   "zunoPaidBody": "Je hebt een licentie nodig om verder te kijken. Daarmee krijg je toegang tot alle functies van de speler zonder advertenties. Je afspeellijsten blijven bewaard.",

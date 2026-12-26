@@ -1356,7 +1356,7 @@ class NativeVideoView(
 
         // Politique de ré-essai réseau AGRESSIVE : on retente beaucoup avant
         // d'abandonner un chargement (le direct IPTV coupe souvent brièvement).
-        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, ZunoExtractorsFactory())
             .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
 
         // QUALITÉ HLS (plusieurs débits dans la même chaîne). On part des

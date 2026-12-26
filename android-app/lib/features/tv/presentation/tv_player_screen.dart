@@ -1484,6 +1484,10 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
       _flash(context.l10n.tvRecordingStarted);
       unawaited(ended.future.then((reason) async {
         if (mounted && identical(_activeRecording, rec)) {
+          if (reason == 'audio-format-changed') {
+            _reportRecordingError(context.l10n.dvrAudioFormatChanged);
+            _showOverlayTemporarily();
+          }
           await _finalizeRecording(resumeDirect: false,
               publish: reason != 'protected' && reason != 'error');
         }
