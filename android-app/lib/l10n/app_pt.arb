@@ -2939,6 +2939,7 @@
   "recordingStartUnavailable": "Não foi possível iniciar a gravação. Verifica a reprodução e o espaço livre no dispositivo.",
   "recordingGallerySaving": "A guardar na galeria…",
   "recordingGallerySaved": "Vídeo guardado na galeria",
+  "dvrLabel": "DVR",
   "dvrSchedule": "Agendar gravação",
   "dvrCancel": "Cancelar gravação agendada",
   "dvrScheduled": "Agendada",

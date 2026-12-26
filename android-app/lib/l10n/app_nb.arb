@@ -1502,6 +1502,7 @@
   "recordingStartUnavailable": "Opptaket kunne ikke starte. Kontroller avspillingen og ledig lagringsplass på enheten.",
   "recordingGallerySaving": "Lagrer i galleriet…",
   "recordingGallerySaved": "Videoen er lagret i galleriet",
+  "dvrLabel": "DVR",
   "dvrSchedule": "Planlegg opptak",
   "dvrCancel": "Avbryt planlagt opptak",
   "dvrScheduled": "Planlagt",

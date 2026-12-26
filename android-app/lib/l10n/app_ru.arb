@@ -2939,6 +2939,7 @@
   "recordingStartUnavailable": "Не удалось начать запись. Проверьте воспроизведение и свободное место на устройстве.",
   "recordingGallerySaving": "Сохранение в галерею…",
   "recordingGallerySaved": "Видео сохранено в галерее",
+  "dvrLabel": "DVR",
   "dvrSchedule": "Запланировать запись",
   "dvrCancel": "Отменить запланированную запись",
   "dvrScheduled": "Запланировано",

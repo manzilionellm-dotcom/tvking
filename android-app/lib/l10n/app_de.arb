@@ -2939,6 +2939,7 @@
   "recordingStartUnavailable": "Die Aufnahme konnte nicht starten. Prüfe die Wiedergabe und den freien Gerätespeicher.",
   "recordingGallerySaving": "Wird in der Galerie gespeichert…",
   "recordingGallerySaved": "Video in der Galerie gespeichert",
+  "dvrLabel": "DVR",
   "dvrSchedule": "Aufnahme planen",
   "dvrCancel": "Geplante Aufnahme absagen",
   "dvrScheduled": "Geplant",

@@ -2939,6 +2939,7 @@
   "recordingStartUnavailable": "De opname kon niet starten. Controleer de weergave en de vrije opslagruimte op je apparaat.",
   "recordingGallerySaving": "Opslaan in de galerij…",
   "recordingGallerySaved": "Video opgeslagen in de galerij",
+  "dvrLabel": "DVR",
   "dvrSchedule": "Opname plannen",
   "dvrCancel": "Geplande opname annuleren",
   "dvrScheduled": "Gepland",

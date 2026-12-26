@@ -1335,7 +1335,7 @@ class _TvPlayerScreenState extends State<_TvPlayerSession>
         if (!mobileDvr && autonomous && before == null && !immediate) {
           final t = context.l10n;
           final action = await showDvrChoice(
-            context, title: 'DVR · ${channel.cleanName}', choices: {
+            context, title: '${t.dvrLabel} · ${channel.cleanName}', choices: {
               0: t.dvrSchedule,
               1: t.tvGuideBtn,
               2: t.tvMyRecordings,
@@ -3289,7 +3289,7 @@ class _ControlsBar extends StatelessWidget {
     final target = (kMinInteractiveDimension * scale).clamp(62.0, double.infinity);
     return Semantics(
       key: const ValueKey('dvr-phone-planner'),
-      label: 'DVR · ${context.l10n.dvrSchedule}',
+      label: '${context.l10n.dvrLabel} · ${context.l10n.dvrSchedule}',
       button: true,
       excludeSemantics: true,
       onTap: open,
@@ -3301,7 +3301,7 @@ class _ControlsBar extends StatelessWidget {
             width: 62,
             child: _CtrlButton(
               icon: Icons.event_available_rounded,
-              label: 'DVR',
+              label: context.l10n.dvrLabel,
               singleLineLabel: true,
               onTap: open,
               active: true,
@@ -3464,8 +3464,16 @@ class TvRecordingButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final busy = starting && !active;
-    final label = active ? context.l10n.tvStop : busy ? context.l10n.tvRemoteStarting
-        : failed ? context.l10n.buttonRetry : planner ? 'DVR' : context.l10n.tvRec;
+    final l = context.l10n;
+    final label = active
+        ? l.tvStop
+        : busy
+            ? l.tvRemoteStarting
+            : failed
+                ? l.buttonRetry
+                : planner
+                    ? l.dvrLabel
+                    : l.tvRec;
     final icon = active ? Icons.stop_rounded : busy ? Icons.hourglass_top_rounded
         : failed ? Icons.refresh_rounded : planner ? Icons.fiber_dvr_rounded : Icons.fiber_manual_record_rounded;
     return Semantics(

@@ -1571,6 +1571,7 @@
   "recordingStartUnavailable": "Recording could not start. Check playback and the free space on your device.",
   "recordingGallerySaving": "Saving to Gallery…",
   "recordingGallerySaved": "Saved to Gallery",
+  "dvrLabel": "DVR",
   "dvrSchedule": "Schedule recording",
   "dvrCancel": "Cancel scheduled recording",
   "dvrScheduled": "Scheduled",

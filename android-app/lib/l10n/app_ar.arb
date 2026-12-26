@@ -1502,6 +1502,7 @@
   "recordingStartUnavailable": "تعذّر بدء التسجيل. تحقق من تشغيل القناة ومن المساحة الخالية على جهازك.",
   "recordingGallerySaving": "جارٍ الحفظ في المعرض…",
   "recordingGallerySaved": "تم حفظ الفيديو في المعرض",
+  "dvrLabel": "DVR",
   "dvrSchedule": "جدولة التسجيل",
   "dvrCancel": "إلغاء التسجيل المجدول",
   "dvrScheduled": "مجدول",

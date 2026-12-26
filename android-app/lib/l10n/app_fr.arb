@@ -3288,6 +3288,7 @@
   "recordingStartUnavailable": "Impossible de démarrer la capture. Vérifie la lecture et l’espace libre sur ton appareil.",
   "recordingGallerySaving": "Enregistrement dans la galerie…",
   "recordingGallerySaved": "Vidéo enregistrée dans la galerie",
+  "dvrLabel": "DVR",
   "dvrSchedule": "Programmer l’enregistrement",
   "dvrCancel": "Annuler la programmation",
   "dvrScheduled": "Programmé",

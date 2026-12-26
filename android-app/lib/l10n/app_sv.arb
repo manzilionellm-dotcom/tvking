@@ -1502,6 +1502,7 @@
   "recordingStartUnavailable": "Inspelningen kunde inte starta. Kontrollera uppspelningen och enhetens lediga lagringsutrymme.",
   "recordingGallerySaving": "Sparar i galleriet…",
   "recordingGallerySaved": "Videon har sparats i galleriet",
+  "dvrLabel": "DVR",
   "dvrSchedule": "Schemalägg inspelning",
   "dvrCancel": "Avbryt schemalagd inspelning",
   "dvrScheduled": "Schemalagd",

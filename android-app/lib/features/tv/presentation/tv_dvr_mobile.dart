@@ -199,7 +199,7 @@ class _MobileTimerState extends State<_MobileTimer> {
                   child: Text(
                     library == null
                         ? widget.channelName
-                        : 'DVR · ${widget.channelName}',
+                        : '${l.dvrLabel} · ${widget.channelName}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: t.ui(TvDimens.titleS, weight: FontWeight.w700),

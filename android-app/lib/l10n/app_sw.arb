@@ -1502,6 +1502,7 @@
   "recordingStartUnavailable": "Imeshindikana kuanza kurekodi. Angalia uchezaji na nafasi iliyobaki kwenye kifaa.",
   "recordingGallerySaving": "Inahifadhi kwenye matunzio…",
   "recordingGallerySaved": "Video imehifadhiwa kwenye matunzio",
+  "dvrLabel": "DVR",
   "dvrSchedule": "Panga kurekodi",
   "dvrCancel": "Ghairi rekodi iliyopangwa",
   "dvrScheduled": "Imepangwa",

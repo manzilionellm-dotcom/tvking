@@ -34,7 +34,7 @@ Future<void> showDvrStorage(
     }
     final chosen = await showDvrChoice(
       context,
-      title: 'DVR · ${l.settingsStorage}',
+      title: '${l.dvrLabel} · ${l.settingsStorage}',
       description: !disks.any((d) => d.selected) ? l.dvrMissingDisk : null,
       choices: labels,
       backFirst: !disks.any((d) => d.selected),

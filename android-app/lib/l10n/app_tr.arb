@@ -2939,6 +2939,7 @@
   "recordingStartUnavailable": "Kayıt başlatılamadı. Oynatmayı ve cihazdaki boş alanı kontrol edin.",
   "recordingGallerySaving": "Galeriye kaydediliyor…",
   "recordingGallerySaved": "Video galeriye kaydedildi",
+  "dvrLabel": "DVR",
   "dvrSchedule": "Kaydı planla",
   "dvrCancel": "Planlanan kaydı iptal et",
   "dvrScheduled": "Planlandı",

@@ -35,6 +35,7 @@ void main() {
 
       // Vérifier aussi les messages réellement chargés dans l'application.
       final mots = await AppLocalizations.delegate.load(locale);
+      expect(mots.dvrLabel, catalogue['dvrLabel']);
       expect(mots.dvrSchedule, catalogue['dvrSchedule']);
       expect(mots.dvrMobileAlarm, catalogue['dvrMobileAlarm']);
       expect(mots.dvrMobileGalleryFailed, catalogue['dvrMobileGalleryFailed']);

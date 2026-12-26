@@ -75,7 +75,7 @@ class TvRecordingsScreen extends StatelessWidget {
                           const SizedBox(width: 12),
                           Expanded(
                               child: Text(
-                                  'DVR · ${t.settingsStorage} · ${t.dvrConnections} (${recorder.limit})',
+                                  '${t.dvrLabel} · ${t.settingsStorage} · ${t.dvrConnections} (${recorder.limit})',
                                   style: tokens.ui(TvDimens.titleS),
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis)),
@@ -98,7 +98,7 @@ class TvRecordingsScreen extends StatelessWidget {
 
   Future<void> _options(BuildContext context, NovaDvr recorder) async {
     final t = context.l10n;
-    final choice = await showDvrChoice(context, title: 'DVR', choices: {
+    final choice = await showDvrChoice(context, title: t.dvrLabel, choices: {
       0: t.settingsStorage,
       1: '${t.dvrConnections} · ${recorder.limit}',
       if (!recorder.exact) 2: t.dvrAlarm,

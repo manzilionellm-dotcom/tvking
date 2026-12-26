@@ -2939,6 +2939,7 @@
   "recordingStartUnavailable": "रिकॉर्डिंग शुरू नहीं हो सकी। प्लेबैक और डिवाइस पर खाली जगह जाँचें।",
   "recordingGallerySaving": "गैलरी में सहेजा जा रहा है…",
   "recordingGallerySaved": "वीडियो गैलरी में सहेजा गया",
+  "dvrLabel": "DVR",
   "dvrSchedule": "रिकॉर्डिंग शेड्यूल करें",
   "dvrCancel": "शेड्यूल की गई रिकॉर्डिंग रद्द करें",
   "dvrScheduled": "शेड्यूल की गई",

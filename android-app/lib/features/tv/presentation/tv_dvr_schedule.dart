@@ -170,7 +170,7 @@ class _RemoteScheduleState extends State<_RemoteSchedule> {
           padding: const EdgeInsets.all(TvDimens.gutter),
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text('DVR · ${widget.channel.cleanName}',
+            Text('${l.dvrLabel} · ${widget.channel.cleanName}',
                 style: t.ui(TvDimens.title, weight: FontWeight.w700),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis),

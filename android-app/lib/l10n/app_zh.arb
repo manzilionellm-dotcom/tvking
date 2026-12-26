@@ -2939,6 +2939,7 @@
   "recordingStartUnavailable": "无法开始录制。请检查播放状态和设备的可用存储空间。",
   "recordingGallerySaving": "正在保存到相册…",
   "recordingGallerySaved": "视频已保存到相册",
+  "dvrLabel": "DVR",
   "dvrSchedule": "预约录制",
   "dvrCancel": "取消预约",
   "dvrScheduled": "已预约",
