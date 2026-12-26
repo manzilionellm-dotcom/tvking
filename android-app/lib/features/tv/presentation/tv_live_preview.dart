@@ -64,9 +64,8 @@ class TvLivePreview extends StatefulWidget {
   static Future<void> releaseActive() async {
     final active = _active;
     if (active != null) {
-      active._timer?.cancel();
-      active._timer = null;
-      active._stop();
+      active._wanted = false;
+      active._cancelPreview();
     }
     await _nativeRelease;
   }
@@ -81,22 +80,47 @@ class TvLivePreview extends StatefulWidget {
   State<TvLivePreview> createState() => _TvLivePreviewState();
 }
 
-class _TvLivePreviewState extends State<TvLivePreview> {
+class _TvLivePreviewState extends State<TvLivePreview>
+    with WidgetsBindingObserver {
   /// Non-null ⇔ la vue native est dans l'arbre (lecteur vivant).
   NativeVideoController? _ctrl;
   Timer? _timer;
+  bool _wanted = true;
+  bool _hidden = false;
 
   @override
   void initState() {
     super.initState();
     TvLivePreview._active = this;
+    final binding = WidgetsBinding.instance;
+    binding.addObserver(this);
+    _hidden = _isHidden(binding.lifecycleState);
     _schedule();
+  }
+
+  static bool _isHidden(AppLifecycleState? state) =>
+      state == AppLifecycleState.hidden ||
+      state == AppLifecycleState.paused ||
+      state == AppLifecycleState.detached;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Un aperçu n'est ni un lecteur PiP, ni une capture. Sur Home, libérer
+    // aussi la connexion en attente, même avec le repli audio Flutter.
+    if (_isHidden(state)) {
+      _hidden = true;
+      _cancelPreview();
+    } else if (state == AppLifecycleState.resumed && _hidden) {
+      _hidden = false;
+      if (identical(TvLivePreview._active, this)) _schedule();
+    }
   }
 
   @override
   void didUpdateWidget(covariant TvLivePreview old) {
     super.didUpdateWidget(old);
     if (old.channel.id != widget.channel.id) {
+      _wanted = true;
       _stop(); // coupe et DÉTRUIT le lecteur tout de suite (défilement)
       _schedule();
     }
@@ -104,7 +128,14 @@ class _TvLivePreviewState extends State<TvLivePreview> {
 
   void _schedule() {
     _timer?.cancel();
+    if (_hidden || !_wanted) return;
     _timer = Timer(widget.debounce, _start);
+  }
+
+  void _cancelPreview() {
+    _timer?.cancel();
+    _timer = null;
+    _stop();
   }
 
   /// Retire la vue native de l'arbre ET rend le décodeur tout de suite.
@@ -125,15 +156,21 @@ class _TvLivePreviewState extends State<TvLivePreview> {
   /// Pas pendant un plein écran : ce second lecteur est la cause du
   /// double son (l'ancien n'était pas encore libéré).
   Future<void> _start() async {
-    if (!mounted || ForegroundPlayback.locked) return;
+    if (!mounted || _hidden || !_wanted || ForegroundPlayback.locked) return;
     final timer = _timer;
     _stop();
     final release = TvLivePreview._nativeRelease;
     if (release != null) await release;
     // Pendant l'attente, OK, Retour ou un nouveau focus peuvent avoir
     // annulé cette demande. Une seule connexion au bouquet doit rester active.
-    if (!mounted || !identical(TvLivePreview._active, this) ||
-        timer != _timer || ForegroundPlayback.locked) return;
+    if (!mounted ||
+        _hidden ||
+        !_wanted ||
+        !identical(TvLivePreview._active, this) ||
+        timer != _timer ||
+        ForegroundPlayback.locked) {
+      return;
+    }
     final String url = widget.channel.streamUrl;
     if (url.isEmpty) return;
     final NativeVideoController created = NativeVideoController(
@@ -152,6 +189,7 @@ class _TvLivePreviewState extends State<TvLivePreview> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     if (identical(TvLivePreview._active, this)) TvLivePreview._active = null;
     // Enfants déjà démontés (écouteur retiré) : on peut disposer le notifier.
@@ -180,7 +218,9 @@ class _TvLivePreviewState extends State<TvLivePreview> {
               : Stack(
                   fit: StackFit.expand,
                   children: <Widget>[
-                    NativeVideoView(controller: c),
+                    // Après Home, Flutter peut n'avoir dessiné aucune frame
+                    // entre la libération Android et le nouvel aperçu.
+                    NativeVideoView(key: ObjectKey(c), controller: c),
                     // Logo par-dessus tant qu'aucune image n'est rendue (ou en erreur).
                     ListenableBuilder(
                       listenable: c,

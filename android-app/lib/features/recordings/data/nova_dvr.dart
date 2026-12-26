@@ -163,6 +163,7 @@ class NovaDvr extends ChangeNotifier {
   static const _queueKey = 'zuno_dvr.plans.v1';
   static const _accessKey = 'zuno_dvr.enabled.v1';
   final _items = <DvrPlan>[];
+  int _lastPlanStamp = 0;
   bool _enabled = true, _loaded = false, _closed = false;
   bool? _received;
   Future<void>? _tail;
@@ -467,6 +468,19 @@ class NovaDvr extends ChangeNotifier {
           0,
           true);
 
+  // Plusieurs chaînes peuvent démarrer à la même heure et l'horloge peut
+  // renvoyer deux fois la même valeur. Conserver le format des anciens ID.
+  // Les réservations sont sérialisées et le planning est déjà chargé ici.
+  String _nextPlanId(int startMs) {
+    final stamp = _now().microsecondsSinceEpoch;
+    _lastPlanStamp = stamp > _lastPlanStamp ? stamp : _lastPlanStamp + 1;
+    final ids = _items.map((plan) => plan.id).toSet();
+    while (ids.contains('$startMs-$_lastPlanStamp')) {
+      _lastPlanStamp++;
+    }
+    return '$startMs-$_lastPlanStamp';
+  }
+
   Future<DvrResult> _savePlan(Channel channel, EpgProgram program,
           int extraMinutes, bool immediate) =>
       _fromUser(() async {
@@ -503,7 +517,7 @@ class NovaDvr extends ChangeNotifier {
           return DvrResult.conflict;
         }
         final plan = DvrPlan(
-          id: '${program.startTime}-${DateTime.now().microsecondsSinceEpoch}',
+          id: _nextPlanId(program.startTime),
           channelId: channel.id,
           channelName: TitleCurator.curate(channel.name),
           playlistId: channel.playlistId,

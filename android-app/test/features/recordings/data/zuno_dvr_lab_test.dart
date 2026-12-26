@@ -189,6 +189,34 @@ void main() {
     expect(recorder.plans, isEmpty);
     expect(captures.map((it) => it.stops), everyElement(1));
   });
+  test('DVR à horloge fixe, quatre départs simultanés même après rechargement',
+      () async {
+    expect(await recorder.setLimit(4), isTrue);
+    for (final channel in [a, b]) {
+      expect(await recorder.schedule(channel, show(channel, 2, 10)),
+          DvrResult.saved);
+    }
+    final initial = recorder.plans.map((p) => p.id).toSet();
+    expect(initial, hasLength(2));
+    recorder.dispose();
+    recorder = create();
+    await recorder.initialize();
+    expect(recorder.plans.map((p) => p.id).toSet(), initial);
+    for (final channel in [c, d]) {
+      expect(await recorder.schedule(channel, show(channel, 2, 10)),
+          DvrResult.saved);
+    }
+    expect(recorder.plans.map((p) => p.id).toSet(), hasLength(4));
+    await tick(2);
+    expect(captures.where((it) => it.opened), hasLength(4));
+    await recorder.cancel(recorder.activeFor(b)!.id);
+    expect(recorder.activeFor(b), isNull);
+    for (final channel in [a, c, d]) {
+      expect(recorder.activeFor(channel), isNotNull);
+    }
+    await recorder.stopAll();
+    expect(captures.map((it) => it.stops), everyElement(1));
+  });
   test('un même créneau peut recouvrir deux réservations contiguës', () async {
     await recorder.setLimit(2);
     await recorder.schedule(a, show(a, 1, 3));
