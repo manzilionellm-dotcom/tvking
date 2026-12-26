@@ -1,11 +1,11 @@
 {
   "packageName": "com.sevenmotion.tv.seven_tv",
-  "versionName": "127",
-  "versionCode": 1794999788,
-  "sha256": "9da52dc206224b0f9cf5f9c1f94af58e5cf592f5a141f4247426e209c7f492db",
-  "size": 130836721,
+  "versionName": "129",
+  "versionCode": 1794999792,
+  "sha256": "f966fd6b5121e7b5de54f0187032a6356ea35436ebbd74e43e28e836e2666f71",
+  "size": 130935025,
   "certificateSha256": "5145b8e019f6d5fb96a207f2e73673fd954f799966fd598889211556cbdf9e61",
-  "source": "a88f2874d887ac7f8ef43c5e653689d7f289f133",
-  "buildRun": "51315807616",
-  "file": "ZUNO-auto-127.apk"
+  "source": "631cc9a920e691d8a2aeb8950d5c56719ba507e3",
+  "buildRun": "51950268101",
+  "file": "ZUNO-auto-129.apk"
 }
