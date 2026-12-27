@@ -5,7 +5,9 @@ on:
     paths: ['.github/workflows/novatube-pilot24.yml']
 permissions:
   contents: write
-concurrency: novatube-max-dvr-117-trial24
+concurrency:
+  group: novatube-max-dvr-117-trial24
+  cancel-in-progress: true
 jobs:
   publish:
     if: github.repository == 'manzilionellm-dotcom/tvking' && github.ref == 'refs/heads/distribution/novatube-max-dvr-117-trial24'
@@ -17,18 +19,36 @@ jobs:
       TAG: 'novatube-max-dvr-test-24h-1.0.17'
       DELIVERY: '4a37347cd2d5383fbf867b5030f8780077e89640'
     steps:
-      - name: Lire uniquement le lot de distribution validé
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: '4a37347cd2d5383fbf867b5030f8780077e89640'
-          persist-credentials: false
-          fetch-depth: 1
-          sparse-checkout: distribution/nova117pilot24
+      - name: Télécharger les fichiers signés de cette livraison sans cloner le dépôt
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p distribution/nova117pilot24
+          cd distribution/nova117pilot24
+          export ROOT="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$DELIVERY/distribution/nova117pilot24"
+          printf '%s\n' apk.part{00..15} notes.md | xargs -P 4 -n 1 bash -ec 'curl -fSsL --proto "=https" --proto-redir "=https" --connect-timeout 12 --max-time 75 --retry 3 --retry-all-errors --retry-delay 3 "$ROOT/$1" -o "$1"' _
+          sha256sum --check <<'SUMS'
+          2abf9e5ad8158ed0194c61a5c1170101b34a6365c57446061d583c269a57e196  apk.part00
+          53f435baee2d2c15e5e3b2859100eec0dcbbb2bb8314c52c3dcf2fa60c817988  apk.part01
+          848769750cee8a835a39fe3c425dcae0d36a8f90466a7835d1aefa2e21d01311  apk.part02
+          6ab997453c66050b6c902fdd11e1267858fd2f107c8abadae392d55416e7d2c6  apk.part03
+          43bc22742e32fa8970e076d99a87401a0476a1e22f99226eb6775de3282b3fbe  apk.part04
+          d00f90d01ee6cb40c6a9d65832c362ef3734bfd703517cdb6674ce552e43f087  apk.part05
+          492fd3ba1dfda6a09011052090b2e2cc9c3bb6fae7e2d53e4df416ebd1707293  apk.part06
+          4b6502d093d903954bfee432366f53990d24a82177a0c4980ee1fe940baf3813  apk.part07
+          b89c00b032182f543164bfac6b0a3b65b7cae890f4bb6c0bcf3a6db19d2e411d  apk.part08
+          368222fcf5800e436bdaf371663fdfa73a2ccc66ea5f35e592df2fb65364165f  apk.part09
+          37385aa2fd4333d68d0ae738c4e90efe5ed7bbb2958113fdb5a3fe5a8826e5fd  apk.part10
+          2468a7d9a40fc9f8428582e5e60dff7b99dbebbeacd059e3297a821ddc505b2c  apk.part11
+          c6fd20394db5307d4ee79f24c53cc7671406bb9fbb44b0d102a54a46ef37f5a2  apk.part12
+          d191cda28e16ea8220dcc44c5f95cd62594324dbcae6d22e0fcb934244b5d27d  apk.part13
+          9de1cda52739d9128e24a02aa33aa25f68da9e68cfcd2893487ee16c79b727db  apk.part14
+          e005aa9d53ec9c5a0ae6a5083558ece828d55434198c965a6681bc4f50c108a4  apk.part15
+          SUMS
       - name: Vérifier intégrité, signature et identité de la préversion
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$DELIVERY"
           cat distribution/nova117pilot24/apk.part{00..15} > "$APK"
           test "$(stat -c %s "$APK")" = '132251039'
           echo "$EXPECTED  $APK" | sha256sum --check -
