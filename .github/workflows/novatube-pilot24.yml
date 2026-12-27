@@ -1,0 +1,63 @@
+name: NovaTube MAX DVR · 1.0.17 · Test 24 heures
+on:
+  push:
+    branches: ['distribution/novatube-max-dvr-117-trial24']
+    paths: ['.github/workflows/novatube-pilot24.yml']
+permissions:
+  contents: write
+concurrency: novatube-max-dvr-117-trial24
+jobs:
+  publish:
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.ref == 'refs/heads/distribution/novatube-max-dvr-117-trial24'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      APK: 'NovaTube-MAX-DVR-1.0.17-Test-24h.apk'
+      EXPECTED: 'c62241b7cb00724acdd8af0930e095a8e2cbc9c1a43d200abcf1fa8575242e78'
+      TAG: 'novatube-max-dvr-test-24h-1.0.17'
+      DELIVERY: '4a37347cd2d5383fbf867b5030f8780077e89640'
+    steps:
+      - name: Lire uniquement le lot de distribution validé
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '4a37347cd2d5383fbf867b5030f8780077e89640'
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: distribution/nova117pilot24
+      - name: Vérifier intégrité, signature et identité de la préversion
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$DELIVERY"
+          cat distribution/nova117pilot24/apk.part{00..15} > "$APK"
+          test "$(stat -c %s "$APK")" = '132251039'
+          echo "$EXPECTED  $APK" | sha256sum --check -
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$bt/apksigner" verify --print-certs "$APK" > certificate.txt
+          grep -F 'certificate SHA-256 digest: 1b68eef95c4f384f13a22f2923b797bf7806f4ec5fda90a77ee04fbd64128626' certificate.txt
+          "$bt/aapt" dump badging "$APK" > identity.txt
+          grep -F "package: name='com.sevenmotion.novatube.tv.dvr.pilot24' versionCode='1795880031' versionName='1.0.17-pilot.24'" identity.txt
+          grep -F 'leanback-launchable-activity:' identity.txt
+      - name: Créer une préversion autonome sans remplacer de fichier
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo 'Préversion déjà présente. Vérification du fichier existant.'
+          else
+            gh release create "$TAG" "$APK" --target "$DELIVERY" --prerelease --latest=false --title 'NovaTube MAX DVR TV 1.0.17 · Test 24 heures' --notes-file distribution/nova117pilot24/notes.md
+          fi
+          gh api "repos/$GH_REPO/releases/tags/$TAG" > result.json
+          jq -e --arg file "$APK" --arg digest "sha256:$EXPECTED" '.prerelease and (.draft == false) and (.assets | length == 1) and .assets[0].name == $file and .assets[0].size == 132251039 and .assets[0].digest == $digest' result.json
+      - name: Vérifier le téléchargement public sans connexion
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/manzilionellm-dotcom/tvking/releases/download/$TAG/$APK"
+          test "$(jq -r '.assets[0].browser_download_url' result.json)" = "$url"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors --retry-delay 4 --max-time 150 -o "$RUNNER_TEMP/verified.apk" "$url"
+          echo "$EXPECTED  $RUNNER_TEMP/verified.apk" | sha256sum --check -
+          echo "Téléchargement public vérifié : $url"
