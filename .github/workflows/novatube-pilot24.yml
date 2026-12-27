@@ -21,12 +21,44 @@ jobs:
     steps:
       - name: Télécharger les fichiers signés de cette livraison sans cloner le dépôt
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p distribution/nova117pilot24
           cd distribution/nova117pilot24
-          export ROOT="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$DELIVERY/distribution/nova117pilot24"
-          printf '%s\n' apk.part{00..15} notes.md | xargs -P 4 -n 1 bash -ec 'curl -fSsL --proto "=https" --proto-redir "=https" --connect-timeout 12 --max-time 75 --retry 3 --retry-all-errors --retry-delay 3 "$ROOT/$1" -o "$1"' _
+          cat > objects.txt <<'OBJECTS'
+          4b71403cf4ea20b817aee7fd972058c7885136a1 apk.part00
+          afde3954e9bc9187b13202a63a2dcc2b03be7a46 apk.part01
+          eeab9afa8d04c8ab712cdc2ab184470a4ecd1f93 apk.part02
+          5b5e38e9049b1de09c60617cdf848593b68a92dc apk.part03
+          b7ebe1fc83dd4f49dc687f645781270fdc12ba6e apk.part04
+          dc053a2942091a506f83be1baaed182589a6d717 apk.part05
+          b5463aadb625352757c7cf036d5a4d3ce669084f apk.part06
+          146374833046c947f3de65924851721dd5035d95 apk.part07
+          738b5a0dd27b7ee5fb1c1433565eb5628f6d0532 apk.part08
+          7ebb4a823f0218fbe6ebb398660e059f333ee6d8 apk.part09
+          0192406f142085e9955027f403931da74087f3b0 apk.part10
+          e3e2be637fad06ab23a8bdef9fa90bc737a64100 apk.part11
+          3f6b464fe5005a0efd853460553a30209bc6c141 apk.part12
+          5f5935259b5ba9916f61c55c7f28bdfb1c97d7ca apk.part13
+          b2a0a5385c03896e67da4b0886532cee3a6c9af6 apk.part14
+          5e3640d1021833a3a021e0914eb80dbe9b764d0c apk.part15
+          b729398ac8391ffe42069ca35e2d4ef64795ca54 notes.md
+          OBJECTS
+          # Utiliser les identifiants immuables du lot. Aucun code téléchargé n’est exécuté.
+          xargs -P 2 -n 2 bash -ec '
+            echo "Lecture de $2"
+            for delay in 1 4 9 16; do
+              if gh api -H "Accept: application/vnd.github.raw+json" "repos/$GITHUB_REPOSITORY/git/blobs/$1" > "$2.tmp" && test "$(git hash-object "$2.tmp")" = "$1"; then
+                mv "$2.tmp" "$2"
+                exit 0
+              fi
+              sleep "$delay"
+            done
+            echo "Lecture impossible pour $2" >&2
+            exit 1
+          ' _ < objects.txt
           sha256sum --check <<'SUMS'
           2abf9e5ad8158ed0194c61a5c1170101b34a6365c57446061d583c269a57e196  apk.part00
           53f435baee2d2c15e5e3b2859100eec0dcbbb2bb8314c52c3dcf2fa60c817988  apk.part01
