@@ -1,0 +1,91 @@
+name: NovaTube MAX DVR · 1.0.17 · Atlas Reprise 28
+on:
+  push:
+    branches: ['distribution/novatube-max-dvr-117-reprise28']
+    paths: ['.github/workflows/novatube-reprise28.yml']
+permissions:
+  contents: write
+concurrency:
+  group: novatube-max-dvr-117-reprise28
+  cancel-in-progress: true
+jobs:
+  publish:
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.ref == 'refs/heads/distribution/novatube-max-dvr-117-reprise28'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      APK: 'NovaTube-MAX-DVR-1.0.17-Atlas-Reprise-28.apk'
+      EXPECTED: 'b7c2682d58a6222103346b4ea4b872bcead59fa34609454e1cb9b29c67c75cb4'
+      TAG: 'novatube-max-dvr-1.0.17-atlas-reprise-28'
+      DELIVERY: '47a7302eab6250e10921111e5d4d18f36c3a9349'
+    steps:
+      - name: Charger les données de cette préversion par empreinte
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > objects.txt <<'OBJECTS'
+          ffc739e9104c1b7fe4fa5e8e9ebdd6d8da2f913b patch.00
+          7ef7c4a6f6806586af36590326e467bcea296cb1 patch.01
+          60e2630d28a52631dc0cf3f0ec0228e19661591c notes.md
+          OBJECTS
+          # Utiliser les identifiants immuables du lot. Aucun code téléchargé n’est exécuté.
+          xargs -P 2 -n 2 bash -ec '
+            echo "Lecture de $2"
+            for delay in 1 4 9 16; do
+              if gh api -H "Accept: application/vnd.github.raw+json" "repos/$GITHUB_REPOSITORY/git/blobs/$1" > "$2.tmp" && test "$(git hash-object "$2.tmp")" = "$1"; then
+                mv "$2.tmp" "$2"
+                exit 0
+              fi
+              sleep "$delay"
+            done
+            echo "Lecture impossible pour $2" >&2
+            exit 1
+          ' _ < objects.txt
+          sha256sum --check <<'SUMS'
+          89acfcba67153e1909c41e67d885f39b2e299e8261884124e2463e368d2753aa  patch.00
+          d3a206c152b8e43e8ad0817a3e2b3b4d96093732430a41a1c8fce233943054a3  patch.01
+          cd25e69574969a9c649cb03536e5844e80842fca81434ef4f6e385e49952d7cd  notes.md
+          SUMS
+      - name: Reconstituer uniquement le binaire signé et vérifier sa signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors --retry-delay 4 --max-time 150 -o base.apk "https://github.com/manzilionellm-dotcom/tvking/releases/download/novatube-max-dvr-1.0.17-atlas-diagnostic/NovaTube-MAX-DVR-1.0.17-Atlas-Diagnostic.apk"
+          echo "44901a0ecc8202f7c08be269d8cce3b2dd3a9b389ed408cf96ce890de145868b  base.apk" | sha256sum --check -
+          cat patch.[0-9][0-9] > update.zst
+          echo "86e68c357a37c7c736503abf31dced5aa7e5f437d3069e2a2107335bd2ab613c  update.zst" | sha256sum --check -
+          zstd -q -d --patch-from=base.apk -M512MB update.zst -o "$APK"
+          test "$(stat -c %s "$APK")" = '132890013'
+          echo "$EXPECTED  $APK" | sha256sum --check -
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$bt/apksigner" verify --print-certs "$APK" > certificate.txt
+          grep -F 'certificate SHA-256 digest: 2ff06ea56f3b91034aab9a9a4051488093b7f107ddd28647d61c50bb85be1bed' certificate.txt
+          "$bt/aapt" dump badging "$APK" > identity.txt
+          grep -F "package: name='com.sevenmotion.novatube.tv.dvr.pilot28' versionCode='1795880035' versionName='1.0.17-pilot.28'" identity.txt
+          grep -F 'leanback-launchable-activity:' identity.txt
+      - name: Créer une préversion autonome sans remplacer de fichier
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo 'Préversion déjà présente. Vérification du fichier existant.'
+          else
+            gh release create "$TAG" "$APK" --target "$DELIVERY" --prerelease --latest=false --title 'NovaTube MAX DVR TV 1.0.17 · Atlas Reprise 28' --notes-file notes.md
+          fi
+          gh api "repos/$GH_REPO/releases/tags/$TAG" > result.json
+          jq -e --arg file "$APK" --arg digest "sha256:$EXPECTED" '.prerelease and (.draft == false) and (.assets | length == 1) and .assets[0].name == $file and .assets[0].size == 132890013 and .assets[0].digest == $digest' result.json
+      - name: Vérifier le téléchargement public sans connexion
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/manzilionellm-dotcom/tvking/releases/download/$TAG/$APK"
+          test "$(jq -r '.assets[0].browser_download_url' result.json)" = "$url"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors --retry-delay 4 --max-time 150 -o "$RUNNER_TEMP/verified.apk" "$url"
+          echo "$EXPECTED  $RUNNER_TEMP/verified.apk" | sha256sum --check -
+          echo "Téléchargement public vérifié $url"
+
