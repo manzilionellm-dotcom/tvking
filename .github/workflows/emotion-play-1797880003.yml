@@ -1,0 +1,66 @@
+name: Emotion Tv 0.5.4 - 7 MOTION Play upload
+on:
+  push:
+    branches: ['emotion-play-1797880003']
+    paths: ['emotion-play-1797880003/*', '.github/workflows/emotion-play-1797880003.yml']
+permissions:
+  contents: read
+jobs:
+  sign:
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == 'manzilionellm-dotcom' && github.ref == 'refs/heads/emotion-play-1797880003'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            android-app/ci
+            tv-emotion-play-1797857955
+            emotion-play-1797880003
+      - name: Verify the exact payload before accessing the upload key
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "c7c107ed3fdbf53745520ef5d88a7d785922427a8ddefb13d06821f28ae6a7c0  emotion-play-1797880003/rebuild.py" | sha256sum --check
+          echo "d45b1d8364870274b3529eb3147cd84c5365cb2b97338658e6ba96aa0b082c41  emotion-play-1797880003/delta.json" | sha256sum --check
+          python3 -I emotion-play-1797880003/rebuild.py "$RUNNER_TEMP/unsigned.aab"
+          echo "59be65a96fa32f767b67b49c91ae4882d7c85926ca4457a219a80a890bc23877  $RUNNER_TEMP/unsigned.aab" | sha256sum --check
+          echo "988d5c6b012ab8d0d1e887ecc6b802637998eb1f22e4609165c2ef27d4a66659  android-app/ci/release.jks.enc" | sha256sum --check
+          unzip -tq "$RUNNER_TEMP/unsigned.aab"
+          unzip -p "$RUNNER_TEMP/unsigned.aab" base/manifest/AndroidManifest.xml | sha256sum | grep -q '^d10f301cbae30fef43d47a8704f2189c32c53537bae24dd8136994ea6950c23f '
+      - name: Check public certificate, sign this bundle only, verify
+        shell: bash
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KS_KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$(mktemp -d "$RUNNER_TEMP/key.XXXXXX")"
+          trap 'rm -rf -- "$dir"' EXIT
+          test -n "$KS_PW"
+          if [[ -n "$KS_B64" ]]; then
+            printf '%s' "$KS_B64" | base64 --decode > "$dir/upload.jks"
+          else
+            openssl enc -d -aes-256-cbc -pbkdf2 -in android-app/ci/release.jks.enc -out "$dir/upload.jks" -pass env:KS_PW
+          fi
+          unset KS_B64
+          export KS_KEY_PW="${KS_KEY_PW:-$KS_PW}"
+          cert='5145b8e019f6d5fb96a207f2e73673fd954f799966fd598889211556cbdf9e61'
+          alias="${KS_ALIAS:-sevenmotion}"
+          keytool -exportcert -alias "$alias" -keystore "$dir/upload.jks" -storepass:env KS_PW | sha256sum | grep -q "^$cert "
+          out="Emotion-Tv-0.5.4-1797880003.aab"
+          jarsigner -keystore "$dir/upload.jks" -storepass:env KS_PW -keypass:env KS_KEY_PW -signedjar "$out" "$RUNNER_TEMP/unsigned.aab" "$alias"
+          jarsigner -verify -strict -keystore "$dir/upload.jks" -storepass:env KS_PW "$out" "$alias"
+          keytool -printcert -jarfile "$out" | tr -d ':' | grep -i "$cert"
+          sha256sum "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Emotion-Tv-Play-1797880003
+          path: Emotion-Tv-0.5.4-1797880003.aab
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
