@@ -1,0 +1,77 @@
+name: Vira TV 0.5.4 - signature de la version 1797880004
+# SHA-256 of private Android App Bundle: 5545eae509538ee8eeea78225583d60b5333a973b5bdbebac792fe4645131d06
+# No package, sources, manifest or private signing material are committed.
+"on":
+  push:
+    branches: ['vira-sign-1797880004-5545eae5']
+    paths: ['.github/workflows/vira-054-sign.yml']
+permissions: {}
+jobs:
+  sign:
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == 'manzilionellm-dotcom' && github.ref == 'refs/heads/vira-sign-1797880004-5545eae5' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Sign only the fixed release digest with the historical TV upload certificate
+        env:
+          KS_B64: ${{ secrets.NOVATUBE_TV_KEYSTORE_BASE64 }}
+          KS_PW: ${{ secrets.NOVATUBE_TV_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.NOVATUBE_TV_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.NOVATUBE_TV_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          test "${RUNNER_DEBUG:-0}" != 1
+          cat >Sign.java <<'JAVA'
+          import java.nio.file.*;
+          import java.util.*;
+          import java.io.ByteArrayInputStream;
+          import java.security.*;
+          import java.security.cert.X509Certificate;
+
+          // The only input is the fixed SHA-256 digest of this release's JAR signature file.
+          // No checkout, dynamic input, external crypto library or private key file.
+          class Sign {
+              static final String CERT = "569c8fd1f14c29e8b8b4f931abaaada994a0613a258c315c3ea486d10fff526f";
+              static final String SF = "61cc4e5a4a480ed5ef2de022190a195546445c504463606ac8cac9393ca0222b";
+              static String value(String name, String fallback) {
+                  String s = System.getenv(name);
+                  return (s==null || s.isEmpty()) ? fallback : s;
+              }
+              public static void main(String[] args) throws Exception {
+                  String b64=value("KS_B64","");
+                  if (b64.isEmpty() || value("KS_PW","").isEmpty())
+                      throw new IllegalStateException("TV upload credentials unavailable");
+                  var store = KeyStore.getInstance("JKS");
+                  byte[] raw = Base64.getDecoder().decode(b64.replaceAll("\\s", ""));
+                  try { store.load(new ByteArrayInputStream(raw),value("KS_PW","").toCharArray()); }
+                  finally { Arrays.fill(raw,(byte)0); }
+                  String alias=value("KS_ALIAS","novatube-tv");
+                  var cert=(X509Certificate)store.getCertificate(alias);
+                  if (cert==null || !CERT.equals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()))))
+                      throw new GeneralSecurityException("Historical certificate mismatch");
+                  cert.checkValidity();
+                  // CMS signed attributes (contentType=data, messageDigest=SHA-256 of VIRA.SF).
+                  byte[] attr=HexFormat.of().parseHex("314b301806092a864886f70d010903310b06092a864886f70d010701302f06092a864886f70d01090431220420"+SF);
+                  var signer=Signature.getInstance("SHA256withRSA");
+                  signer.initSign((PrivateKey)store.getKey(alias,value("KEY_PW",value("KS_PW","")).toCharArray()));
+                  signer.update(attr);
+                  byte[] result=signer.sign();
+                  signer.initVerify(cert);
+                  signer.update(attr);
+                  if (!signer.verify(result) || result.length!=512) throw new SignatureException();
+                  Files.write(Path.of("VIRA.sig"),result,StandardOpenOption.CREATE_NEW);
+              }
+          }
+          JAVA
+          "$JAVA_HOME_17_X64/bin/java" Sign.java
+          test "$(stat -c %s VIRA.sig)" = 512
+      - name: Export only the verified 512 byte signature
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: vira-1797880004-signature
+          path: VIRA.sig
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
