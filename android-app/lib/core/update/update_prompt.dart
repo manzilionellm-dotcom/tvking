@@ -10,7 +10,42 @@
 
 import 'package:flutter/material.dart';
 
+import '../../features/tv/presentation/tv_zuno_play_update.dart';
+import '../../features/tv/presentation/tv_zuno_update_gate.dart';
 import 'update_service.dart';
+
+/// Les deux éditions partagent le même point d'entrée au-dessus du
+/// navigateur. Chaque binaire n'écoute que son propre canal Atlas.
+class ZunoUpdatePrompt extends StatelessWidget {
+  const ZunoUpdatePrompt({required this.child, super.key});
+
+  final Widget child;
+  static final _poll = ValueNotifier<int>(0);
+  static bool get enabled => zunoPlayUpdates || kZunoAtlasUpdates;
+
+  /// La vérification manuelle ignore le report de 24 h de cette version.
+  static void check(BuildContext context) {
+    if (zunoPlayUpdates) {
+      TvZunoPlayUpdate.check(context);
+    } else if (kZunoAtlasUpdates) {
+      TvZunoUpdateGate.check(context);
+    }
+  }
+
+  /// Le minuteur et les ordres du panel réveillent la même vue. Le
+  /// téléchargement Android attend toujours l'accord de l'utilisateur.
+  static Future<void> poll({required bool Function() busy}) async {
+    if (!enabled) return UpdateService.instance.autoUpdate(busy: busy);
+    _poll.value++;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (zunoPlayUpdates) return TvZunoPlayUpdate(poll: _poll, child: child);
+    if (kZunoAtlasUpdates) return TvZunoUpdateGate(poll: _poll, child: child);
+    return child;
+  }
+}
 
 /// Verifie une MAJ et, le cas echeant, propose de l'installer.
 /// Non bloquant : si rien de neuf ou erreur, ne fait rien.

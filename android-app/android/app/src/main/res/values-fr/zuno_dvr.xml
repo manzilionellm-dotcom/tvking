@@ -1,0 +1,6 @@
+<resources>
+    <string name="zuno_dvr_start" formatted="false">"Préparation de l’enregistrement…"</string>
+    <string name="zuno_dvr_recording" formatted="false">"Enregistrement en cours"</string>
+    <string name="zuno_dvr_export" formatted="false">"Enregistrement dans la galerie…"</string>
+    <string name="zuno_dvr_stop" formatted="false">"Arrêter tous les enregistrements"</string>
+</resources>

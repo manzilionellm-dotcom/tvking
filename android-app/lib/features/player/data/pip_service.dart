@@ -28,6 +28,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../../../core/i18n/l10n_now.dart';
+
 /// État du PiP côté natif. Stream pour permettre aux widgets de
 /// rebuild quand on entre / sort du PiP.
 class PipService extends ChangeNotifier {
@@ -137,16 +139,64 @@ class PipService extends ChangeNotifier {
     }
   }
 
-  /// Démarre le service audio de fond (notification + locks). `title`
-  /// s'affiche dans la notification (nom de la chaîne en cours).
-  Future<void> startBackgroundAudio(String title) async {
+  /// Démarre le service de fond (notification + wakelock + wifilock).
+  /// `title` s'affiche dans la notification (nom de la chaîne).
+  /// `body` remplace la 2e ligne (« Lecture audio en arrière-plan »
+  /// par défaut) — utilisé par le CAST RELAIS : le téléphone alimente
+  /// la TV et doit rester réveillé même écran éteint / app en fond.
+  /// Renvoie `true` si le service a démarré, `false` sur échec (le
+  /// CAST RELAIS s'en sert pour JOURNALISER un keep-alive raté — sinon
+  /// « le cast coupe écran éteint » restait invisible au diagnostic).
+  Future<bool> startBackgroundAudio(
+    String title, {
+    String? body,
+    int? relaySession,
+  }) async {
     try {
-      await _channel.invokeMethod<void>(
+      // Le natif renvoie désormais le résultat RÉEL de
+      // startForegroundService (false si Android a refusé le démarrage,
+      // ex. relance depuis l'arrière-plan sur Android 12+). Avant, on
+      // renvoyait `true` dès que l'appel MethodChannel aboutissait —
+      // le keep-alive du cast relais paraissait toujours réussi et la
+      // boîte noire était aveugle. `?? false` : un natif qui ne renvoie
+      // rien (ancienne version, autre plateforme) est traité comme un
+      // échec, jamais comme un faux succès.
+      final bool? started = await _channel.invokeMethod<bool>(
         'startBackgroundAudio',
-        <String, Object>{'title': title},
+        <String, Object>{
+          'title': title,
+          // i18n : corps par défaut, bouton « Arrêter » et canal de
+          // notification localisés (langue de l'app au moment du start).
+          'body': body ?? l10nNow.playbackNotifDefaultBody,
+          'stopLabel': l10nNow.castStop,
+          if (relaySession != null) 'relaySession': relaySession,
+          'channelName': relaySession == null
+              ? l10nNow.playbackNotifChannelName
+              : l10nNow.castInProgressTitle,
+          'channelDesc': relaySession == null
+              ? l10nNow.playbackNotifChannelDesc
+              : l10nNow.castNotifRelayBody,
+        },
       );
+      return started ?? false;
     } catch (e) {
       if (kDebugMode) debugPrint('[PiP] startBackgroundAudio failed: $e');
+      return false;
+    }
+  }
+
+  /// La notification ne contrôle que la diffusion qui l'a créée.
+  /// Le gestionnaire Cast sait arrêter la TV et le relais HTTP local.
+  ValueChanged<int>? onRelayStopped;
+
+  /// Contrôle le canal Cast en plus du choix global de l'utilisateur.
+  Future<bool> canShowRelayNotification() async {
+    try {
+      return await _channel.invokeMethod<bool>('canShowRelayNotification') == true;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
     }
   }
 
@@ -160,12 +210,13 @@ class PipService extends ChangeNotifier {
     }
   }
 
-  /// Handler des appels natif → Dart. Pour l'instant un seul
-  /// event : `onPipModeChanged` quand l'état PiP change. Au futur :
-  /// `onMediaActionTriggered` pour les boutons play/pause dans
-  /// la mini-fenêtre PiP (Android offre des contrôles natifs).
+  /// Événements natifs du PiP et du bouton Arrêter de la diffusion.
   Future<dynamic> _onNativeCall(MethodCall call) async {
     switch (call.method) {
+      case 'onRelayStopped':
+        final Object? session = call.arguments;
+        if (session is int) onRelayStopped?.call(session);
+        return null;
       case 'onPipModeChanged':
         final dynamic args = call.arguments;
         bool inPip = false;

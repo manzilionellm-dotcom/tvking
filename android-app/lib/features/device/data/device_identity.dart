@@ -27,6 +27,9 @@ import 'dart:math';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../core/app/app_platform.dart';
+import '../domain/device_identity_seed.dart';
+
 class DeviceIdentity {
   DeviceIdentity._();
   static final DeviceIdentity instance = DeviceIdentity._();
@@ -34,31 +37,37 @@ class DeviceIdentity {
   static const String _kKey = 'device.virtual_mac.v1';
   static const String _kPrefix = 'MK';
 
-  /// Channel natif qui expose l'ANDROID_ID (cf. MainActivity.kt). Sert
-  /// à dériver une MAC STABLE entre réinstallations.
-  static const MethodChannel _deviceChannel =
-      MethodChannel('com.manzilionellm.tvking/device');
+  /// Les produits historiques conservent leur ancienne graine. Sur ZUNO
+  /// Android une installation neuve reçoit sa propre MAC, même si deux box
+  /// ont le même ANDROID_ID ou la même empreinte matérielle.
+  static const MethodChannel _deviceChannel = MethodChannel(
+    'com.manzilionellm.tvking/device',
+  );
 
   String? _cached;
 
   /// Renvoie le MAC virtuel.
   ///
-  /// Priorité :
-  ///   1. MAC déjà stockée en local (on ne la change JAMAIS — un client
-  ///      existant garde son identifiant, donc son abonnement).
-  ///   2. Sinon (1er lancement OU réinstallation = SharedPreferences
-  ///      effacé), on DÉRIVE une MAC déterministe depuis l'ANDROID_ID :
-  ///      même appareil → même MAC, MÊME APRÈS RÉINSTALLATION. C'est ce
-  ///      qui évite que le client perde son activation en réinstallant.
-  ///   3. Si l'ANDROID_ID est indisponible (erreur, plateforme non
-  ///      Android), repli sur une MAC aléatoire (ancien comportement).
-  Future<String> get mac async {
+  Future<String> get mac => _pending ??= _readOrCreate().whenComplete(() => _pending = null);
+
+  // L’inscription historique et Atlas démarrent en parallèle. Ils doivent
+  // utiliser la même identité, y compris au tout premier lancement.
+  Future<String>? _pending;
+
+  Future<String> _readOrCreate() async {
     if (_cached != null) return _cached!;
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     final String? stored = prefs.getString(_kKey);
     if (stored != null && _isValid(stored)) {
       _cached = stored;
       return stored;
+    }
+    if (AppPlatform.isZuno && Platform.isAndroid) {
+      final fresh = _generate();
+      if (!await prefs.setString(_kKey, fresh)) {
+        throw StateError('Identité non enregistrée.');
+      }
+      return _cached = fresh;
     }
     final String? androidId = await _stableDeviceId();
     String seed = (androidId ?? '').trim();
@@ -79,7 +88,9 @@ class DeviceIdentity {
         info['sdk'] ?? '',
       ].where((String s) => s.trim().isNotEmpty).join('|').trim();
     }
-    final String derived = seed.isNotEmpty ? _macFromSeed(seed) : _generate();
+    final String derived = seed.isNotEmpty
+        ? _macFromSeed(deviceIdentitySeed(seed))
+        : _generate();
     await prefs.setString(_kKey, derived);
     _cached = derived;
     return derived;
@@ -98,8 +109,9 @@ class DeviceIdentity {
           '/v',
           'MachineGuid',
         ]);
-        final RegExpMatch? m = RegExp(r'MachineGuid\s+REG_SZ\s+([0-9A-Fa-f-]{36})')
-            .firstMatch('${r.stdout}');
+        final RegExpMatch? m = RegExp(
+          r'MachineGuid\s+REG_SZ\s+([0-9A-Fa-f-]{36})',
+        ).firstMatch('${r.stdout}');
         if (m != null) return 'win-${m.group(1)!.toLowerCase()}';
       } catch (_) {}
       return null;
@@ -113,7 +125,7 @@ class DeviceIdentity {
 
   String? _androidIdCache;
 
-  /// ANDROID_ID brut (la graine de la MAC). Exposé pour le heartbeat → le
+  /// ANDROID_ID brut (indépendant des nouvelles MAC ZUNO). Exposé pour le heartbeat → le
   /// panel peut afficher / rechercher par l'identifiant Android réel, en plus
   /// de la MAC virtuelle qui en dérive. `''` si indisponible.
   Future<String> androidId() async {
@@ -159,18 +171,33 @@ class DeviceIdentity {
   Future<Map<String, String>> deviceInfo() async {
     if (_info != null) return _info!;
     try {
-      final Object? raw =
-          await _deviceChannel.invokeMethod<Object?>('getDeviceInfo');
+      final Object? raw = await _deviceChannel.invokeMethod<Object?>(
+        'getDeviceInfo',
+      );
       if (raw is Map) {
-        _info = raw.map<String, String>((Object? k, Object? v) =>
-            MapEntry<String, String>('$k', '${v ?? ''}'));
-      } else {
-        _info = <String, String>{};
+        final info = raw.map<String, String>(
+          (Object? k, Object? v) =>
+              MapEntry<String, String>('$k', '${v ?? ''}'),
+        );
+        // Un pont indisponible au démarrage pouvait figer une Map vide pendant
+        // toute la session : le panel ne recevait ensuite jamais le modèle.
+        // Seule une vraie fiche matériel est mémorisée ; le heartbeat suivant
+        // peut réessayer après une réponse vide ou une erreur native.
+        if (<String>[
+          'model',
+          'manufacturer',
+          'release',
+          'sdk',
+          'build',
+        ].any((key) => (info[key] ?? '').trim().isNotEmpty)) {
+          _info = info;
+        }
+        return info;
       }
     } catch (_) {
-      _info = <String, String>{};
+      /* Le prochain heartbeat retentera le pont natif. */
     }
-    return _info!;
+    return <String, String>{};
   }
 
   /// Régénère un nouveau MAC (à utiliser uniquement en réglages
@@ -192,7 +219,8 @@ class DeviceIdentity {
     final Random rnd = Random.secure();
     final List<String> octets = List<String>.generate(
       5,
-      (int _) => rnd.nextInt(256).toRadixString(16).padLeft(2, '0').toUpperCase(),
+      (int _) =>
+          rnd.nextInt(256).toRadixString(16).padLeft(2, '0').toUpperCase(),
     );
     return '$_kPrefix:${octets.join(':')}';
   }

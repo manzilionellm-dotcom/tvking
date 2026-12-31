@@ -1,0 +1,6 @@
+<resources>
+    <string name="zuno_dvr_start" formatted="false">"正在准备录制…"</string>
+    <string name="zuno_dvr_recording" formatted="false">"正在录制"</string>
+    <string name="zuno_dvr_export" formatted="false">"正在保存到相册…"</string>
+    <string name="zuno_dvr_stop" formatted="false">"停止所有录制"</string>
+</resources>

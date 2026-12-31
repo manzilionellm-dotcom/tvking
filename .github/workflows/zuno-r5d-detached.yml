@@ -1,0 +1,94 @@
+# ZUNO R5D only. Public certificate and detached CMS signature only.
+# Source AAB stays offline. SHA-256 6cce8943cc33b47037f66f42be5c81f88371b1ab31af25700e8e8e56cc442dd4
+# No checkout, no AAB, no external inputs. Approval in zuno-app-production.
+name: ZUNO R5D - detached signature
+on:
+  push:
+    branches: [ccr-b93e1afd-gwirw0]
+    paths: ['.github/workflows/zuno-r5d-detached.yml']
+permissions: {}
+jobs:
+  zuno-signature:
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/ccr-b93e1afd-gwirw0' && github.event_name == 'push' && !github.event.deleted && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: zuno-app-production
+    steps:
+      - name: Fetch and verify fixed inputs independently of the workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/r5d"
+          cd "$RUNNER_TEMP/r5d"
+          for n in bcprov bcutil bcpkix; do
+            jar="$n-jdk18on-1.87.jar"
+            curl --fail --silent --show-error --proto '=https' --max-time 60 "https://repo.maven.apache.org/maven2/org/bouncycastle/$n-jdk18on/1.87/$jar" -o "$jar"
+          done
+          curl --fail --silent --show-error --proto '=https' --max-time 60 'https://raw.githubusercontent.com/manzilionellm-dotcom/tvking/631cc9a920e691d8a2aeb8950d5c56719ba507e3/android-app/ci/release.jks.enc' -o release.jks.enc
+          sha256sum -c - <<'HASHES'
+          988d5c6b012ab8d0d1e887ecc6b802637998eb1f22e4609165c2ef27d4a66659  release.jks.enc
+          12d2d3dd82a9ec15e92ec7c7943ee64f6097c6dc12c07e984f1693b77565b9aa  bcprov-jdk18on-1.87.jar
+          af46dd381553fdc466cd0c18f8bf2144c7dbcb7337eee3e16cab15e96613ddf0  bcutil-jdk18on-1.87.jar
+          a44be2660d72ed88673372b8cc2d53a25a5aaf27122fb803ed93f07147536aa1  bcpkix-jdk18on-1.87.jar
+          HASHES
+          cat >SignZuno.java <<'CODE'
+          import java.io.*;
+          import java.util.*;
+          import java.security.*;
+          import java.security.cert.X509Certificate;
+          import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
+          import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
+          import org.bouncycastle.cert.jcajce.JcaCertStore;
+          import org.bouncycastle.cms.*;
+          import org.bouncycastle.cms.jcajce.JcaSignerInfoGeneratorBuilder;
+          import org.bouncycastle.operator.*;
+          import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+          class SignZuno {
+            static final String CERT="5145b8e019f6d5fb96a207f2e73673fd954f799966fd598889211556cbdf9e61";
+            static final String SF="bd0270660bed255f06452a1bbd3926207a902dc7844001888185669a33d862d7";
+            public static void main(String[] args) throws Exception {
+              if(args.length!=0) throw new SecurityException();
+              char[] password=System.getenv("KS_PW").toCharArray();
+              byte[] bytes=System.in.readNBytes(65537);
+              if(bytes.length>65536 || bytes.length<256 || password.length==0) throw new SecurityException();
+              try {
+                KeyStore store=KeyStore.getInstance("JKS");
+                store.load(new ByteArrayInputStream(bytes),password);
+                String alias="sevenmotion";
+                X509Certificate cert=(X509Certificate)store.getCertificate(alias);
+                cert.checkValidity();
+                String fp=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()));
+                if(!CERT.equals(fp) || !store.isKeyEntry(alias)) throw new SecurityException("Unrecognized upload certificate");
+                PrivateKey key=(PrivateKey)store.getKey(alias,password);
+                if(!"RSA".equalsIgnoreCase(key.getAlgorithm())) throw new SecurityException();
+                DigestCalculatorProvider fixed=algorithm -> {
+                  if(!algorithm.getAlgorithm().equals(NISTObjectIdentifiers.id_sha256)) throw new OperatorCreationException("Unsupported");
+                  return new DigestCalculator(){
+                    public AlgorithmIdentifier getAlgorithmIdentifier(){return algorithm;}
+                    public byte[] getDigest(){return HexFormat.of().parseHex(SF);}
+                    public OutputStream getOutputStream(){return new OutputStream(){public void write(int b){throw new SecurityException();}};}
+                  };
+                };
+                var signer=new JcaContentSignerBuilder("SHA256withRSA").build(key);
+                var generator=new CMSSignedDataGenerator();
+                generator.addSignerInfoGenerator(new JcaSignerInfoGeneratorBuilder(fixed).build(signer,cert));
+                generator.addCertificates(new JcaCertStore(List.of(cert)));
+                byte[] cms=generator.generate(new CMSAbsentContent(),false).getEncoded("DER");
+                System.out.println("ZUNO_R5D_CMS="+Base64.getEncoder().encodeToString(cms));
+              } finally {Arrays.fill(password,(char)0);Arrays.fill(bytes,(byte)0);}
+            }
+          }
+          CODE
+          "$JAVA_HOME_17_X64/bin/javac" -proc:none -cp './*' SignZuno.java
+      - name: Produce only the approved R5D detached signature and public certificate
+        shell: bash
+        env:
+          KS_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          cd "$RUNNER_TEMP/r5d"
+          test -n "$KS_PW"
+          openssl enc -d -aes-256-cbc -pbkdf2 -in release.jks.enc -pass env:KS_PW | "$JAVA_HOME_17_X64/bin/java" -cp '.:./*' SignZuno

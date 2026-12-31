@@ -16,16 +16,10 @@ kotlin {
 
 sourceSets {
     named("main") {
-        // Racine = le dossier kotlin du plugin, pour respecter les packages.
-        // On ne compile PAS les fichiers Android (ExoPlayer, Flutter) : ils
-        // ne servent pas à ces tests, et ils exigent le SDK Android.
+        // Le harnais JVM partage la logique pure du lecteur. Les adaptateurs
+        // Android, dont la capture DVR Media3, restent compilés par le plugin.
         kotlin.setSrcDirs(listOf("../android/src/main/kotlin"))
-        kotlin.exclude("**/NativeVideoView.kt")
-        kotlin.exclude("**/NativeVideoViewFactory.kt")
-        kotlin.exclude("**/NativeVideoPlayerPlugin.kt")
-        kotlin.exclude("**/ClearVoiceProcessor.kt")
-        kotlin.exclude("**/AudioProbeProcessor.kt")
-        kotlin.exclude("**/ZunoAudioChain.kt")
+        kotlin.include("com/manzilionellm/native_video_player/logic/**/*.kt")
     }
 }
 

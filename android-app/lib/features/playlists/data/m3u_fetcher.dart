@@ -34,6 +34,8 @@ import '../../../core/app/repair_flags.dart';
 import '../../../core/blackbox/black_box.dart';
 import 'm3u_parser.dart' show M3uParser;
 import 'import_progress.dart';
+import 'clipboard_import_failure.dart';
+import 'clipboard_provider_client.dart';
 import 'playlist_import_limits.dart';
 
 abstract final class M3uFetcher {
@@ -150,7 +152,9 @@ abstract final class M3uFetcher {
       // Mémorise la dernière erreur la plus parlante pour le message final.
       Object? lastError;
 
-      for (int i = 0; i < userAgents.length; i++) {
+      final clipboard = client is ClipboardProviderClient;
+      final attempts = clipboard && userAgents.length > 2 ? 2 : userAgents.length;
+      for (int i = 0; i < attempts; i++) {
         final String ua = userAgents[i];
         // Où en était-on quand le délai a été dépassé ? Pour la boîte
         // noire : « en-têtes » (le serveur n'a rien dit) ou « corps,
@@ -181,7 +185,7 @@ abstract final class M3uFetcher {
           if (resp.statusCode != 200) {
             // Serveur qui refuse cette signature (souvent 403 / 401 /
             // un code maison comme 884). On essaie la signature suivante.
-            lastError = Exception('HTTP ${resp.statusCode} sur $url');
+            lastError = Exception('HTTP ${resp.statusCode}');
             continue;
           }
 
@@ -200,8 +204,9 @@ abstract final class M3uFetcher {
           final String head =
               latin1.decode(Uint8List.sublistView(bytes, 0, sniffLen)).trimLeft();
           if (head.isEmpty) {
+            if (clipboard && i == attempts - 1) throw const ClipboardImportFailure(ClipboardImportReason.invalidPlaylist);
             lastError =
-                Exception('Le serveur a renvoyé une réponse vide pour $url');
+                Exception('Le serveur a renvoyé une réponse vide');
             continue;
           }
 
@@ -216,17 +221,19 @@ abstract final class M3uFetcher {
           final bool looksM3u = headUpper.contains('#EXTM3U') ||
               headUpper.contains('#EXTINF') ||
               head.contains('://');
-          if (looksHtml && !looksM3u) {
+          if (looksHtml && (clipboard || !looksM3u)) {
+            if (clipboard && i == attempts - 1) throw const ClipboardImportFailure(ClipboardImportReason.invalidPlaylist);
             lastError = Exception(
               'Le serveur a renvoyé une page web (HTML), pas une playlist.',
             );
             continue;
           }
           if (!looksM3u) {
+            if (clipboard && i == attempts - 1) throw const ClipboardImportFailure(ClipboardImportReason.invalidPlaylist);
             // Ni balise M3U ni URL de flux : probablement une erreur
             // applicative en texte/JSON. On tente une autre signature.
             lastError = Exception(
-              'Réponse sans aucune chaîne (ni #EXTM3U ni URL) pour $url',
+              'Réponse sans aucune chaîne (ni #EXTM3U ni URL)',
             );
             continue;
           }
@@ -240,11 +247,16 @@ abstract final class M3uFetcher {
             );
           }
           return bytes;
+        } on ClipboardImportFailure catch (e) {
+          // Quelques fronts refusent la première signature du lecteur.
+          if (e.status == 403 && i + 1 < attempts) continue;
+          rethrow;
         } on PlaylistImportTooLarge {
           // Source trop volumineuse : la taille ne dépend PAS de la signature
           // → inutile de retenter d'autres UA. On remonte l'erreur claire à l'UI.
           rethrow;
         } on TimeoutException {
+          if (clipboard) throw const ClipboardImportFailure(ClipboardImportReason.unreachable);
           // Hôte trop lent / injoignable : ce n'est PAS un problème de
           // signature → inutile de retenter les autres UA (on cumulerait
           // des délais). On s'arrête là, en disant OÙ ça a coincé.
@@ -263,6 +275,7 @@ abstract final class M3uFetcher {
           );
           break;
         } on Exception catch (e) {
+          if (clipboard) throw const ClipboardImportFailure(ClipboardImportReason.unreachable);
           // Connexion coupée / reset : peut dépendre de l'UA (certains
           // serveurs ferment la connexion selon la signature) → on tente
           // la signature suivante.

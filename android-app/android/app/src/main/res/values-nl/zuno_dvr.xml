@@ -1,0 +1,6 @@
+<resources>
+    <string name="zuno_dvr_start" formatted="false">"Opname voorbereiden…"</string>
+    <string name="zuno_dvr_recording" formatted="false">"Opname bezig"</string>
+    <string name="zuno_dvr_export" formatted="false">"Opslaan in de galerij…"</string>
+    <string name="zuno_dvr_stop" formatted="false">"Alle opnamen stoppen"</string>
+</resources>

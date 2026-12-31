@@ -35,8 +35,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app/repair_flags.dart';
 import '../blackbox/black_box.dart';
+import '../app/app_platform.dart';
 import 'build_flags.dart';
+import 'zuno_atlas_update.dart';
 import 'update_manifest.dart';
+import 'update_check.dart';
+import 'update_download_queue.dart';
+import 'update_file_integrity.dart';
+import 'update_storage.dart';
+
+export 'update_check.dart' show UpdateCheckResult, UpdateCheckStatus;
 
 class UpdateInfo {
   const UpdateInfo({
@@ -47,6 +55,15 @@ class UpdateInfo {
     required this.sizeBytes,
     this.mandatory = false,
   });
+
+  factory UpdateInfo.fromManifest(UpdateManifest manifest) => UpdateInfo(
+        versionCode: manifest.versionCode,
+        versionName: manifest.versionName,
+        url: manifest.url,
+        sha256: manifest.sha256,
+        sizeBytes: manifest.sizeBytes,
+        mandatory: manifest.mandatory,
+      );
 
   final int versionCode;
   final String versionName;
@@ -103,68 +120,65 @@ class UpdateService {
   static const MethodChannel _device =
       MethodChannel('com.manzilionellm.tvking/device');
 
-  /// Retourne les infos de MAJ si une version PLUS RECENTE est dispo,
-  /// sinon `null`. Fail-open : toute erreur → `null`.
-  Future<UpdateInfo?> check() async {
-    // Play Store : les MAJ viennent du Store, jamais du sideload GitHub.
-    if (kIsPlayBuild) return null;
-    // PC (Zuno Windows) : sa propre release (installeur .exe), sinon rien.
-    if (!Platform.isAndroid && !_isWindowsUpdater) return null;
-    try {
-      final int current;
-      if (Platform.isWindows) {
-        current = _winBuild;
-      } else {
-        final PackageInfo info = await PackageInfo.fromPlatform();
-        current = int.tryParse(info.buildNumber) ?? 0;
-      }
+  Future<UpdateCheckResult>? _checkInFlight;
 
-      // Chaque manifeste est lu séparément : une release injoignable ne
-      // cache pas l'autre. Repli `zuno.update.legacy` : un seul manifeste.
+  /// Compatibilité des vérifications silencieuses au démarrage.
+  /// L'écran Réglages utilise [checkDetailed] pour distinguer une panne réseau
+  /// d'une version réellement à jour.
+  Future<UpdateInfo?> check() async {
+    final UpdateManifest? manifest = (await checkDetailed()).manifest;
+    return manifest == null ? null : UpdateInfo.fromManifest(manifest);
+  }
+
+  Future<UpdateCheckResult> checkDetailed() {
+    final Future<UpdateCheckResult>? pending = _checkInFlight;
+    if (pending != null) return pending;
+    late final Future<UpdateCheckResult> work;
+    work = _check().whenComplete(() {
+      if (identical(_checkInFlight, work)) _checkInFlight = null;
+    });
+    _checkInFlight = work;
+    return work;
+  }
+
+  Future<UpdateCheckResult> _check() async {
+    if (kIsPlayBuild || (!Platform.isAndroid && !_isWindowsUpdater)) {
+      return const UpdateCheckResult(UpdateCheckStatus.unsupported);
+    }
+    // Pas de repli sur la release historique si l'offre est suspendue :
+    // Atlas reste l'unique source des offres pour les APK ZUNO Android.
+    if (Platform.isAndroid && AppPlatform.isZuno) {
+      final result = await ZunoUpdate.check();
+      return UpdateCheckResult(result.status, manifest: result.manifest);
+    }
+    try {
+      final int current = Platform.isWindows
+          ? _winBuild
+          : int.tryParse((await PackageInfo.fromPlatform()).buildNumber) ?? 0;
+      if (current <= 0) {
+        return const UpdateCheckResult(UpdateCheckStatus.unavailable);
+      }
       final List<String> urls = Platform.isWindows
           ? <String>[windowsManifestUrl]
           : <String>[
               manifestUrl,
               if (!RepairFlags.updateLegacy) ...extraManifestUrls,
             ];
-      final List<Object?> decodedList = <Object?>[];
-      for (final String url in urls) {
-        decodedList.add(await _readManifest(url));
-      }
-      final UpdateManifest? manifest =
-          pickNewestManifest(decodedList, currentBuild: current);
-      int announced = 0;
-      for (final Object? decoded in decodedList) {
-        final int code = decoded is Map
-            ? ((decoded['versionCode'] as num?)?.toInt() ?? 0)
-            : 0;
-        if (code > announced) announced = code;
-      }
-      BlackBox.instance.info('MAJ',
-          'installee $current · disponible $announced (${urls.length} source(s))');
-      if (manifest == null) {
-        // Plus récent mais sans empreinte, ou déjà à jour, ou JSON cassé.
-        if (announced > current) {
-          BlackBox.instance.warn(
-            'MAJ',
-            'manifeste sans empreinte ou sans taille — mise à jour refusée',
-          );
-        }
-        return null;
-      }
-
-      return UpdateInfo(
-        versionCode: manifest.versionCode,
-        versionName: manifest.versionName,
-        url: manifest.url,
-        sha256: manifest.sha256,
-        sizeBytes: manifest.sizeBytes,
-        mandatory: manifest.mandatory,
+      final UpdateCheckResult result = await checkUpdateManifests(
+        urls: urls,
+        currentBuild: current,
+        read: _readManifest,
       );
+      BlackBox.instance.info(
+          'MAJ',
+          'installée $current · ${result.status.name}'
+              '${result.manifest == null ? '' : ' · build ${result.manifest!.versionCode}'}'
+              ' (${urls.toSet().length} source(s))');
+      return result;
     } catch (e) {
       if (kDebugMode) debugPrint('[Update] check error: $e');
-      BlackBox.instance.warn('MAJ', 'verification impossible : $e');
-      return null;
+      BlackBox.instance.warn('MAJ', 'vérification impossible');
+      return const UpdateCheckResult(UpdateCheckStatus.unavailable);
     }
   }
 
@@ -173,7 +187,9 @@ class UpdateService {
   Future<Object?> _readManifest(String url) async {
     try {
       final http.Response r =
-          await http.get(Uri.parse(url)).timeout(const Duration(seconds: 8));
+          await http.get(Uri.parse(url), headers: const <String, String>{
+        'Cache-Control': 'no-cache',
+      }).timeout(const Duration(seconds: 8));
       if (r.statusCode != 200) return null;
       return jsonDecode(r.body);
     } catch (e) {
@@ -202,8 +218,7 @@ class UpdateService {
   /// Progression du téléchargement en cours (0..1), `null` si aucun.
   final ValueNotifier<double?> progress = ValueNotifier<double?>(null);
 
-  Future<File?>? _inflight;
-  int? _inflightCode;
+  final UpdateDownloadQueue<File?> _downloads = UpdateDownloadQueue<File?>();
 
   Future<File> _apkFile(int versionCode) async {
     final Directory dir = await getTemporaryDirectory();
@@ -219,11 +234,11 @@ class UpdateService {
   Future<File?> readyApk(UpdateInfo update) async {
     try {
       final File f = await _apkFile(update.versionCode);
-      // La taille doit être EXACTEMENT celle du manifeste. Un fichier
-      // coupé, même au-dessus de 1 Mo, n'est pas une mise à jour.
-      if (await f.exists() && await f.length() == update.sizeBytes) {
+      if (await updateFileMatches(f,
+          sizeBytes: update.sizeBytes, sha256: update.sha256)) {
         return f;
       }
+      if (await f.exists()) await f.delete();
     } catch (_) {}
     return null;
   }
@@ -231,29 +246,38 @@ class UpdateService {
   /// Lance (ou rejoint) le téléchargement de l'APK de [update]. Renvoie le
   /// fichier complet, ou `null` en cas d'échec. Ne lance jamais deux
   /// téléchargements en parallèle.
-  Future<File?> prefetch(UpdateInfo update) {
+  Future<File?> prefetch(UpdateInfo update,
+      {Future<bool> Function()? confirmAtlas}) {
     final bool allowed =
         (Platform.isAndroid && !kIsPlayBuild) || _isWindowsUpdater;
-    if (!allowed) return Future<File?>.value(null);
-    final Future<File?>? cur = _inflight;
-    if (cur != null && _inflightCode == update.versionCode) return cur;
-    final Future<File?> f = _download(update).whenComplete(() {
-      _inflight = null;
-      _inflightCode = null;
-    });
-    _inflight = f;
-    _inflightCode = update.versionCode;
-    return f;
+    if (!allowed ||
+        (Platform.isAndroid && AppPlatform.isZuno &&
+            (!kZunoAtlasUpdates || confirmAtlas == null ||
+                !ZunoUpdate.validApk(update.versionName, update.versionCode,
+                    update.sha256, update.sizeBytes, update.url)))) {
+      return Future<File?>.value(null);
+    }
+    return _downloads.run(
+      '${update.versionCode}:${update.sha256}:${update.sizeBytes}:${update.url}',
+      () => kZunoAtlasUpdates
+          ? zunoTransfer<File>(
+              download: (interrupted) => _download(update, interrupted: interrupted),
+              confirm: confirmAtlas!,
+            )
+          : _download(update),
+    );
   }
 
-  Future<File?> _download(UpdateInfo update) async {
+  Future<File?> _download(UpdateInfo update,
+      {void Function()? interrupted}) async {
     final File? ready = await readyApk(update);
     if (ready != null) return ready;
     http.Client? client;
     IOSink? sink;
+    File? part;
     try {
       final File file = await _apkFile(update.versionCode);
-      final File part = File('${file.path}.part');
+      part = File('${file.path}.part');
       await _purgeOld(file);
       BlackBox.instance.breadcrumb(
           'Mise a jour : telechargement build ${update.versionCode}');
@@ -264,18 +288,32 @@ class UpdateService {
       // Nouveau : on abandonne si rien n'arrive pendant 45 s, ou après
       // 20 min. Un débit lent mais régulier va au bout (box en Wi-Fi
       // faible). Repli : 3 minutes au total, comme avant.
-      final Duration total =
-          legacy ? UpdateDownloadLimits.legacyTotal : UpdateDownloadLimits.total;
+      final Duration total = legacy
+          ? UpdateDownloadLimits.legacyTotal
+          : UpdateDownloadLimits.total;
       final Duration idle =
           legacy ? UpdateDownloadLimits.legacyTotal : UpdateDownloadLimits.idle;
-      final http.StreamedResponse resp = await client
-          .send(http.Request('GET', Uri.parse(update.url)))
-          .timeout(legacy ? total : UpdateDownloadLimits.connect);
+      final response = kZunoAtlasUpdates
+          ? ZunoUpdate.fetchApk(client, UpdateManifest(
+              versionCode: update.versionCode, versionName: update.versionName,
+              sha256: update.sha256, sizeBytes: update.sizeBytes,
+              mandatory: update.mandatory, url: update.url))
+          : client.send(http.Request('GET', Uri.parse(update.url)));
+      final resp = await response.timeout(
+          legacy ? total : UpdateDownloadLimits.connect);
       if (resp.statusCode != 200) {
+        if (const {408, 500, 502, 503, 504}.contains(resp.statusCode)) {
+          interrupted?.call();
+        }
         BlackBox.instance.warn('MAJ', 'telechargement HTTP ${resp.statusCode}');
         return null;
       }
       final int? announcedLength = resp.contentLength;
+      if (announcedLength != null &&
+          announcedLength > 0 &&
+          announcedLength != update.sizeBytes) {
+        throw const FormatException('taille annoncée différente du manifeste');
+      }
       int received = 0;
       sink = part.openWrite();
       // Empreinte calculée au fil de l'eau : on ne recharge pas
@@ -286,9 +324,12 @@ class UpdateService {
         if (watch.elapsed > total) {
           throw TimeoutException('téléchargement trop long');
         }
+        received += chunk.length;
+        if (received > update.sizeBytes) {
+          throw const FormatException('fichier plus grand que le manifeste');
+        }
         sink.add(chunk);
         hasher.add(chunk);
-        received += chunk.length;
         progress.value = received / update.sizeBytes;
       }
       await sink.flush();
@@ -310,9 +351,8 @@ class UpdateService {
         return null;
       }
       final Hash hash = await hasher.hash();
-      final String got = hash.bytes
-          .map((int b) => b.toRadixString(16).padLeft(2, '0'))
-          .join();
+      final String got =
+          hash.bytes.map((int b) => b.toRadixString(16).padLeft(2, '0')).join();
       if (got != update.sha256) {
         BlackBox.instance.warn('MAJ', 'empreinte différente — fichier refusé');
         try {
@@ -321,35 +361,56 @@ class UpdateService {
         return null;
       }
       final File done = await part.rename(file.path);
+      part = null;
       BlackBox.instance.info('MAJ',
           'APK pret (${(received / (1024 * 1024)).toStringAsFixed(1)} Mo) · build ${update.versionCode}');
       return done;
     } catch (e) {
-      if (kDebugMode) debugPrint('[Update] download error: $e');
-      BlackBox.instance.error('MAJ', 'echec telechargement', e);
+      if (e is SocketException || e is TimeoutException ||
+          e is http.ClientException || e is HttpException) {
+        interrupted?.call();
+      }
+      // Ne pas journaliser l'adresse signée du fichier GitHub.
+      if (kZunoAtlasUpdates) {
+        BlackBox.instance.warn('MAJ', 'échec du téléchargement (${e.runtimeType})');
+      } else {
+        if (kDebugMode) debugPrint('[Update] download error: $e');
+        BlackBox.instance.error('MAJ', 'echec telechargement', e);
+      }
       return null;
     } finally {
       try {
         await sink?.close();
       } catch (_) {}
       client?.close();
+      // Réseau coupé, réponse incorrecte ou empreinte refusée : ne conserver
+      // aucun fichier partiel qui pourrait encombrer la box au redémarrage.
+      try {
+        if (part != null && await part.exists()) await part.delete();
+      } catch (_) {}
       progress.value = null;
       BlackBox.instance.breadcrumb('');
     }
   }
 
-  /// Supprime les APK / fichiers partiels des AUTRES versions.
+  /// Supprime les anciens caches des autres versions. Un fichier récent peut
+  /// encore être lu par l'installateur système : ne pas le retirer sous lui.
   Future<void> _purgeOld(File keep) async {
     try {
       final Directory dir = keep.parent;
       await for (final FileSystemEntity e in dir.list()) {
         final String name =
             e.uri.pathSegments.isEmpty ? '' : e.uri.pathSegments.last;
-        if (!name.startsWith('$apkPrefix-') && !name.startsWith('zuno-setup-')) {
+        if (!name.startsWith('$apkPrefix-') &&
+            !name.startsWith('zuno-setup-')) {
           continue;
         }
         if (e.path == keep.path || e.path == '${keep.path}.part') continue;
         try {
+          final DateTime modified = (await e.stat()).modified;
+          if (DateTime.now().difference(modified) < const Duration(days: 1)) {
+            continue;
+          }
           await e.delete();
         } catch (_) {}
       }
@@ -401,7 +462,9 @@ class UpdateService {
     Duration waitIdle = const Duration(minutes: 30),
     Duration idlePoll = const Duration(seconds: 30),
   }) async {
-    if (_autoBusy) return;
+    // Les annonces Atlas passent par le bouton de la fiche de mise à jour.
+    // Les anciens minuteurs ne lancent ni téléchargement ni installateur.
+    if ((Platform.isAndroid && AppPlatform.isZuno) || _autoBusy) return;
     _autoBusy = true;
     try {
       final UpdateInfo? u = await check();
@@ -409,7 +472,8 @@ class UpdateService {
       final File? file = await prefetch(u);
       if (file == null) return;
       if (RepairFlags.autoInstallOff) {
-        BlackBox.instance.info('MAJ', 'APK prêt, installation auto coupée (repli)');
+        BlackBox.instance
+            .info('MAJ', 'APK prêt, installation auto coupée (repli)');
         return;
       }
       // Attend l'accueil : on n'ouvre pas une fenêtre sur une chaîne.
@@ -438,7 +502,7 @@ class UpdateService {
         BlackBox.instance.info(
           'MAJ',
           'APK ${u.versionCode} prêt, installateur non ouvert '
-          '(${busy() ? 'lecture en cours' : !canInstall ? 'autorisation absente' : 'déjà proposé'})',
+              '(${busy() ? 'lecture en cours' : !canInstall ? 'autorisation absente' : 'déjà proposé'})',
         );
         return;
       }
@@ -447,12 +511,14 @@ class UpdateService {
             prefs?.getStringList(autoPromptedKey) ?? <String>[];
         await prefs?.setStringList(
           autoPromptedKey,
-          <String>[...done.where((String v) => v != '${u.versionCode}'), '${u.versionCode}']
-              .take(5)
-              .toList(),
+          <String>[
+            ...done.where((String v) => v != '${u.versionCode}'),
+            '${u.versionCode}'
+          ].take(5).toList(),
         );
       } catch (_) {}
-      BlackBox.instance.info('MAJ', 'installation automatique → build ${u.versionCode}');
+      BlackBox.instance
+          .info('MAJ', 'installation automatique → build ${u.versionCode}');
       await downloadAndInstall(u);
     } catch (e) {
       BlackBox.instance.warn('MAJ', 'mise à jour automatique interrompue : $e');
@@ -468,16 +534,22 @@ class UpdateService {
   Future<bool> downloadAndInstall(
     UpdateInfo update, {
     void Function(double progress)? onProgress,
+    Future<bool> Function()? confirmAtlas,
   }) async {
+    if (kIsPlayBuild || (Platform.isAndroid && AppPlatform.isZuno &&
+        (!kZunoAtlasUpdates || confirmAtlas == null))) {
+      return false;
+    }
     void relay() {
       final double? v = progress.value;
       if (v != null) onProgress?.call(v);
     }
 
     progress.addListener(relay);
+    relay(); // Un téléchargement déjà avancé doit l'afficher immédiatement.
     needsInstallPermission = false;
     try {
-      final File? file = await prefetch(update);
+      final File? file = await prefetch(update, confirmAtlas: confirmAtlas);
       if (file == null) return false;
       // PC : l'installeur vérifié remplace Zuno puis le relance. Windows
       // demande la confirmation administrateur (comme Android demande
@@ -490,14 +562,25 @@ class UpdateService {
           kWindowsInstallerArgs,
           mode: ProcessStartMode.detached,
         );
-        unawaited(Future<void>.delayed(const Duration(seconds: 1), () => exit(0)));
+        unawaited(
+            Future<void>.delayed(const Duration(seconds: 1), () => exit(0)));
         return true;
+      }
+      if (kZunoAtlasUpdates) {
+        // En plus du SHA-256 et de la taille, Android relit l'identité
+        // réelle de l'archive et compare ses certificats à l'app installée.
+        final valid = await _device.invokeMethod<bool>('verifyZunoUpdate', {
+          'path': file.path,
+          'versionCode': update.versionCode,
+          'versionName': update.versionName,
+        });
+        if (valid != true || !await confirmAtlas!()) return false;
       }
       // Android 8+ : sans l'autorisation « applications inconnues » pour
       // Zuno, l'installateur refuse (et certaines box n'offrent même pas
       // le bouton Paramètres). On ouvre nous-mêmes le bon écran ; l'APK
       // déjà vérifié reste prêt pour le prochain appui.
-      if (!RepairFlags.updateLegacy && !await _canInstallPackages()) {
+      if ((kZunoAtlasUpdates || !RepairFlags.updateLegacy) && !await _canInstallPackages()) {
         final bool opened = await _openInstallPermission();
         needsInstallPermission = true;
         BlackBox.instance.warn('MAJ',
@@ -526,13 +609,53 @@ class UpdateService {
     }
   }
 
+  /// Le cache ne réduit la place nécessaire que si le fichier est entier
+  /// et vérifié. Éviter de le relire inutilement sur les box peu puissantes.
+  Future<ZunoSpace?> zunoStorage(UpdateInfo update) async {
+    if (!kZunoAtlasUpdates || !Platform.isAndroid) return null;
+    try {
+      final dir = await getTemporaryDirectory();
+      final free = await _device.invokeMethod<int>('getFreeBytes', {'path': dir.path});
+      if (free == null || free < 0 || free >= update.sizeBytes * 3) return null;
+      return ZunoSpace.warning(
+          freeBytes: free,
+          sizeBytes: update.sizeBytes,
+          cached: await readyApk(update) != null);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Place libre en Mo si elle risque de manquer pour installer [update],
+  /// sinon `null`. Sert seulement à PRÉVENIR (voir update_storage.dart).
+  Future<int?> tightStorageMb(UpdateInfo update) async {
+    if (!Platform.isAndroid || RepairFlags.updateLegacy) return null;
+    try {
+      final Directory dir = await getTemporaryDirectory();
+      final int free = await _device.invokeMethod<int>(
+              'getFreeBytes', <String, dynamic>{'path': dir.path}) ??
+          -1;
+      // Un APK déjà téléchargé ne prendra pas de place en plus.
+      final bool ready = await readyApk(update) != null;
+      final bool tight = updateStorageIsTight(
+        freeBytes: free,
+        apkBytes: ready ? update.sizeBytes * 2 ~/ 3 : update.sizeBytes,
+      );
+      if (!tight) return null;
+      BlackBox.instance.warn(
+          'MAJ', 'peu de place : ${updateFreeMegabytes(free)} Mo libres');
+      return updateFreeMegabytes(free);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<bool> _canInstallPackages() async {
     try {
-      return await _device.invokeMethod<bool>('canInstallPackages') ?? true;
+      return await _device.invokeMethod<bool>('canInstallPackages') ?? !kZunoAtlasUpdates;
     } catch (_) {
-      // Ancienne version du plugin ou autre plateforme : on laisse
-      // l'installateur système décider, comme avant.
-      return true;
+      // Sans réponse native, le canal APK Atlas ne peut pas installer.
+      return !kZunoAtlasUpdates;
     }
   }
 

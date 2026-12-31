@@ -1,0 +1,6 @@
+<resources>
+    <string name="zuno_dvr_start" formatted="false">"Подготовка к записи…"</string>
+    <string name="zuno_dvr_recording" formatted="false">"Идёт запись"</string>
+    <string name="zuno_dvr_export" formatted="false">"Сохранение в галерею…"</string>
+    <string name="zuno_dvr_stop" formatted="false">"Остановить все записи"</string>
+</resources>

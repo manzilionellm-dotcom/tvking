@@ -4,10 +4,14 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.StatFs
 import android.os.Build
 import android.os.Debug
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
@@ -19,6 +23,8 @@ import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.PluginRegistry
+import java.io.File
 
 /**
  * Enregistre le channel `com.manzilionellm.tvking/device` (le MÊME que le code
@@ -56,6 +62,10 @@ class TvkingDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
     private var channel: MethodChannel? = null
     private var appContext: Context? = null
     private var activity: Activity? = null
+    private var activityBinding: ActivityPluginBinding? = null
+    private val m3uResults = PluginRegistry.ActivityResultListener { request, code, data ->
+        M3uDocumentPick.onActivityResult(appContext, request, code, data)
+    }
 
     // Touches que la télécommande du téléphone a le droit d'envoyer.
     // Pas de volume ici : le volume est le cran système (remoteVolume),
@@ -109,15 +119,7 @@ class TvkingDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
                 result.success(free)
             }
             "getDeviceInfo" -> {
-                result.success(
-                    hashMapOf(
-                        "model" to Build.MODEL,
-                        "manufacturer" to Build.MANUFACTURER,
-                        "release" to Build.VERSION.RELEASE,
-                        "sdk" to Build.VERSION.SDK_INT.toString(),
-                        "build" to Build.DISPLAY,
-                    ),
-                )
+                result.success(DeviceHardwareInfo.read(appContext))
             }
             // RAM de l'appareil → permet à l'app d'ADAPTER son empreinte
             // (cache d'images) : petite box = léger, grande box = pleine qualité.
@@ -176,12 +178,23 @@ class TvkingDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
                 }
                 try {
                     val ctx = appContext
-                    val am = ctx?.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                    if (ctx == null) {
+                        result.success(emptyList<Any>())
+                        return
+                    }
+                    val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
                     val list = am?.getHistoricalProcessExitReasons(ctx.packageName, 0, 5)
                         ?: emptyList()
                     result.success(
                         list.map { info ->
                             hashMapOf(
+                                "isFault" to (info.reason in setOf(
+                                    ApplicationExitInfo.REASON_LOW_MEMORY, ApplicationExitInfo.REASON_CRASH,
+                                    ApplicationExitInfo.REASON_CRASH_NATIVE, ApplicationExitInfo.REASON_ANR,
+                                    ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
+                                )),
+                                "pid" to info.pid,
+                                "isMainProcess" to (info.processName == ctx.packageName),
                                 "reason" to info.reason,
                                 "reasonName" to reasonName(info.reason),
                                 "description" to (info.description ?: ""),
@@ -204,6 +217,19 @@ class TvkingDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
             // Volume SYSTÈME (barre Android), +1 ou -1. Jamais une valeur
             // absolue, pour qu'une requête ne puisse pas coller le son à fond.
             "remoteVolume" -> adjustRemoteVolume(call, result)
+            // Vérifier l'archive hors du fil d'affichage, surtout sur les box lentes.
+            "verifyZunoUpdate" -> {
+                val ctx = appContext
+                Thread({
+                    val valid = try {
+                        ctx != null && verifyZunoUpdate(ctx, call)
+                    } catch (_: Exception) {
+                        // Un fichier illisible ou un argument incorrect interdit l'installation.
+                        false
+                    }
+                    Handler(Looper.getMainLooper()).post { result.success(valid && ctx === appContext) }
+                }, "ZunoUpdateCheck").start()
+            }
             // Mise à jour : Zuno a-t-il le droit d'installer un APK ?
             // Android 8+ (API 26) demande l'autorisation « applications
             // inconnues » PAR APPLICATION. Avant, c'était un réglage global
@@ -224,8 +250,64 @@ class TvkingDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
             // Ouvre l'écran où l'on autorise Zuno à installer des applications.
             // Repli : les réglages de sécurité (anciennes box, Fire TV).
             "openInstallPermission" -> result.success(openInstallPermission())
+            // Fichier M3U déjà sur la box. N'ouvre pas l'activation.
+            "pickLocalM3u" -> M3uDocumentPick.start(activity, result)
             else -> result.notImplemented()
         }
+    }
+
+    // Flutter contrôle déjà la taille et le SHA-256. Vérifier ici l'identité
+    // de l'archive avec Android avant toute demande d'installation hors Play.
+    @Suppress("DEPRECATION")
+    private fun verifyZunoUpdate(ctx: Context, call: MethodCall): Boolean {
+        val expectedPackage = "com.sevenmotion.tv.seven_tv"
+        if (ctx.packageName != expectedPackage) return false
+        val path = call.argument<String>("path") ?: return false
+        val expectedName = call.argument<String>("versionName") ?: return false
+        val expectedCode = when (val value = call.argument<Any>("versionCode")) {
+            is Int -> value.toLong()
+            is Long -> value
+            else -> return false
+        }
+        if (expectedCode <= 0L || expectedName.isBlank()) return false
+
+        // Le cache est privé. Résoudre les liens avant de comparer les dossiers.
+        val apk = File(path).canonicalFile
+        if (!apk.isFile || apk.extension != "apk" || apk.parentFile != ctx.cacheDir.canonicalFile) {
+            return false
+        }
+        val pm = ctx.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        val installed = pm.getPackageInfo(expectedPackage, flags or PackageManager.GET_PERMISSIONS)
+        // La variante Play ne déclare pas cette permission. Sur la variante APK,
+        // l'utilisateur peut encore avoir à l'autoriser dans les réglages Android.
+        if (installed.packageName != expectedPackage ||
+            android.Manifest.permission.REQUEST_INSTALL_PACKAGES !in installed.requestedPermissions.orEmpty()
+        ) return false
+        val candidate = pm.getPackageArchiveInfo(apk.path, flags) ?: return false
+        if (candidate.packageName != expectedPackage || candidate.versionName != expectedName) {
+            return false
+        }
+        fun code(info: PackageInfo): Long = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            info.versionCode.toLong()
+        }
+        if (code(candidate) != expectedCode || code(installed) >= expectedCode) return false
+
+        // Comparer tous les signataires actuels, sans accepter une ancienne clé
+        // qui figurerait uniquement dans l'historique de rotation.
+        fun signers(info: PackageInfo) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.apkContentsSigners.orEmpty().toSet()
+        } else {
+            info.signatures.orEmpty().toSet()
+        }
+        val trusted = signers(installed)
+        return trusted.isNotEmpty() && trusted == signers(candidate)
     }
 
     /// Vrai si un écran de réglage a pu s'ouvrir.
@@ -258,18 +340,27 @@ class TvkingDevicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activ
     }
 
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
+        activityBinding?.removeActivityResultListener(m3uResults)
+        activityBinding = binding
         activity = binding.activity
+        binding.addActivityResultListener(m3uResults)
     }
 
     override fun onDetachedFromActivityForConfigChanges() {
+        activityBinding?.removeActivityResultListener(m3uResults)
+        activityBinding = null
         activity = null
     }
 
     override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
+        activityBinding = binding
         activity = binding.activity
+        binding.addActivityResultListener(m3uResults)
     }
 
     override fun onDetachedFromActivity() {
+        activityBinding?.removeActivityResultListener(m3uResults)
+        activityBinding = null
         activity = null
     }
 

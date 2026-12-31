@@ -1,0 +1,8 @@
+<resources>
+    <string name="zuno_share_target">ZUNO · Save video</string>
+    <string name="zuno_share_saving">Saving video to Gallery…</string>
+    <string name="zuno_share_saved">Video saved in Movies/ZUNO</string>
+    <string name="zuno_share_present">This video is already in Gallery</string>
+    <string name="zuno_share_failed">Could not save this video. Check the file and available storage.</string>
+    <string name="zuno_share_denied">Storage permission is needed to save this video on this device.</string>
+</resources>
