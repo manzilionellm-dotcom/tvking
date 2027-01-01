@@ -1,0 +1,85 @@
+# VIRA TV 0.5.4 (1797880008), fiche Google Play existante com.sevenmotion.novatube.
+# Signe uniquement l'empreinte publique ci-dessous avec la clé d'envoi officielle.
+# Aucun paquet, aucune source et aucune clé ne passent par ce dépôt ni par le journal.
+# AAB non signé : SHA-256 ecebd9978e747c7b7fdef2d3b0d4e694f49b259bb05c6630bd63952373adf7aa
+name: Vira TV 0.5.4 - signature de la version 1797880008
+on:
+  push:
+    branches: [vira-sign-1797880008-06c4b11c]
+    paths: ['.github/workflows/vira-r6-signature.yml']
+permissions: {}
+jobs:
+  signature:
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/vira-sign-1797880008-06c4b11c' && !github.event.deleted && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Bibliotheque de signature publique, verifiee
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077; mkdir -m 700 "$RUNNER_TEMP/s"; cd "$RUNNER_TEMP/s"
+          for n in bcprov bcutil bcpkix; do
+            curl --fail --silent --show-error --proto '=https' --max-time 60 "https://repo.maven.apache.org/maven2/org/bouncycastle/$n-jdk18on/1.87/$n-jdk18on-1.87.jar" -o "$n-jdk18on-1.87.jar"
+          done
+          sha256sum -c - <<'HASHES'
+          12d2d3dd82a9ec15e92ec7c7943ee64f6097c6dc12c07e984f1693b77565b9aa  bcprov-jdk18on-1.87.jar
+          af46dd381553fdc466cd0c18f8bf2144c7dbcb7337eee3e16cab15e96613ddf0  bcutil-jdk18on-1.87.jar
+          a44be2660d72ed88673372b8cc2d53a25a5aaf27122fb803ed93f07147536aa1  bcpkix-jdk18on-1.87.jar
+          HASHES
+          cat > SignVira.java <<'CODE'
+          import java.io.*;
+          import java.security.*;
+          import java.security.cert.X509Certificate;
+          import java.util.*;
+          import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
+          import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
+          import org.bouncycastle.cert.jcajce.JcaCertStore;
+          import org.bouncycastle.cms.*;
+          import org.bouncycastle.cms.jcajce.JcaSignerInfoGeneratorBuilder;
+          import org.bouncycastle.operator.*;
+          import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+          class SignVira {
+            static final String CERT = "38d6dabe9a73e5ab94a56491e4da6638f5da09ef1eaa77d0eb892d5f0478824b";
+            static final String SF = "06c4b11c7b22a22930b3f078c5d546477b7e3adbe7aa766beb39b2ecd53be0ca";
+            static String env(String n) { String v = System.getenv(n); if (v == null || v.isBlank()) throw new IllegalStateException("Secret absent : " + n); return v; }
+            public static void main(String[] a) throws Exception {
+              char[] store = env("KS_PW").toCharArray(), pass = env("KEY_PW").toCharArray();
+              byte[] raw = Base64.getDecoder().decode(env("KS_B64").replaceAll("\\s", ""));
+              try {
+                KeyStore ks = KeyStore.getInstance("JKS");
+                ks.load(new ByteArrayInputStream(raw), store);
+                String alias = env("KS_ALIAS");
+                X509Certificate cert = (X509Certificate) ks.getCertificate(alias);
+                if (cert == null || !CERT.equals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded())))) throw new SecurityException("Certificat d'envoi inattendu");
+                cert.checkValidity();
+                PrivateKey key = (PrivateKey) ks.getKey(alias, pass);
+                DigestCalculatorProvider fixed = alg -> {
+                  if (!alg.getAlgorithm().equals(NISTObjectIdentifiers.id_sha256)) throw new OperatorCreationException("Empreinte non prevue");
+                  return new DigestCalculator() {
+                    public AlgorithmIdentifier getAlgorithmIdentifier() { return alg; }
+                    public byte[] getDigest() { return HexFormat.of().parseHex(SF); }
+                    public OutputStream getOutputStream() { return new OutputStream() { public void write(int b) { throw new SecurityException(); } }; }
+                  };
+                };
+                var g = new CMSSignedDataGenerator();
+                g.addSignerInfoGenerator(new JcaSignerInfoGeneratorBuilder(fixed).build(new JcaContentSignerBuilder("SHA256withRSA").build(key), cert));
+                g.addCertificates(new JcaCertStore(List.of(cert)));
+                System.out.println("VIRA_R6_CMS=" + Base64.getEncoder().encodeToString(g.generate(new CMSAbsentContent(), false).getEncoded("DER")));
+              } finally { Arrays.fill(raw, (byte) 0); Arrays.fill(store, (char) 0); Arrays.fill(pass, (char) 0); }
+            }
+          }
+          CODE
+          "$JAVA_HOME_17_X64/bin/javac" -proc:none -cp './*' SignVira.java
+      - name: Signer l'empreinte approuvee
+        shell: bash
+        env:
+          KS_B64: ${{ secrets.NOVATUBE_UPLOAD_KEYSTORE_BASE64 }}
+          KS_PW: ${{ secrets.NOVATUBE_UPLOAD_STORE_PASSWORD }}
+          KEY_PW: ${{ secrets.NOVATUBE_UPLOAD_KEY_PASSWORD }}
+          KS_ALIAS: ${{ secrets.NOVATUBE_UPLOAD_KEY_ALIAS }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077; ulimit -c 0; cd "$RUNNER_TEMP/s"
+          "$JAVA_HOME_17_X64/bin/java" -cp '.:./*' SignVira
