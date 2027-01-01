@@ -1,16 +1,16 @@
-# VIRA TV 0.5.4 (1797880008), fiche Google Play existante com.sevenmotion.novatube.
+# VIRA TV 0.5.4 (1797880009), fiche Google Play existante com.sevenmotion.novatube.
 # Signe uniquement l'empreinte publique ci-dessous avec la clé d'envoi officielle.
 # Aucun paquet, aucune source et aucune clé ne passent par ce dépôt ni par le journal.
-# AAB non signé : SHA-256 ecebd9978e747c7b7fdef2d3b0d4e694f49b259bb05c6630bd63952373adf7aa
-name: Vira TV 0.5.4 - signature de la version 1797880008
+# AAB non signé : SHA-256 4b3ae16061bcfd8f0e4aedd8b1327fb47e0480531491d30a8dc3599ebdcb7c1a
+name: Vira TV 0.5.4 - signature de la version 1797880009
 on:
   push:
-    branches: [vira-sign-1797880008-06c4b11c]
+    branches: [vira-sign-1797880009-743c4dc0]
     paths: ['.github/workflows/vira-r6-signature.yml']
 permissions: {}
 jobs:
   signature:
-    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/vira-sign-1797880008-06c4b11c' && !github.event.deleted && github.run_attempt == 1
+    if: github.repository == 'manzilionellm-dotcom/tvking' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/vira-sign-1797880009-743c4dc0' && !github.event.deleted && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
@@ -41,7 +41,7 @@ jobs:
           import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
           class SignVira {
             static final String CERT = "38d6dabe9a73e5ab94a56491e4da6638f5da09ef1eaa77d0eb892d5f0478824b";
-            static final String SF = "06c4b11c7b22a22930b3f078c5d546477b7e3adbe7aa766beb39b2ecd53be0ca";
+            static final String SF = "743c4dc04290d658b46dfdc7c85e53f2bda50cac7f59dd32d27a305b20c1933f";
             static String env(String n) { String v = System.getenv(n); if (v == null || v.isBlank()) throw new IllegalStateException("Secret absent : " + n); return v; }
             public static void main(String[] a) throws Exception {
               char[] store = env("KS_PW").toCharArray(), pass = env("KEY_PW").toCharArray();
