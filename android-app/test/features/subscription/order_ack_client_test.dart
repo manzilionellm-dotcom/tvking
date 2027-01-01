@@ -34,6 +34,76 @@ void main() {
   });
   tearDown(() => RepairFlags.orderAckOff = false);
 
+  const second = <String, Object?>{'order_id': 'ord_22345678-bbbb', 'state': 'applied'};
+  final pair = [...kOrders, second];
+
+  test('HTTP 200 partiel : refus définitif explicite, sans nouvel essai', () async {
+    int calls = 0;
+    final client = MockClient((_) async {
+      calls++;
+      return http.Response(jsonEncode({
+        'ok': true,
+        'results': [
+          {...kOrders.first, 'status': 200, 'ok': true},
+          {'order_id': second['order_id'], 'status': 409, 'error': 'source_revision_conflict'},
+        ],
+      }), 200);
+    });
+    expect(await OrderAckClient.send(kMac, pair, client: client, delays: kNoDelay), isFalse);
+    expect(calls, 1);
+  });
+
+  for (final status in [200, 503]) {
+    test('HTTP $status partiel : reprise ciblée des seules erreurs temporaires', () async {
+      final sent = <Object?>[];
+      final client = MockClient((request) async {
+        sent.add((jsonDecode(request.body) as Map<String, dynamic>)['orders']);
+        if (sent.length == 1) {
+          return http.Response(jsonEncode({
+            'ok': status == 200,
+            'results': [
+              {'order_id': second['order_id'], 'status': 500, 'error': 'ack_failed'},
+              {...kOrders.first, 'status': 200, 'ok': true},
+            ],
+          }), status);
+        }
+        return http.Response(jsonEncode({
+          'ok': true,
+          'results': [{...second, 'status': 200, 'ok': true}],
+        }), 200);
+      });
+      expect(await OrderAckClient.send(kMac, pair, client: client, delays: kNoDelay), isTrue);
+      expect(sent, [pair, [second]]);
+    });
+  }
+
+  test('réponses incomplètes, contradictoires ou dupliquées : aucune confirmation', () async {
+    final accepted = {...second, 'status': 200, 'ok': true};
+    for (final body in [
+      'invalide',
+      '{"ok":false}',
+      '{"ok":true,"results":[]}',
+      jsonEncode({'ok': true, 'results': [accepted, accepted]}),
+      jsonEncode({'ok': true, 'results': [{...accepted, 'order_id': 'ord_autre-0000'}]}),
+      jsonEncode({'ok': true, 'results': [{...accepted, 'state': 'failed'}]}),
+    ]) {
+      final client = MockClient((_) async => http.Response(body, 200));
+      expect(await OrderAckClient.send(kMac, [second], client: client, delays: kNoDelay), isFalse);
+    }
+  });
+
+  test('32 accusés sont fractionnés pour le Worker historique limité à 20', () async {
+    final sizes = <int>[];
+    final orders = List.generate(32, (i) => {...second, 'order_id': 'ord_22345678-$i'});
+    final client = MockClient((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      sizes.add((body['orders'] as List<Object?>).length);
+      return http.Response('{"ok":true}', 200);
+    });
+    expect(await OrderAckClient.send(kMac, orders, client: client, delays: kNoDelay), isTrue);
+    expect(sizes, [20, 12]);
+  });
+
   test('Worker sans route d’accusés (404) : un seul envoi, pas de réessai, pas d’exception', () async {
     int calls = 0;
     final MockClient c = MockClient((http.Request r) async {

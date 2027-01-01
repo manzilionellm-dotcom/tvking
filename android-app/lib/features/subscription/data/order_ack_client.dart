@@ -25,7 +25,8 @@ abstract final class OrderAckClient {
     Duration(seconds: 9),
   ];
 
-  /// Rend vrai si le serveur a confirmé (200).
+  /// Confirme le transport des accusés, jamais l'application de la commande.
+  /// Le Worker historique ne lit que les 20 premières lignes d'un lot.
   static Future<bool> send(
     String mac,
     List<Map<String, Object?>> orders, {
@@ -35,32 +36,101 @@ abstract final class OrderAckClient {
     if (RepairFlags.orderAckOff || orders.isEmpty) return false;
     final http.Client c = client ?? http.Client();
     try {
-      for (int attempt = 0; attempt <= delays.length; attempt++) {
-        int status = 0;
-        try {
-          final Map<String, String> headers = await DeviceSecret.instance.headers(jsonBody: true);
-          final http.Response resp = await c
-              .post(
-                Uri.parse('$kSubscriptionBaseUrl/api/box/ack/${Uri.encodeComponent(mac)}'),
-                headers: headers,
-                body: jsonEncode(<String, Object?>{'orders': orders}),
-              )
-              .timeout(const Duration(seconds: 8));
-          status = resp.statusCode;
-          if (status == 200) return true;
-          if (status >= 400 && status < 500) {
-            BlackBox.instance.warn('PANEL', 'accusé refusé par le serveur (HTTP $status)');
-            return false;
-          }
-        } catch (_) {
-          status = 0;
-        }
-        if (attempt < delays.length) await Future<void>.delayed(delays[attempt]);
+      bool accepted = true;
+      for (int start = 0; start < orders.length; start += 20) {
+        final batch = orders.skip(start).take(20).toList();
+        if (!await _sendBatch(c, mac, batch, delays)) accepted = false;
       }
-      BlackBox.instance.warn('PANEL', 'accusé non transmis après ${delays.length + 1} essais');
-      return false;
+      return accepted;
     } finally {
       if (client == null) c.close();
     }
+  }
+
+  static Future<bool> _sendBatch(
+    http.Client client,
+    String mac,
+    List<Map<String, Object?>> orders,
+    List<Duration> delays,
+  ) async {
+    bool refused = false;
+    var pending = orders;
+    for (int attempt = 0; attempt <= delays.length; attempt++) {
+      if (attempt > 0) await Future<void>.delayed(delays[attempt - 1]);
+      try {
+        final headers = await DeviceSecret.instance.headers(jsonBody: true);
+        final resp = await client
+            .post(
+              Uri.parse('$kSubscriptionBaseUrl/api/box/ack/${Uri.encodeComponent(mac)}'),
+              headers: headers,
+              body: jsonEncode(<String, Object?>{'orders': pending}),
+            )
+            .timeout(const Duration(seconds: 8));
+        if (resp.statusCode != 200 && resp.statusCode < 500) {
+          BlackBox.instance.warn('PANEL', 'accusé refusé par le serveur (HTTP ${resp.statusCode})');
+          return false;
+        }
+        final result = _readReceipt(resp, pending);
+        if (result.refused && !refused) {
+          BlackBox.instance.warn('PANEL', 'accusé incomplet ou refusé par le serveur');
+          refused = true;
+        }
+        pending = result.retry;
+        if (pending.isEmpty) return !refused;
+      } catch (_) {
+        // Réseau indisponible. Garder uniquement ce qui reste à confirmer.
+      }
+    }
+    BlackBox.instance.warn('PANEL', 'accusé non transmis après ${delays.length + 1} essais');
+    return false;
+  }
+
+  /// Le statut HTTP du lot ne décide pas du sort de chaque ligne. Les
+  /// réponses peuvent arriver dans un ordre différent de celui de l'envoi.
+  static ({bool refused, List<Map<String, Object?>> retry}) _readReceipt(
+    http.Response response,
+    List<Map<String, Object?>> pending,
+  ) {
+    final serverFailure = response.statusCode >= 500;
+    final retry = <Map<String, Object?>>[];
+    final malformed = (refused: !serverFailure, retry: serverFailure ? pending : retry);
+    final Object? body;
+    try {
+      body = jsonDecode(response.body);
+    } on FormatException {
+      return malformed;
+    }
+    if (body is! Map<String, dynamic>) return malformed;
+    if (!body.containsKey('results')) {
+      // Les versions antérieures à la réponse détaillée accusaient le lot.
+      if (!serverFailure && body['ok'] == true) return (refused: false, retry: retry);
+      return malformed;
+    }
+    final rows = body['results'];
+    if (rows is! List<Object?> || rows.length != pending.length) return malformed;
+    final byId = <String, Map<String, Object?>>{};
+    for (final order in pending) {
+      final id = order['order_id'];
+      if (id is! String || id.isEmpty || byId.containsKey(id)) return malformed;
+      byId[id] = order;
+    }
+    bool refused = false;
+    for (final row in rows) {
+      if (row is! Map<String, dynamic>) return malformed;
+      final order = byId.remove(row['order_id']);
+      final status = row['status'];
+      if (order == null || status is! int) return malformed;
+      if (status >= 500) {
+        retry.add(order);
+        continue;
+      }
+      // Un RECEIVED peut arriver après le résultat final du même ordre.
+      final state = row['state'];
+      final reached = order['state'] == state ||
+          (order['state'] == 'received' && (state == 'applied' || state == 'failed'));
+      if (status != 200 || row['ok'] != true || !reached) refused = true;
+    }
+    if (retry.isEmpty && (serverFailure || body['ok'] != true)) return malformed;
+    return (refused: refused, retry: retry);
   }
 }
